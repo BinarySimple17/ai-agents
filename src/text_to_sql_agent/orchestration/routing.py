@@ -195,7 +195,8 @@ def route_plan_joins(state: State) -> str:
     if flags.get(FLAG_PLAN_JOINS_EXHAUSTED):
         return "terminal_fail"
     if flags.get(FLAG_PLAN_JOINS_REPEAT):
-        return "degrade"  # повтор провалившегося плана — отказ, не третий круг (S34)
+        return "degrade"  # повтор последнего провалившегося плана — отказ; цикл
+        # ограничивает fuse ≤ 3 + кап LLM, не анти-повтор (S34, ревью I3/M1)
     if flags.get(FLAG_PLAN_JOINS_NO_PATH):
         return "degrade"  # нет активного пути — отказ + заявка (S15 формулирует)
     if flags.get(FLAG_PLAN_JOINS_CLARIFY):

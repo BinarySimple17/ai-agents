@@ -1329,7 +1329,8 @@ class TestPlanJoinsReplanS34:
         assert service.seen[0]["retry_context"] is None
 
     def test_repeat_plan_flags_degrade_not_third_circle(self) -> None:
-        """Тот же rel_id-набор, что у провалившегося плана, → repeat-флаг → degrade."""
+        """Тот же rel_id-набор, что у НЕПОСРЕДСТВЕННО провалившегося (последнего) плана,
+        → repeat-флаг → degrade; полный ограничитель цикла — fuse (ревью M3)."""
         tracer = _RecordingTracer()
         service = _ScriptedPlanJoins(PlanJoinsResult(outcome=PlanOutcome.PLAN, plan=_plan()))
         old = _plan().model_dump()
