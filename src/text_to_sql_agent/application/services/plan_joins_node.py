@@ -6,8 +6,9 @@ S09 построила PlanJoinsService (retrieval + граф + ранжиров
 флаги/поля state (маршрут читает routing — модель имя узла не возвращает):
 
 - PLAN → ``join_plan`` (model_dump — dict-state) + чистые флаги зоны → build_skeleton;
-- PLAN, повторяющий rel_id-набор провалившегося плана (S34) → FLAG_PLAN_JOINS_REPEAT
-  → degrade (тот же план не станет лучше — честный отказ, не третий круг);
+- PLAN, повторяющий rel_id-набор НЕПОСРЕДСТВЕННО провалившегося плана (S34) →
+  FLAG_PLAN_JOINS_REPEAT → degrade (тот же план не станет лучше — честный отказ;
+  история наборов не хранится, полный ограничитель цикла — fuse ≤ 3 + кап LLM);
 - CLARIFY → ``clarify_question`` + FLAG_PLAN_JOINS_CLARIFY (одноразовый переход →
   само-ребро clarify → interrupt; правило S08-карты владения: планер обязан писать
   вопрос ВМЕСТЕ с флагом, иначе clarify выполнит повторную классификацию);
@@ -153,8 +154,9 @@ def make_plan_joins_node(
         budget["llm_calls"] = (budget.get("llm_calls") or 0) + result.llm_calls
 
         if result.outcome == PlanOutcome.PLAN:
-            # Анти-повтор (S34 Task 3): тот же rel_id-набор, что у провалившегося
-            # плана, — деградация, а не третий круг; сравнение по множеству
+            # Анти-повтор (S34 Task 3, ревью I3): тот же rel_id-набор, что у
+            # НЕПОСРЕДСТВЕННО провалившегося плана, — деградация, а не повторный
+            # круг; сравнение по множеству
             # rel_id, не по тексту (планёр недетерминирован)
             old_rel_ids = _plan_rel_ids(state.get("join_plan"))
             new_rel_ids = (

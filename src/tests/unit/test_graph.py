@@ -29,6 +29,7 @@ from text_to_sql_agent.orchestration.routing import (
     FLAG_CLARIFICATION_NEEDED,
     FLAG_PLAN_JOINS_CLARIFY,
     FLAG_PLAN_JOINS_INVALID,
+    FLAG_RETRY_PLAN_JOINS,
     LLM_NODES,
     MAX_NODE_RETRIES,
     TRANSITION_FLAGS,
@@ -255,6 +256,27 @@ class TestPerNodeFuse:
         # attempts_used(plan_joins) = 3 ≥ MAX — исход это M1-ветки (invalid),
         # не перепланирования: без invalid-флага PLAN-верdict проходит дальше
         assert route_plan_joins(state) == "build_skeleton"
+
+    def test_plan_joins_repeat_degrades_before_t1(self) -> None:
+        # Ревью S34 I1: ветка plan_joins_repeat → degrade не покрыта маршрутом —
+        # при её удалении repeat-флаг провалился бы в build_skeleton по стейл-плану
+        # (прогон продолжил бы работу на провалившемся плане). Приоритет над T1:
+        # повтор повторно ранжировать бессмысленно — отказ раньше декомпозиции
+        from text_to_sql_agent.orchestration.routing import route_plan_joins
+
+        assert route_plan_joins({"route_flags": {"plan_joins_repeat": True}}) == "degrade"
+        assert (
+            route_plan_joins({"route_flags": {"plan_joins_repeat": True, "t1_decompose": True}})
+            == "degrade"
+        )
+
+    def test_retry_plan_joins_is_one_shot_transition(self) -> None:
+        # Ревью S34 I2 (R4 ARCH-GATE): флаг перепланирования — одноразовый переход
+        # (биндером гасится на ре-входе планёра) — иначе стейл-True на любом
+        # последующем degrade давал бы ложный PLAN_EXHAUSTED (degrade_node)
+        from text_to_sql_agent.orchestration.routing import TRANSITION_FLAGS
+
+        assert FLAG_RETRY_PLAN_JOINS in TRANSITION_FLAGS
 
 
 class TestGlobalCaps:
