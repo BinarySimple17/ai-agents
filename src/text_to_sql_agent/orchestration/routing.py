@@ -1,10 +1,12 @@
 """Условные рёбра FSM — маршрут назначает только код (hw-01 §2.1, ADR-002).
 
 Маршрут читает исключительно ``route_flags``/``retry_count``/``budget_used``/
-``deadline_at``/``error`` — кодовые поля state (карта владения — ``AgentState``;
-``error`` пишет только код, успешный execute_sql обязан его очищать): LLM-текст
-попадает только в содержательные поля и физически не может сменить ребро
-(инвариант, проверяемый тестом). Ребра повторяют state-agent v1.5; источники
+``deadline_at``/``error``/``visited_nodes`` — кодовые поля state (карта
+владения — ``AgentState``; ``error`` пишет только код, успешный execute_sql
+обязан его очищать; ``visited_nodes`` пишет обвязка-биндер graph.py — fuse
+перепланирований считает исполнения планёра, S34): LLM-текст попадает только
+в содержательные поля и физически не может сменить ребро (инвариант,
+проверяемый тестом). Ребра повторяют state-agent v1.9; источники
 ``overflow``/``short_circuit`` и ребро probe — по hw-01 §3.5.4 (шаговый цикл
 execute_step; в диаграмме v1.4 входящие ребра не нарисованы — FIX-008).
 
@@ -32,6 +34,7 @@ FLAG_PLAN_JOINS_INVALID = "plan_joins_invalid"  # plan_joins: ретрай по 
 FLAG_PLAN_JOINS_EXHAUSTED = "plan_joins_exhausted"  # plan_joins → fail
 FLAG_PLAN_JOINS_NO_PATH = "plan_joins_no_path"  # plan_joins: нет активного пути → degrade (S10, R2)
 FLAG_PLAN_JOINS_CLARIFY = "plan_joins_clarify"  # планер: равные кандидаты → clarify (S10, FIX-009)
+FLAG_PLAN_JOINS_REPEAT = "plan_joins_repeat"  # планер: повтор провалившегося rel_id-набора (S34)
 FLAG_T1_DECOMPOSE = "t1_decompose"  # порог T1 (feat-017) — код, не модель
 FLAG_QUERY_PLAN_VALID = "query_plan_valid"  # plan_query: False → откат к одиночному SQL
 FLAG_VALIDATE_HALLUCINATION = "validate_hallucination"  # validate_sql: галлюцинация → retry
@@ -49,6 +52,10 @@ FLAG_EXECUTE_DEFECT = "execute_defect"  # execute_sql (S14): дефект кар
 # (fail-closed, прецедент FLAG_IDENTITY_FAILED resolve_access → rejected)
 FLAG_RETRY_GENERATE_SQL = "retry_generate_sql"  # diagnose: попытка 2/3 генератора (M1)
 FLAG_RETRY_GENERATE_STEP_SQL = "retry_generate_step_sql"  # diagnose: ретрай шага (D-019)
+FLAG_RETRY_PLAN_JOINS = "retry_plan_joins"  # diagnose (S34): перепланирование — объект семантики
+# есть в мире пользователя, но вне таблиц плана → план не может дать нужное;
+# ставит только код в детерминированном контуре semantics при исчерпании fuse
+# генератора (правило v1 — diagnose_error_service.replan_decision)
 FLAG_RETRY_TARGET = "retry_target"  # гейт: чей счётчик ретраев активен
 FLAG_GENERATE_SQL_FAILED = "generate_sql_failed"  # генерация невозможна (исчерпание
 # генератора / дефект скелета) → degrade (S10, ruling R2 ARCH-GATE)
@@ -72,6 +79,9 @@ TRANSITION_FLAGS: frozenset[str] = frozenset(
         # после ретрая уводил бы следующий прогон в diagnose_error мимо пробы
         FLAG_PLAN_JOINS_CLARIFY,  # переход планер → clarify (S08/S10): одноразовый —
         # иначе после resume clarify флаг уводил бы прогон в clarify повторно
+        FLAG_RETRY_PLAN_JOINS,  # переход diagnose → планёр (S34): одноразовый —
+        # стейл-флаг после ре-входа plan_joins назначил бы перепланирование
+        # повторно, минуя вердикт свежего diagnose (ruling R4 ARCH-GATE S34)
     }
 )
 
@@ -165,24 +175,35 @@ def route_clarify(state: State) -> str:
 
 
 def route_plan_joins(state: State) -> str:
-    """plan_joins → build_skeleton | plan_query (T1) | clarify | degrade (нет пути) | ретрай | fail.
+    """plan_joins → build_skeleton | plan_query (T1) | clarify | degrade | ретрай (M1) | fail.
 
-    Fuse «per-node ≤ 3 попыток» (S00 стык 1) срабатывает раньше флага ретрая;
-    флаг exhausted — решение узла (M1: «попытки исчерпаны»). Ребро
-    plan_joins → clarify — равные кандидаты пути (hw-01 §4.2; FIX-009: ребро
-    заложено S08 по прецеденту «ветки в каркасе», активирует S10). Ребро
-    plan_joins → degrade — «нет активного пути» (behavior feat-009 + заявка
-    владельцу; hw-01 §3.1:113; отказ формулирует S15 — ruling R2 ARCH-GATE S10).
+    degrade — «нет активного пути» или повтор провалившегося плана (S34).
+
+    Флаг exhausted — решение узла (M1: «попытки исчерпаны»). Fuse «per-node ≤ 3
+    попыток» ограничивает M1-петлю plan_joins_invalid: счётчик retry_count валиден
+    только для активной цели гейта — переплетение циклов генератора его обнуляет,
+    поэтому fuse ПЕРЕПЛАНИРОВАНИЙ (S34) считает не он, а route_diagnose_error по
+    числу исполнений планёра (visited_nodes). Ребро plan_joins → clarify — равные
+    кандидаты пути (hw-01 §4.2; FIX-009: ребро заложено S08 по прецеденту «ветки
+    в каркасе», активирует S10). Ребро plan_joins → degrade — «нет активного
+    пути» (behavior feat-009 + заявка владельцу; hw-01 §3.1:113) или повтор
+    провалившегося rel_id-набора (S34: тот же план не станет лучше — честный
+    отказ, не третий круг); отказ формулирует S15 — ruling R2 ARCH-GATE S10.
     """
     flags = state.get("route_flags") or {}
-    exhausted = attempts_used(state, "plan_joins") >= MAX_NODE_RETRIES
-    if flags.get(FLAG_PLAN_JOINS_EXHAUSTED) or exhausted:
+    if flags.get(FLAG_PLAN_JOINS_EXHAUSTED):
         return "terminal_fail"
+    if flags.get(FLAG_PLAN_JOINS_REPEAT):
+        return "degrade"  # повтор провалившегося плана — отказ, не третий круг (S34)
     if flags.get(FLAG_PLAN_JOINS_NO_PATH):
         return "degrade"  # нет активного пути — отказ + заявка (S15 формулирует)
     if flags.get(FLAG_PLAN_JOINS_CLARIFY):
         return "clarify"  # равные кандидаты → уточнение (interrupt, S08/S10)
     if flags.get(FLAG_PLAN_JOINS_INVALID):
+        # M1-петля self-retry: цель гейта — plan_joins, счётчик валиден (реальный
+        # узел флаг не пишет — M1 внутри сервиса, ruling R7 ARCH-GATE S10)
+        if attempts_used(state, "plan_joins") >= MAX_NODE_RETRIES:
+            return "terminal_fail"
         return "retry_plan_joins"  # гейт: инкремент кодом ребра → plan_joins
     if flags.get(FLAG_T1_DECOMPOSE):
         return "plan_query"  # T1 (≥ 4 таблиц / ≥ 3 хопов) — код, feat-017
@@ -318,12 +339,18 @@ def route_merge_results(state: State) -> str:
 
 
 def route_diagnose_error(state: State) -> str:
-    """diagnose_error → ретрай генератора (гейт) | degrade (лимит/бюджет/дедлайн).
+    """diagnose_error → ретрай генератора (гейт) | перепланирование (S34) | degrade.
 
     Ретраится упавший шаг, не весь план (D-019): флаг шагового ретрая старше.
     Fuse «per-node ≤ 3 попыток» читает счётчик ретрауемого узла (инкремент —
     гейт на ребре ретрая); эскалация tier'ом (попытка 3 при достатке бюджета
-    с резервом 0,6 ₽ — S14).
+    с резервом 0,6 ₽ — S14). Ребро перепланирования (S34, ADR-002 v1.8):
+    генератор исчерпал fuse, а отсутствующий объект есть в мире пользователя,
+    но вне таблиц плана — план не может дать нужное, планёр входит повторно.
+    Fuse перепланирований — ≤ 3 исполнений планёра (начальный + 2 перепланиро-
+    вания) по visited_nodes: счётчик retry_count цели «plan_joins» переплетение
+    циклов генератора обнуляет (сброс при смене активной цели — graph.py), поэтому
+    executions честнее; исчерпание — честный degrade (ruling R3 ARCH-GATE S34).
     """
     flags = state.get("route_flags") or {}
     if flags.get(FLAG_RETRY_GENERATE_STEP_SQL):
@@ -333,6 +360,12 @@ def route_diagnose_error(state: State) -> str:
     if flags.get(FLAG_RETRY_GENERATE_SQL):
         if attempts_used(state, "generate_sql") < MAX_NODE_RETRIES:
             return "retry_generate_sql"
+        return "degrade"
+    if flags.get(FLAG_RETRY_PLAN_JOINS):
+        # Проверка ДО возврата гейта: иначе исчерпание уводит в terminal_fail
+        # через route_plan_joins, а не в degrade (ruling R3 ARCH-GATE S34)
+        if (state.get("visited_nodes") or []).count("plan_joins") < MAX_NODE_RETRIES:
+            return "retry_plan_joins"
         return "degrade"
     return "degrade"
 

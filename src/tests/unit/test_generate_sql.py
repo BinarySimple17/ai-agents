@@ -812,9 +812,18 @@ class _ScriptedPlanJoins:
         self.called = 0
         self.seen: list[dict[str, Any]] = []
 
-    def plan(self, question: str, *, ctx: Any, permissions: Any) -> PlanJoinsResult:
+    def plan(
+        self, question: str, *, ctx: Any, permissions: Any, retry_context: Any = None
+    ) -> PlanJoinsResult:
         self.called += 1
-        self.seen.append({"question": question, "ctx": ctx, "permissions": permissions})
+        self.seen.append(
+            {
+                "question": question,
+                "ctx": ctx,
+                "permissions": permissions,
+                "retry_context": retry_context,
+            }
+        )
         return self._result
 
 
@@ -1289,3 +1298,70 @@ class TestRoutingS10:
         assert "generate_sql_failed" not in TRANSITION_FLAGS
         assert "generate_sql_retryable" not in TRANSITION_FLAGS
         assert "plan_joins_no_path" not in TRANSITION_FLAGS
+
+
+class TestPlanJoinsReplanS34:
+    """S34: повторный вход планёра — retry-контекст и анти-повтор по rel_id."""
+
+    def _node(self, service: Any, tracer: Any | None = None) -> Any:
+        node = make_plan_joins_node(service)
+        return make_plan_joins_node(service, tracer=tracer) if tracer else node
+
+    def test_retry_context_passed_on_replan_visit(self) -> None:
+        service = _ScriptedPlanJoins(PlanJoinsResult(outcome=PlanOutcome.PLAN, plan=_plan()))
+        failed = _plan().model_dump()
+        state = {
+            "question": QUESTION,
+            "user_id": "u_analyst",
+            "join_plan": failed,
+            "diagnosis": {"hint": "в плане нет таблицы с колонкой name"},
+            "route_flags": {"retry_target": "plan_joins"},  # гейт ребра перепланирования
+        }
+        self._node(service)(state)
+        assert service.seen[0]["retry_context"] == {
+            "failed_plan": failed,
+            "hint": "в плане нет таблицы с колонкой name",
+        }
+
+    def test_no_retry_context_on_first_visit(self) -> None:
+        service = _ScriptedPlanJoins(PlanJoinsResult(outcome=PlanOutcome.PLAN, plan=_plan()))
+        self._node(service)({"question": QUESTION, "user_id": "u_analyst"})
+        assert service.seen[0]["retry_context"] is None
+
+    def test_repeat_plan_flags_degrade_not_third_circle(self) -> None:
+        """Тот же rel_id-набор, что у провалившегося плана, → repeat-флаг → degrade."""
+        tracer = _RecordingTracer()
+        service = _ScriptedPlanJoins(PlanJoinsResult(outcome=PlanOutcome.PLAN, plan=_plan()))
+        old = _plan().model_dump()
+        updated = self._node(service, tracer)(
+            {"question": QUESTION, "user_id": "u_analyst", "join_plan": old}
+        )
+        assert updated["route_flags"]["plan_joins_repeat"] is True
+        assert updated["error"]["class"] == "plan_repeat"
+        assert "join_plan" not in updated  # повтор не перезаписывает план (старый — в state)
+        events = [t for t in tracer.records if t.event == EVENT_PLAN_JOINS_UNAVAILABLE]
+        assert len(events) == 1  # деталь повтора — оператору (S9)
+
+    def test_changed_plan_overwrites_join_plan(self) -> None:
+        """Другой rel_id-набор — нормальный PLAN-исход (анти-повтор не мешает)."""
+        plan2 = JoinPlan(
+            tables=["orders", "order_items"],
+            edges=[
+                JoinPlanEdge(
+                    rel_id="e_orders_items_alt",
+                    from_table="order_items",
+                    to_table="orders",
+                    from_columns=("order_id",),
+                    to_columns=("order_id",),
+                    join_type="inner",
+                )
+            ],
+            graph_version=1,
+        )
+        service = _ScriptedPlanJoins(PlanJoinsResult(outcome=PlanOutcome.PLAN, plan=plan2))
+        old = _plan().model_dump()  # rel_id e_orders_items — другой набор
+        updated = self._node(service)(
+            {"question": QUESTION, "user_id": "u_analyst", "join_plan": old}
+        )
+        assert updated["route_flags"]["plan_joins_repeat"] is False  # зонный флаг сброшен
+        assert updated["join_plan"]["edges"][0]["rel_id"] == "e_orders_items_alt"

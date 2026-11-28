@@ -93,7 +93,9 @@ class _ScriptedClarify:
 class _ScriptedPlanJoins:
     """Планер — мок (S00-7): PLAN по активному ребру сидов orders ↔ order_items."""
 
-    def plan(self, question: str, *, ctx: object, permissions: object) -> object:
+    def plan(
+        self, question: str, *, ctx: object, permissions: object, retry_context: object = None
+    ) -> object:
         from text_to_sql_agent.application.services.plan_joins_service import (
             PlanJoinsResult,
             PlanOutcome,
@@ -153,6 +155,13 @@ class _ScriptedDiagnose:
             ),
             llm_calls=0,  # скрипт не тратит кап прогона
         )
+
+    def replan_decision(self, **kwargs: Any) -> object:
+        from text_to_sql_agent.application.services.diagnose_error_service import ReplanDecision
+
+        # Правило v1 (S34) в моке не срабатывает — исчерпание ведёт в degrade
+        # по прежним рёбрам (сценарий «галлюцинация, как сейчас»)
+        return ReplanDecision(reason="мок: перепланирование не назначается")
 
 
 def _sql(text: str) -> GenerateSqlResult:

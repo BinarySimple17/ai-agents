@@ -194,7 +194,9 @@ def test_fsm_runner_honors_caps_and_completes(tmp_path) -> None:
             return ClarifyResult(outcome=ClarifyOutcome.UNAMBIGUOUS)
 
     class _ScriptedPlanJoins:
-        def plan(self, question: str, *, ctx: object, permissions: object) -> PlanJoinsResult:
+        def plan(
+            self, question: str, *, ctx: object, permissions: object, retry_context: object = None
+        ) -> PlanJoinsResult:
             return PlanJoinsResult(
                 outcome=PlanOutcome.PLAN,
                 plan=JoinPlan(
@@ -327,7 +329,7 @@ def test_full_happy_path_yields_final_answer(tmp_path) -> None:
             return ClarifyResult(outcome=ClarifyOutcome.UNAMBIGUOUS)
 
     class _PlanJoins:
-        def plan(self, question, *, ctx, permissions):
+        def plan(self, question, *, ctx, permissions, retry_context=None):
             return PlanJoinsResult(
                 outcome=PlanOutcome.PLAN,
                 plan=JoinPlan(
@@ -407,7 +409,7 @@ def test_acl_denied_ends_in_degrade_with_final_answer(tmp_path) -> None:
             return ClarifyResult(outcome=ClarifyOutcome.UNAMBIGUOUS)
 
     class _PlanJoins:
-        def plan(self, question, *, ctx, permissions):
+        def plan(self, question, *, ctx, permissions, retry_context=None):
             return PlanJoinsResult(
                 outcome=PlanOutcome.PLAN,
                 plan=JoinPlan(

@@ -36,6 +36,8 @@ from text_to_sql_agent.domain.entities import Trace
 # routing.FLAG_*; совпадение строк гвардит тест (прецедент S05/S08/S14)
 _EXECUTE_DEFECT_FLAG = "execute_defect"
 _NO_PATH_FLAG = "plan_joins_no_path"
+_PLAN_REPEAT_FLAG = "plan_joins_repeat"  # S34: повтор провалившегося плана
+_REPLAN_FLAG = "retry_plan_joins"  # S34: fuse перепланирований исчерпан (degrade-ветка)
 _GENERATOR_FAILED_FLAG = "generate_sql_failed"
 _DENIED_OUTCOME = "denied"
 
@@ -44,6 +46,9 @@ _DENIED_OUTCOME = "denied"
 _SITUATIONS: dict[DegradationCause, str] = {
     DegradationCause.RIGHTS: "вопрос затрагивает данные, недоступные вашей роли",
     DegradationCause.NO_PATH: "данные, затронутые вопросом, пока не связаны в базе",
+    DegradationCause.PLAN_EXHAUSTED: (
+        "не удалось построить корректный запрос — доступные данные не покрывают вопрос"
+    ),
     DegradationCause.GENERATOR: "не удалось подготовить запрос к данным",
     DegradationCause.TECHNICAL: "запрос не выполнен из-за технической ошибки",
 }
@@ -68,6 +73,13 @@ def _compose_case(state: State) -> DegradationCase:
         forbidden = tuple(sorted(set(plan_tables) - set(permissions)))
     elif flags.get(_NO_PATH_FLAG):
         cause = DegradationCause.NO_PATH
+        forbidden = ()
+    elif flags.get(_PLAN_REPEAT_FLAG) or flags.get(_REPLAN_FLAG):
+        # S34: план не дал нужного и попытки исчерпаны — детерминированный сбой,
+        # честный отказ (не «техническая неполадка»); FLAG_RETRY_PLAN_JOINS доходит
+        # сюда только с degrade-ветки route_diagnose_error (на повторном входе
+        # планёра флаг гасится биндером — TRANSITION_FLAGS)
+        cause = DegradationCause.PLAN_EXHAUSTED
         forbidden = ()
     elif flags.get(_GENERATOR_FAILED_FLAG):
         cause = DegradationCause.GENERATOR

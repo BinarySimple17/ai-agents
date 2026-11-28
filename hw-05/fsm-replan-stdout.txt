@@ -1,0 +1,6 @@
+Маршрут: resolve_access -> clarify -> plan_joins -> build_skeleton -> generate_sql -> validate_sql -> diagnose_error -> generate_sql -> validate_sql -> check_cost -> execute_sql -> compact_result -> interpret_result
+Исход: done
+Ответ: В рекламных кампаниях участвовали 367 клиентов. Уникальные идентификаторы клиентов (customer_id) варьируются от 1 до 20. Среднее значение customer_id составляет около 10,61. Данные не усечены и являются полными.
+SQL: SELECT orders.customer_id FROM campaigns INNER JOIN orders ON campaigns.campaign_id = orders.campaign_id LIMIT 1000
+Допущение: «пришли из рекламы» = first-touch: первый заказ клиента из ads-кампании; any-touch завышает цифру; campaign_id надёжен с 2026-03; NULL campaign_id — заказы вне кампаний, INNER JOIN их молча теряет (ADR-006 §4.7)
+Стоимость: 0.0000 руб.

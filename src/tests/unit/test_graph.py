@@ -212,6 +212,50 @@ class TestPerNodeFuse:
         }
         assert route_diagnose_error(state) == "degrade"
 
+    def test_replan_flag_routes_to_plan_gate(self) -> None:
+        # S34: ребро перепланирования — флаг ставит КОД (узел diagnose), маршрут
+        # ведёт через существующий гейт retry_plan_joins (инкремент — код ребра)
+        from text_to_sql_agent.orchestration.graph import RETRY_GATES
+        from text_to_sql_agent.orchestration.routing import route_diagnose_error
+
+        state: dict[str, Any] = {
+            "route_flags": {"retry_plan_joins": True},
+            "visited_nodes": ["plan_joins"],
+        }
+        assert route_diagnose_error(state) == "retry_plan_joins"
+        assert RETRY_GATES["retry_plan_joins"] == "plan_joins"
+
+    def test_replan_fuse_degrades_by_plan_executions(self) -> None:
+        # S34: fuse перепланирований считает ИСПОЛНЕНИЯ планёра (visited_nodes),
+        # не retry_count: переплетение циклов генератора обнуляет счётчик цели —
+        # executions детерминированны; 3 исполнения → degrade, не 4-й визит
+        from text_to_sql_agent.orchestration.routing import route_diagnose_error
+
+        two_visits: dict[str, Any] = {
+            "route_flags": {"retry_plan_joins": True},
+            "visited_nodes": ["plan_joins", "generate_sql", "diagnose_error", "plan_joins"],
+        }
+        assert route_diagnose_error(two_visits) == "retry_plan_joins"
+        three_visits: dict[str, Any] = {
+            "route_flags": {"retry_plan_joins": True},
+            "visited_nodes": ["plan_joins", "plan_joins", "plan_joins"],
+        }
+        assert route_diagnose_error(three_visits) == "degrade"
+
+    def test_replan_exhaustion_degrades_not_terminal_fail(self) -> None:
+        # Ruling R3 ARCH-GATE S34: проверка fuse ДО возврата гейта — исчерпание
+        # уводит в degrade (честный отказ S15), не в terminal_fail route_plan_joins
+        from text_to_sql_agent.orchestration.routing import route_plan_joins
+
+        state: dict[str, Any] = {
+            "route_flags": {"retry_target": "plan_joins"},
+            "retry_count": 2,
+            "visited_nodes": ["plan_joins", "plan_joins"],
+        }
+        # attempts_used(plan_joins) = 3 ≥ MAX — исход это M1-ветки (invalid),
+        # не перепланирования: без invalid-флага PLAN-верdict проходит дальше
+        assert route_plan_joins(state) == "build_skeleton"
+
 
 class TestGlobalCaps:
     def test_llm_calls_cap_stops_before_first_llm_node(self) -> None:
@@ -785,7 +829,7 @@ class _ScriptedPlanService:
         self._result = result
         self.called = 0
 
-    def plan(self, question: str, *, ctx: Any, permissions: Any) -> Any:
+    def plan(self, question: str, *, ctx: Any, permissions: Any, retry_context: Any = None) -> Any:
         self.called += 1
         return self._result
 
@@ -1045,6 +1089,15 @@ class TestRetryCycle:
                 llm_calls=0,  # скрипт не тратит кап прогона (реальный диагноз — 1)
             )
 
+        def replan_decision(self, **kwargs: Any) -> Any:
+            from text_to_sql_agent.application.services.diagnose_error_service import (
+                ReplanDecision,
+            )
+
+            # Правило v1 (S34) в двойнике не срабатывает — исчерпание ведёт в
+            # degrade по прежним рёбрам (сценарий «галлюцинация, как сейчас»)
+            return ReplanDecision(reason="двойник: перепланирование не назначается")
+
     class _PassDiagnoseService:
         """Диагност-скрипт: разбор не удался — ретрай не назначается (S00-8)."""
 
@@ -1231,6 +1284,13 @@ class TestRetryCycle:
                 "degrade",  # fuse ≤ 3 исчерпан
             ),
             ({"route_flags": {"retry_generate_step_sql": True}}, "retry_generate_step_sql"),
+            (
+                {
+                    "route_flags": {"retry_plan_joins": True},
+                    "visited_nodes": ["plan_joins"],
+                },
+                "retry_plan_joins",  # S34: перепланирование (S34), не execute
+            ),
             ({"route_flags": {}}, "degrade"),
         ]
         for state, expected in cases:
@@ -1281,3 +1341,194 @@ class TestRetryCycle:
         final = runner.run(initial_state(QUESTION), thread_id="t-loop")
         assert final["outcome"] == "fail"
         assert final["error"]["class"] == RECURSION_LIMIT_ERROR_CLASS
+
+
+class TestReplanCycleS34:
+    """S34: цикл перепланирования diagnose_error → retry_plan_joins → plan_joins.
+
+    Реальные узлы (прецедент TestRetryCycle); diagnose-скрипт назначает
+    перепланирование по правилу v1 (объект в мире, вне плана), планёр-очередь
+    даёт разные планы (анти-повтор не срабатывает — сценарий честного цикла).
+    """
+
+    @staticmethod
+    def _alt_plan() -> Any:
+        from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
+
+        # Другой rel_id-набор (то же ребро стенда под альтернативным id) —
+        # анти-повтор по rel_id его пропускает, скелет собирается
+        return JoinPlan(
+            tables=["orders", "order_items"],
+            edges=[
+                JoinPlanEdge(
+                    rel_id="e_orders_items_alt",
+                    from_table="orders",
+                    to_table="order_items",
+                    from_columns=("order_id",),
+                    to_columns=("order_id",),
+                    join_type="inner",
+                )
+            ],
+            graph_version=1,
+        )
+
+    @staticmethod
+    def _plan_result(plan: Any, *, llm_calls: int = 0) -> Any:
+        from text_to_sql_agent.application.services.plan_joins_service import (
+            PlanJoinsResult,
+            PlanOutcome,
+        )
+
+        return PlanJoinsResult(
+            outcome=PlanOutcome.PLAN, plan=plan, graph_version=1, llm_calls=llm_calls
+        )
+
+    class _ReplanDiagnoseService:
+        """Диагност-скрипт: semantics + правило v1 назначает перепланирование (S34)."""
+
+        def diagnose(self, **kwargs: Any) -> Any:
+            from text_to_sql_agent.application.services.diagnose_error_service import (
+                DiagnoseClass,
+                DiagnoseResult,
+                DiagnoseVerdict,
+            )
+
+            return DiagnoseResult(
+                verdict=DiagnoseVerdict(
+                    error_class=DiagnoseClass.SEMANTICS,
+                    regeneration_hint="объект вне плана",
+                ),
+                llm_calls=0,
+            )
+
+        def replan_decision(self, **kwargs: Any) -> Any:
+            from text_to_sql_agent.application.services.diagnose_error_service import (
+                ReplanDecision,
+            )
+
+            return ReplanDecision(
+                replan=True,
+                object_kind="table",
+                missing_object="revenue",
+                reason="объект вне таблиц плана, но в мире пользователя",
+            )
+
+    class _QueuePlanService:
+        """Планёр-очередь: PLAN-исход на каждый визит + запись retry-контекста."""
+
+        def __init__(self, results: list[Any]) -> None:
+            self._results = list(results)
+            self.retry_contexts: list[Any] = []
+
+        def plan(
+            self, question: str, *, ctx: Any, permissions: Any, retry_context: Any = None
+        ) -> Any:
+            self.retry_contexts.append(retry_context)
+            return self._results.pop(0)
+
+    class _AlwaysForeignGenerateService:
+        """Генератор: всегда галлюцинирует revenue (вне каталога) → semantics-цикл."""
+
+        def __init__(self, sql: str, *, llm_calls: int = 0) -> None:
+            self._sql = sql
+            self._llm_calls = llm_calls
+            self.attempts: list[Any] = []
+
+        def generate(self, **kwargs: Any) -> Any:
+            from text_to_sql_agent.application.services.generate_sql_service import (
+                GenerateSqlOutcome,
+                GenerateSqlResult,
+            )
+
+            self.attempts.append(kwargs.get("start_attempt"))
+            return GenerateSqlResult(
+                outcome=GenerateSqlOutcome.SQL, sql=self._sql, llm_calls=self._llm_calls
+            )
+
+    def _runner(self, plan_service: Any, generate_service: Any, diagnose_service: Any) -> Any:
+        from tests.unit.fakes import FakeExecutor
+        from text_to_sql_agent.application.services.build_skeleton_node import (
+            make_build_skeleton_node,
+        )
+        from text_to_sql_agent.application.services.diagnose_error_node import (
+            make_diagnose_error_node,
+        )
+        from text_to_sql_agent.application.services.execute_sql_node import make_execute_sql_node
+        from text_to_sql_agent.application.services.generate_sql_node import make_generate_sql_node
+        from text_to_sql_agent.application.services.plan_joins_node import make_plan_joins_node
+        from text_to_sql_agent.application.services.validate_sql_node import make_validate_sql_node
+        from text_to_sql_agent.application.services.validate_sql_service import ValidateSqlService
+
+        rights = {"orders": ["*"], "order_items": ["*"]}
+
+        def _rights_node(state: dict[str, Any]) -> dict[str, Any]:
+            return {"permissions": dict(rights), "graph_version": 1}
+
+        return build_fsm_runner(
+            caps=CAPS,
+            checkpointer=MemorySaver(),
+            deadline_s=90.0,
+            recursion_limit=50,
+            node_overrides={
+                "resolve_access": _rights_node,
+                "plan_joins": make_plan_joins_node(plan_service),
+                "build_skeleton": make_build_skeleton_node(),
+                "generate_sql": make_generate_sql_node(generate_service),
+                "validate_sql": make_validate_sql_node(
+                    ValidateSqlService(),
+                    catalog_provider=lambda: {"orders", "order_items"},
+                    columns_catalog_provider=lambda tables: {
+                        table: frozenset({"order_id", "customer_id", "total", "item_id", "amount"})
+                        for table in tables
+                    },
+                ),
+                "execute_sql": make_execute_sql_node(FakeExecutor()),
+                "diagnose_error": make_diagnose_error_node(diagnose_service),
+            },
+        )
+
+    def test_replan_loop_bounded_and_honest(self) -> None:
+        """Цикл перепланирования: планёр входит ≤ 3 раз (fuse по исполнениям),
+        генератор получает свежий fuse на каждый цикл, исчерпание — честный degrade."""
+        plan_service = self._QueuePlanService(
+            [
+                self._plan_result(_valid_join_plan()),
+                self._plan_result(self._alt_plan()),
+                self._plan_result(_valid_join_plan()),
+            ]
+        )
+        generate_service = self._AlwaysForeignGenerateService(TestRetryCycle._FOREIGN_SQL)
+        runner = self._runner(plan_service, generate_service, self._ReplanDiagnoseService())
+        final = runner.run(initial_state(QUESTION, user_id="u_analyst"), thread_id="t-replan-fuse")
+        assert final["outcome"] == "degrade"
+        assert final["visited_nodes"].count("plan_joins") == 3  # fuse ≤ 3 исполнений
+        assert generate_service.attempts == [1, 2, 3, 1, 2, 3, 1, 2, 3]  # свежий fuse/цикл
+        # Retry-контекст (Task 3): повторные входы получают провалившийся план + подсказку
+        assert plan_service.retry_contexts[0] is None
+        for context in plan_service.retry_contexts[1:]:
+            assert context["failed_plan"]["edges"]
+            assert "в плане нет таблицы revenue" in context["hint"]
+
+    def test_replan_worst_case_stopped_by_llm_cap_not_recursion(self) -> None:
+        """R5 (settings): топологический худший случай цикла выше recursion_limit=50,
+        лимит сознательно не поднимается — реальный предел fsm_max_llm_calls=8:
+        кап обрезает прогон раньше fuse-деградации, recursion не достигается
+        (иначе outcome был бы fail с RECURSION_LIMIT_ERROR_CLASS)."""
+        plan_service = self._QueuePlanService(
+            [
+                self._plan_result(_valid_join_plan()),
+                self._plan_result(self._alt_plan()),
+                self._plan_result(_valid_join_plan()),
+                self._plan_result(self._alt_plan()),
+            ]
+        )
+        generate_service = self._AlwaysForeignGenerateService(
+            TestRetryCycle._FOREIGN_SQL, llm_calls=1
+        )
+        runner = self._runner(plan_service, generate_service, self._ReplanDiagnoseService())
+        final = runner.run(initial_state(QUESTION, user_id="u_analyst"), thread_id="t-replan-cap")
+        assert final["outcome"] == "budget_stop"  # не fail/recursion — кап сработал раньше
+        assert final["budget_used"]["llm_calls"] >= CAPS.max_llm_calls
+        # Кап обрезает на входе diagnose 3-го цикла (~35-й супер-шаг) — задолго
+        # до recursion_limit=50; fuse не успел: 3 план-визита уже произошли
+        assert final["visited_nodes"].count("plan_joins") == 3

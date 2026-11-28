@@ -27,8 +27,10 @@ from text_to_sql_agent.application.ports.tracer import (
     Tracer,
 )
 from text_to_sql_agent.application.services.diagnose_error_service import (
+    DiagnoseClass,
     DiagnoseResult,
     DiagnoseService,
+    replan_hint,
 )
 from text_to_sql_agent.application.services.m1_policy import MAX_ATTEMPTS
 from text_to_sql_agent.domain.entities import Trace
@@ -39,6 +41,9 @@ RETRY_GENERATE_SQL_FLAG = "retry_generate_sql"
 # Гейт ретрая пишет имя ретрауемого узла в route_flags (S00 стык 2)
 RETRY_TARGET_FLAG = "retry_target"
 RETRY_TARGET_GENERATE_SQL = "generate_sql"
+# Ребро перепланирования (S34): объект семантики вне таблиц плана, но в мире
+# пользователя — план не может дать нужное; флаг ставит только код (правило v1)
+RETRY_PLAN_JOINS_FLAG = "retry_plan_joins"
 
 # Валидатор S11 пишет исход в state.validation["outcome"] (ADR-005 §4)
 _VALIDATION_HALLUCINATION = "hallucination"
@@ -158,18 +163,6 @@ def make_diagnose_error_node(
                 "error": raw_error,
             }
 
-        if tracer is not None:
-            tracer.record(
-                Trace(
-                    event=EVENT_DIAGNOSE_VERDICT,
-                    payload={
-                        "user_id": user_id,
-                        "error_class": result.verdict.error_class.value,
-                        "retry_futile": result.verdict.retry_futile,
-                        "llm_calls": result.llm_calls,
-                    },
-                )
-            )
         diagnosis = {
             "error_class": result.verdict.error_class.value,
             "hint": result.verdict.regeneration_hint,
@@ -181,11 +174,63 @@ def make_diagnose_error_node(
             "error": raw_error,  # не трогаем: очищает успешный generate_sql
             "route_flags": passthrough_flags,
         }
-        if not result.verdict.retry_futile and _attempts_used(state) < MAX_ATTEMPTS:
+        attempts = _attempts_used(state)
+        # Правило v1 (S34): исход узла — генератор (retry как сейчас), планёр
+        # (перепланирование) или «как сейчас» (галлюцинация/исчерпание без фактуры)
+        replan_trace: dict[str, Any] | None = None
+        if not result.verdict.retry_futile and attempts < MAX_ATTEMPTS:
             update["route_flags"] = {
                 **passthrough_flags,
                 RETRY_GENERATE_SQL_FLAG: True,
             }
+        elif (
+            not result.verdict.retry_futile
+            and result.verdict.error_class is DiagnoseClass.SEMANTICS
+            and attempts >= MAX_ATTEMPTS
+        ):
+            # Генератор исчерпан, объект семантики может жить вне плана — решение
+            # правила v1 принимает сервис по error.detail/issues и каталогу
+            # (fail-closed: неопознанный объект/недоступный каталог — без флага)
+            decision = service.replan_decision(
+                plan_tables=_plan_tables(state),
+                permissions=(
+                    state["permissions"] if isinstance(state.get("permissions"), Mapping) else None
+                ),
+                error_detail=(
+                    str(raw_error["detail"]) if isinstance(raw_error.get("detail"), str) else None
+                ),
+                validation_issues=validation_issues,
+            )
+            replan_trace = {"replan_decision": decision.reason}
+            if decision.replan:
+                # Свежее решение заменяет стейл-верdict узла: флаг генератора —
+                # решенческий (не TRANSITION), биндером на ре-входе не гасится —
+                # без сброса маршрут читает его ДО replan-ветки и уводит в degrade
+                fresh_flags = {
+                    key: value
+                    for key, value in passthrough_flags.items()
+                    if key != RETRY_GENERATE_SQL_FLAG
+                }
+                update["route_flags"] = {
+                    **fresh_flags,
+                    RETRY_PLAN_JOINS_FLAG: True,
+                }
+                # Подсказка планёра: провалившийся план не покрывает объект
+                # (S34 Task 3) — diagnosis читает планёр на повторном входе
+                update["diagnosis"] = {**diagnosis, "hint": replan_hint(decision)}
+        if tracer is not None:
+            tracer.record(
+                Trace(
+                    event=EVENT_DIAGNOSE_VERDICT,
+                    payload={
+                        "user_id": user_id,
+                        "error_class": result.verdict.error_class.value,
+                        "retry_futile": result.verdict.retry_futile,
+                        "llm_calls": result.llm_calls,
+                        **(replan_trace or {}),
+                    },
+                )
+            )
         return update
 
     return node

@@ -1,0 +1,27 @@
+▶ Вопрос: Какие клиенты участвовали в рекламных кампаниях?
+  → узел resolve_access
+  → узел clarify
+  · qwen3.8-9b · 741→65 ток · 6.5с · 0.00₽
+  · clarify: исход unambiguous, допущений 2
+  → узел plan_joins
+  · plan_joins: исход plan, gv 443, кандидаты: campaigns, orders
+  → узел build_skeleton
+  → узел generate_sql
+  · qwen3.8-9b · 853→63 ток · 6.0с · 0.00₽
+  · generate_sql: исход sql, таблиц 2, вызовов 1, эскалация нет
+  → узел validate_sql
+  · validate_sql: исход hallucination, замечаний 1, LIMIT 1000
+  → узел diagnose_error
+  · diagnose: класс semantics, вызовов 0
+  → узел generate_sql
+  · qwen3.8-9b · 987→63 ток · 6.2с · 0.00₽
+  · generate_sql: исход sql, таблиц 2, вызовов 1, эскалация нет
+  → узел validate_sql
+  · validate_sql: исход ok, замечаний 0, LIMIT 1000
+  → узел check_cost
+  → узел execute_sql
+  → узел compact_result
+  → узел interpret_result
+  · qwen3.8-9b · 884→147 ток · 3.4с · 0.00₽
+  · qwen3.8-9b · 945→85 ток · 1.5с · 0.00₽
+  · interpret: answer, строк 367, 0.00₽
