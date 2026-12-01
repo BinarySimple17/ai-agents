@@ -16,6 +16,7 @@ import os
 
 import psycopg
 import pytest
+from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
 
 from text_to_sql_agent.application.ports.sql_executor import (
@@ -187,29 +188,20 @@ def test_rls_tripwire_zero_rows_without_user_id(ro_dsn) -> None:
     assert row["n"] == 0
 
 
-# Дрейф role-дефолта и канон — mig/0002:65; ALTER ROLE … SET не работает в транзакции,
-# поэтому admin-канал — autocommit; тест не имеет права оставить роль дрейфованной
-_ROLE_READ_ONLY_DRIFT_OFF = "ALTER ROLE agent_ro SET default_transaction_read_only = off"
-_ROLE_READ_ONLY_CANON_ON = "ALTER ROLE agent_ro SET default_transaction_read_only = on"
-
-
-def test_role_default_drift_keeps_executor_read_only_lock(executor, ctx) -> None:
-    # S45 / §10.1 db-separation.md: role default — единственный замок read-only
+def test_role_default_drift_keeps_executor_read_only_lock(ro_dsn, ctx) -> None:
+    # S45 / §10.1 db-separation.md: роль-дефолт — единственный замок read-only
     # исполнителя, смена DSN/роли или дрейф default его снимает. Второй замок —
-    # SET LOCAL transaction_read_only в транзакции запроса. Admin-канал (прецедент
-    # test_infra_schema) имитирует дрейф; проба — current_setting через executor:
-    # прямой INSERT здесь не годится — обёртка-подзапрос отвергает DML синтаксически
-    # (S13 Critical-1), фиксировался бы ложный «красный»
-    admin_dsn = os.getenv("POSTGRES_DSN")
-    if not admin_dsn:
-        pytest.fail("POSTGRES_DSN не задан — drift role-дефолта не проверяем")
-    with psycopg.connect(admin_dsn, autocommit=True) as admin:
-        admin.execute(_ROLE_READ_ONLY_DRIFT_OFF)
-        try:
-            result = executor.execute(
-                QueryRequest(sql="SELECT current_setting('transaction_read_only') AS ro"),
-                ctx=ctx,
-            )
-        finally:
-            admin.execute(_ROLE_READ_ONLY_CANON_ON)
+    # SET LOCAL transaction_read_only в транзакции запроса. Дрейф моделируется
+    # СЕССИОННО — клиентский options перебивает роль-дефолт (ревью S45 Important-2:
+    # ALTER ROLE мутирует настройку на весь кластер и при обрыве восстановления
+    # оставляет read-write всем потребителям dev-БД; сессионный options — без
+    # побочных эффектов). Проба — current_setting через executor: прямой INSERT
+    # здесь не годится — обёртка-подзапрос отвергает DML синтаксически (S13
+    # Critical-1), фиксировался бы ложный «красный»
+    drifted = PostgresExecutor(
+        make_conninfo(ro_dsn, options="-c default_transaction_read_only=off")
+    )
+    result = drifted.execute(
+        QueryRequest(sql="SELECT current_setting('transaction_read_only') AS ro"), ctx=ctx
+    )
     assert result.rows[0]["ro"] == "on"
