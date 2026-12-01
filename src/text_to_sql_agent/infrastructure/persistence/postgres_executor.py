@@ -3,8 +3,9 @@
 Подключение — строго по DSN read-only роли `agent_ro` (рубеж 3; сервисный DSN
 владельца схемы в этом канале не используется). Границы прав держит БД, а не код
 (S13 правило 1):
-роль не может DDL/DML (`default_transaction_read_only = on`), таймаут — сессионный
-`statement_timeout`. Код добавляет три вещи:
+роль не может DDL/DML (`default_transaction_read_only = on` — дублируется вторым
+замком в коде, ниже), таймаут — сессионный `statement_timeout`. Код добавляет
+четыре вещи:
 
 - обёртка LIMIT — `SELECT * FROM (<sql>) AS q LIMIT <row_limit + 1>` с пост-срезом:
   извлечение row_limit+1 строки отличает «ровно limit» от «срезано» (флаг truncated).
@@ -16,7 +17,10 @@
 - `SET LOCAL transaction_read_only = on` — независимый второй замок read-only
   (S45, §10.1 solution/research/db-separation.md): роль-дефолт (mig/0002:65) —
   единственный замок, и его снимают смена DSN/роли и дрейф default; транзакционный
-  `SET LOCAL` от них не зависит;
+  `SET LOCAL` от них не зависит. Замок — против дрейфа конфигурации/смены DSN-роли,
+  НЕ против внедрения SQL: `SET TRANSACTION READ WRITE` в той же транзакции его
+  снял бы, но пользовательский SQL не доходит — multi-command режет `prepare=True`,
+  SET/`COPY`/`DO` держит AST-валидатор (рубеж 2);
 - `set_config('app.user_id' / 'app.trace_id', …, is_local=true)` — эквивалент
   `SET LOCAL` с bind-параметрами (значения — данные, не литералы SQL): RLS-tripwire
   миграции 0004 (рубеж 5) и корреляция аудита БД (security §2.1, ADR-011).

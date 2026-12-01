@@ -198,9 +198,12 @@ def test_role_default_drift_keeps_executor_read_only_lock(ro_dsn, ctx) -> None:
     # побочных эффектов). Проба — current_setting через executor: прямой INSERT
     # здесь не годится — обёртка-подзапрос отвергает DML синтаксически (S13
     # Critical-1), фиксировался бы ложный «красный»
-    drifted = PostgresExecutor(
-        make_conninfo(ro_dsn, options="-c default_transaction_read_only=off")
-    )
+    drifted_dsn = make_conninfo(ro_dsn, options="-c default_transaction_read_only=off")
+    # Предусловие (ревью-2 Minor-2): drifted-сессия реально стартует read-write —
+    # иначе при смене приоритета GUC/DSN-конфликта тест стал бы зелёным вхолостую
+    with psycopg.connect(drifted_dsn) as probe:
+        assert probe.execute("SHOW default_transaction_read_only").fetchone()[0] == "off"
+    drifted = PostgresExecutor(drifted_dsn)
     result = drifted.execute(
         QueryRequest(sql="SELECT current_setting('transaction_read_only') AS ro"), ctx=ctx
     )
