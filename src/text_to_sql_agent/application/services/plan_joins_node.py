@@ -6,6 +6,9 @@ S09 построила PlanJoinsService (retrieval + граф + ранжиров
 флаги/поля state (маршрут читает routing — модель имя узла не возвращает):
 
 - PLAN → ``join_plan`` (model_dump — dict-state) + чистые флаги зоны → build_skeleton;
+- PLAN, повторяющий rel_id-набор НЕПОСРЕДСТВЕННО провалившегося плана (S34) →
+  FLAG_PLAN_JOINS_REPEAT → degrade (тот же план не станет лучше — честный отказ;
+  история наборов не хранится, полный ограничитель цикла — fuse ≤ 3 + кап LLM);
 - CLARIFY → ``clarify_question`` + FLAG_PLAN_JOINS_CLARIFY (одноразовый переход →
   само-ребро clarify → interrupt; правило S08-карты владения: планер обязан писать
   вопрос ВМЕСТЕ с флагом, иначе clarify выполнит повторную классификацию);
@@ -40,7 +43,12 @@ PLAN_JOINS_INVALID_FLAG = "plan_joins_invalid"
 PLAN_JOINS_EXHAUSTED_FLAG = "plan_joins_exhausted"
 PLAN_JOINS_NO_PATH_FLAG = "plan_joins_no_path"
 PLAN_JOINS_CLARIFY_FLAG = "plan_joins_clarify"
+PLAN_JOINS_REPEAT_FLAG = "plan_joins_repeat"  # S34: повтор провалившегося плана
 T1_DECOMPOSE_FLAG = "t1_decompose"
+# Гейт ребра перепланирования (S34) пишет цель в route_flags (S00 стык 2);
+# TRANSITION-флаг retry_plan_joins на ре-входе узла погашен биндером
+RETRY_TARGET_FLAG = "retry_target"
+RETRY_TARGET_PLAN_JOINS = "plan_joins"
 
 # Фиксированные сообщения отказов (S9-политика: без деталей инфраструктуры —
 # host/роль БД/имена моделей; деталь сбоя сервиса — в трейс)
@@ -49,6 +57,9 @@ _PLAN_UNAVAILABLE_MESSAGE = (
 )
 _IDENTITY_MISSING_MESSAGE = "идентификация не пройдена — запрос отклонён (fail-closed)"
 _EMPTY_QUESTION_MESSAGE = "вопрос пуст — сформулируйте его подробнее"
+# Повтор провалившегося плана (S34): пользовательский текст — шаблон деградации
+# («план исчерпан»), деталь — оператору в трейс (S9)
+_PLAN_REPEAT_MESSAGE = "не удалось построить корректный запрос к данным — переформулируйте вопрос"
 
 State = dict[str, Any]
 
@@ -58,8 +69,38 @@ _ZONE_FLAGS: dict[str, bool] = {
     PLAN_JOINS_EXHAUSTED_FLAG: False,
     PLAN_JOINS_NO_PATH_FLAG: False,
     PLAN_JOINS_CLARIFY_FLAG: False,
+    PLAN_JOINS_REPEAT_FLAG: False,
     T1_DECOMPOSE_FLAG: False,
 }
+
+
+def _retry_context(state: State) -> dict[str, Any] | None:
+    """Контекст перепланирования (S34 Task 3): провалившийся план + подсказка.
+
+    Повторный вход планёра распознаётся по цели гейта ребра перепланирования
+    (retry_target = plan_joins); join_plan в state ещё старый (узел его
+    перезапишет только с новым PLAN-вердиктом) — он и есть провалившийся.
+    """
+    if (state.get("route_flags") or {}).get(RETRY_TARGET_FLAG) != RETRY_TARGET_PLAN_JOINS:
+        return None
+    raw_plan = state.get("join_plan")
+    if not isinstance(raw_plan, dict):
+        return None
+    diagnosis = state.get("diagnosis")
+    hint = diagnosis.get("hint") if isinstance(diagnosis, dict) else None
+    return {"failed_plan": raw_plan, "hint": str(hint) if hint else None}
+
+
+def _plan_rel_ids(raw: Any) -> frozenset[str]:
+    """Множество rel_id плана из dict-state (анти-повтор — по множеству, не тексту:
+    планёр недетерминирован — Ловушка 5 плана S34/S27)."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("edges"), (list, tuple)):
+        return frozenset()
+    return frozenset(
+        str(edge.get("rel_id"))
+        for edge in raw["edges"]
+        if isinstance(edge, dict) and edge.get("rel_id")
+    )
 
 
 def make_plan_joins_node(
@@ -90,7 +131,12 @@ def make_plan_joins_node(
             trace_id=state.get("trace_id") or uuid4().hex,
             user_id=user_id,
         )
-        result = service.plan(question, ctx=ctx, permissions=state.get("permissions") or {})
+        result = service.plan(
+            question,
+            ctx=ctx,
+            permissions=state.get("permissions") or {},
+            retry_context=_retry_context(state),
+        )
         if tracer is not None:
             tracer.record(
                 Trace(
@@ -108,6 +154,35 @@ def make_plan_joins_node(
         budget["llm_calls"] = (budget.get("llm_calls") or 0) + result.llm_calls
 
         if result.outcome == PlanOutcome.PLAN:
+            # Анти-повтор (S34 Task 3, ревью I3): тот же rel_id-набор, что у
+            # НЕПОСРЕДСТВЕННО провалившегося плана, — деградация, а не повторный
+            # круг; сравнение по множеству
+            # rel_id, не по тексту (планёр недетерминирован)
+            old_rel_ids = _plan_rel_ids(state.get("join_plan"))
+            new_rel_ids = (
+                frozenset(edge.rel_id for edge in result.plan.edges)
+                if result.plan is not None
+                else frozenset()
+            )
+            if old_rel_ids and new_rel_ids == old_rel_ids:
+                if tracer is not None:
+                    tracer.record(
+                        Trace(
+                            event=EVENT_PLAN_JOINS_UNAVAILABLE,
+                            payload={
+                                "user_id": user_id,
+                                "detail": (
+                                    "план повторил провалившийся rel_id-набор: "
+                                    f"{sorted(new_rel_ids)}"
+                                ),
+                            },
+                        )
+                    )
+                return {
+                    "route_flags": {**flags, **_ZONE_FLAGS, PLAN_JOINS_REPEAT_FLAG: True},
+                    "error": {"class": "plan_repeat", "message": _PLAN_REPEAT_MESSAGE},
+                    "budget_used": budget,
+                }
             return {
                 "join_plan": result.plan.model_dump() if result.plan else None,
                 "route_flags": {**flags, **_ZONE_FLAGS},

@@ -201,6 +201,27 @@ class PathRanking(BaseModel):
     clarifying_question: str | None = None
 
 
+def _failed_rel_ids(retry_context: Mapping[str, Any] | None) -> frozenset[str]:
+    """Множество rel_id провалившегося плана из retry-контекста (S34; пусто — нет)."""
+    if not retry_context:
+        return frozenset()
+    raw = retry_context.get("failed_plan")
+    edges = raw.get("edges") if isinstance(raw, dict) else None
+    if not isinstance(edges, (list, tuple)):
+        return frozenset()
+    return frozenset(
+        str(edge.get("rel_id")) for edge in edges if isinstance(edge, dict) and edge.get("rel_id")
+    )
+
+
+def _replan_hint(retry_context: Mapping[str, Any] | None) -> str | None:
+    """Подсказка диагностики из retry-контекста (S34) — код-текст, имена из мира."""
+    if not retry_context:
+        return None
+    hint = retry_context.get("hint")
+    return str(hint) if hint else None
+
+
 class PlanJoinsService:
     """Узел plan_joins: retrieval-нога + графовая + ранжирование + валидация."""
 
@@ -229,12 +250,16 @@ class PlanJoinsService:
         *,
         ctx: RunContext,
         permissions: Mapping[str, Sequence[str]],
+        retry_context: Mapping[str, Any] | None = None,
     ) -> PlanJoinsResult:
         """План джойнов для вопроса под правами пользователя (S00 контракт 3).
 
         permissions — {table: [columns|'*']} (строка-CSV «a,b» нормализуется на
         границе — agent_permissions.columns хранит текст), единственный источник
         мира агента (resolve_access передаёт из state — V4); deny-by-default.
+        ``retry_context`` (S34) — контекст перепланирования {"failed_plan": dict,
+        "hint": str | None}: провалившийся rel_id-набор исключается из кандидатов,
+        пока есть альтернативы; подсказка диагностики идёт в промпт ранжирования.
         """
         permissions = _normalize_permissions(permissions)
         allowed = set(permissions)
@@ -341,6 +366,16 @@ class PlanJoinsService:
                 tuple(e.rel_id for e in p.edges),
             ),
         )[:_MAX_RANK_CANDIDATES]
+        # Перепланирование (S34): провалившийся rel_id-набор исключается, пока
+        # есть альтернативы — повтор того же плана честнее отловит узел
+        # (анти-повтор по rel_id → degrade), но выбор другого пути кодом приоритетнее
+        failed_rel_ids = _failed_rel_ids(retry_context)
+        if failed_rel_ids:
+            alternatives = [
+                p for p in candidates if frozenset(e.rel_id for e in p.edges) != failed_rel_ids
+            ]
+            if alternatives:
+                candidates = alternatives
         if not candidates:
             # Все найденные пути длиннее лимита JoinPlan (ревью I3: порт не
             # ограничивает хопы — константа хопа живёт в реализации Neo4j,
@@ -353,7 +388,9 @@ class PlanJoinsService:
         winner = candidates[0]
         llm_calls = 0
         if len(candidates) > 1:
-            verdict, ranking, llm_calls = self._rank_by_llm(question, candidates, sem_by_rel)
+            verdict, ranking, llm_calls = self._rank_by_llm(
+                question, candidates, sem_by_rel, replan_hint=_replan_hint(retry_context)
+            )
             if verdict is not None:  # FAIL — честный исход без плана (llm_calls внутри)
                 return verdict
             tie = (
@@ -468,6 +505,8 @@ class PlanJoinsService:
         question: str,
         candidates: list[JoinPath],
         sem_by_rel: dict[str, EdgeSemantics],
+        *,
+        replan_hint: str | None = None,
     ) -> tuple[PlanJoinsResult | None, PathRanking | None, int]:
         """Ранжирование моделью с ретраями M1 (Task 3).
 
@@ -500,7 +539,9 @@ class PlanJoinsService:
                         calls,
                     )
                 role = ROLE_UP[role]
-            messages = self._ranking_messages(question, payload, error_text, last_output)
+            messages = self._ranking_messages(
+                question, payload, error_text, last_output, replan_hint=replan_hint
+            )
             try:
                 response = self._llm.complete(role, messages, tools=[_RANK_TOOL_SPEC])
             except LLMProviderError as exc:
@@ -568,17 +609,22 @@ class PlanJoinsService:
         payload: list[dict[str, Any]],
         error_text: str | None,
         last_output: str | None,
+        *,
+        replan_hint: str | None = None,
     ) -> list[dict[str, str]]:
         """M1-контекст ретрая: последний выход + текст ошибки, не цепочка попыток (D-016)."""
+        content = f"Вопрос: {question}\n\n"
+        if replan_hint:
+            # Перепланирование (S34): планёр получает факты провала — подсказка
+            # диагностики (имена из мира пользователя — S9-инвариант diagnose)
+            content += (
+                "Контекст перепланирования: предыдущий план соединения не дал "
+                f"нужных данных. {replan_hint}\n\n"
+            )
+        content += f"Кандидаты путей (JSON):\n{json.dumps(payload, ensure_ascii=False, indent=2)}"
         messages = [
             {"role": "system", "content": _RANKING_SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": (
-                    f"Вопрос: {question}\n\n"
-                    f"Кандидаты путей (JSON):\n{json.dumps(payload, ensure_ascii=False, indent=2)}"
-                ),
-            },
+            {"role": "user", "content": content},
         ]
         if error_text is not None:
             # Пустой assistant-ход часть шлюзов отвергает (ревью S10 minor) —

@@ -1,0 +1,36 @@
+▶ Вопрос: Сколько клиентов из каждой страны пришло из рекламы?
+  → узел resolve_access
+  → узел clarify
+  · qwen3.8-9b · 987→102 ток · 7.3с · 0.00₽
+  · clarify: исход clarify, допущений 1
+  → узел clarify
+  ⏸ interrupt — ждёт ответа: Какой период времени нужно учитывать? (например: за всё время или за конкретный месяц/год?)
+  → узел clarify
+  → узел plan_joins
+  · qwen3.8-9b · 1393→35 ток · 6.0с · 0.00₽
+  · plan_joins: исход plan, gv 443, кандидаты: orders, customers, campaigns
+  → узел build_skeleton
+  → узел generate_sql
+  · qwen3.8-9b · 1326→85 ток · 6.4с · 0.00₽
+  · generate_sql: исход sql, таблиц 2, вызовов 1, эскалация нет
+  → узел validate_sql
+  · validate_sql: исход hallucination, замечаний 1, LIMIT 1000
+  → узел diagnose_error
+  · diagnose: класс semantics, вызовов 0
+  → узел generate_sql
+  · qwen3.8-9b · 1479→82 ток · 6.4с · 0.00₽
+  · generate_sql: исход sql, таблиц 2, вызовов 1, эскалация нет
+  → узел validate_sql
+  · validate_sql: исход hallucination, замечаний 1, LIMIT 1000
+  → узел diagnose_error
+  · diagnose: класс semantics, вызовов 0
+  → узел generate_sql
+  · qwen3.8-9b · 1476→82 ток · 6.7с · 0.00₽
+  · generate_sql: исход sql, таблиц 2, вызовов 1, эскалация да
+  → узел validate_sql
+  · validate_sql: исход hallucination, замечаний 1, LIMIT 1000
+  → узел diagnose_error
+  · diagnose: класс semantics, вызовов 0
+  → узел degrade
+  · qwen3.8-9b · 473→111 ток · 2.2с · 0.00₽
+  · degrade: причина technical, формулировка модель, вариант предложен

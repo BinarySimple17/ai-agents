@@ -868,3 +868,86 @@ class TestTokenBudgetGuard:
         guard, holder = self._guard(spent=0.25)
         seam: Callable[[], float] = guard.remaining_rub
         assert seam() == pytest.approx(1.75)
+
+
+class TestDegradePlanExhaustedS34:
+    """S34: отказ после исчерпания перепланирований честен (не «техническая неполадка»).
+
+    Сбой детерминирован (объект вне планов/прав пользователя) — «повторите позже»
+    было бы ложью; шаблон причины plan_exhausted — «переформулируйте вопрос».
+    """
+
+    def _state(self, **extra) -> dict:
+        state = {
+            "question": "Какие клиенты участвовали в рекламных кампаниях?",
+            "permissions": {"orders": ["*"], "customers": ["*"]},
+            "validation": {"outcome": "ok", "issues": []},
+            "route_flags": {},
+            "budget_used": {"llm_calls": 3, "rub": 0.5},
+            "user_id": "anna",
+        }
+        state.update(extra)
+        return state
+
+    def test_repeat_flag_yields_plan_exhausted_cause(self) -> None:
+        from text_to_sql_agent.domain.degradation import DegradationCause
+
+        service = _ScriptedDegradeService("отказ")
+        node = make_degrade_node(service)
+        node(self._state(route_flags={"plan_joins_repeat": True}))
+        assert service.kwargs["case"].cause is DegradationCause.PLAN_EXHAUSTED
+
+    def test_replan_flag_on_degrade_branch_yields_plan_exhausted_cause(self) -> None:
+        # FLAG_RETRY_PLAN_JOINS доходит до degrade только с fuse-ветки
+        # route_diagnose_error (на повторном входе планёра его гасит биндер)
+        from text_to_sql_agent.domain.degradation import DegradationCause
+
+        service = _ScriptedDegradeService("отказ")
+        node = make_degrade_node(service)
+        node(self._state(route_flags={"retry_plan_joins": True}))
+        assert service.kwargs["case"].cause is DegradationCause.PLAN_EXHAUSTED
+
+    def test_plan_exhausted_priority_over_generator(self) -> None:
+        from text_to_sql_agent.domain.degradation import DegradationCause
+
+        service = _ScriptedDegradeService("отказ")
+        node = make_degrade_node(service)
+        node(self._state(route_flags={"retry_plan_joins": True, "generate_sql_failed": True}))
+        assert service.kwargs["case"].cause is DegradationCause.PLAN_EXHAUSTED
+
+    def test_plan_exhausted_template_is_honest(self) -> None:
+        """Шаблон без «технической неполадки» и «попробуйте позже» (Task 4)."""
+        from text_to_sql_agent.domain.degradation import DegradationCase, DegradationCause
+
+        text = fallback_text(
+            DegradationCase(cause=DegradationCause.PLAN_EXHAUSTED, situation="план исчерпан")
+        )
+        lowered = text.lower()
+        assert "технической" not in lowered
+        assert "техническая" not in lowered
+        assert "попробуйте позже" not in lowered
+        assert "повторите" not in lowered
+        assert "переформулируйте" in lowered
+
+    def test_plan_exhausted_answer_cause_and_no_sql(self) -> None:
+        service = _ScriptedDegradeService("отказ")
+        node = make_degrade_node(service)
+        updated = node(self._state(route_flags={"plan_joins_repeat": True}))
+        answer = updated[FINAL_ANSWER_KEY]
+        assert answer["cause"] == "plan_exhausted"
+        assert answer["sql"] is None  # S9: SQL несостоявшейся выборки не показывается
+
+    def test_flag_literals_parity_with_routing_s34(self) -> None:
+        # Прецедент TestDegradeNode.test_flag_literals_parity_with_routing:
+        # литералы degrade_node совпадают с routing (переименование молча не пройдёт)
+        from text_to_sql_agent.application.services.degrade_node import (
+            _PLAN_REPEAT_FLAG,
+            _REPLAN_FLAG,
+        )
+        from text_to_sql_agent.orchestration.routing import (
+            FLAG_PLAN_JOINS_REPEAT,
+            FLAG_RETRY_PLAN_JOINS,
+        )
+
+        assert _PLAN_REPEAT_FLAG == FLAG_PLAN_JOINS_REPEAT
+        assert _REPLAN_FLAG == FLAG_RETRY_PLAN_JOINS

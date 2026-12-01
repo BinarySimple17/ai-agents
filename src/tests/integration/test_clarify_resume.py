@@ -44,7 +44,9 @@ class _ScriptedPlanJoins:
     """S10 подключила планер к FSM: тесты interrupt/resume идут мимо LLM-ног
     планера (S00-7) — PLAN-исход с планом из активных рёбер сидов."""
 
-    def plan(self, question: str, *, ctx: object, permissions: object) -> object:
+    def plan(
+        self, question: str, *, ctx: object, permissions: object, retry_context: object = None
+    ) -> object:
         from text_to_sql_agent.application.services.plan_joins_service import (
             PlanJoinsResult,
             PlanOutcome,

@@ -605,3 +605,227 @@ def test_hint_ignored_outside_fsm_retry() -> None:
     assert gen_service.kwargs is not None
     assert gen_service.kwargs["last_sql"] is None
     assert gen_service.kwargs["last_error"] is None
+
+
+# --- Правило v1 перепланирования (S34): парсер, классификация, узел ---
+
+
+def test_extract_missing_object_from_validator_issues() -> None:
+    from text_to_sql_agent.application.services.diagnose_error_service import (
+        extract_missing_object,
+    )
+
+    # «таблица X вне плана» (_check_skeleton: таблица мира вне скелета)
+    assert extract_missing_object(
+        None, ("таблица revenue вне плана — разрешены только таблицы плана («таблицы ⊆ план»)",)
+    ) == ("table", "revenue")
+    # «колонка X отсутствует в мире агента — …» (_check_columns)
+    assert extract_missing_object(
+        None,
+        ("колонка bonus_amount отсутствует в мире агента — у orders доступные: id, total",),
+    ) == ("column", "bonus_amount")
+
+
+def test_extract_missing_object_from_pg_detail() -> None:
+    from text_to_sql_agent.application.services.diagnose_error_service import (
+        extract_missing_object,
+    )
+
+    # Сырой текст СУБД (error["detail"] — execute_sql): relation/column does not exist
+    assert extract_missing_object('relation "campaigns" does not exist', ()) == (
+        "table",
+        "campaigns",
+    )
+    assert extract_missing_object('column "name" does not exist', ()) == ("column", "name")
+    assert extract_missing_object("column customers.name does not exist", ()) == (
+        "column",
+        "customers.name",
+    )
+
+
+def test_extract_missing_object_unrecognized_is_none() -> None:
+    from text_to_sql_agent.application.services.diagnose_error_service import (
+        extract_missing_object,
+    )
+
+    assert extract_missing_object("истёк statement_timeout", ()) is None
+    assert extract_missing_object(None, ()) is None
+    # issues валидатора подавляют сырой текст БД (специфичность — S33-прецедент)
+    assert extract_missing_object(
+        'relation "x" does not exist', ("таблица revenue вне плана — …",)
+    ) == ("table", "revenue")
+
+
+def _replan_service(catalog: dict[str, frozenset[str]] | None = None) -> DiagnoseService:
+    """Реальный сервис с швом каталога (semantics-контур — LLM не зовётся)."""
+
+    def _catalog(tables: frozenset[str]) -> dict[str, frozenset[str]]:
+        if catalog is None:
+            raise RightsUnavailableError("каталог недоступен")
+        return {t: catalog.get(t, frozenset()) for t in tables}
+
+    return DiagnoseService(llm=ScriptedLLM([]), columns_catalog=_catalog)
+
+
+def _catalog_of(tables: frozenset[str]) -> dict[str, frozenset[str]]:
+    # Мир пользователя: колонки фактического стенда (a4-сид-аналог в юните)
+    world = {
+        "orders": {"order_id", "customer_id", "total"},
+        "customers": {"id", "name", "city"},
+    }
+    return {t: frozenset(world.get(t, set())) for t in tables}
+
+
+def test_replan_decision_object_in_world_not_in_plan() -> None:
+    """Правило v1: колонка вне таблиц плана, но в мире пользователя → перепланирование."""
+    service = _replan_service(_catalog_of(frozenset({"orders", "customers"})))
+    decision = service.replan_decision(
+        plan_tables=frozenset({"orders"}),
+        permissions={"orders": ["*"], "customers": ["*"]},
+        error_detail='column "name" does not exist',
+        validation_issues=(),
+    )
+    assert decision.replan is True
+    assert decision.object_kind == "column"
+    assert decision.missing_object == "name"
+
+
+def test_replan_decision_table_in_world_not_in_plan() -> None:
+    service = _replan_service({"orders": frozenset({"order_id"})})
+    decision = service.replan_decision(
+        plan_tables=frozenset({"orders"}),
+        permissions={"orders": ["*"], "campaigns": ["*"]},
+        error_detail='relation "campaigns" does not exist',
+        validation_issues=(),
+    )
+    assert decision.replan is True
+    assert decision.object_kind == "table"
+    assert decision.missing_object == "campaigns"
+
+
+def test_replan_decision_object_in_plan_is_generator_error() -> None:
+    """Объект есть в таблице плана — ошибка генератора (retry), не перепланирование."""
+    service = _replan_service({"orders": frozenset({"order_id", "customer_id", "total"})})
+    decision = service.replan_decision(
+        plan_tables=frozenset({"orders"}),
+        permissions={"orders": ["*"]},
+        error_detail='column "total" does not exist',
+        validation_issues=(),
+    )
+    assert decision.replan is False
+
+
+def test_replan_decision_object_nowhere_is_hallucination() -> None:
+    """Объекта нет нигде в мире — галлюцинация, «как сейчас» (без перепланирования)."""
+    service = _replan_service({"orders": frozenset({"order_id"})})
+    decision = service.replan_decision(
+        plan_tables=frozenset({"orders"}),
+        permissions={"orders": ["*"]},
+        error_detail='column "wizards" does not exist',
+        validation_issues=(),
+    )
+    assert decision.replan is False
+
+
+def test_replan_decision_fail_closed_on_catalog_failure() -> None:
+    """Каталог недоступен (RightsUnavailableError) — fail-closed без перепланирования."""
+    service = _replan_service(None)  # каталог бросает RightsUnavailableError
+    decision = service.replan_decision(
+        plan_tables=frozenset({"orders"}),
+        permissions={"orders": ["*"], "customers": ["*"]},
+        error_detail='column "name" does not exist',
+        validation_issues=(),
+    )
+    assert decision.replan is False
+
+
+def test_replan_decision_unrecognized_object_no_replan() -> None:
+    service = _replan_service({})
+    decision = service.replan_decision(
+        plan_tables=frozenset({"orders"}),
+        permissions={"orders": ["*"]},
+        error_detail="истёк statement_timeout",
+        validation_issues=(),
+    )
+    assert decision.replan is False
+
+
+def test_node_sets_replan_flag_when_generator_exhausted_and_object_outside_plan() -> None:
+    """S34: генератор исчерпан + объект в мире вне плана → флаг перепланирования."""
+    service = _replan_service(_catalog_of(frozenset({"orders", "customers"})))
+    node = make_diagnose_error_node(service)
+    updated = node(
+        _base_state(
+            error={
+                "class": "semantics",
+                "message": "ошибка выполнения",
+                "detail": 'column "name" does not exist',
+            },
+            skeleton={"tables": ["orders"]},
+            permissions={"orders": ["*"], "customers": ["*"]},
+            retry_count=2,
+            route_flags={"retry_target": "generate_sql"},  # гейт дважды провёл ретрай
+        )
+    )
+    assert updated["route_flags"].get("retry_plan_joins") is True
+    assert "retry_generate_sql" not in updated["route_flags"]
+    # Подсказка планёра: провалившийся план не покрывает объект (S34 Task 3)
+    assert "в плане нет таблицы с колонкой name" in updated["diagnosis"]["hint"]
+    assert updated["diagnosis"]["error_class"] == "semantics"
+
+
+def test_node_no_replan_flag_when_object_inside_plan() -> None:
+    service = _replan_service({"orders": frozenset({"order_id", "customer_id", "total"})})
+    node = make_diagnose_error_node(service)
+    updated = node(
+        _base_state(
+            error={
+                "class": "semantics",
+                "message": "ошибка выполнения",
+                "detail": 'column "total" does not exist',
+            },
+            skeleton={"tables": ["orders"]},
+            permissions={"orders": ["*"]},
+            retry_count=2,
+            route_flags={"retry_target": "generate_sql"},
+        )
+    )
+    assert "retry_plan_joins" not in updated["route_flags"]
+
+
+def test_node_no_replan_flag_for_llm_verdict_classes() -> None:
+    """LLM-вердикт (не semantics-контур) перепланирование не назначает — A3/S33."""
+    service = DiagnoseService(llm=ScriptedLLM([_tool_response("timeout", "ужать")]))
+    node = make_diagnose_error_node(service)
+    updated = node(
+        _base_state(
+            retry_count=2,
+            route_flags={"retry_target": "generate_sql"},
+        )
+    )
+    assert "retry_plan_joins" not in updated["route_flags"]
+
+
+def test_replan_hint_names_only_from_user_world() -> None:
+    """S9-инвариант подсказки: имена — из мира пользователя (replan-условие)."""
+    from text_to_sql_agent.application.services.diagnose_error_service import (
+        ReplanDecision,
+        replan_hint,
+    )
+
+    column_hint = replan_hint(
+        ReplanDecision(replan=True, object_kind="column", missing_object="name")
+    )
+    table_hint = replan_hint(
+        ReplanDecision(replan=True, object_kind="table", missing_object="campaigns")
+    )
+    assert "name" in column_hint
+    assert "campaigns" in table_hint
+
+
+def test_flag_names_parity_replan_with_routing() -> None:
+    """S34: узел дублирует имя флага routing литералом — parity-гвард."""
+    from text_to_sql_agent.application.services.diagnose_error_node import RETRY_PLAN_JOINS_FLAG
+    from text_to_sql_agent.orchestration.routing import FLAG_RETRY_PLAN_JOINS
+
+    assert RETRY_PLAN_JOINS_FLAG == FLAG_RETRY_PLAN_JOINS

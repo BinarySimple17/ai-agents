@@ -23,6 +23,9 @@ class DegradationCause(StrEnum):
 
     RIGHTS = "rights"  # вне прав (validate_sql denied, ADR-005 — сигнал безопасности)
     NO_PATH = "no_path"  # «нет активного пути» (plan_joins, заявка подана S10)
+    PLAN_EXHAUSTED = "plan_exhausted"  # план не покрывает вопрос, попытки исчерпаны
+    # (перепланирование/повтор плана — S34): сбой детерминированный, честный
+    # отказ «переформулируйте», не «техническая неполадка»
     GENERATOR = "generator"  # отказ генератора (исчерпание M1/бюджет — ruling R2 S10)
     TECHNICAL = "technical"  # дефект каркаса / лимит / дедлайн (S9: без деталей)
 
@@ -55,6 +58,11 @@ _NO_PATH_TEMPLATE = (
     "или повторите вопрос позже."
 )
 _NO_PATH_NO_TOPICS = "Данные по этому вопросу пока не связаны в базе — повторите вопрос позже."
+# S34: отказ после исчерпания перепланирований честен — сбой детерминирован
+# (объект вне планов/прав пользователя), обещание «повторите позже» было бы ложью
+_PLAN_EXHAUSTED_TEMPLATE = (
+    "Не удалось построить корректный запрос к данным — переформулируйте вопрос."
+)
 _GENERATOR_TEMPLATE = (
     "Не удалось подготовить запрос к данным — попробуйте переформулировать "
     "вопрос или повторите позже."
@@ -75,6 +83,8 @@ def fallback_text(case: DegradationCase) -> str:
         if case.available_topics:
             return _NO_PATH_TEMPLATE.format(topics=", ".join(case.available_topics))
         return _NO_PATH_NO_TOPICS
+    if case.cause is DegradationCause.PLAN_EXHAUSTED:
+        return _PLAN_EXHAUSTED_TEMPLATE
     if case.cause is DegradationCause.GENERATOR:
         return _GENERATOR_TEMPLATE
     return _TECHNICAL_TEMPLATE

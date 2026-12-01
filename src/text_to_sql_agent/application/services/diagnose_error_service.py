@@ -32,6 +32,7 @@ S09 — тот же, что plan_joins/clarify/generate_sql). Шлюз недо�
 """
 
 import json
+import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from enum import StrEnum
 from typing import Protocol
@@ -191,6 +192,155 @@ def _semantics_hint(
             if listed:
                 parts.append(f"доступные колонки таблиц плана — {listed}")
     return _SEMANTICS_HINT_TEMPLATE.format(facts="; ".join(parts) or "уточните имена объектов")
+
+
+# --- Правило v1 перепланирования (S34, ADR-002 v1.8): ребро diagnose_error → plan_joins ---
+
+# Решение о перепланировании — КОД: модель имя узла не возвращает (ADR-002);
+# флаг ставит узел diagnose_error только в детерминированном контуре semantics
+# при исчерпании fuse генератора (ruling R2 ARCH-GATE S34).
+
+# Подсказка планёру на повторном входе (S34 Task 3) — имена ТОЛЬКО из мира
+# пользователя (replan = объект существует в правах/каталоге — S9-инвариант
+# соблюдён по построению)
+_REPLAN_HINT_COLUMN = (
+    "в плане нет таблицы с колонкой {name} — объект есть среди доступных данных "
+    "вне плана; построй план заново, включив нужные данные"
+)
+_REPLAN_HINT_TABLE = (
+    "в плане нет таблицы {name} — объект есть среди доступных данных вне плана; "
+    "построй план заново, включив нужные данные"
+)
+
+# Парсер «отсутствующего объекта» (ruling R2 ARCH-GATE S34): детерминированный,
+# не LLM. Источники по убыванию специфичности (прецедент _semantics_hint):
+# нарушения валидатора (нормализованный текст — sql_validation) подавляют сырой
+# текст СУБД (error["detail"] — execute_sql, psycopg):
+#   «таблица X вне плана — …» (_check_skeleton: таблица мира вне скелета);
+#   «колонка X отсутствует в мире агента — …» (_check_columns: все '*'-кандидаты
+#     запроса опровергнуты каталогом — X может жить в таблице вне плана);
+#   `relation "X" does not exist` / `column "Y" does not exist` (текст СУБД).
+_VALIDATOR_TABLE_OUTSIDE_PLAN_RE = re.compile(r"таблица\s+(\S+)\s+вне плана")
+_VALIDATOR_COLUMN_MISSING_RE = re.compile(r"колонка\s+(\S+)\s+отсутствует в мире агента")
+_PG_RELATION_MISSING_RE = re.compile(r'relation\s+"?([A-Za-z_][\w.]*)"?\s+does not exist')
+_PG_COLUMN_MISSING_RE = re.compile(r'column\s+"?([A-Za-z_][\w.]*)"?\s+does not exist')
+
+
+class ReplanDecision(BaseModel):
+    """Вердикт правила v1 перепланирования (S34): флаг ставит КОД, не модель.
+
+    ``replan`` — только «объект есть в мире пользователя, но не в таблицах
+    плана» (план не может дать нужное); остальные исходы — False с reason для
+    трейса (S9: оператору, не пользователю).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    replan: bool = False
+    object_kind: str | None = None  # "table" | "column"
+    missing_object: str | None = None
+    reason: str = ""
+
+
+def _bare_name(name: str) -> str:
+    """Bare-имя объекта: квалификатор схемы/алиаса срезается (план несёт bare-имена —
+    единая нормализация с валидатором: sql_validation._check_skeleton)."""
+    return name.split(".")[-1].strip().lower()
+
+
+def extract_missing_object(
+    error_detail: str | None, validation_issues: Sequence[str]
+) -> tuple[str, str] | None:
+    """Отсутствующий объект из фактов: (kind, имя как в источнике) или None.
+
+    kind — "table" | "column". Неопознанная фактура — None: перепланирование
+    не назначается (fail-closed, честный degrade по текущим рёбрам).
+    """
+    for issue in validation_issues:
+        match = _VALIDATOR_TABLE_OUTSIDE_PLAN_RE.search(issue)
+        if match:
+            return "table", match.group(1)
+        match = _VALIDATOR_COLUMN_MISSING_RE.search(issue)
+        if match:
+            return "column", match.group(1)
+    if error_detail:
+        match = _PG_RELATION_MISSING_RE.search(error_detail)
+        if match:
+            return "table", match.group(1)
+        match = _PG_COLUMN_MISSING_RE.search(error_detail)
+        if match:
+            return "column", match.group(1)
+    return None
+
+
+def _column_in_tables(
+    column: str,
+    qualifier: str | None,
+    tables: Collection[str],
+    permissions: Mapping[str, Sequence[str]],
+    catalog: Mapping[str, Collection[str]],
+) -> bool:
+    """Колонка входит в granted-колонки хоть одной из таблиц (S9: имена из мира).
+
+    Квалификатор «таблица.колонка» — подсказка таблицы; если под ней колонка
+    не нашлась, квалификатор мог быть алиасом генератора — bare-поиск по всем
+    таблицам (алиасы SQL резолвятся к реальным именам — S10).
+    """
+    scoped = [t for t in tables if qualifier is None or _bare_name(t) == qualifier]
+    if scoped and any(column in _granted_columns(permissions, t, catalog) for t in scoped):
+        return True
+    if qualifier is None:
+        return False
+    return any(column in _granted_columns(permissions, t, catalog) for t in tables)
+
+
+def _classify_missing_object(
+    kind: str,
+    name: str,
+    plan_tables: frozenset[str],
+    permissions: Mapping[str, Sequence[str]],
+    catalog: Mapping[str, Collection[str]],
+) -> ReplanDecision:
+    """Правило v1 (S34): объект в мире, но вне таблиц плана → перепланирование.
+
+    «В мире» — права пользователя (S00 контракт 3, deny-by-default) + каталог
+    по '*'-таблицам; «в плане» — таблицы скелета. Объект в таблицах плана —
+    ошибка генератора (retry); объекта нет нигде — галлюцинация (как сейчас).
+    """
+    bare = _bare_name(name)
+    qualifier = name.split(".")[0].strip().lower() if "." in name else None
+    world_tables = tuple(permissions)
+    if kind == "table":
+        in_plan = bare in plan_tables
+        in_world = any(_bare_name(t) == bare for t in world_tables)
+    else:
+        in_plan = _column_in_tables(bare, qualifier, plan_tables, permissions, catalog)
+        in_world = _column_in_tables(bare, qualifier, world_tables, permissions, catalog)
+    if in_world and not in_plan:
+        return ReplanDecision(
+            replan=True,
+            object_kind=kind,
+            missing_object=bare,
+            reason="объект вне таблиц плана, но в мире пользователя — план не может дать нужное",
+        )
+    if in_plan:
+        return ReplanDecision(
+            object_kind=kind,
+            missing_object=bare,
+            reason="объект в таблицах плана — ошибка генератора (retry как сейчас)",
+        )
+    return ReplanDecision(
+        object_kind=kind,
+        missing_object=bare,
+        reason="объекта нет в мире пользователя — галлюцинация (как сейчас)",
+    )
+
+
+def replan_hint(decision: ReplanDecision) -> str:
+    """Подсказка планёру на повторном входе (S34 Task 3) — из вердикта правила v1."""
+    if decision.object_kind == "table":
+        return _REPLAN_HINT_TABLE.format(name=decision.missing_object)
+    return _REPLAN_HINT_COLUMN.format(name=decision.missing_object)
 
 
 # --- Тул structured output (ADR-008 слой 2) ---
@@ -445,6 +595,43 @@ class DiagnoseService:
             error=f"разбор не удался (M1): последняя ошибка: {error_text}",
             llm_calls=calls,
         )
+
+    def replan_decision(
+        self,
+        *,
+        plan_tables: frozenset[str] | None,
+        permissions: Mapping[str, Sequence[str]] | None,
+        error_detail: str | None,
+        validation_issues: tuple[str, ...] | list[str],
+    ) -> ReplanDecision:
+        """Правило v1 (S34): перепланировать ли прогон через plan_joins.
+
+        Узел вызывает ТОЛЬКО в детерминированном контуре semantics при
+        исчерпании fuse генератора (решение о ретрае — код; LLM-вердикт не
+        перепланирует — A3/S33). Каталог колонок читается по ВСЕМ грантованным
+        '*'-таблицам мира (ruling R2 ARCH-GATE S34 — классификация «в мире»
+        шире таблиц плана); сбой чтения — fail-closed без перепланирования.
+        """
+        found = extract_missing_object(error_detail, validation_issues)
+        if found is None:
+            return ReplanDecision(reason="отсутствующий объект не распознан по detail/issues")
+        if plan_tables is None or not permissions:
+            return ReplanDecision(
+                reason="план/права отсутствуют в state — перепланирование не назначается"
+            )
+        kind, name = found
+        star_tables = frozenset(t for t in permissions if has_star_grant(permissions, t))
+        catalog: Mapping[str, Collection[str]] = {}
+        if star_tables and self._columns_catalog is not None:
+            try:
+                catalog = self._columns_catalog(star_tables)
+            except RightsUnavailableError:
+                return ReplanDecision(
+                    object_kind=kind,
+                    missing_object=_bare_name(name),
+                    reason="каталог колонок недоступен — fail-closed без перепланирования",
+                )
+        return _classify_missing_object(kind, name, plan_tables, permissions, catalog)
 
     def _messages(
         self,

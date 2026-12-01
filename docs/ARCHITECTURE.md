@@ -16,7 +16,9 @@ Python-стек (D-017): API — FastAPI (`POST /ask → 202 + job_id`, SSE-ст
 `clarify` и очередь задач (ADR-009), LLM — за OpenAI-совместимым шлюзом (облако routerai.ru или локальный LM Studio — D-020) с
 Intent-Based роутингом «узел → навык → модель» (cheap/mid/strong, ADR-007). Оркестрация
 — workflow-скелет: FSM на коде с агентным ядром (ADR-002); модель наполняет узлы, код
-ведёт маршрут. Наблюдаемость — Observability Plane (ADR-010).
+ведёт маршрут (цикл самокоррекции замкнут внутри машины: `generate → validate → execute
+→ diagnose → generate`; S34 — перепланирование `diagnose_error → plan_joins` при объекте
+вне плана, fuse ≤ 3 исполнений — ADR-002 v1.8, state-agent v1.9). Наблюдаемость — Observability Plane (ADR-010).
 
 ## Components
 
