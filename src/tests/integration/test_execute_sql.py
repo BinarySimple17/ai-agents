@@ -6,6 +6,9 @@
 `query_trace` недоступна `agent_ro` (whitelist-гранты); пустой результат — валидный
 исход. RLS (миграция 0004, FIX-007): employees/bonuses отдают строки только при
 выставленном `app.user_id` — fail-closed tripwire.
+Дрейф role-дефолта read-only не снимает замок исполнителя: `SET LOCAL
+transaction_read_only` в транзакции запроса — независимый второй замок
+(S45, §10.1 solution/research/db-separation.md).
 Скипаются без инфры с понятной причиной (conftest).
 """
 
@@ -182,3 +185,31 @@ def test_rls_tripwire_zero_rows_without_user_id(ro_dsn) -> None:
     with psycopg.connect(ro_dsn, row_factory=dict_row) as conn:
         row = conn.execute("SELECT count(*) AS n FROM employees").fetchone()
     assert row["n"] == 0
+
+
+# Дрейф role-дефолта и канон — mig/0002:65; ALTER ROLE … SET не работает в транзакции,
+# поэтому admin-канал — autocommit; тест не имеет права оставить роль дрейфованной
+_ROLE_READ_ONLY_DRIFT_OFF = "ALTER ROLE agent_ro SET default_transaction_read_only = off"
+_ROLE_READ_ONLY_CANON_ON = "ALTER ROLE agent_ro SET default_transaction_read_only = on"
+
+
+def test_role_default_drift_keeps_executor_read_only_lock(executor, ctx) -> None:
+    # S45 / §10.1 db-separation.md: role default — единственный замок read-only
+    # исполнителя, смена DSN/роли или дрейф default его снимает. Второй замок —
+    # SET LOCAL transaction_read_only в транзакции запроса. Admin-канал (прецедент
+    # test_infra_schema) имитирует дрейф; проба — current_setting через executor:
+    # прямой INSERT здесь не годится — обёртка-подзапрос отвергает DML синтаксически
+    # (S13 Critical-1), фиксировался бы ложный «красный»
+    admin_dsn = os.getenv("POSTGRES_DSN")
+    if not admin_dsn:
+        pytest.fail("POSTGRES_DSN не задан — drift role-дефолта не проверяем")
+    with psycopg.connect(admin_dsn, autocommit=True) as admin:
+        admin.execute(_ROLE_READ_ONLY_DRIFT_OFF)
+        try:
+            result = executor.execute(
+                QueryRequest(sql="SELECT current_setting('transaction_read_only') AS ro"),
+                ctx=ctx,
+            )
+        finally:
+            admin.execute(_ROLE_READ_ONLY_CANON_ON)
+    assert result.rows[0]["ro"] == "on"

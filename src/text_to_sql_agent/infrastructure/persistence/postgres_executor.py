@@ -13,6 +13,10 @@
 - `SET LOCAL statement_timeout` — внутри транзакции запроса, не client-side cancel
   (значение дублирует сессионный дефолт роли — правило конфигурации pooler'а,
   ADR-005 §4);
+- `SET LOCAL transaction_read_only = on` — независимый второй замок read-only
+  (S45, §10.1 solution/research/db-separation.md): роль-дефолт (mig/0002:65) —
+  единственный замок, и его снимают смена DSN/роли и дрейф default; транзакционный
+  `SET LOCAL` от них не зависит;
 - `set_config('app.user_id' / 'app.trace_id', …, is_local=true)` — эквивалент
   `SET LOCAL` с bind-параметрами (значения — данные, не литералы SQL): RLS-tripwire
   миграции 0004 (рубеж 5) и корреляция аудита БД (security §2.1, ADR-011).
@@ -140,6 +144,9 @@ class PostgresExecutor:
             prepare_threshold=5,
         ) as conn:
             conn.execute(f"SET LOCAL statement_timeout = '{self._statement_timeout_s}s'")
+            # Второй замок read-only (S45): роль-дефолт — единственный замок, и его
+            # снимают смена DSN/роли и дрейф default; SET LOCAL от них не зависит
+            conn.execute("SET LOCAL transaction_read_only = on")
             conn.execute("SELECT set_config('app.user_id', %s, true)", (ctx.user_id,))
             conn.execute("SELECT set_config('app.trace_id', %s, true)", (ctx.trace_id,))
             # prepare=True → extended protocol: PostgreSQL отвергает multi-command
