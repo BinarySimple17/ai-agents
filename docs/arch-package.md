@@ -19,7 +19,7 @@
 ## Порядок чтения
 
 1. **[prd.md](prd.md)** — ТЗ: проблема, пользователи, FR/NFR, приёмка, **матрица трассировки** (связывает пакет).
-2. **[ADR-001…011](adr/README.md)** — решения, каждое в формате: контекст → сравнение по осям → варианты → решение → последствия + revisit triggers.
+2. **[ADR-001…013](adr/README.md)** — решения, каждое в формате: контекст → сравнение по осям → варианты → решение → последствия + revisit triggers.
 3. **Схемы** — [c4-l1-context](diagrams/c4-l1-context.md) → [c4-l2-container](diagrams/c4-l2-container.md) → [c4-l3-agent](diagrams/c4-l3-agent.md) → [state-agent](diagrams/state-agent.md) → [sequence-query](diagrams/sequence-query.md) → [er-data-model](diagrams/er-data-model.md).
 4. **Обвязка** — [model-card](model-card.md) (модели как карточка), [security](security.md) (операционный уровень поверх ADR-005), [observability](observability.md) (сигналы и пороги NFR; стек — ADR-010), [RISKS](RISKS.md) (регистр рисков).
 
@@ -65,6 +65,7 @@
 | [adr/ADR-009](adr/ADR-009-semantic-cache.md) | кэш вопросов (точное совпадение); не обходит гейт — ключ rights_hash + graph_version + assumptions | принято v1.2 |
 | [adr/ADR-010](adr/ADR-010-observability-stack.md) | live-наблюдаемость: OTel SDK → Jaeger (трейсы) + Prometheus (скрейп /metrics; источник — Streamlit-демо) → Grafana | принято v1.2 |
 | [adr/ADR-011](adr/ADR-011-external-sap-datasource.md) | внешний источник SAP: OAuth за AuthProvider; QuerySpec → ручка на ABAP строит Open SQL и проверяет права | принято v1.1 |
+| [adr/ADR-013](adr/ADR-013-db-separation.md) | разделение control plane / data plane: топология двух БД принята, реализация волнами 0–3 после ДЗ-06 (BL-067) | принято 2026-12-02 |
 | [diagrams/c4-l1-context.md](diagrams/c4-l1-context.md) | системный контекст | принято v1.1 |
 | [diagrams/c4-l2-container.md](diagrams/c4-l2-container.md) | контейнеры + развёртывание (agent-api FastAPI + agent-worker arq, Data Plane + Observability Plane, NetworkPolicy) | принято v1.8 |
 | [diagrams/c4-l3-agent.md](diagrams/c4-l3-agent.md) | внутреннее устройство агента (15 узлов, k путей + ранжирование, M1, Reason = краткий план) | принято v1.5 |
