@@ -1,6 +1,6 @@
 # S50 — `agent-api` v1: синхронный HTTP-вход (SSE) + ADR-012 (BL-047, этап 1)
 
-Этап: V5 (ДЗ-06 «Контроль качества») · окно 05–08.12.2026 | Владелец: агент | Зависимости: S49 | Оценка: 2 | Статус: ◐ в работе
+Этап: V5 (ДЗ-06 «Контроль качества») · окно 05–08.12.2026 | Владелец: агент | Зависимости: S49 | Оценка: 2 | Статус: ✅ 2026-12-02
 Фичи: feat-027 — agent-api v1: синхронный HTTP-вход (SSE); их dependencies уже в passing
 Роль по фиче: закрывает feat-027 — финальная сессия, через make verify-feature
 
@@ -193,7 +193,7 @@ grep -n "agent_api" AGENTS.md                                            # ≥ 1
 ## Ловушки
 
 1. **`GraphRunner.run` синхронен**: вызов прямо из `async def`-хендлера заблокирует event loop (`/livez` перестанет отвечать). Sync-генератор Starlette выполняется в threadpool — использовать его.
-2. **Мост поток → SSE**: события трейсера приходят из потока прогона; очередь — `queue.Queue`, терминатор — в `finally` генератора, иначе поток клиента зависает при исключении.
+2. **Мост поток → SSE**: события трейсера приходят из потока прогона; очередь — `queue.Queue`, терминатор кладёт `finally` ПОТОКА прогона (не генератора), иначе поток клиента зависает при исключении, а слот утекает при disconnect до первого чанка (C1 ревью).
 3. **Резидентный ₽-аккумулятор адаптера шлюза** один на провайдера (`openai_provider.py:134,:529`): в долгоживущем процессе нельзя делить один контейнер между параллельными прогонами — бюджеты смешаются. Решение canon-check R2: **один общий контейнер + один прогон одновременно** (второй — 503+Retry-After); `Container.close()` — в lifespan.
 4. **Буферизация SSE** (uvicorn, позже Envoy): без `no-cache`/heartbeat длинный прогон рвётся по idle-таймауту.
 5. **`uv add` меняет `uv.lock`**: незакоммиченный lock роняет `./init.sh` (`uv sync --frozen`).
@@ -207,7 +207,7 @@ grep -n "agent_api" AGENTS.md                                            # ≥ 1
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ needs-decision → R1–R6 приняты и внесены ДО кода (architect canon-check 2026-12-02): R1 `token` убран из v1; R2 один контейнер + один прогон (503/Retry-After), `Container.close()`; R3 владение resume по `user_id` чекпоинта (`session_owner`), чужой → 404; R4 швы apps/infrastructure/composition + `answer_contract.py`; R5 ADR-012 v1.1 + §3.5; R6 правки OpenAPI. Контракт: `docs/api/agent-api-v1.openapi.yaml` (валидирован openapi-spec-validator 3.1).
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ Ready to merge: Yes — `code-reviewer` re-review fix-волны 2026-12-02, 0C/0I/10M, диапазон `ba0a30b..cf237d3`; C1/I1/I2 закрыты, регрессионные тесты на месте; Minor → BL-072 (P3, S51/S56); доковые формулировки о sync-генераторе исправлены отдельным док-коммитом `5fab4bd` (поведение не менялось).
 
 ## Отчёт по сессии (заполняется по факту)
 
@@ -217,10 +217,11 @@ grep -n "agent_api" AGENTS.md                                            # ≥ 1
   - **Task 3** — `create_app`: `/livez` (без зависимостей), `/readyz` (PG+Valkey ping), `/metrics` (тот же сервер, exposition).
   - **Task 4** — `POST /ask`: verify → слот → SSE (status по `graph.node`, clarify, result; catch-all → result fail); sync-генератор + поток прогона, heartbeat, `Cache-Control`/`X-Accel-Buffering`; контракт `docs/api/agent-api-v1.openapi.yaml` (OpenAPI 3.1, валидирован).
   - **Task 5** — `POST /ask/{thread_id}/resume`: владение по `user_id` чекпоинта (`LangGraphRunner.session_owner`), чужой → 404 до потока, истёкший/неизвестный → `clarification`.
-  - **Task 6** — 14 unit (`test_agent_api_unit.py`: 401 без LLM, контракт, busy 503, catch-all, readyz, 422 без эха, CLI-пин BL-063) + 5 integration (`test_agent_api.py`: живые PG/Valkey, clarify→resume→done, чужой 404, TTL, health/metrics).
-  - **Task 7** — канон синхронизирован (ADR-005/007/010, observability §2.3/§5, c4-l2, ARCHITECTURE, PRODUCT, AGENTS `src/apps/`).
+  - **Task 6** — 17 unit (`test_agent_api_unit.py`: 401 без LLM, контракт, busy 503, catch-all, readyz, 422 без эха, CLI-пин BL-063, C1-слот без чтения SSE, heartbeat, error-кадр) + 5 integration (`test_agent_api.py`: живые PG/Valkey, clarify→resume→done, чужой 404, TTL, health/metrics).
+  - **Task 7** — канон синхронизирован (ADR-005/007/010, observability §2.3/§2.4/§5, c4-l2, ARCHITECTURE, PRODUCT, AGENTS `src/apps/`).
+  - **Fix-волна ревью (`cf237d3`)** — C1: слот прогона принадлежит потоку, стартующему в хендлере (release в `finally` — не зависит от чтения SSE), регрессионный тест без чтения тела; I1: терминальный кадр не собрался → контрактный `error`; I2: `api.boundary_fail` (класс ошибки + thread_id, без message/PII) в tracer + лог; миноры: `OpenAIProvider.close()` только своих клиентов + `Container.close()`, heartbeat-тест, OpenAPI (404 — только чужой thread, `Retry-After` убран с 200 resume, 500 `InternalError`, nullable `trace_id` в `clarify`), двойной close в integration, строки observability §2.4. Re-review: **Yes 0C/0I/10M** (`ba0a30b..cf237d3`); Minor → BL-072.
   - **Layer 3** — живой процесс на 127.0.0.1:8000: `/livez` 200, `/readyz` 200 (PG+Valkey ok), `/metrics` `agent_api_info`, 401 без токена; `POST /ask` с реальным LM Studio: 10 `status` → `result outcome=done` (SQL + «В базе всего 1000 заказов.», cost 0).
-  - **Метрики**: `./init.sh` EXIT=0 — 1032 passed; `uv run lint-imports` 10/10; OpenAPI-валидатор 3.1 OK.
+  - **Метрики**: `./init.sh` EXIT=0 — 1035 passed; `uv run lint-imports` 10/10; OpenAPI-валидатор 3.1 OK; unit+integration agent-api 22 passed.
 - Отклонения от плана:
   - `token`-событие убрано из контракта v1 (canon-check R1): потокового объяснения в FSM нет; BL-071.
   - Вместо «контейнер на запрос + семафор N» — один общий контейнер + один прогон одновременно, 503+Retry-After (R2); добавлен `Container.close()` в lifespan; BL-070 (₽-кап на resume).

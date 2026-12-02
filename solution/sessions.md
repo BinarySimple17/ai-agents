@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S49 — 2026-12-02: feat-026 — закрыто (см. отчёт в sessions/archive/S49_session.md)
+- Последняя ✅: S50 — 2026-12-02: feat-027 — закрыто (см. отчёт в sessions/archive/S50_session.md)
 ## Владельцы треков
 
 | Трек | Владелец | Зона |
@@ -88,7 +88,7 @@
 | S47 | [sessions/archive/S47_session.md](sessions/archive/S47_session.md) | 0.4 CatalogRevision: порт ревизии каталога (R5/A') + рамка S35 | агент | S44, S46 | — (сессия без фичи, states не меняются) | S | P1 | ✅ 2026-12-02 |
 | S48 | [sessions/archive/S48_session.md](sessions/archive/S48_session.md) | Планирование батча ДЗ-06 (веха V5): файлы S49–S57 + S18, фичи feat-026…032, решения D-045 | агент | S36 | — (сессия без фичи, states не меняются) | 1 | P0 | ✅ 2026-12-02 |
 | S49 | [sessions/S49_session.md](sessions/S49_session.md) | Писатель трейса в БД: `query_trace` + `agent_audit` (BL-021; окно 03–05.12.2026) | агент | S36, S48 | feat-026 — закрывает | 1.5 | P0 | ✅ 2026-12-02 |
-| S50 | [sessions/S50_session.md](sessions/S50_session.md) | `agent-api` v1: синхронный HTTP-вход (SSE) + ADR-012 (BL-047, этап 1; окно 05–08.12.2026) | агент | S49 | feat-027 — закрывает | 2 | P0 | ⬜ |
+| S50 | [sessions/S50_session.md](sessions/S50_session.md) | `agent-api` v1: синхронный HTTP-вход (SSE) + ADR-012 (BL-047, этап 1; окно 05–08.12.2026) | агент | S49 | feat-027 — закрывает | 2 | P0 | ✅ 2026-12-02 |
 | S51 | [sessions/S51_session.md](sessions/S51_session.md) | Guardrails времени выполнения: длина, санитайзер, rate limit (BL-001; окно 08–09.12.2026) | агент | S50 | feat-028 — закрывает | 0.5 | P1 | ⬜ |
 | S52 | [sessions/S52_session.md](sessions/S52_session.md) | Страница агента: frontend на FastAPI + NiceGUI (BL-047, этап 2; окно 12–15.12.2026) | агент | S50 | feat-029 — закрывает | 1 | P1 | ⬜ |
 | S53 | [sessions/S53_session.md](sessions/S53_session.md) | auth: пользователи, JWT, адаптер проверки (BL-047, этап 3; окно 15–18.12.2026) | агент | S50 | feat-030 — закрывает | 1.5 | P1 | ⬜ |
