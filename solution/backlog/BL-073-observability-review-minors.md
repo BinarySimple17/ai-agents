@@ -30,6 +30,17 @@ S18, остаток вынесен сюда:
    до терминала. OTel-sweep чистит только спаны; в долгоживущем `agent-api`
    медленный рост. Добавить TTL-чистку рядом с политикой `OtelTelemetry`
    (финальное ревью S18 Minor-5).
+5. `src/tests/integration/test_observability.py` — при `OBSERVABILITY_ALERTS=1`
+   модульная autouse-фикстура всё ещё делает `pytest.skip`, если упала базовая
+   плоскость (jaeger/prometheus/grafana): enforced-гейт может «молча позеленеть».
+   В реальном сценарии `make infra-obs-alerts-up` вернёт non-zero, поэтому
+   не блокер. При флаге — `pytest.fail` на отсутствующие базовые порты.
+6. `src/tests/unit/test_otel_tracer.py` — `paused_monotonic` вычитается без
+   проверки Optional (`float | None`): добавить `assert ... is not None` перед
+   арифметикой (задел под static type-check).
+7. `infrastructure/observability/otel.py` — `_RunState.started_monotonic` после
+   перехода TTL на `paused_monotonic` участвует только в тест-сценарии «долгий
+   прогон»: пометить комментарием либо убрать из production-датакласса.
 
 ## Почему вне скоупа S18
 
