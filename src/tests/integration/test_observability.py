@@ -15,6 +15,7 @@ import json
 import socket
 import time
 from typing import Any
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -32,7 +33,6 @@ from text_to_sql_agent.config.settings import load_settings
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.observability.otel import OtelTelemetry
 
-_TRACE_ID = "cd" * 16  # 32 hex — валидный OTel trace id
 _HTTP_OK = 200
 _SCRAPE_TIMEOUT_S = 45.0
 _POLL_INTERVAL_S = 2.0
@@ -98,12 +98,12 @@ def _poll_until(check: Any, *, timeout: float = _SCRAPE_TIMEOUT_S) -> Any:
     return last
 
 
-def _emit_run(telemetry: OtelTelemetry) -> None:
+def _emit_run(telemetry: OtelTelemetry, trace_id: str) -> None:
     telemetry.record(
         Trace(
             event=EVENT_AGENT_START,
             payload={
-                "trace_id": _TRACE_ID,
+                "trace_id": trace_id,
                 "user_id": "u_analyst",
                 "mode": "fsm",
                 "question": "не попадает в телеметрию",
@@ -125,11 +125,11 @@ def _emit_run(telemetry: OtelTelemetry) -> None:
             },
         )
     )
-    telemetry.write_run({"trace_id": _TRACE_ID, "outcome": "done"}, latency_ms=700)
+    telemetry.write_run({"trace_id": trace_id, "outcome": "done"}, latency_ms=700)
 
 
-def _jaeger_trace(urls: dict[str, str]) -> dict[str, Any] | None:
-    response = httpx.get(f"{urls['jaeger']}/api/traces/{_TRACE_ID}", timeout=5)
+def _jaeger_trace(urls: dict[str, str], trace_id: str) -> dict[str, Any] | None:
+    response = httpx.get(f"{urls['jaeger']}/api/traces/{trace_id}", timeout=5)
     if response.status_code != _HTTP_OK:
         return None
     traces = response.json().get("data") or []
@@ -137,6 +137,9 @@ def _jaeger_trace(urls: dict[str, str]) -> dict[str, Any] | None:
 
 
 def test_trace_lands_in_jaeger_and_metrics_exposed(settings: Any, urls: dict[str, str]) -> None:
+    # Уникальный id на прогон: Jaeger сливает спаны по trace_id, а исторические
+    # прогоны (в т.ч. до фикса C1) иначе попадут в выборку и дадут ложный фикс.
+    trace_id = uuid4().hex
     telemetry = OtelTelemetry(
         traces_endpoint=settings.otel_traces_endpoint,
         service_name="agent-api-test",
@@ -146,7 +149,7 @@ def test_trace_lands_in_jaeger_and_metrics_exposed(settings: Any, urls: dict[str
     watch_breaker(telemetry, _OpenBreaker())
     runtime = AppRuntime.from_parts(settings, _StubContainer(), telemetry=telemetry)
     with TestClient(create_app(runtime=runtime)) as client:
-        _emit_run(telemetry)
+        _emit_run(telemetry, trace_id)
         telemetry.flush()
         metrics = client.get("/metrics")
         assert metrics.status_code == _HTTP_OK
@@ -155,9 +158,9 @@ def test_trace_lands_in_jaeger_and_metrics_exposed(settings: Any, urls: dict[str
         # Регресс C3: gauge читает property адаптера (без подключения — 0.0).
         assert "agent_breaker_open 1.0" in metrics.text
 
-        trace = _poll_until(lambda: _jaeger_trace(urls))
+        trace = _poll_until(lambda: _jaeger_trace(urls, trace_id))
         assert trace is not None, "спан прогона не дошёл до Jaeger"
-        assert trace["traceID"] == _TRACE_ID
+        assert trace["traceID"] == trace_id
         spans = {span["operationName"]: span for span in trace["spans"]}
         assert {"agent.run", "node.generate_sql", "llm.complete"} <= set(spans)
         # Регресс C1: Jaeger duration — микросекунды; 500 мс, а не 500 с.
