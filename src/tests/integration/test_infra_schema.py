@@ -212,12 +212,74 @@ def _expect_denied(conn: psycopg.Connection, cur: psycopg.Cursor, sql: str) -> N
 
 
 def test_agent_ro_reads_business_only(agent_ro_conn):
-    """agent_ro: SELECT бизнес-таблиц ок; query_trace и agent_* нечитаемы (whitelist, FIX-007)."""
+    """agent_ro: SELECT бизнес-таблиц ок (в скоупе прав); query_trace/agent_* нечитаемы.
+
+    0011 (S35): RLS по списку `app.allowed_tables` — выставляем identity и скоуп
+    прогона; таблица вне списка возвращает 0 строк даже с грантом (граница прав).
+    """
     with agent_ro_conn.cursor() as cur:
+        # SET LOCAL (не set_config: EXECUTE отозван миграцией 0012 — C1 S35)
+        cur.execute("SET LOCAL app.user_id = 'it-infra'")
+        cur.execute("SET LOCAL app.allowed_tables = 'orders'")
         cur.execute("SELECT count(*) FROM orders")
         assert cur.fetchone()[0] == DEMO_COUNTS["orders"]
+        # таблица в грантах 0002, но не в скоупе прогона → 0 строк (RLS 0011)
+        cur.execute("SELECT count(*) FROM customers")
+        assert cur.fetchone()[0] == 0
         for denied in ("query_trace", "agent_permissions", "agent_audit", "agent_relationships"):
             _expect_denied(agent_ro_conn, cur, f"SELECT * FROM {denied} LIMIT 1")
+
+
+def test_business_tables_rls_single_allowed_tables_policy(admin_conn):
+    """0011 (S35, аудит E2): 7 бизнес-таблиц под RLS, ровно одна политика agent_ro
+    `agent_ro_allowed_tables`; политики 0004 `agent_ro_requires_user_id` больше нет
+    (оставленная рядом PERMISSIVE-политика расширила бы доступ через ИЛИ — ловушка 1).
+    """
+    tables = _business_tables_from_migration()
+    assert len(tables) == 7, f"ожидались 7 бизнес-таблиц, найдено {tables}"
+    with admin_conn.cursor() as cur:
+        cur.execute(
+            "SELECT relname, relrowsecurity FROM pg_class WHERE relname = ANY(%s)",
+            (list(tables),),
+        )
+        flags = dict(cur.fetchall())
+        assert flags == {table: True for table in tables}, "ENABLE RLS не на всех таблицах"
+        cur.execute(
+            "SELECT tablename, policyname, cmd, roles FROM pg_policies "
+            "WHERE schemaname = 'public' AND tablename = ANY(%s)",
+            (list(tables),),
+        )
+        policies = cur.fetchall()
+    by_table: dict[str, list[tuple[str, str, list[str]]]] = {table: [] for table in tables}
+    for tablename, policyname, cmd, roles in policies:
+        by_table[tablename].append((policyname, cmd, roles))
+    for table in tables:
+        assert len(by_table[table]) == 1, f"{table}: ожидалась ровно одна политика"
+        policyname, cmd, roles = by_table[table][0]
+        assert policyname == "agent_ro_allowed_tables"
+        assert cmd == "SELECT"
+        assert roles == ["agent_ro"]
+        assert policyname != "agent_ro_requires_user_id"
+
+
+def test_agent_planner_business_tables_default_deny(postgres_available):
+    """Канон-находка canon-check S35 (warning 1): грант SELECT планёра (0002:75-79)
+    на 7 бизнес-таблицах есть, но политика — только `TO agent_ro`; RLS default-deny
+    даёт планёру 0 строк — осознанная граница, не поломка. Каталог колонок
+    (`information_schema`, S33 columns_catalog) RLS не фильтрует — жив.
+    """
+    from psycopg.conninfo import make_conninfo
+
+    password = os.getenv("AGENT_PLANNER_PASSWORD")
+    if not password:
+        pytest.fail("AGENT_PLANNER_PASSWORD не задан — граница agent_planner не проверяема")
+    dsn = make_conninfo(_dsn("POSTGRES_DSN"), user="agent_planner", password=password)
+    with psycopg.connect(dsn) as conn:
+        assert conn.execute("SELECT count(*) FROM orders").fetchone()[0] == 0
+        columns = conn.execute(
+            "SELECT count(*) FROM information_schema.columns WHERE table_name = 'orders'"
+        ).fetchone()[0]
+    assert columns > 0, "information_schema.columns под RLS обязан остаться читаемым"
 
 
 def test_agent_ro_read_only_session(agent_ro_conn):

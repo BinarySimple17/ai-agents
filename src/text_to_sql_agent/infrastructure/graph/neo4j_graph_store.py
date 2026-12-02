@@ -108,6 +108,11 @@ def _shorten(message: str) -> str:
     return message[: _ERROR_MESSAGE_MAX_CHARS - 1] + "…"
 
 
+def _counter_value(counter: dict[str, Any] | None) -> int:
+    """Счётчик settings_version → int (нет строки = 0); общий для sync/ensure (M3)."""
+    return int(counter["version"]) if counter else 0
+
+
 def _rank_paths(paths: list[JoinPath], k: int) -> list[JoinPath]:
     """Детерминированное ранжирование: убывание веса, затем меньше хопов,
     затем лексикографика rel_id (чистая функция — юнит-тесты без Neo4j)."""
@@ -223,7 +228,39 @@ class Neo4jGraphStore:
             conn.set_isolation_level(psycopg.IsolationLevel.REPEATABLE_READ)
             rows = conn.execute(_ACTIVE_EDGES_SQL).fetchall()
             counter = conn.execute(_COUNTER_SQL, (RELATIONSHIPS_COUNTER_NAME,)).fetchone()
-        return rows, int(counter["version"]) if counter else 0
+        return rows, _counter_value(counter)
+
+    def _read_registry_version(self) -> int:
+        """Ревизия реестра связей — один дешёвый запрос под agent_planner (S35).
+
+        Только счётчик (без строк реестра): ensure_synced вызывается на старте
+        каждого прогона, полная загрузка — только при расхождении (ловушка 4).
+        Соединение — на вызов, как у _read_registry (MVP без пула)."""
+        with psycopg.connect(
+            self._planner_dsn,
+            row_factory=dict_row,
+            connect_timeout=CONNECT_TIMEOUT_S,
+        ) as conn:
+            counter = conn.execute(_COUNTER_SQL, (RELATIONSHIPS_COUNTER_NAME,)).fetchone()
+        return _counter_value(counter)
+
+    def ensure_synced(self) -> SyncReport | None:
+        """Сверка ревизий реестр ↔ снапшот → синк при расхождении (S35, ADR-006 §4.3).
+
+        «Счётчик будит синк» на старте прогона: ревизии равны — снапшот свеж
+        (`None`, без сети в Neo4j на запись); расходятся — `sync()` (полная
+        перезагрузка, идемпотентна). Окно гонки (реестр изменился после чтения
+        счётчика) даёт максимум один прогон по прежнему снапшоту — следующий
+        прогон увидит расхождение; блокировка не нужна.
+        Сбой PG/Neo4j → `SchemaGraphError` (fail-closed: не «продолжим молча»).
+        """
+        try:
+            registry_version = self._read_registry_version()
+        except psycopg.Error as exc:
+            raise SchemaGraphError(f"реестр связей недоступен: {_shorten(str(exc))}") from exc
+        if registry_version == self.graph_version():
+            return None
+        return self.sync()
 
     def _load_snapshot(
         self, tables: list[str], edges: list[dict[str, Any]], graph_version: int

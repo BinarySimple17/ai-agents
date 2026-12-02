@@ -111,6 +111,12 @@ class SchemaGraphStore(Protocol):
 
     `sync` — детерминированный ETL «активные строки реестра → рёбра графа»
     (ADR-006 §4.3), идемпотентен: повторный запуск даёт тот же граф.
+    `ensure_synced` — сверка ревизий (S35/ADR-006 §4.3 «счётчик будит синк»):
+    ревизия реестра `settings_version('relationships')` (чтение под
+    `agent_planner`) против ревизии снапшота; расходятся — `sync()`, иначе
+    `None`. Сверка — внутри адаптера (composition только делегирует): слой
+    приложения о графовой памяти не знает. Сбой хранилища — `SchemaGraphError`
+    (fail-closed: потребитель не начинает прогон по устаревшему снимку молча).
     `graph_version` — ревизия снапшота (0 = снапшот ещё не загружен); пинится
     на прогон в state/кэш/аудит (resolve_access — S05/V4).
     `find_join_paths` — k взвешенных путей между парой таблиц по активным
@@ -122,6 +128,8 @@ class SchemaGraphStore(Protocol):
     """
 
     def sync(self) -> SyncReport: ...
+
+    def ensure_synced(self) -> SyncReport | None: ...
 
     def graph_version(self) -> int: ...
 

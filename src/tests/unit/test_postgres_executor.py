@@ -32,3 +32,29 @@ from text_to_sql_agent.infrastructure.persistence.postgres_executor import _clas
 )
 def test_classify_by_psycopg_mro(exception: psycopg.Error, expected: SQLFailureClass) -> None:
     assert _classify(exception) == expected
+
+
+# --- Сериализация scope → app.allowed_tables (S35, canon-check note) ---
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [
+        (None, ""),
+        ({}, ""),
+        ({"tables": []}, ""),
+        ({"tables": ["orders", "customers"]}, "customers,orders"),
+        # пробелы/пустые/не-строки — безопасно: имена тримятся, мусор отброшен
+        ({"tables": [" orders ", "", None, "customers"]}, "customers,orders"),
+        # запятая внутри имени отброшена (M4): один элемент не станет двумя
+        ({"tables": ["orders,employees", "customers"]}, "customers"),
+        # битая форма (не список) — fail-closed пустой строкой, не «всё разрешено»
+        ({"tables": "orders,customers"}, ""),
+    ],
+)
+def test_allowed_tables_value_serialization(scope, expected) -> None:
+    from text_to_sql_agent.infrastructure.persistence.postgres_executor import (
+        _allowed_tables_value,
+    )
+
+    assert _allowed_tables_value(scope) == expected

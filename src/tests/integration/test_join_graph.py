@@ -34,6 +34,9 @@ CTX = RunContext(trace_id="it-join-graph", user_id="u_logist")
 _DEMO_EDGE = "e_campaigns_orders"
 _DEMO_WEIGHT = 1.2  # сид 0003 — исходное значение для восстановления после (e)
 
+# Счётчик-триггер перестройки снапшота (ADR-006 §4.3; триггеры миграции 0001).
+_COUNTER_SQL = "SELECT version FROM settings_version WHERE name = 'relationships'"
+
 
 @pytest.fixture(scope="module")
 def settings(postgres_available, neo4j_available):
@@ -214,6 +217,51 @@ def test_registry_edit_bumps_graph_version(store, settings):
         "customers", "campaigns", ctx=CTX, allowed_tables=ALLOWED_LOGIST, k=5
     )
     assert paths[0].total_weight == pytest.approx(2.2)  # граф вернулся к сну 0003
+
+
+# --- (e2) автосинк на старте прогона: ensure_synced (S35, ADR-006 §4.3) ---
+
+
+def test_ensure_synced_noop_when_revisions_equal(store, settings, monkeypatch):
+    # «Счётчик будит синк»: ревизии равны — снапшот свеж, полной перезагрузки нет.
+    store.sync()
+    with psycopg.connect(_pg_service_dsn(settings), row_factory=dict_row) as conn:
+        counter = conn.execute(_COUNTER_SQL).fetchone()["version"]
+    version_before = store.graph_version()
+    assert version_before == counter
+    # Шпион (M2 ревью S35): no-op обязан НЕ вызывать sync — иначе полная
+    # перезагрузка с той же версией прошла бы незамеченной.
+    sync_calls: list[int] = []
+    original_sync = store.sync
+    monkeypatch.setattr(store, "sync", lambda: sync_calls.append(1) or original_sync())
+    assert store.ensure_synced() is None
+    assert sync_calls == []
+    assert store.graph_version() == version_before
+
+
+def test_ensure_synced_syncs_when_registry_bumped(store, settings):
+    # Ревизия реестра выросла (правка веса) → ensure_synced сам синкает снапшот.
+    try:
+        with psycopg.connect(_pg_service_dsn(settings), row_factory=dict_row) as conn:
+            conn.execute(
+                "UPDATE agent_relationships SET weight = 1.25 WHERE edge_id = %s",
+                (_DEMO_EDGE,),
+            )
+        with psycopg.connect(_pg_service_dsn(settings), row_factory=dict_row) as conn:
+            counter_after = conn.execute(_COUNTER_SQL).fetchone()["version"]
+        report = store.ensure_synced()
+        assert report is not None, "расхождение ревизий обязано будить синк"
+        assert report.graph_version == counter_after
+        assert store.graph_version() == counter_after
+    finally:
+        with psycopg.connect(_pg_service_dsn(settings), row_factory=dict_row) as conn:
+            conn.execute(
+                "UPDATE agent_relationships SET weight = %s WHERE edge_id = %s",
+                (_DEMO_WEIGHT, _DEMO_EDGE),
+            )
+        store.sync()
+    # После восстановления ревизии снова равны — сверка не синкает.
+    assert store.ensure_synced() is None
 
 
 # --- (f) фильтр прав: пути через недоступные таблицы не возвращаются ---

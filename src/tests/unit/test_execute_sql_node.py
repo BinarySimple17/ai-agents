@@ -70,6 +70,8 @@ def _base_state(**overrides: Any) -> dict[str, Any]:
         "skeleton": dict(_SKELETON),
         "route_flags": {},
         "error": None,
+        # S35: проверенные права — табличный скоуп RLS (0011) для ctx.scope
+        "permissions": {"orders": ["order_id"], "customers": ["id"]},
     }
     state.update(overrides)
     return state
@@ -127,6 +129,16 @@ def test_node_builds_run_context_from_state() -> None:
     make_execute_sql_node(executor)(_base_state())
     assert executor.ctxs[0].user_id == "u1"
     assert executor.ctxs[0].trace_id == "tr-1"
+    # S35/0011: скоуп RLS — проверенные права, а не таблицы SQL (граница
+    # совпадает с границей прав; ADR-005 §4 «RLS поверх scope»)
+    assert executor.ctxs[0].scope == {"tables": ["customers", "orders"]}
+
+
+def test_node_missing_permissions_scope_is_empty_fail_closed() -> None:
+    # Битая/отсутствующая карта прав → пустой скоуп (0 строк), не «всё разрешено»
+    executor = ScriptedExecutor([_rows(1)])
+    make_execute_sql_node(executor)(_base_state(permissions=None))
+    assert executor.ctxs[0].scope == {"tables": []}
 
 
 def test_node_sql_error_routes_to_diagnose_context() -> None:
@@ -194,6 +206,8 @@ def test_probe_lost_join_suspicion_when_all_tables_have_rows() -> None:
         "SELECT COUNT(*) AS probe_count FROM customers",
     ]
     assert all(ctx.user_id == "u1" for ctx in executor.ctxs[1:])  # тот же канал (Ловушка 3)
+    # Рубеж 5 (S35): проба идёт тем же ctx — тот же табличный скоуп RLS
+    assert all(ctx.scope == {"tables": ["customers", "orders"]} for ctx in executor.ctxs[1:])
     verdicts = [e.payload.get("verdict") for e in tracer.events if e.event == "execute.probe"]
     assert verdicts == ["lost_join"]
 
