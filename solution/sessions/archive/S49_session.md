@@ -1,6 +1,6 @@
 # S49 — Писатель трейса в БД: `query_trace` + `agent_audit` (BL-021)
 
-Этап: V5 (ДЗ-06 «Контроль качества») · окно 03–05.12.2026 | Владелец: агент | Зависимости: S36, S48 | Оценка: 1.5 | Статус: ◐ в работе
+Этап: V5 (ДЗ-06 «Контроль качества») · окно 03–05.12.2026 | Владелец: агент | Зависимости: S36, S48 | Оценка: 1.5 | Статус: ✅ 2026-12-02
 Фичи: feat-026 — Писатель трейса в БД: query_trace + agent_audit; их dependencies уже в passing
 Роль по фиче: закрывает feat-026 — финальная сессия, через make verify-feature
 
@@ -201,8 +201,8 @@ grep -n "закрыт" solution/backlog/archive/BL-021-trace-writer.md          
 - [x] Роль `agent_trace`: только INSERT на `query_trace` и `agent_audit` — подтверждено тестом на живой БД; права агентных ролей не расширены (`TestAppendOnly`)
 - [x] Fail-open подтверждён тестом; ruling записан в строке ARCH-GATE (`TestFailOpen`)
 - [x] Миграция с представлениями `v_metrics_*` применена; ER-модель и пакет синхронны (`alembic current` = s49_0013, живая проверка грантов)
-- [ ] `make verify-feature F=feat-026` PASS (state=passing, evidence записан); `make check` EXIT=0
-- [ ] Фичи закрыты или переданы: сессия-«закрывает» — все свои фичи в state=passing с evidence (`make verify-feature F=<id>` для каждой); сессия-«продолжает» — фича остаётся active с allowlist (`bash scripts/clean-state-check.sh . <id>`), продолжение зафиксировано в `progress.md`
+- [x] `make verify-feature F=feat-026` PASS (state=passing, evidence записан); `make check` EXIT=0 (1012 passed)
+- [x] Фичи закрыты или переданы: сессия-«закрывает» — feat-026 в state=passing с evidence (`make verify-feature F=feat-026` PASS, 7 integration)
 
 ## Ловушки
 
@@ -218,7 +218,7 @@ grep -n "закрыт" solution/backlog/archive/BL-021-trace-writer.md          
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ compliant (canon-check architect, 2026-12-02) — fail-open = канон security.md §2.2 («потеря строки трейса допустима, потеря ответа — нет»), не новое решение; PII-канал через composition-обёртку = прецедент `composition/graph_sync_runner.py` + observability §2.1/§2.2 (тексты только в `query_trace`); views читает отдельная role `agent_analytics` с SELECT только на views (warning закрыт в Task 4 — SELECT на `query_trace` не выдаётся); 0013 (грант+триггер) и обогащение `llm.*` — по security §2.2 / observability §2.1. Новый ADR не нужен.
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ Ready to merge: Yes (scoped re-review architect-агента code-reviewer) — 0C/4I/4M в ревью-1 (`9a881a1..59feba3`) → fix-волна `9a5244b` (fail-open построения строки, TTL-корреляция trace_id, интеграционный audit, BL-069, minors) + `6dc1aea` (терминал без trace_id не пишется) → re-review подтвердил все закрытия и дельту, новых находок нет; диапазон `9a881a1..6dc1aea`
 
 ## Отчёт по сессии (заполняется по факту)
 
@@ -255,7 +255,13 @@ grep -n "закрыт" solution/backlog/archive/BL-021-trace-writer.md          
     конкретизация ruling'а «отдельная read-only аналитическая роль».
   - Интеграционный скриптовый генератор выдаёт SQL без канонизации — строка `sql`
     сверяется по факту исполненного текста (`LIMIT 1000`, регистр), не по исходному.
-- Перенесено в другие сессии:
+  - Ревью: `code-reviewer` 0C/4I/4M (`9a881a1..59feba3`) → fix-волна `9a5244b` + `6dc1aea`
+    (fail-open построения строки и reset буфера, TTL-корреляция trace_id/user_id с
+    «исходный id или нет строки», интеграционный путь `agent_audit` через реальную
+    роль/грант, `trace_db_enabled=False` в чужих тестах, BL-069 PII, PAYLOAD_NODE,
+    statement_timeout, cleanup по question) → scoped re-review «Ready to merge: Yes»,
+    новых находок нет. `make check` 1012 passed; `make verify-feature F=feat-026` PASS.
+  - Перенесено в другие сессии:
   - S50 (agent-api): писатель — один экземпляр на активный прогон процесса; для
     многопоточного HTTP нужен экземпляр/контекст на прогон (зафиксировано docstring;
     ADR-012 — S50).
