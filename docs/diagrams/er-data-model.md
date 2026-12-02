@@ -207,7 +207,9 @@ erDiagram
   PERMISSIVE-политики складываются через ИЛИ, вторая рядом расширила бы доступ.
   `agent_planner` (SELECT-грант 0002) на бизнес-таблицах получает 0 строк —
   default-deny RLS, не поломка: реестр/права/`information_schema` (columns_catalog)
-  RLS не фильтруются.
+  RLS не фильтруются. GUC выставляются utility-`SET LOCAL` до запроса;
+  `set_config` отозван у PUBLIC/`agent_ro` (0012, C1 ревью S35) — сырой SQL не
+  перепишет GUC рубежа.
 - **Таблицы настроек — данные, не конфиг** (ADR-005/006): `agent_permissions`,
   `agent_user_roles`, `agent_relationships` редактируются владельцами (реестр —
   только через ревью, роль `registry_writer`); агент только читает. Роль —

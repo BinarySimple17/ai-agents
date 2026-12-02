@@ -21,9 +21,13 @@
   НЕ против внедрения SQL: `SET TRANSACTION READ WRITE` в той же транзакции его
   снял бы, но пользовательский SQL не доходит — multi-command режет `prepare=True`,
   SET/`COPY`/`DO` держит AST-валидатор (рубеж 2);
-- `set_config('app.user_id' / 'app.trace_id' / 'app.allowed_tables', …, is_local=true)` —
-  эквивалент `SET LOCAL` с bind-параметрами (значения — данные, не литералы SQL):
-  RLS (рубеж 5) и корреляция аудита БД (security §2.1, ADR-011).
+- `SET LOCAL app.user_id / app.trace_id / app.allowed_tables = <Literal>` —
+  значения подставляются `psycopg.sql.Literal` (данные, не литералы SQL): RLS
+  (рубеж 5) и корреляция аудита БД (security §2.1, ADR-011). `set_config` НЕ
+  используется намеренно (C1 ревью S35): custom GUC пишется любой ролью, и
+  сырой SQL мог переписать GUC рубежа одной инструкцией-CTE; `set_config`
+  отозван у PUBLIC/`agent_ro` (миграция 0012), а `SET` — utility-инструкция,
+  которую нельзя вложить в SELECT (multi-command режет `prepare=True`).
 
 RLS (миграции 0004 → 0011): все 7 бизнес-таблиц отдают строки только при выставленных
 `app.user_id` И таблице в `app.allowed_tables` — fail-closed по построению
@@ -49,6 +53,7 @@ FeatureNotSupported/ProgrammingError → SYNTAX (грамматика, DML, от
 from typing import Any
 
 import psycopg
+from psycopg import sql as pgsql
 from psycopg.rows import dict_row
 
 from text_to_sql_agent.application.ports.sql_executor import (
@@ -115,14 +120,17 @@ def _allowed_tables_value(scope: dict[str, Any] | None) -> str:
     элементы не тримит, `' orders'` ≠ `'orders'` — пробел дал бы тихие 0 строк
     (canon-check S35 note). Имена — из проверенных прав (state.permissions), не
     из текста SQL. Отсутствующий/битый scope или пустой список → пустая строка:
-    fail-closed (0 строк), не «всё разрешено» (S00-8).
+    fail-closed (0 строк), не «всё разрешено» (S00-8). Имя с запятой/пробелом
+    внутри отбрасывается (fail-closed): иначе один элемент стал бы двумя.
     """
     if not isinstance(scope, dict):
         return ""
     raw = scope.get("tables")
     if not isinstance(raw, (list, tuple, set, frozenset)):
         return ""
-    names = {name.strip() for name in raw if isinstance(name, str) and name.strip()}
+    names = {
+        name.strip() for name in raw if isinstance(name, str) and name.strip() and "," not in name
+    }
     return ",".join(sorted(names))
 
 
@@ -175,13 +183,19 @@ class PostgresExecutor:
             # Второй замок read-only (S45): роль-дефолт — единственный замок, и его
             # снимают смена DSN/роли и дрейф default; SET LOCAL от них не зависит
             conn.execute("SET LOCAL transaction_read_only = on")
-            conn.execute("SELECT set_config('app.user_id', %s, true)", (ctx.user_id,))
-            conn.execute("SELECT set_config('app.trace_id', %s, true)", (ctx.trace_id,))
-            # Рубеж 5 (0011): табличный скоуп прогона — RLS отдаёт строки только
-            # таблицам из списка прав; пустой scope → 0 строк (fail-closed), не «всё».
+            # Рубеж 5 (C1 ревью S35): GUC — только utility-SET с безопасным
+            # литералом. set_config отозван (0012): пользовательский SQL не
+            # перепишет GUC рубежа CTE-инструкцией.
+            conn.execute(pgsql.SQL("SET LOCAL app.user_id = {}").format(pgsql.Literal(ctx.user_id)))
             conn.execute(
-                "SELECT set_config('app.allowed_tables', %s, true)",
-                (_allowed_tables_value(ctx.scope),),
+                pgsql.SQL("SET LOCAL app.trace_id = {}").format(pgsql.Literal(ctx.trace_id))
+            )
+            # Табличный скоуп прогона — RLS отдаёт строки только таблицам из
+            # списка прав; пустой scope → 0 строк (fail-closed), не «всё».
+            conn.execute(
+                pgsql.SQL("SET LOCAL app.allowed_tables = {}").format(
+                    pgsql.Literal(_allowed_tables_value(ctx.scope))
+                )
             )
             # prepare=True → extended protocol: PostgreSQL отвергает multi-command
             # («cannot insert multiple commands…»). Без него psycopg уходит в simple

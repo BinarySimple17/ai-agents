@@ -108,6 +108,11 @@ def _shorten(message: str) -> str:
     return message[: _ERROR_MESSAGE_MAX_CHARS - 1] + "…"
 
 
+def _counter_value(counter: dict[str, Any] | None) -> int:
+    """Счётчик settings_version → int (нет строки = 0); общий для sync/ensure (M3)."""
+    return int(counter["version"]) if counter else 0
+
+
 def _rank_paths(paths: list[JoinPath], k: int) -> list[JoinPath]:
     """Детерминированное ранжирование: убывание веса, затем меньше хопов,
     затем лексикографика rel_id (чистая функция — юнит-тесты без Neo4j)."""
@@ -223,7 +228,7 @@ class Neo4jGraphStore:
             conn.set_isolation_level(psycopg.IsolationLevel.REPEATABLE_READ)
             rows = conn.execute(_ACTIVE_EDGES_SQL).fetchall()
             counter = conn.execute(_COUNTER_SQL, (RELATIONSHIPS_COUNTER_NAME,)).fetchone()
-        return rows, int(counter["version"]) if counter else 0
+        return rows, _counter_value(counter)
 
     def _read_registry_version(self) -> int:
         """Ревизия реестра связей — один дешёвый запрос под agent_planner (S35).
@@ -237,7 +242,7 @@ class Neo4jGraphStore:
             connect_timeout=CONNECT_TIMEOUT_S,
         ) as conn:
             counter = conn.execute(_COUNTER_SQL, (RELATIONSHIPS_COUNTER_NAME,)).fetchone()
-        return int(counter["version"]) if counter else 0
+        return _counter_value(counter)
 
     def ensure_synced(self) -> SyncReport | None:
         """Сверка ревизий реестр ↔ снапшот → синк при расхождении (S35, ADR-006 §4.3).

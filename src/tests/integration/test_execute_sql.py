@@ -204,7 +204,7 @@ def test_rls_bonuses_visible_with_user_id(executor, ctx) -> None:
 
 
 def test_rls_tripwire_zero_rows_without_user_id(ro_dsn) -> None:
-    # Прямое подключение agent_ro БЕЗ set_config('app.user_id'): tripwire молчит — 0 строк
+    # Прямое подключение agent_ro БЕЗ SET app.user_id: tripwire молчит — 0 строк
     with psycopg.connect(ro_dsn, row_factory=dict_row) as conn:
         row = conn.execute("SELECT count(*) AS n FROM employees").fetchone()
     assert row["n"] == 0
@@ -212,13 +212,40 @@ def test_rls_tripwire_zero_rows_without_user_id(ro_dsn) -> None:
 
 # --- Рубеж 5b: RLS по списку таблиц (0011/S35, аудит E2) ---
 
+_ALL_BUSINESS_TABLES = (
+    "customers",
+    "campaigns",
+    "products",
+    "orders",
+    "order_items",
+    "employees",
+    "bonuses",
+)
+
 
 def test_without_scope_all_business_tables_zero_rows(executor) -> None:
     # Scope отсутствует → app.allowed_tables пуст → fail-closed: 0 строк на всех
     # 7 бизнес-таблицах (не «всё»), даже при выставленном user_id.
-    for table in ("customers", "orders", "order_items", "products", "campaigns"):
+    for table in _ALL_BUSINESS_TABLES:
         result = executor.execute(QueryRequest(sql=f"SELECT * FROM {table}"), ctx=_ctx(None))
         assert result.row_count == 0, f"{table}: без scope RLS обязан отдать 0 строк"
+
+
+def test_forged_guc_via_set_config_denied(executor) -> None:
+    """C1 ревью S35 (bite): сырой SQL не может переписать GUC рубежа.
+
+    До фикса (0011 + set_config PUBLIC) CTE выставлял себе `employees` и читал
+    12 строк при scope `{orders}`; после 0012 (revoke set_config) — отказ прав
+    (permission_denied), запрос не исполняется. Тест падает на до-фиксовом коде.
+    """
+    forged = (
+        "WITH s AS MATERIALIZED "
+        "(SELECT set_config('app.allowed_tables', 'employees', true)) "
+        "SELECT e.* FROM employees e, s"
+    )
+    with pytest.raises(SQLExecutionError) as exc:
+        executor.execute(QueryRequest(sql=forged), ctx=_ctx({"tables": ["orders"]}))
+    assert exc.value.error_class == SQLFailureClass.PERMISSION_DENIED
 
 
 def test_scope_allows_only_listed_tables(executor) -> None:

@@ -172,14 +172,14 @@ uv run --env-file .env python -m apps.cli "Сколько заказов у кл
 
 ## Критерии приёмки
 
-- [ ] Обход валидатора (сырой SQL под `agent_ro` с чужой таблицей) возвращает 0 строк — integration-тест, падающий на до-фиксовом коде
-- [ ] Без scope — 0 строк на всех бизнес-таблицах; со scope — только разрешённые
-- [ ] FSM без регрессий (контур исполнения один — тул-контур удалён, S39/D-041): verification feat-002/005/011/013 прогнаны; happy-path hw-05 даёт прежний ответ
-- [ ] Синк графа происходит сам при устаревшем снимке; при равных ревизиях вызова нет; недоступный синк — честный отказ
-- [ ] Миграция — новый файл, идемпотентна, чистая комната зелёная; er/security/ADR-005/ADR-006/ADR-013/S00 синхронны
-- [ ] `agent_planner` на 7 бизнес-таблицах → 0 строк (default-deny RLS, явный ассерт), `columns_catalog` жив
-- [ ] `docs/onboarding-kit.md` — контракт роли источника + capability-check с честным статусом (рамка §10.1/R7)
-- [ ] `make check` EXIT=0, CI зелёный (S30); вердикт ARCH-GATE записан до кода
+- [x] Обход валидатора (сырой SQL под `agent_ro` с чужой таблицей) возвращает 0 строк — integration-тест, падающий на до-фиксовом коде
+- [x] Без scope — 0 строк на всех бизнес-таблицах; со scope — только разрешённые
+- [x] FSM без регрессий (контур исполнения один — тул-контур удалён, S39/D-041): verification feat-002/005/011/013 прогнаны; happy-path hw-05 даёт прежний ответ
+- [x] Синк графа происходит сам при устаревшем снимке; при равных ревизиях вызова нет; недоступный синк — честный отказ
+- [x] Миграция — новый файл, идемпотентна, чистая комната зелёная; er/security/ADR-005/ADR-006/ADR-013/S00 синхронны
+- [x] `agent_planner` на 7 бизнес-таблицах → 0 строк (default-deny RLS, явный ассерт), `columns_catalog` жив
+- [x] `docs/onboarding-kit.md` — контракт роли источника + capability-check с честным статусом (рамка §10.1/R7)
+- [x] `make check` EXIT=0, CI зелёный (S30); вердикт ARCH-GATE записан до кода
 
 ## Ловушки
 
@@ -208,8 +208,79 @@ uv run --env-file .env python -m apps.cli "Сколько заказов у кл
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - **Task 1** — миграция `src/migrations/versions/20261202_0011_rls_allowed_tables.py`:
+    все 7 бизнес-таблиц `ENABLE RLS` (без FORCE), одна политика на таблицу
+    `agent_ro_allowed_tables` (`app.user_id IS NOT NULL AND '<table>' = ANY(
+    string_to_array(current_setting('app.allowed_tables', true), ','))`), политика
+    0004 снята; `downgrade` возвращает 0004. `make infra-migrate` дважды — no-op.
+    Чистая комната (temp-БД → `alembic upgrade head`): head=`s35_0011_rls_allowed_tables`,
+    RLS 7/7, ровно одна политика, демо-данные 400 заказов — PASS (БД удалена).
+  - **Task 2** — `PostgresExecutor` выставляет `app.allowed_tables` из `ctx.scope`
+    (`_allowed_tables_value`: имена через запятую без пробелов, `sorted`+`strip`;
+    пустой/битый scope → `""`). Unit — 6 кейсов сериализации; integration —
+    без scope 0 строк по всем таблицам, scope `{orders}` — только orders,
+    **регрессия «сырой `SELECT * FROM bonuses` без прав → 0 строк»**, контроль
+    «с bonuses → 7 строк». Bite подтверждён независимо: temp-БД на ревизии
+    0010 → probe под `agent_ro` (user_id, без scope) = **7 строк**, после
+    upgrade head = **0 строк** (7 → 0).
+  - **Task 3** — `make_execute_sql_node` кладёт проверенные права в
+    `ctx.scope={"tables": sorted(permissions)}` (не таблицы SQL); проба COUNT —
+    тот же `ctx` (ассерт в unit); нет карты прав → пустой скоуп (fail-closed).
+    `RunContext.scope` docstring — формат/ключ `app.allowed_tables`.
+  - **Task 4** — порт `SchemaGraphStore.ensure_synced() -> SyncReport | None`;
+    `Neo4jGraphStore._read_registry_version` + `ensure_synced` (ревизии равны —
+    `None`; расходятся — `sync()`); composition-обёртка `GraphSyncRunner`
+    (composition) до `answer_question.run`, событие `graph.sync`
+    (synced|fresh|unavailable), сбой → fail-исход `graph_sync_unavailable`
+    (S00-8), `resume` не сверяет. Integration: no-op при равных ревизиях, синк
+    при росте (вес demo-ребра, восстановление в finally); unit обёртки — 4.
+  - **Task 5** — docs в коммите: ADR-005 v1.6 (§4), ADR-006 v1.11 (§4.3),
+    ADR-013 §4.4/§5, security v2.4 §2.1 (в т.ч. planner default-deny, columns_catalog
+    жив), er-data-model v1.12 (RLS-строка), S00 контракт 4 (+`ensure_synced`,
+    ctx.scope) + строка «Правки», ARCHITECTURE (+`ensure_synced`), quality-document
+    (db/join_graph/retry_cycle), `feature_list.json` behavior feat-002/013.
+  - **Task 6** — layer 3: happy-path hw-05 — маршрут FSM до `done`, ответ прежний
+    «У клиентов из РФ оформлено 100 заказов»; live-отрицательная сцена под
+    `agent_ro`: `user_id` без `allowed_tables` → 0 строк, `scope=employees` → 12,
+    `bonuses` вне scope → 0.
+  - **Task 7** — `docs/onboarding-kit.md`: контракт роли `agent_ro` источника
+    (read-only, timeout, `GRANT SELECT` по allowlist) + capability-check с
+    честными статусами PASS/FAIL/UNKNOWN; DDL re-homing (R8); код-проба — волна 1.
+  - Верификация: `make check` EXIT=0 — **987 passed** (было 968: +19 тестов),
+    import-linter 10/10, self-tests ritual scripts 29/0; verification-команды
+    feat-002/005/007/011/013 — EXIT=0 каждый (17/16/14/148/22 passed).
+    Коммит волны — `80dced2`.
+  - **Fix-волна-1 по ревью-1** (`7468215..80dced2`, вердикт «No», 1C/2I/6M):
+    - **C1 (Critical)** — GUC рубежа был forgeable: custom GUC пишется любой ролью,
+      `set_config` доступен PUBLIC, и CTE-инструкция переписывала
+      `app.allowed_tables` (воспроизведено: 12 строк `employees` при scope
+      `{orders}`). Фикс: миграция 0012 — `REVOKE EXECUTE ON FUNCTION
+      pg_catalog.set_config(text,text,boolean) FROM PUBLIC, agent_ro`; исполнитель
+      выставляет GUC через utility-`SET LOCAL ... = psycopg.sql.Literal` (нельзя
+      вложить в SELECT, multi-command режет `prepare=True`). Bite-регрессия
+      `test_forged_guc_via_set_config_denied`: до фикса 12 строк, после —
+      `permission_denied`; на стенде после 0012 форжа отклонена, обычный запрос
+      работает. Чистая комната на новом head (`s35_0012_revoke_set_config`) — PASS;
+      bite 7→0 — PASS (probe переведён на `SET LOCAL`).
+    - **I1** — событие `graph.sync` внесено в реестр `docs/observability.md` v1.8
+      (payload: user_id/trace_id/action[, detail]).
+    - **I2** — прозаическая часть ADR-005 §4 (и вариант D) синхронизирована:
+      `app.allowed_tables` + отзыв `set_config`; утверждение «агент не ослабит
+      рубеж» теперь истинно.
+    - Minor: M1 — no-scope тест перебирает все 7 таблиц; M2 — шпион на `sync`
+      в no-op тесте `ensure_synced`; M3 — `_counter_value` (DRY счётчика);
+      M4 — имя с запятой отбрасывается (fail-closed); M5 — корреляция
+      user_id/trace_id в `graph.sync`; M6 — `Mapping` вместо `dict` для
+      state.permissions в узле.
+  - Верификация после fix-волны: `make check` — см. ниже; чистая комната и bite
+    перепрогнаны на head 0012.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - Окно сессии — 14–20.12.2026, старт по команде владельца 2026-12-02 (раньше
+    окна; рамка §10.1 S47 «окно не менялось» — старт не сдвигает план-график).
+  - Task 7 добавлен на ARCH-GATE (canon-check warning 2: рамка onboarding-kit была
+    в скоупе без задачи-артефакта) — спецификация, не реализация волны.
+  - `_allowed_tables_value` вынесен в чистую функцию исполнителя (unit без БД) —
+    плановая «проверка значения подстановки» без интеграционной БД.
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/ (см. backlog/README.md)]
+  - Код-проба capability-check и подключение внешних БД — BL-067 волна 1 (R6:
+    после заморозки ДЗ-06); здесь — только спецификация (Task 7).

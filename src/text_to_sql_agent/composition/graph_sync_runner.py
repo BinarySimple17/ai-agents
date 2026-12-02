@@ -43,10 +43,16 @@ class GraphSyncRunner:
         self._tracer = tracer
 
     def run(self, state: Mapping[str, Any], *, thread_id: str | None = None) -> dict[str, Any]:
+        # Корреляция события с прогоном (M5 ревью S35): user_id/trace_id — как
+        # у соседних событий (execute.probe/plan_joins.*); state.start наполнен.
+        correlation = {
+            "user_id": state.get("user_id"),
+            "trace_id": state.get("trace_id"),
+        }
         try:
             report = self._graph_store.ensure_synced()
         except SchemaGraphError as exc:
-            self._record({"action": "unavailable", "detail": str(exc)})
+            self._record({**correlation, "action": "unavailable", "detail": str(exc)})
             return {
                 **state,
                 "outcome": "fail",
@@ -55,7 +61,7 @@ class GraphSyncRunner:
                     "message": GRAPH_SYNC_UNAVAILABLE_MESSAGE,
                 },
             }
-        self._record({"action": "synced" if report is not None else "fresh"})
+        self._record({**correlation, "action": "synced" if report is not None else "fresh"})
         return self._runner.run(state, thread_id=thread_id)
 
     def resume(self, answer: str, *, thread_id: str, question: str | None = None) -> dict[str, Any]:

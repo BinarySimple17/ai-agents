@@ -218,8 +218,9 @@ def test_agent_ro_reads_business_only(agent_ro_conn):
     прогона; таблица вне списка возвращает 0 строк даже с грантом (граница прав).
     """
     with agent_ro_conn.cursor() as cur:
-        cur.execute("SELECT set_config('app.user_id', 'it-infra', false)")
-        cur.execute("SELECT set_config('app.allowed_tables', 'orders', false)")
+        # SET LOCAL (не set_config: EXECUTE отозван миграцией 0012 — C1 S35)
+        cur.execute("SET LOCAL app.user_id = 'it-infra'")
+        cur.execute("SET LOCAL app.allowed_tables = 'orders'")
         cur.execute("SELECT count(*) FROM orders")
         assert cur.fetchone()[0] == DEMO_COUNTS["orders"]
         # таблица в грантах 0002, но не в скоупе прогона → 0 строк (RLS 0011)

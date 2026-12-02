@@ -54,14 +54,27 @@ def test_fresh_snapshot_delegates_without_sync_event() -> None:
     assert store.calls == 1
     assert inner.runs == [(state, "t1")]
     assert tracer.events[-1].event == "graph.sync"
-    assert tracer.events[-1].payload == {"action": "fresh"}
+    assert tracer.events[-1].payload == {
+        "user_id": None,
+        "trace_id": None,
+        "action": "fresh",
+    }
 
 
 def test_synced_reports_action_synced() -> None:
     inner, tracer = _InnerRunner(), RecordingTracer()
     report = SyncReport(nodes=7, edges=6, graph_version=42)
     GraphSyncRunner(inner, _Store(report=report), tracer=tracer).run({})
-    assert tracer.events[-1].payload == {"action": "synced"}
+    assert tracer.events[-1].payload["action"] == "synced"
+
+
+def test_event_carries_run_correlation() -> None:
+    # M5 ревью S35: событие связано с прогоном (user_id/trace_id), как соседние.
+    inner, tracer = _InnerRunner(), RecordingTracer()
+    GraphSyncRunner(inner, _Store(), tracer=tracer).run({"user_id": "u_logist", "trace_id": "tr-1"})
+    payload = tracer.events[-1].payload
+    assert payload["user_id"] == "u_logist"
+    assert payload["trace_id"] == "tr-1"
 
 
 def test_sync_failure_is_honest_fail_not_stale_run() -> None:

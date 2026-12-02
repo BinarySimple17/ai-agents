@@ -23,6 +23,7 @@ diagnose (``FLAG_EXECUTE_DEFECT``, дефект не чинится разбор
 resolve_access → rejected).
 """
 
+from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
@@ -88,6 +89,16 @@ _GENERIC_SQL_ERROR_MESSAGE = _SQL_ERROR_MESSAGES[SQLFailureClass.UNKNOWN.value]
 # validate_sql_node — один источник в s9_messages (ревью S33 M-4)
 _DEFECT_MESSAGE = ACL_DENIED_MESSAGE
 _PROBE_LOST_JOIN_MESSAGE = NO_MATCH_MESSAGE
+
+
+def _scope_tables(permissions: Any) -> list[str]:
+    """Проверенные права (`{table: [columns]}`) → отсортированный список таблиц.
+
+    Не-Mapping/битая форма → пустой список: RLS fail-closed (0 строк), не «всё».
+    """
+    if not isinstance(permissions, Mapping):
+        return []
+    return sorted(permissions)
 
 
 def _drop_stale_result(state: dict[str, Any]) -> dict[str, Any]:
@@ -162,11 +173,9 @@ def make_execute_sql_node(
             # не таблицы SQL: граница БД совпадает с границей прав и не зависит от
             # вердикта валидатора (ADR-005 §4 «RLS поверх scope»; ruling S35).
             # Битая/отсутствующая карта прав → пустой список: fail-closed (0 строк).
-            scope={
-                "tables": sorted(permissions)
-                if isinstance((permissions := state.get("permissions")), dict)
-                else []
-            },
+            # Mapping, не dict (M6 ревью S35): как в diagnose_error — иной Mapping
+            # не должен молча терять скоуп.
+            scope={"tables": _scope_tables(state.get("permissions"))},
         )
         result = ExecuteSqlNode(executor).run(dict(state), ctx=ctx)
         update: dict[str, Any] = {

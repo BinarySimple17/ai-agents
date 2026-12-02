@@ -46,6 +46,8 @@ def test_classify_by_psycopg_mro(exception: psycopg.Error, expected: SQLFailureC
         ({"tables": ["orders", "customers"]}, "customers,orders"),
         # пробелы/пустые/не-строки — безопасно: имена тримятся, мусор отброшен
         ({"tables": [" orders ", "", None, "customers"]}, "customers,orders"),
+        # запятая внутри имени отброшена (M4): один элемент не станет двумя
+        ({"tables": ["orders,employees", "customers"]}, "customers"),
         # битая форма (не список) — fail-closed пустой строкой, не «всё разрешено»
         ({"tables": "orders,customers"}, ""),
     ],
