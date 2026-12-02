@@ -95,25 +95,29 @@ test_semantics_hint_still_suppresses_catalog_when_issues_present               #
 
 **Ветка:** `feat-025-columns-catalog-cache`, deps: B закрыта.
 
+**Порт `CatalogRevision` заведён до A-lite** (0.4 — R6 «до A-lite — только пункт 0.4», S47):
+ключ кэша — `CatalogRevision.revision()` (A′, R5/§7 db-separation.md), не alembic head
+(alembic не отражает GRANT-дрейфт и требует GRANT на `alembic_version`).
+
 | Ч | Задача |
 |---|---|
-| 0.5 | ARCH-GATE: R1 (кэш в сервисе per R3 S05), R2 (два режима свежести), R3 (probe: alembic+GRANT vs TTL), R4 (fail-closed), R5 (процесс-локальный, не Valkey) |
+| 0.5 | ARCH-GATE: R1 (кэш в сервисе per R3 S05), R2 (два режима свежести), R3 (probe: `CatalogRevision` A′ — порт 0.4/S47; TTL — только ограничитель частоты, R5/вариант E §7 db-separation.md), R4 (fail-closed), R5 (процесс-локальный, не Valkey) |
 | 1.0 | Тесты до реализации (список ниже) |
 | 1.5 | `ColumnsCatalogCache` (application/services): `{rev: {table: cols}}`, добор недостающих, сброс по rev, probe-сбой → `RightsUnavailableError` наружу |
-| 0.5 | Порт + адаптер `schema_revision()` (alembic-вариант) **или** clock-шов (TTL) |
+| 0.5 | Адаптер A′ порта `CatalogRevision` (порт заведён 0.4/S47 — R6): хэш `information_schema.columns` в скоупе под ролью каталога (GRANT-дрейфт меняет хэш); TTL — только ограничитель частоты пробы (вариант E, §7 db-separation.md) |
 | 1.0 | Composition: обёртка в узел и в `DiagnoseService`; wiring-тест общего экземпляра |
-| 0.5 | GRANT-миграция `alembic_version` (alembic-вариант, через владельца; носитель BL-047) |
 | 1.0 | Docs + bite + `make check` + REVIEW-GATE |
 
 ```
-test_columns_catalog_cache_scans_once_per_schema_revision
+test_columns_catalog_cache_scans_once_per_catalog_revision
 test_columns_catalog_cache_refetches_on_revision_change
 test_columns_catalog_cache_probe_failure_is_fail_closed
 test_absent_table_not_cached_as_absent                       # GRANT-дрейф переспрашивается
 test_rights_update_effective_next_query_with_cached_catalog  # NFR-5
-test_data_catalog_not_cached_by_schema_revision              # стык 3
+test_data_catalog_not_cached_by_catalog_revision             # стык 3
 test_three_seams_share_one_catalog_cache                     # wiring
 test_cached_catalog_hints_remain_grant_filtered              # NFR-4
+test_catalog_revision_hash_changes_on_grant_revoke          # 0.4-пин: GRANT отозван → хэш изменился (R5/§9 db-separation.md)
 ```
 
 ---
@@ -124,8 +128,8 @@ test_cached_catalog_hints_remain_grant_filtered              # NFR-4
 |---|---|---|---|---|
 | 0 | 2–3 | нет | prd/ADR-002/c4-l3/state-agent/hw-01 | низкий |
 | B | 11–14 | нет | ADR-005/prd FR-5/security/ADR-002/RISKS | средний: переворот двух пинов + pre-flight |
-| A-lite | 5–7 | GRANT (alembic-вариант) | ADR-005/ADR-009/ER/observability | низкий |
+| A-lite | 5–7 | нет (порт A′ `CatalogRevision` — 0.4/S47; GRANT-миграция не нужна) | ADR-005/ADR-009/ER/observability | низкий |
 
-**Что решает владелец до старта B:** подтвердить R1 (переворот S33 R2-пина), R3 (BL-062), R4 (контракт формулировок S34); назначить номера фич/сессий и SHA ветвления. **До A-lite:** выбрать probe-fork (alembic+GRANT vs TTL) и носитель миграции.
+**Что решает владелец до старта B:** подтвердить R1 (переворот S33 R2-пина), R3 (BL-062), R4 (контракт формулировок S34); назначить номера фич/сессий и SHA ветвления. **~~До A-lite: выбрать probe-fork (alembic+GRANT vs TTL) и носитель миграции.~~** — решено: probe-fork — A′ (`CatalogRevision`, R5/§7 db-separation.md; порт заведён 0.4/S47), GRANT-миграция `alembic_version` не нужна.
 
 Скажите «стартуй волну 0» — и я разверну её в файл сессии по вашему шаблону (шапка ◐, критерии приёмки, ARCH-GATE-строка, docs-список).
