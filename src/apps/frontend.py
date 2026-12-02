@@ -139,7 +139,8 @@ async function agentStream(url, body) {
       }
     }
   } catch (error) {
-    terminal = false;
+    // Обрыв чтения: terminal сохраняет факт уже показанного терминального кадра —
+    // иначе error затрёт полученный результат (finally ниже).
   } finally {
     if (!terminal) {
       emitEvent(__EVENT__, {type: 'error', payload: {message: __UNAVAILABLE__}});
@@ -154,12 +155,16 @@ function resumeAgent(threadId, answer) {
 
 
 def _stream_script() -> str:
-    """Собрать JS-транспорт: только доверенные константы (I5 ревью)."""
+    """Собрать JS-транспорт: доверенные константы, подставляемые как JS-литералы.
+
+    json.dumps для КАЖДОГО значения (C-new ревью): без кавычек `emitEvent(agent_event)`
+    и `agentStream(/api/ask)` — синтаксические ошибки, а не имена/пути.
+    """
     substitutions = {
-        "__EVENT__": EVENT_AGENT,
+        "__EVENT__": json.dumps(EVENT_AGENT),
         "__UNAVAILABLE__": json.dumps(UPSTREAM_UNAVAILABLE_MESSAGE, ensure_ascii=False),
-        "__ASK_PATH__": API_ASK_PATH,
-        "__RESUME_PREFIX__": API_RESUME_PREFIX,
+        "__ASK_PATH__": json.dumps(API_ASK_PATH),
+        "__RESUME_PREFIX__": json.dumps(API_RESUME_PREFIX),
     }
     script = _STREAM_SCRIPT_TEMPLATE
     for placeholder, value in substitutions.items():

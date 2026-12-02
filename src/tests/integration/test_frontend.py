@@ -16,6 +16,8 @@ JS — только транспорт SSE. Исключение — регре�
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 import anyio
@@ -398,9 +400,36 @@ def test_contract_text_is_never_rendered_as_markup() -> None:
         assert banned not in source
     # Транспорт обязан быть: события уходят в Python, а не строят DOM.
     script = frontend._stream_script()
-    assert f"emitEvent({frontend.EVENT_AGENT}" in script
+    assert f"emitEvent({json.dumps(frontend.EVENT_AGENT)}" in script
     assert "__EVENT__" not in script and "__UNAVAILABLE__" not in script
     assert "fetch(url" in script
+
+
+def test_stream_transport_substitutions_are_js_literals() -> None:
+    """C-new ревью: подстановки — JS-литералы (кавычки), иначе скрипт не парсится."""
+    script = frontend._stream_script()
+    assert f"emitEvent({json.dumps(frontend.EVENT_AGENT)}, {{type: 'error'" in script
+    assert f"agentStream({json.dumps(frontend.API_ASK_PATH)}, {{question" in script
+    assert f"agentStream({json.dumps(frontend.API_RESUME_PREFIX)} + encodeURIComponent" in script
+    # Шаблонные плейсхолдеры не должны просочиться ни в одном месте.
+    for placeholder in ("__EVENT__", "__UNAVAILABLE__", "__ASK_PATH__", "__RESUME_PREFIX__"):
+        assert placeholder not in script
+
+
+def test_stream_transport_is_valid_javascript(tmp_path) -> None:
+    """Скрипт транспорта — синтаксически валидный JS (node --check, если есть node)."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node не установлен — проверяются только литералы подстановок")
+    script_path = tmp_path / "stream.js"
+    script_path.write_text(frontend._stream_script(), encoding="utf-8")
+    completed = subprocess.run(  # noqa: S603 — фиксированный argv, путь из tmp_path
+        [node, "--check", str(script_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
 
 
 def test_terminal_guard_in_stream_transport() -> None:
@@ -414,11 +443,21 @@ def test_terminal_guard_in_stream_transport() -> None:
 
 
 def test_fail_outcome_uses_contract_error_message() -> None:
-    """M9 ревью: бизнес-текст `error.message` контракта не выбрасывается."""
+    """M9 ревью: безопасное `error.message` контракта (`api_boundary_error`) не выбрасывается."""
     error = {"class": "api_boundary_error", "message": "прогон прерван на границе API"}
     assert outcome_text("fail", None, error) == error["message"]
     assert outcome_text("fail", {"text": ""}, error) == error["message"]
     assert outcome_text("fail", None, None) == OUTCOME_FALLBACKS["fail"]
+
+
+def test_technical_error_message_is_not_shown_to_user() -> None:
+    """I-new ревью: техническая диагностика другого класса в браузер не идёт."""
+    technical = {
+        "class": "LLMRequestError",
+        "message": "шлюз LLM недоступен: SDK-ошибка шлюза: http://127.0.0.1:1234/v1",
+    }
+    assert outcome_text("degrade", None, technical) == OUTCOME_FALLBACKS["degrade"]
+    assert outcome_text("fail", None, technical) == OUTCOME_FALLBACKS["fail"]
 
 
 class _FakeClock:
@@ -516,3 +555,21 @@ def test_agent_event_reaches_page_client(api) -> None:
     page = frontend._PAGE_UI[page_client.id]
     assert page.status.text == "Готово"
     assert page.result.default_slot.children, "результат должен отрендериться"
+
+
+def test_page_state_survives_reconnect_and_clears_on_delete(api) -> None:
+    """I1 ревью: реконнект (disconnect) не теряет состояние; удаление клиента — чистит."""
+    client, _, _, _ = api
+    _login(client)
+    before = set(Client.instances)
+    client.get("/")
+    page_client = next(c for cid, c in Client.instances.items() if cid not in before)
+    assert page_client.id in frontend._PAGE_UI
+
+    for handler in list(page_client.disconnect_handlers):
+        page_client.safe_invoke(handler)
+    assert page_client.id in frontend._PAGE_UI, "реконнект не должен терять состояние страницы"
+
+    for handler in list(page_client.delete_handlers):
+        page_client.safe_invoke(handler)
+    assert page_client.id not in frontend._PAGE_UI

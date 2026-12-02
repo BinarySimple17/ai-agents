@@ -82,23 +82,31 @@ def stage_text(node: str) -> str:
     return STAGE_LABELS.get(node, node)
 
 
+# Классы ошибок контракта, чьё `message` — фиксированный пользовательский текст
+# (`build_fail_contract` границы API). Сообщения прочих классов — технические
+# (напр. «шлюз LLM недоступен: SDK-ошибка...»), в браузер не идут (I-new ревью).
+USER_SAFE_ERROR_CLASSES = frozenset({"api_boundary_error"})
+
+
 def outcome_text(
     outcome: str | None,
     answer: dict[str, Any] | None,
     error: dict[str, Any] | None = None,
 ) -> str | None:
-    """Текст исхода: `answer.text` → `error.message` контракта → фиксированный фолбэк.
+    """Текст исхода: `answer.text` → безопасный `error.message` → фолбэк.
 
-    `error.message` — тоже бизнес-формулировка (её собирает `build_fail_contract`
-    границы API), поэтому берётся раньше нашего фолбэка (M9 ревью); сырых
-    исключений контракт в этом поле не содержит.
+    `answer.text` — бизнес-текст от `interpret_result`/degrade. `error.message`
+    берётся только для исхода `fail` и класса из `USER_SAFE_ERROR_CLASSES`:
+    остальные сообщения — техническая диагностика для оператора (openapi:
+    «без деталей инфраструктуры»), пользователю — фиксированный фолбэк.
     """
     text = (answer or {}).get("text")
     if isinstance(text, str) and text.strip():
         return text
-    message = (error or {}).get("message")
-    if isinstance(message, str) and message.strip():
-        return message
+    if outcome == "fail" and (error or {}).get("class") in USER_SAFE_ERROR_CLASSES:
+        message = error.get("message")  # type: ignore[union-attr]
+        if isinstance(message, str) and message.strip():
+            return message
     if outcome is None:
         return OUTCOME_FALLBACKS["fail"]
     return OUTCOME_FALLBACKS.get(outcome, OUTCOME_FALLBACKS["fail"])

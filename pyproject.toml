@@ -21,6 +21,7 @@ dependencies = [
     "opentelemetry-api==1.45.3",
     "opentelemetry-exporter-otlp-proto-http==1.45.3",
     "nicegui>=4.1.0",
+    "anyio>=4.0",
 ]
 
 [dependency-groups]
