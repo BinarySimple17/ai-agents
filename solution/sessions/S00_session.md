@@ -1,6 +1,6 @@
 # S00 — Канон проекта: единый стек, порты, контракты стыка, запреты, процесс
 
-Этап: Канон | Владелец: общий | Зависимости: — | Оценка: 0.5 | Статус: [x] канон заполнен (harness-сессия, 2026-11-15); ревизия 2026-11-18 — синхронизация с ревью-03 (S20): 15 узлов FSM, политика M1, recursion_limit, interrupt()/checkpointer, graph_version, FastAPI/arq (N1 — целевой контур); ревизия 2026-11-18 (D-020) — LLM-шлюз: локальный LM Studio по умолчанию (пустой LLM_BASE_URL), облако routerai.ru — опция
+Этап: Канон | Владелец: общий | Зависимости: — | Оценка: 0.5 | Статус: [x] канон заполнен (harness-сессия, 2026-11-15); ревизия 2026-11-18 — синхронизация с ревью-03 (S20): 15 узлов FSM, политика M1, recursion_limit, interrupt()/checkpointer, graph_version, FastAPI/arq (N1 — целевой контур); ревизия 2026-11-18 (D-020) — LLM-шлюз: локальный LM Studio по умолчанию (пустой LLM_BASE_URL), облако routerai.ru — опция; ревизия 2026-12-02 (S36, факт-синхронизация): порт `EdgeProposalStore` в таблице портов, правило 6 согласовано с контрактами слоёв, место валидатора (`application/services/validate_sql_service.py`, `infrastructure/guardrails` — пустая заготовка), «ДЗ-06 (S17+)» → S18
 
 > **Этот файл — источник истины при любом конфликте.** Приоритет источников:
 > 1. S00 (этот файл) → 2. `docs/adr/` → 3. рабочие сессии `solution/sessions/` → 4. свёртки `docs/`.
@@ -24,7 +24,7 @@
 3. **Контрактная дисциплина:** HTTP-поверхности нет (интерфейс CLI, решение D-005). «Контракт» поведения фичи — поле `behavior` в `feature_list.json`: изменение поведения = правка feature_list + тесты в том же PR. Изменение state-схемы узлов — через «Контракты стыка» ниже.
 4. **Секреты:** все параметры через `.env` (не коммитится); `.env.example` коммитится; дефолтов секретов в коде нет; обязательные переменные валидируются на старте (fail-fast, `Settings`).
 5. **Схема БД — только через миграции Alembic** (D-009): файлы — `src/migrations/versions/`, прогон — `make infra-migrate` (`alembic upgrade head`, идемпотентно). Ни один модуль не создаёт таблицы `CREATE TABLE`-кодом или ручным SQL. Новая миграция = новый файл в `versions/`; правка уже применённой миграции — запрещена; демо-данные — data-migration.
-6. **Слои кода:** `cli (composition root) → graph (state machine, узлы) → services (драйверы хранилищ, LLM-клиент) / domain (чистая логика)`. Зависимости направлены строго внутрь; драйверы и LLM-вызовы — только в `services`; `domain` — без IO. Env — только через `Settings` (никаких `os.environ` в бизнес-коде).
+6. **Слои кода:** `apps → composition → orchestration → application/services → domain`; `infrastructure` реализует порты `application/ports` (зависимость внутрь); сборка зависимостей — только в `composition`; `domain` — без IO и без LLM. Env — только через `Settings` (никаких `os.environ` в бизнес-коде). Контракты слоёв проверяются `lint-imports` (10 контрактов, S30); исключение — `infrastructure` и `orchestration` независимы, `apps` не импортирует `infrastructure`/`orchestration`/`config` напрямую.
 7. **Тесты — модульно.** Один файл = один компонент; тесты с PostgreSQL/Valkey скипаются с понятной причиной, если инфра не поднята (fixture в `tests/conftest.py`), — `make check` остаётся зелёным без Docker. LLM в тестах — только моки. Композиция через подмену в composition root.
 8. **Деградация вместо падения:** недоступность шлюза/БД/кэша — валидный исход агента (отказ/уточняющий вопрос с incomplete-флагом), не traceback; security-стыки — fail-closed (зависимость недоступна → отказ, не «пропустить»).
 9. **TTL и лог:** потенциально зависающие команды (тесты с сетью, LLM-вызовы) — только с таймаутом; логи — вне git.
@@ -51,7 +51,7 @@
 | Статика | ruff (lint + format) | гейт layer-1 в `./init.sh` |
 | Инфра | docker compose | образы запинены, см. ниже |
 | Точки входа | MVP: CLI (`apps/cli.py` — FSM-контур `--fsm --token` — контур исполнения один, тул-контур и флаг `--plain` удалены (BL-048/S39, D-041), retrieval-утилиты CLI сохранены, артефакт hw-05/; S31: identity из проверенного токена обязательна для ЛЮБОГО контура, исполняющего SQL — `--user` упразднён (W2 S06 superseded), `--token` > `DEV_TOKEN` из .env; схема промпта — по правам identity) + индексация знаний (`apps/index_knowledge.py`, S06) + синк графа (`apps/sync_graph.py`, S07) + прогон узла plan_joins (`apps/plan_joins_demo.py`, S09 — mini-прогон через Container, не FSM) + бенч retrieval (`apps/bench_retrieval.py`, S26 — hit@5 dense vs гибрид, layer-3; `make bench-retrieval`); целевой контур N1 (c4-l2 v1.8): `agent-api` — FastAPI + uvicorn (async, `POST /ask → 202 + job_id`, `GET /ask/{id}/stream` SSE) + `agent-worker` — arq (очередь — Valkey Streams) | D-005 в MVP не снимается: HTTP-контур — после базового (N1 ревью-03); Streamlit-демо не строится (D-040: вход и `/metrics` — целевой контур BL-047, веха V5) |
-| Наблюдаемость (live) | OTel SDK → Jaeger + Prometheus → Grafana (ADR-010) | ДЗ-06 (S17+), не в базовом скоупе |
+| Наблюдаемость (live) | OTel SDK → Jaeger + Prometheus → Grafana (ADR-010) | ДЗ-06 (S18), не в базовом скоупе |
 | Внешний источник | SAP через AuthProvider + QuerySpec (ADR-011) | после ДЗ-06, точка роста |
 
 **В MVP отсутствуют (запрещены):** HTTP API с контрактом (интерфейс — CLI; веб-вход — целевой контур BL-047, D-040: Streamlit-демо не строится; целевой контур N1 — c4-l2 v1.8, после базового); история диалога; DDL/DML в исполняемом SQL; `EXPLAIN ANALYZE`; вероятностный роутер моделей; per-user гранты в PostgreSQL; poetry/pip/conda (только uv); реальные LLM-вызовы из тестов.
@@ -68,7 +68,7 @@ src/
 │   │   ├── ports/             # Protocol-интерфейсы стыков (таблица ниже)
 │   │   ├── services/          # по одному классу на узел (clarify, plan_joins, ...)
 │   │   └── use_cases/         # answer_question — точка входа оркестратора
-│   ├── infrastructure/        # адаптеры портов: llm/ memory/ persistence/ graph/ cache/ observability/ guardrails/
+│   ├── infrastructure/        # адаптеры портов: llm/ memory/ persistence/ graph/ cache/ observability/ guardrails/ (guardrails — пустая заготовка; AST-валидатор фактически application/services/validate_sql_service.py)
 │   ├── orchestration/         # LangGraph: graph.py (StateGraph) + routing.py (условные переходы) — только рёбра
 │   ├── config/                # settings.py (pydantic-settings) — единственная точка чтения env
 │   └── composition/           # container.py — единственное место сборки зависимостей
@@ -87,6 +87,7 @@ alembic.ini                    # конфиг Alembic (script_location = src/mig
 | `SemanticCache.get(key) / put(key, value)` | `valkey_cache.py` / `noop_cache.py` (тесты) | S16 |
 | `AuthProvider.verify(token) -> identity` (ADR-005; MVP — DevTokenAuth, прод — OIDC; ruling R4 S05: verify в точке входа, identity — только из проверенного токена) | `dev_token_auth.py` (токены — `AGENT_DEV_TOKENS` в .env) / `oidc_auth.py` | S05 |
 | `PermissionStore.settings_versions() -> {name: version}` · `fetch_rights(user_id) -> UserRights(user_known, roles, tables, versions)` — чтение прав из таблиц настроек (S00 контракт 3; имя — ruling R2 S05: НЕ AccessPolicy — резерв ADR-005 под policy-движок рубежа 5) | `pg_permission_store.py` (роль `agent_planner`, гранты SELECT 0002) | S05 |
+| `EdgeProposalStore.record_missing_edge(*, left_table, right_table, question_sample, ctx) -> None` — заявка владельцу «нет активного пути» (append-only `agent_edge_proposals`: без RETURNING/UPDATE, `hits` — COUNT(*) владельцем; ADR-006 §4.4, D-030) | `edge_proposal_store.py` (`PgEdgeProposalStore`, роль `agent_planner`, грант INSERT — миграция 0009) | S09 |
 | `InterruptGate.ask(question) -> answer` — пауза содержательного узла до ответа пользователя (interrupt + checkpointer Valkey, TTL 10 мин; resume тем же thread — ТОТ ЖЕ прогон; rulings R2/R3 ARCH-GATE S08) | `orchestration/interrupt_gate.py` (LangGraphInterruptGate — движковый glue по ADR-002 §5, прецедент GraphRunner), фейк в тестах | S08 |
 | `Tracer` / `BudgetGuard` | `jsonl_tracer.py` / `token_budget.py` | S03 / S15 |
 

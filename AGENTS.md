@@ -12,8 +12,8 @@ work, and resume cleanly.
 текущей вехе (D-037: в какой вехе ведём разработку — там всё и живёт); `.docs/hw-NN/` —
 полные исторические спецификации (вне гита, **READ ONLY** — D-011). Полная историческая
 спецификация ДЗ-1 — `.docs/hw-01/README.md` (≈89 КБ, только чтение); живые прикладные
-требования — [docs/prd.md](docs/prd.md); `hw-01/README.md` — решение ДЗ-1 (≈30 КБ).
-Архитектурный пакет v1.8 (11 ADR, C4 L1–L3, FSM, ER, prd, security) — [docs/arch-package.md](docs/arch-package.md);
+требования — [docs/prd.md](docs/prd.md); `hw-01/README.md` — решение ДЗ-1 (≈42 КБ).
+Архитектурный пакет v1.9 (12 ADR, C4 L1–L3, FSM, ER, prd, security) — [docs/arch-package.md](docs/arch-package.md);
 краткие свёртки — [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PRODUCT.md](docs/PRODUCT.md).
 
 **Стек:** Python 3.13 · LangGraph · PostgreSQL (pgvector) · Neo4j (граф связей) · Valkey ·
