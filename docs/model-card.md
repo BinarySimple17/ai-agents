@@ -46,10 +46,11 @@ tool_use capable; reasoning включён по умолчанию — `reasonin
 (D-017): он не «переезжает» на свежие цены автоматически; пересчёт — решением
 владельца с фиксацией новой даты здесь и в ADR-007.
 
-**Стек исполнения — Python (D-017):** FastAPI (API-контур) + arq-воркеры (очередь —
-Valkey Streams); sqlglot — AST-валидатор, pydantic — контракты `JoinPlan` /
+**Стек исполнения — Python (D-017):** MVP — CLI (FSM); целевой контур (**не построен**) —
+FastAPI `agent-api` + arq-воркеры `agent-worker` (очередь — zset/строковые ключи Valkey,
+не Streams — BL-053); sqlglot — AST-валидатор, pydantic — контракты `JoinPlan` /
 `QueryPlan` / `ResultCompact`; модели — параметры вызова через порт `LLMProvider`
-(развёртывание — c4-l2 v1.8).
+(развёртывание — c4-l2 v2.0).
 
 Владелец карточки: архитектор проекта. Лицензии моделей — условия каталога
 провайдера; для открытых моделей — open-weight (Qwen, DeepSeek, GLM).
@@ -141,4 +142,4 @@ Valkey Streams); sqlglot — AST-валидатор, pydantic — контрак
 
 ## Трассировка
 
-Ревизии: v1.5 (S26: baseline retrieval — hit@5 14/14) · v1.4 · Связанные ADR: ADR-005, ADR-006, ADR-007, ADR-008 · Канон: hw-01/README.md §4, §6, §7
+Ревизии: v1.5 (S26: baseline retrieval — hit@5 14/14; S36 — редакционная правка: as-is/целевое) · v1.4 · Связанные ADR: ADR-005, ADR-006, ADR-007, ADR-008 · Канон: hw-01/README.md §4, §6, §7

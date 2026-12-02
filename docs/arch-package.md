@@ -75,7 +75,7 @@
 | [diagrams/er-data-model.md](diagrams/er-data-model.md) | 7 бизнес-таблиц + настройки (права, роли, реестр-SoT, заявки, источники) + их версии + query_trace + аудит S8 + контракты N3 | принято v1.12 |
 | [model-card.md](model-card.md) | карточка моделей (HF-формат); снимок каталога 18.11.2026, тарифы зафиксированы | принято v1.5 |
 | [security.md](security.md) | модель угроз, guardrails-таблица (рубежи 1–5, S1–S9), секреты, инциденты | принято v2.4 |
-| [observability.md](observability.md) | сигналы/пороги/корреляция; live-слой — ADR-010, аналитический — query_trace; аудит S8 отдельно | принято v1.8 |
+| [observability.md](observability.md) | сигналы/пороги/корреляция; live-слой — ADR-010, аналитический — query_trace; аудит S8 отдельно | принято v1.9 |
 | [RISKS.md](RISKS.md) | регистр рисков с митигациями → ADR | принято v1.2 |
 
 ## Соглашения пакета

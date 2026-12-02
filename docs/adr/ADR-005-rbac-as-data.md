@@ -112,7 +112,7 @@ END $$ LANGUAGE plpgsql;
 DELETE всё равно приходится запрещать; триггер проще и полнее.
 
 **Аутентификация — до агента, за портом `AuthProvider`** (агент — resource server):
-MVP — `DevTokenAuth` (токен/выбор пользователя в Streamlit — живое демо RBAC),
+MVP — `DevTokenAuth` (dev-токены из `AGENT_DEV_TOKENS`; веб-вход — целевой контур BL-047),
 production — `OIDCAuth` (JWKS-верификация JWT). Правило: голый `user_id` параметром —
 не identity; аудит фиксирует проверенную личность, а не то, что прислал клиент.
 S31: правило действует на весь CLI — сырой `--user` упразднён, токен обязателен

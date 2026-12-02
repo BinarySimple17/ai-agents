@@ -145,7 +145,7 @@ The repo is in a consistent state when `make check` exits 0.
 Код-архитектура — по [code-architecture-draft §2](`.drafts/code-architecture-draft.md`) с поправкой D-009 (весь код в `src/`); см. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):
 
 - `src/text_to_sql_agent/domain/` — сущности (AgentState, JoinPlan), value objects, ошибки: без внешних зависимостей, без IO, без LLM;
-- `src/text_to_sql_agent/application/ports/` — Protocol-интерфейсы стыков (LLMProvider, VectorStore, SchemaGraphStore, SQLExecutor, SemanticCache, Tracer, BudgetGuard);
+- `src/text_to_sql_agent/application/ports/` — Protocol-интерфейсы стыков (LLMProvider, VectorStore, SchemaGraphStore, SQLExecutor, SemanticCache (целевой, S16 — порт не создан), Tracer, BudgetGuard);
 - `src/text_to_sql_agent/application/services/` — по одному классу на узел графа;
 - `src/text_to_sql_agent/infrastructure/` — адаптеры портов (openai_provider, pgvector_store, neo4j_graph_store, postgres_executor, valkey_cache, guardrails, jsonl_tracer);
 - `src/text_to_sql_agent/orchestration/` — LangGraph: граф и условные переходы — только рёбра;

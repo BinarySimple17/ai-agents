@@ -1,6 +1,6 @@
 # Observability — наблюдаемость Text-to-SQL Agent
 
-- **Статус:** Принято v1.8 (2026-12-02 — S35, E3b: +`graph.sync` — сверка ревизий графа на старте прогона (action: synced|fresh|unavailable, user_id/trace_id; composition-обёртка GraphSyncRunner, ADR-006 §4.3 v1.11); реестр событий дополнен. v1.7 (2026-11-28 — S33, аудит A3/A4/A7: `diagnose.verdict` — три контура разбора (futile/semantics — код без LLM, enum тула без futile-классов, retry_futile — решение только кода); `validate_sql.unavailable` — +дефект стыка «каталог колонок не покрывает '*'-таблицу» (R1); stdout-политика A7 — сырой текст БД уходит в внутренний канал `error["detail"]` → diagnose, CLI печатает фиксированный `message` и только при отсутствии текста ответа). v1.6 (2026-11-22 — S15/feat-015: события финального контура `interpret.*`/`degrade.*` (R7 ARCH-GATE S15) + константы `EVENT_LLM_*` в порту Tracer (BL-005). v1.5 — 2026-11-19: консольные этапы CLI: события `agent.*` через порт Tracer, ConsoleTracer/TeeTracer, stderr/stdout-политика — S21/BL-004, D-022. v1.4 — 2026-11-18: синхронизация с ревью-03: OTel-instrumentation fastapi/psycopg/httpx (развёртывание N1 — c4-l2 v1.8); аудит S8 — отдельная append-only таблица `agent_audit`, отдельно от трейсов; PII-редакция. v1.3 — источник `/metrics`: Streamlit-демо; v1.2 — live-стек (ADR-010): Jaeger вместо Tempo, без коллектора)
+- **Статус:** Принято v1.9 (2026-12-02 — S36: источник `/metrics` — целевой `agent-api` (BL-047, веха V5); Streamlit-демо не строится (D-040); до BL-047 в силе запись ADR-010 v1.2. v1.8 — S35, E3b: +`graph.sync` — сверка ревизий графа на старте прогона (action: synced|fresh|unavailable, user_id/trace_id; composition-обёртка GraphSyncRunner, ADR-006 §4.3 v1.11); реестр событий дополнен. v1.7 (2026-11-28 — S33, аудит A3/A4/A7: `diagnose.verdict` — три контура разбора (futile/semantics — код без LLM, enum тула без futile-классов, retry_futile — решение только кода); `validate_sql.unavailable` — +дефект стыка «каталог колонок не покрывает '*'-таблицу» (R1); stdout-политика A7 — сырой текст БД уходит в внутренний канал `error["detail"]` → diagnose, CLI печатает фиксированный `message` и только при отсутствии текста ответа). v1.6 (2026-11-22 — S15/feat-015: события финального контура `interpret.*`/`degrade.*` (R7 ARCH-GATE S15) + константы `EVENT_LLM_*` в порту Tracer (BL-005). v1.5 — 2026-11-19: консольные этапы CLI: события `agent.*` через порт Tracer, ConsoleTracer/TeeTracer, stderr/stdout-политика — S21/BL-004, D-022. v1.4 — 2026-11-18: синхронизация с ревью-03: OTel-instrumentation fastapi/psycopg/httpx (развёртывание N1 — c4-l2 v1.8); аудит S8 — отдельная append-only таблица `agent_audit`, отдельно от трейсов; PII-редакция. v1.3 — источник `/metrics`: Streamlit-демо; v1.2 — live-стек (ADR-010): Jaeger вместо Tempo, без коллектора)
 - **Назначение:** операционный уровень поверх prd FR-11 и NFR-1/2/6/8: что собираем,
   где хранится, что считаем, на какие пороги смотрим. Состав стека и его альтернативы —
   ADR-010; здесь — контракты сигналов и реакции. PII-политика телеметрии согласована
@@ -19,7 +19,7 @@
 системы; пороги зафиксированы в prd §5 и продублированы в таблице §4.
 
 Контур двухслойный (ADR-010): **live-слой** — спаны OTLP в Jaeger (из любого
-процесса, включая CLI) и метрики на `/metrics` долгоживущего Streamlit-демо под
+процесса, включая CLI) и метрики на `/metrics` долгоживущего процесса (целевое — `agent-api`, BL-047; до него — Streamlit-демо по ADR-010 v1.2) под
 скрейпом Prometheus (v1.3), дашборды и поиск трейсов в Grafana,
 уведомления Alertmanager (webhook: email/Telegram — уведомление, не пейджинг:
 дежурства нет); **аналитический слой** — `query_trace` (навсегда): eval-сет,
@@ -94,9 +94,9 @@ JSON-строка на событие (не free-text), docker logs / journald +
 - **Best-effort:** лог и экспорт телеметрии не блокируют запрос; потеря строки
   допустима (истина — в `query_trace`).
 
-### 2.3. Метрики — live в Prometheus (скрейп `/metrics`; источник — Streamlit-демо)
+### 2.3. Метрики — live в Prometheus (скрейп `/metrics`; целевой источник — `agent-api`, BL-047)
 
-Долгоживущий процесс (Streamlit-демо) держит `/metrics` (prometheus-экспортёр OTel
+Долгоживущий процесс (целевое — `agent-api`, BL-047; до него — Streamlit-демо, ADR-010 v1.2) держит `/metrics` (prometheus-экспортёр OTel
 SDK — тот же крошечный HTTP-сервер, что `/livez`/`/readyz`); Prometheus скрейбит
 напрямую, без коллектора (из compose — `host.docker.internal`). CLI-прогон живёт
 секунды и не скрейбится: его телеметрия — OTLP-спаны (async-batch) и `query_trace`;
@@ -215,7 +215,7 @@ cause-сигналы — дашборд/тикет, разбор на вехе. 
 
 - **`/livez`** — процесс жив (без зависимостей): дёшево, для перезапуска.
 - **`/readyz`** — PG и Valkey доступны (+ версия сборки в теле): для оркестратора;
-  отдаёт тот же HTTP-сервер Streamlit-демо (healthchecks контейнеров — свои,
+  отдаёт тот же HTTP-сервер долгоживущего процесса (целевое — `agent-api`, BL-047; healthchecks контейнеров — свои,
   см. ниже; app-контейнер — точка роста, v1: процесс на хосте).
 - **db** — `pg_isready` в compose-healthcheck; контейнеры плоскости телеметрии —
   свои healthchecks, their up-таргеты — панель «watch the watcher» в Grafana.
@@ -246,5 +246,5 @@ cause-сигналы — дашборд/тикет, разбор на вехе. 
 
 ## Трассировка
 
-Ревизии: v1.8 (S35: graph.sync) · v1.7 (S33: diagnose.verdict/unavailable) · v1.6 (BL-048/D-041: agent.*/contour ретирены с тул-контуром) · Связанные ADR: ADR-002, ADR-007, **ADR-010** · Канон: hw-01/README.md §6 ·
+Ревизии: v1.9 (S36: источник /metrics — целевой agent-api, BL-047) · v1.8 (S35: graph.sync) · v1.7 (S33: diagnose.verdict/unavailable) · v1.6 (BL-048/D-041: agent.*/contour ретирены с тул-контуром) · Связанные ADR: ADR-002, ADR-007, **ADR-010** · Канон: hw-01/README.md §6 ·
 Хранилище бизнес-трейса: er-data-model.md (`query_trace`) · Аудит S8: er-data-model.md (`agent_audit`) · Пороги: prd.md (NFR-1/2/6/8)
