@@ -14,16 +14,16 @@
 | ADR | Решение | Статус |
 |---|---|---|
 | [ADR-001](ADR-001-build-vs-buy.md) | Своё на LangGraph vs готовое Text-to-SQL (Vanna/LangChain/LlamaIndex) | Принято v1.0 |
-| [ADR-002](ADR-002-fsm-on-code.md) | Оркестрация: workflow-скелет (FSM на коде) с агентным ядром; два уровня предохранителей (per-node M1 + recursion_limit); единый рубеж — ребро FSM (тул-контур удалён — BL-048/D-041) | Принято v1.7 |
+| [ADR-002](ADR-002-fsm-on-code.md) | Оркестрация: workflow-скелет (FSM на коде) с агентным ядром; два уровня предохранителей (per-node M1 + recursion_limit); единый рубеж — ребро FSM (тул-контур удалён — BL-048/D-041); перепланирование `diagnose_error → plan_joins` (S34) | Принято v1.8 |
 | [ADR-003](ADR-003-single-postgres.md) | Хранилища: PostgreSQL (pgvector) + Neo4j (граф); PG — истина, граф — производный снапшот реестра, хранилище заменяемо за find_join_paths() (разделение БД: топология принята — [ADR-013](ADR-013-db-separation.md), реализация после ДЗ-06) | Принято v2.1 |
-| [ADR-004](ADR-004-query-decomposition.md) | Декомпозиция тяжёлых запросов (T1 — основной путь; T2 → async/matview/approximate; key-set без LIMIT, кап 50 000) | Принято v1.2 |
-| [ADR-005](ADR-005-rbac-as-data.md) | Права как данные (настройки в БД), рубежи 1–5 (AST+скелет, deny-list схем, ACL колонок соединения, БД: RLS), AuthProvider | Принято v1.4 |
-| [ADR-006](ADR-006-relationship-semantics.md) | Реестр связей — единственный SoT: контракт ребра R1, жизненный цикл draft → CI → active, graph_version, заявки; инвариант — явные JOIN рёбра плана, вложенные тела — ACL + «таблицы ⊆ план» (BL-051(a)); join_operator='=' — контракт v1 (BL-050(c)) | Принято v1.9 |
-| [ADR-007](ADR-007-model-cascade.md) | Intent-Based Routing: узел → навык → модель (cheap/mid/strong), политика ретраев M1 (D-016), экономика — фикс. снимок 18.11.2026 | Принято v1.2 |
+| [ADR-004](ADR-004-query-decomposition.md) | Декомпозиция тяжёлых запросов (T1 — основной путь; T2 → async/matview/approximate; key-set без LIMIT, кап 50 000; на стенде — заглушка, feat-017) | Принято v1.4 |
+| [ADR-005](ADR-005-rbac-as-data.md) | Права как данные (настройки в БД), рубежи 1–5 (AST+скелет, deny-list схем, ACL колонок соединения, БД: RLS), AuthProvider | Принято v1.6 |
+| [ADR-006](ADR-006-relationship-semantics.md) | Реестр связей — единственный SoT: контракт ребра R1, жизненный цикл draft → CI → active, graph_version, заявки; инвариант — явные JOIN рёбра плана, вложенные тела — ACL + «таблицы ⊆ план» (BL-051(a)); join_operator='=' — контракт v1 (BL-050(c)) | Принято v1.11 |
+| [ADR-007](ADR-007-model-cascade.md) | Intent-Based Routing: узел → навык → модель (cheap/mid/strong), политика ретраев M1 (D-016), cap 8 вызовов (S33), экономика — фикс. снимок 18.11.2026 | Принято v1.4 |
 | [ADR-008](ADR-008-structured-output.md) | Валидные структурированные выходы: constrained decoding + тул-based enforcement | Принято v1.0 |
 | [ADR-009](ADR-009-semantic-cache.md) | Кэш вопросов (точное совпадение): scope в ключе, сверка допущений на hit, позиция после clarify | Принято v1.2 |
 | [ADR-010](ADR-010-observability-stack.md) | Live-наблюдаемость: OTel SDK → Jaeger + Prometheus (/metrics — Streamlit-демо) → Grafana (+Alertmanager) | Принято v1.2 |
-| [ADR-011](ADR-011-external-sap-datasource.md) | Внешний источник SAP: OAuth за AuthProvider; QuerySpec → ABAP-ручка строит Open SQL | Принято v1.1 |
+| [ADR-011](ADR-011-external-sap-datasource.md) | Внешний источник SAP: OAuth за AuthProvider; QuerySpec → ABAP-ручка строит Open SQL | Принято v1.2 |
 | [ADR-013](ADR-013-db-separation.md) | Разделение control plane / data plane: топология двух БД принята (рулинги R1–R11 research S44 — решение владельца 2026-12-01); реализация волнами 0–3 — после заморозки ДЗ-06 (BL-067); до реализации ADR-003 §2/§4 в силе | Принято 2026-12-02 |
 
 Полный порядок чтения и матрица «вопрос → документ» — [arch-package.md](../arch-package.md).
