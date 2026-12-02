@@ -51,6 +51,12 @@
   Единственная точка записи — адаптер `LLMProvider` (порт, c4-l2). На нём стоят
   eval-сет (R-P1), калибровка T1/T2 и пересчёт экономики §7 ADR-007 — поэтому
   `node_timings` живёт в БД независимо от retention телеметрии.
+  **Построено (S49/feat-026):** писатель `PgTraceWriter` — второй sink порта `Tracer`
+  рядом с `JsonlTracer` (роль `agent_trace`, миграция 0013); PII-поля строки передаёт
+  composition-обёртка раннера снимком терминального state. `node`/`attempt` событий
+  `llm.*` восстанавливает писатель по `graph.node`; `ttft_ms` — из стрима, `NULL` у
+  буферизованного вызова. Fail-open: недоступная БД трейса не ломает прогон —
+  событие `trace_write_failed`, ответ пользователю не теряется.
 - **OTel-спаны — операционный слой:** корневой спан на прогон, по спану на узел FSM,
   LLM-вызов (атрибуты: node, role, model, attempt, tokens, cost_rub, timeout) и
   выполнение SQL (datasource, row_count). Instrumentation — готовые модули
@@ -80,7 +86,8 @@ JSON-строка на событие (не free-text), docker logs / journald +
   security §2 (`identity_rejected`, `degrade`, `validator_reject`,
   `guardrail_block(injection)`, `budget_stop`, `overflow`, `short_circuit`,
   `retry_exhausted`, `rate_limited`), `llm_call` / `llm_timeout` / `breaker_open`,
-  запись трейса — все с `trace_id`.
+  запись трейса — все с `trace_id`; `trace_write_failed` (S49) — сбой записи строки
+  `query_trace`/`agent_audit` (fail-open, деталь оператору).
 - **Политика содержания:** текст вопроса, SQL-результаты, содержимое payload —
   **только в `query_trace`**, не в логах и не в span-атрибутах; в телеметрии —
   идентификаторы, счётчики, латентности, категории ошибок. PII-маскирование
@@ -120,6 +127,10 @@ SDK — тот же крошечный HTTP-сервер, что `/livez`/`/read
 SQL-представления над `query_trace` (`v_metrics_daily`, `v_metrics_per_node`)
 **не выброшены** — это аналитический слой: отчёты по горизонту, eval-сет, сверка
 live-метрик с бизнес-истиной. Operational сигнал — Prometheus; отчёт — SQL.
+**Построено (S49, миграция 0013):** `v_metrics_daily` (runs/success_rate/p95/cost по
+дням) и `v_metrics_per_node` (calls/p95 latency и TTFT/tokens/cost/timeouts по узлам);
+читает отдельная роль `agent_analytics` — SELECT только на views, базовая таблица
+`query_trace` не читается.
 
 ### 2.4. Консольные этапы CLI — события `agent.*` (порт Tracer; S21/BL-004, D-022)
 

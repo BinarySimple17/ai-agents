@@ -13,7 +13,9 @@ READ ONLY — D-011; `hw-01/README.md` — решение ДЗ-1, ужатый �
 удалён (BL-048/D-041, коммит 1533749 на `inter/hw05-hw06`); SQL проходит AST-валидатор
 sqlglot (`application/services/validate_sql_service.py`) и исполняется под read-only ролью
 `agent_ro`; инфраструктура — compose из трёх сервисов (PostgreSQL 17 + pgvector, Neo4j,
-Valkey); наблюдаемость — JSONL-трейсер и консольные события (запись таблицы `query_trace` — BL-021, не построено).
+Valkey); наблюдаемость — JSONL-трейсер и консольные события + писатель `query_trace`/`agent_audit`
+под INSERT-only ролью `agent_trace` (feat-026/S49: одна строка на прогон, `node_timings`, fail-open;
+аналитический слой — views `v_metrics_*` для роли `agent_analytics`); live-стек OTel — целевое (S18).
 
 **Целевое (не построено):** HTTP-контур N1 (целевая зона вехи V5) — FastAPI `agent-api` (`POST /ask → 202 + job_id`,
 SSE) + arq-воркеры `agent-worker` с очередью в Valkey (развёртывание — [c4-l2](diagrams/c4-l2-container.md);

@@ -1,6 +1,6 @@
 # BL-021 — Писатель `query_trace` / `agent_audit`: трейс прогона не попадает в БД
 
-- **Статус:** открыт
+- **Статус:** **закрыт 2026-12-03 (S49, feat-026)**
 - **Дата:** 2026-11-24
 - **Сессия-источник:** S29 (триаж аудита 2026-11-23, находка A2)
 - **Приоритет:** P1
@@ -33,4 +33,13 @@ PRD FR-11 (P0) обещает «трейс каждого прогона… ау
 
 ## Закрытие (заполняется при закрытии)
 
-[что решили и куда: feat-XXX / отказано: причина]
+**Закрыт S49 / feat-026 (2026-12-03).** Построено: второй sink порта `Tracer` —
+`PgTraceWriter` (`infrastructure/observability/`), одна append-only строка `query_trace`
+на терминальный исход под ролью `agent_trace`; PII-поля — снимком state через
+composition-обёртку `TraceWriterRunner`; `agent_audit` — на отказ (deny ACL, validator,
+identity rejected; миграция 0013 — грант INSERT + append-only триггер). Ruling ARCH-GATE:
+**fail-open** — канон security §2.2 («потеря трейса допустима, потеря ответа — нет»),
+событие `trace_write_failed`; таймаут соединения 2 с. Views `v_metrics_daily`/
+`v_metrics_per_node` применены, читает `agent_analytics` (SELECT только views).
+Evidence: `make verify-feature F=feat-026` (13 unit + 6 integration; живая БД).
+Потребители BL-031/BL-025 разблокированы (eval-сет — S55).

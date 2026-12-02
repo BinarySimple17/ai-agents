@@ -136,6 +136,15 @@ GRANT INSERT ON query_trace TO agent_trace;
   трейса допустима, потеря ответа пользователю — нет).
 - Append-only аудита (§2) обеспечен физически: нет гранта — нет способа; триггер —
   страховка от выдачи прав позже.
+- **Факт S49/feat-026 (миграция 0013):** писатель построен (`PgTraceWriter` — второй
+  sink порта `Tracer`, PII-поля строки — снимком терминального state через обёртку в
+  composition; fail-open: сбой записи даёт событие `trace_write_failed`, ответ
+  пользователю не теряется). `agent_trace` дополнительно получил `GRANT INSERT ON
+  agent_audit`; append-only аудита — `BEFORE UPDATE OR DELETE` триггер. Представления
+  `v_metrics_daily`/`v_metrics_per_node` читает отдельная роль `agent_analytics`:
+  `GRANT SELECT` только на views, SELECT на `query_trace` не выдан (views исполняются
+  с правами владельца — PII базовой таблицы закрыта). Права `agent_ro`/`agent_planner`
+  не расширены.
 
 ## 3. Guardrails: пороги, реакции, аудит
 

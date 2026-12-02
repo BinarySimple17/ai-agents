@@ -1,6 +1,6 @@
 # S49 — Писатель трейса в БД: `query_trace` + `agent_audit` (BL-021)
 
-Этап: V5 (ДЗ-06 «Контроль качества») · окно 03–05.12.2026 | Владелец: агент | Зависимости: S36, S48 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: V5 (ДЗ-06 «Контроль качества») · окно 03–05.12.2026 | Владелец: агент | Зависимости: S36, S48 | Оценка: 1.5 | Статус: ◐ в работе
 Фичи: feat-026 — Писатель трейса в БД: query_trace + agent_audit; их dependencies уже в passing
 Роль по фиче: закрывает feat-026 — финальная сессия, через make verify-feature
 
@@ -61,7 +61,7 @@ payload `llm.complete` (`infrastructure/llm/openai_provider.py:443,578`), usage 
 - [ ] Фичи-зависимости полей «Фичи» уже в state=passing (сверка `feature_list.json`; незакрытая зависимость = сессия не начинается, а переупорядочивается)
 - [ ] Инфра поднята и миграции применены: `make infra-up && make infra-migrate` → OK (БД-тесты писателя без инфры скипируются — для закрытия нужна живая БД)
 - [ ] DSN роли трейса задан: `grep -n "^AGENT_TRACE_DSN=" .env` → строка есть (значение — только в `.env`, в git не попадает)
-- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
+- [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
 
 ## Задачи
 
@@ -142,8 +142,12 @@ agent_trace` и страховка append-only — триггер по обра�
 «SQL-представления не выброшены — аналитический слой»): success rate, p95 latency, стоимость по
 дням и узлам.
 Кто читает представления — ruling ARCH-GATE (кандидат: read-only аналитическая роль на хосте;
-`agent_ro`/`agent_planner` не читают). ER-модель — в том же коммите, что миграция (AGENTS.md
-Escalation), версия `arch-package.md` — синхронно. Номер миграции — следующий свободный по факту.
+`agent_ro`/`agent_planner` не читают). Ruling зафиксирован: отдельная роль `agent_analytics`
+(LOGIN, пароль из `.env` по образцу 0002) получает `GRANT SELECT` **только на
+`v_metrics_daily`/`v_metrics_per_node`**; SELECT на `query_trace` и прочие таблицы не
+выдаётся (views — owner-rights, PII базовой таблицы не читаемы). ER-модель — в том же
+коммите, что миграция (AGENTS.md Escalation), версия `arch-package.md` — синхронно.
+Номер миграции — следующий свободный по факту.
 
 **✅ Самопроверка:**
 
@@ -213,7 +217,7 @@ grep -n "закрыт" solution/backlog/BL-021-trace-writer.md                  
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: ✅ compliant (canon-check architect, 2026-12-02) — fail-open = канон security.md §2.2 («потеря строки трейса допустима, потеря ответа — нет»), не новое решение; PII-канал через composition-обёртку = прецедент `composition/graph_sync_runner.py` + observability §2.1/§2.2 (тексты только в `query_trace`); views читает отдельная role `agent_analytics` с SELECT только на views (warning закрыт в Task 4 — SELECT на `query_trace` не выдаётся); 0013 (грант+триггер) и обогащение `llm.*` — по security §2.2 / observability §2.1. Новый ADR не нужен.
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)
