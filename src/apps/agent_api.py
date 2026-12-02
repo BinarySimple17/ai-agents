@@ -1,0 +1,319 @@
+"""HTTP-вход `agent-api` v1 (S50/feat-027; BL-047 этап 1, ADR-012).
+
+Первый долгоживущий процесс: `POST /ask` (SSE-прогон FSM), `POST /ask/{thread_id}/resume`,
+`GET /livez`, `GET /readyz` (PG + Valkey), `GET /metrics` (OTel Prometheus).
+Контракт — `docs/api/agent-api-v1.openapi.yaml` (источник истины; живая схема
+FastAPI не публикуется, чтобы не держать вторую копию).
+
+Правила этапа (ADR-012):
+- verify identity ДО запуска графа; исходы FSM — валидные 200, HTTP-ошибки только
+  identity/валидация/занятость слота;
+- один контейнер на процесс, один прогон одновременно (canon-check R2): занятый
+  слот — 503 + Retry-After до заголовков потока;
+- принадлежность resume — `user_id` из чекпоинта (R3), чужой thread → 404;
+- catch-all границы API → контракт `fail`, не зависший поток.
+
+Слой: приложение и хендлеры. Вся сборка — `composition.runtime.AppRuntime`
+(границы apps → composition).
+"""
+
+import json
+import queue
+import threading
+from collections.abc import Iterator
+from contextlib import asynccontextmanager
+from typing import Any
+from uuid import uuid4
+
+import uvicorn
+from fastapi import FastAPI, Path, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
+
+from text_to_sql_agent.composition.answer_contract import (
+    GRAPH_NODE_EVENT,
+    SESSION_OWNER_REJECTED_EVENT,
+    build_answer_contract,
+    build_fail_contract,
+)
+from text_to_sql_agent.composition.runtime import AppRuntime, AuthenticationError
+
+# Предел ввода — security §3 (`GUARD_MAX_INPUT_CHARS`, 8000). Enforcement/аудит
+# категории — S51; здесь схема запроса отсекает неограниченное тело до промпта.
+MAX_INPUT_CHARS = 8000
+
+# SSE: имена событий и служебные кадры (контракт yaml, `x-sse-events`)
+EVENT_STATUS = "status"
+EVENT_CLARIFY = "clarify"
+EVENT_RESULT = "result"
+EVENT_ERROR = "error"
+_HEARTBEAT_FRAME = ": keep-alive\n\n"
+_SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "X-Accel-Buffering": "no",
+}
+_SSE_MEDIA_TYPE = "text/event-stream"
+_METRICS_MEDIA_TYPE = "text/plain; version=0.0.4; charset=utf-8"
+_SENTINEL = object()
+
+
+class AskRequest(BaseModel):
+    """Тело `POST /ask` (контракт `AskRequest`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    question: str = Field(min_length=1, max_length=MAX_INPUT_CHARS)
+
+
+class ResumeRequest(BaseModel):
+    """Тело `POST /ask/{thread_id}/resume` (контракт `ResumeRequest`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    answer: str = Field(min_length=1, max_length=MAX_INPUT_CHARS)
+
+
+def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
+    """Собрать приложение; `runtime=None` — production-сборка из Settings."""
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> Iterator[None]:
+        try:
+            yield
+        finally:
+            app.state.runtime.close()
+
+    app = FastAPI(
+        title="Text-to-SQL Agent API",
+        version=(runtime.version if runtime is not None else "dev"),
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.state.runtime = runtime or AppRuntime.build()
+
+    @app.exception_handler(AuthenticationError)
+    async def _on_auth_error(request: Request, exc: AuthenticationError) -> JSONResponse:
+        return JSONResponse(
+            status_code=401,
+            content={"code": "unauthorized", "message": str(exc)},
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _on_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        # Без эха присланного ввода (security §3): только фиксированный текст.
+        return JSONResponse(
+            status_code=422,
+            content={
+                "code": "validation_error",
+                "message": "тело запроса не соответствует контракту",
+            },
+        )
+
+    @app.exception_handler(Exception)
+    async def _on_unhandled(request: Request, exc: Exception) -> JSONResponse:
+        return JSONResponse(
+            status_code=500,
+            content={"code": "internal_error", "message": "внутренняя ошибка API"},
+        )
+
+    @app.get("/livez")
+    async def livez() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/readyz")
+    async def readyz(request: Request) -> JSONResponse:
+        state = await run_in_threadpool(_runtime(request).readiness)
+        status_code = 200 if state["status"] == "ready" else 503
+        return JSONResponse(status_code=status_code, content=state)
+
+    @app.get("/metrics")
+    async def metrics(request: Request) -> PlainTextResponse:
+        return PlainTextResponse(_runtime(request).metrics_text(), media_type=_METRICS_MEDIA_TYPE)
+
+    @app.post("/ask")
+    async def ask(payload: AskRequest, request: Request) -> Any:
+        active = _runtime(request)
+        user_id = _verified_user(active, request)
+        if not active.try_acquire_run():
+            return _busy_response(active)
+        thread_id = uuid4().hex
+        stream = _stream_run(
+            active,
+            thread_id=thread_id,
+            user_id=user_id,
+            question=payload.question,
+        )
+        return StreamingResponse(stream, media_type=_SSE_MEDIA_TYPE, headers=_SSE_HEADERS)
+
+    @app.post("/ask/{thread_id}/resume")
+    async def resume(
+        payload: ResumeRequest,
+        request: Request,
+        thread_id: str = Path(..., pattern=r"^[A-Za-z0-9_-]{1,128}$"),
+    ) -> Any:
+        active = _runtime(request)
+        user_id = _verified_user(active, request)
+        owner = await run_in_threadpool(active.session_owner, thread_id)
+        if owner is not None and owner != user_id:
+            # security §3: отказ не раскрывает существование; оператору — событие.
+            active.record_event(
+                SESSION_OWNER_REJECTED_EVENT,
+                {"user_id": user_id, "thread_id": thread_id},
+            )
+            return JSONResponse(
+                status_code=404,
+                content={"code": "not_found", "message": "сессия не найдена"},
+            )
+        if not active.try_acquire_run():
+            return _busy_response(active)
+        stream = _stream_run(
+            active,
+            thread_id=thread_id,
+            user_id=user_id,
+            resume_answer=payload.answer,
+        )
+        return StreamingResponse(stream, media_type=_SSE_MEDIA_TYPE, headers=_SSE_HEADERS)
+
+    return app
+
+
+def _runtime(request: Request) -> AppRuntime:
+    return request.app.state.runtime
+
+
+def _verified_user(runtime: AppRuntime, request: Request) -> str:
+    """Bearer → verified user_id; отсутствие/подделка — `AuthenticationError` (401)."""
+    header = request.headers.get("authorization", "")
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise AuthenticationError("требуется Bearer-токен — запрос отклонён (fail-closed)")
+    return runtime.verify(token.strip())
+
+
+def _busy_response(runtime: AppRuntime) -> JSONResponse:
+    retry_after = runtime.settings.api_run_retry_after_s
+    return JSONResponse(
+        status_code=503,
+        content={
+            "code": "run_slot_busy",
+            "message": "процесс занят другим прогоном — повторите позже",
+        },
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
+def _stream_run(
+    runtime: AppRuntime,
+    *,
+    thread_id: str,
+    user_id: str,
+    question: str | None = None,
+    resume_answer: str | None = None,
+) -> Iterator[str]:
+    """Sync-генератор SSE: прогон в отдельном потоке, события — через очередь.
+
+    Слот прогона освобождает поток прогона в `finally` — даже если клиент
+    отключился и генератор закрыт (ADR-012: отключение не отменяет прогон).
+    """
+    events: queue.Queue[Any] = queue.Queue()
+    outcome: dict[str, Any] = {}
+
+    def worker() -> None:
+        try:
+            with runtime.bind_events(events):
+                if resume_answer is None:
+                    outcome["result"] = runtime.run(
+                        question or "", user_id=user_id, thread_id=thread_id
+                    )
+                else:
+                    outcome["result"] = runtime.resume(resume_answer, thread_id=thread_id)
+        except BaseException as exc:  # noqa: BLE001 — catch-all границы API (BL-047)
+            outcome["error"] = exc
+        finally:
+            events.put(_SENTINEL)
+            runtime.release_run()
+
+    thread = threading.Thread(target=worker, name="agent-api-run", daemon=True)
+    try:
+        thread.start()
+    except Exception as exc:  # слот уже занят нами — освободить и отдать fail
+        runtime.release_run()
+        yield _sse_frame(
+            EVENT_RESULT,
+            build_fail_contract(thread_id=thread_id, error_class=type(exc).__name__),
+        )
+        return
+
+    heartbeat_s = runtime.settings.api_sse_heartbeat_s
+    while True:
+        try:
+            item = events.get(timeout=heartbeat_s)
+        except queue.Empty:
+            yield _HEARTBEAT_FRAME
+            continue
+        if item is _SENTINEL:
+            break
+        frame = _status_frame(item)
+        if frame is not None:
+            yield frame
+
+    thread.join(timeout=1.0)
+    yield _terminal_frame(outcome, thread_id=thread_id)
+
+
+def _status_frame(trace: Any) -> str | None:
+    """`graph.node` → событие `status`; прочие события наружу не идут."""
+    if getattr(trace, "event", None) != GRAPH_NODE_EVENT:
+        return None
+    payload = getattr(trace, "payload", None) or {}
+    node = payload.get("node")
+    if not isinstance(node, str) or not node:
+        return None
+    return _sse_frame(EVENT_STATUS, {"node": node})
+
+
+def _terminal_frame(outcome: dict[str, Any], *, thread_id: str) -> str:
+    """Терминальный кадр: `clarify` (пауза) либо `result` (включая catch-all fail)."""
+    error = outcome.get("error")
+    if error is not None:
+        return _sse_frame(
+            EVENT_RESULT,
+            build_fail_contract(thread_id=thread_id, error_class=type(error).__name__),
+        )
+    result = outcome.get("result")
+    if result is None:
+        return _sse_frame(
+            EVENT_RESULT,
+            build_fail_contract(thread_id=thread_id, error_class="missing_result"),
+        )
+    if result.paused:
+        return _sse_frame(
+            EVENT_CLARIFY,
+            {
+                "thread_id": result.thread_id,
+                "trace_id": result.state.get("trace_id"),
+                "question": result.clarify_question or "",
+            },
+        )
+    return _sse_frame(EVENT_RESULT, build_answer_contract(result))
+
+
+def _sse_frame(event: str, data: dict[str, Any]) -> str:
+    payload = json.dumps({"type": event, **data}, ensure_ascii=False, default=str)
+    return f"event: {event}\ndata: {payload}\n\n"
+
+
+def main() -> int:
+    """`python -m apps.agent_api` — production-процесс (один worker, ADR-012)."""
+    active = AppRuntime.build()
+    app = create_app(runtime=active)
+    uvicorn.run(app, host=active.settings.api_host, port=active.settings.api_port)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

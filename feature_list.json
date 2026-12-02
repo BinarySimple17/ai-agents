@@ -639,17 +639,16 @@
     {
       "id": "feat-027",
       "name": "agent-api v1: синхронный HTTP-вход (SSE)",
-      "description": "BL-047, этап 1 (D-040/D-045): первый долгоживущий процесс — FastAPI src/apps/agent_api.py (presentation-слой, сборка — composition): POST /ask — SSE-стрим событий прогона и контракта ответа, FSM выполняется в потоке запроса под семафором одновременных прогонов; resume того же прогона после clarify-паузы (checkpointer Valkey, TTL 600 s); GET /livez, GET /readyz (PG + Valkey), GET /metrics (OTel Prometheus-экспортёр — тот же HTTP-сервер). Identity — Authorization: Bearer → порт AuthProvider.verify ДО запуска графа (S05: rejected fail-closed без единого LLM-вызова); исходы FSM → единый сериализатор контракта с CLI (BL-063); catch-all на границе API → исход fail. Топология — этап к целевой очереди (ADR-012, BL-028).",
-      "behavior": "Авторизованный POST /ask с вопросом возвращает SSE-поток: события прогресса узлов, уточняющий вопрос (clarify) либо поток ответа и итоговый контракт (SQL, допущения, флаги, стоимость, статус). Неавторизованный или поддельный токен → 401 без единого LLM-вызова; после clarify-паузы POST /ask/{thread_id}/resume продолжает ТОТ ЖЕ прогон; /livez и /readyz отвечают по observability §5; /metrics отдаёт текст exposition Prometheus.",
+      "description": "BL-047, этап 1 (D-040/D-045): первый долгоживущий процесс — FastAPI src/apps/agent_api.py (presentation-слой, сборка — composition): POST /ask — SSE-стрим событий прогона и контракта ответа, FSM выполняется в потоке запроса; один прогон на процесс (второй — 503+Retry-After, ADR-012); resume того же прогона после clarify-паузы (checkpointer Valkey, TTL 600 s); GET /livez, GET /readyz (PG + Valkey), GET /metrics (OTel Prometheus-экспортёр — тот же HTTP-сервер). Identity — Authorization: Bearer → порт AuthProvider.verify ДО запуска графа (S05: rejected fail-closed без единого LLM-вызова); исходы FSM → единый сериализатор контракта с CLI (BL-063); catch-all на границе API → исход fail. Топология — этап к целевой очереди (ADR-012, BL-028).",
+      "behavior": "Авторизованный POST /ask с вопросом возвращает SSE-поток: события прогресса узлов, уточняющий вопрос (clarify) либо итоговый контракт (SQL, допущения, флаги, стоимость, статус). Неавторизованный или поддельный токен → 401 без единого LLM-вызова; после clarify-паузы POST /ask/{thread_id}/resume продолжает ТОТ ЖЕ прогон; /livez и /readyz отвечают по observability §5; /metrics отдаёт текст exposition Prometheus.",
       "verification": "make infra-up && make infra-migrate && uv run pytest src/tests/integration/test_agent_api.py -q",
       "dependencies": [
         "feat-004",
         "feat-008",
-        "feat-015",
-        "feat-019"
+        "feat-015"
       ],
-      "state": "not_started",
-      "status": "not-started",
+      "state": "active",
+      "status": "active",
       "evidence": "",
       "layers": [
         {

@@ -97,6 +97,23 @@ class LangGraphRunner:
             "configurable": {"thread_id": thread_id},
         }
 
+    def session_owner(self, thread_id: str) -> str | None:
+        """Владелец сессии clarify — `user_id` из чекпоинта (S50/ADR-012 R3).
+
+        Read-only шов для HTTP-входа: второго реестра владения нет — источник
+        истины тот же Valkey-чекпоинтер, что и resume. `None` — чекпоинта нет
+        (истёк/никогда не создавался — неразличимы) ИЛИ хранилище недоступно:
+        вызывающий идёт в `resume`, который сам мапит сбой в валидный `fail`
+        (ревью S08 Important-2), а не отдаёт 5xx.
+        """
+        try:
+            snapshot = self._app.get_state(self._config(thread_id))
+        except CheckpointStoreError:
+            return None
+        values = getattr(snapshot, "values", None) or {}
+        owner = values.get("user_id")
+        return owner if isinstance(owner, str) and owner else None
+
     def _as_result(self, final: Mapping[str, Any], *, thread_id: str) -> dict[str, Any]:
         """Результат invoke → state: interrupt-маркер переводится в ``interrupted``.
 

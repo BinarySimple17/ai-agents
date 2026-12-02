@@ -159,6 +159,19 @@ class Settings(BaseSettings):
     # значения — integration-тесты (Ловушка 5 S08: не спать 10 минут).
     clarify_session_ttl_s: int = Field(default=600, gt=0)
 
+    # --- HTTP-вход agent-api (S50/feat-027, ADR-012) ---
+    # Bind 127.0.0.1, НЕ localhost: Windows-IPv6-ловушка (как DSN-правило S02) —
+    # наружу сервис не публикуется, перед ним Envoy (S54).
+    api_host: str = "127.0.0.1"
+    api_port: int = Field(default=8000, gt=0, lt=65536)
+    # Heartbeat SSE-комментарий (`: keep-alive`) в секундах: длинный прогон
+    # (до fsm_deadline_s = 90) не должен рваться idle-таймаутом прокси. 15 s —
+    # заметно чаще типового 60-секундного idle, но не создаёт лишний трафик.
+    api_sse_heartbeat_s: float = Field(default=15.0, gt=0)
+    # Retry-After при занятом слоте прогона (один прогон на процесс, ADR-012 R2):
+    # 5 s — прогон обычно короче десятков секунд; клиенту есть что подождать.
+    api_run_retry_after_s: int = Field(default=5, gt=0)
+
     # --- Цены ролей (₽/1М токенов, вход/выход; model-card; дрейф цен — R-C1) ---
     model_cheap_price_in: float = Field(ge=0)
     model_cheap_price_out: float = Field(ge=0)

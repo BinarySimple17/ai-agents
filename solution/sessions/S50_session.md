@@ -1,6 +1,6 @@
 # S50 — `agent-api` v1: синхронный HTTP-вход (SSE) + ADR-012 (BL-047, этап 1)
 
-Этап: V5 (ДЗ-06 «Контроль качества») · окно 05–08.12.2026 | Владелец: агент | Зависимости: S49 | Оценка: 2 | Статус: [ ] не начата
+Этап: V5 (ДЗ-06 «Контроль качества») · окно 05–08.12.2026 | Владелец: агент | Зависимости: S49 | Оценка: 2 | Статус: ◐ в работе
 Фичи: feat-027 — agent-api v1: синхронный HTTP-вход (SSE); их dependencies уже в passing
 Роль по фиче: закрывает feat-027 — финальная сессия, через make verify-feature
 
@@ -37,19 +37,19 @@ security §3, BL-047 (схема и пункты «Что обязательно
 ### Правила для исполнителя
 
 1. Ветка `feat-027-agent-api` от `milestone/v5`; merge — в `milestone/v5` напрямую (D-045); пуш — по команде владельца.
-2. Слои: приложение и хендлеры — `src/apps/agent_api.py` (или пакет `src/apps/agent_api/`), импортируют только `composition` и сторонние библиотеки; вся сборка — `composition` ( тот же контейнер + sink-трейсер, выдающий события в очередь SSE); бизнес-код env не читает — только `Settings`.
-3. Топология этапа: `POST /ask` держит HTTP-ответ и стримит SSE; FSM выполняется в потоке запроса (`GraphRunner.run` синхронен — sync-генератор `StreamingResponse`, event loop не блокируется); одновременных прогонов — семафор `Settings` с комментарием «почему такое значение»; очередь и воркеры не строятся.
-4. Порядок в хендлере: verify identity ДО запуска графа (S05: rejected fail-closed без единого LLM-вызова) → прогон. Исходы FSM не мапятся в HTTP-ошибки: deny/degrade — валидные исходы (200 + контракт); 401 — только identity; непойманное исключение на границе API → контракт с исходом `fail` (catch-all, BL-047).
-5. Контракт ответа — тот же сериализатор, что печатает CLI `--fsm` (BL-063, stdout-пин CLI): вынести общий модуль, не копировать.
+2. Слои: приложение и хендлеры — `src/apps/agent_api.py` (или пакет `src/apps/agent_api/`), импортируют только `composition` и сторонние библиотеки; вся сборка — `composition` (тот же контейнер + sink-трейсер, выдающий события в очередь SSE); бизнес-код env не читает — только `Settings`.
+3. Топология этапа: `POST /ask` держит HTTP-ответ и стримит SSE; FSM выполняется в потоке запроса (`GraphRunner.run` синхронен — sync-генератор `StreamingResponse`, event loop не блокируется). **Один контейнер на процесс, один прогон одновременно** (canon-check R2): конкурентный запрос — `503` + `Retry-After` до заголовков; очередь и воркеры не строятся; настройку «число одновременных прогонов» не вводить.
+4. Порядок в хендлере: verify identity ДО запуска графа (S05: rejected fail-closed без единого LLM-вызова) → слот прогона → прогон. Исходы FSM не мапятся в HTTP-ошибки: degrade/rejected — валидные исходы (200 + контракт); 401 — только identity; 503 — только занятость слота; непойманное исключение на границе API → контракт с исходом `fail` (catch-all, BL-047).
+5. Контракт ответа — тот же билдер, что печатает CLI `--fsm` (BL-063, stdout-пин CLI): общий модуль `composition/answer_contract.py`, не копировать. «Байт-в-байт» не требуется (CLI печатает человеческие строки): один объект контракта + зелёный пин.
 6. ADR-012 «Топология входа: V5 — синхронный `agent-api`; очередь — целевое решение по триггерам роста»: вариант этапа, швы миграции (GraphRunner/AnswerQuestion, AuthProvider, Tracer-синки — меняется только транспорт), триггеры (> 10 одновременных, HA-ретрай прогонов, изоляция ingress от прогонов), design-требования BL-047/BL-053 — приложением. Целевой контур N1 в c4-l2 **не снимается** — добавляется блок «V5 (построено)» между as-is и целью. ADR-002 не трогать (FSM-on-code топологически-агностичен). Отдельный раздел «local-first (D-020)» — вторая половина BL-028 («Что делать»: запись о local-first с пометкой неактуальных предпосылок ADR-007 — R-C1, R-S4): экономика облака (кап 2 ₽, резерв 0,6 ₽) локально инертна; решения владельца уже приняты (D-020, D-045).
 
 ## Предусловия
 
-- [ ] S49 закрыта: `grep -n "| S49 |" solution/sessions.md` → ✅ (✅ + дата; файл — в `sessions/archive/`)
+- [x] S49 закрыта: `grep -n "| S49 |" solution/sessions.md` → ✅ 2026-12-02 (файл — в `sessions/archive/`)
 - [ ] `make check` зелёный (baseline репозитория)
 - [ ] Фичи-зависимости полей «Фичи» уже в state=passing (сверка `feature_list.json`; незакрытая зависимость = сессия не начинается, а переупорядочивается)
 - [ ] Инфра поднята: `make infra-up` → OK (интеграционные тесты API идут на живых PG/Valkey с моками LLM)
-- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
+- [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
 
 ## Задачи
 
@@ -111,14 +111,16 @@ curl -s http://127.0.0.1:<API_PORT>/metrics | head -n 3   # строки exposit
 
 ### Task 4: `POST /ask` — SSE-прогон
 
-Тело — pydantic-модель `{question}` (лимиты ввода — S51). `Authorization: Bearer <token>` →
-`AuthProvider.verify` → `user_id` → запуск. Sync-генератор: `container.answer_question.run(…)`
-в потоке запроса; события из sink-трейсера попадают в `queue.Queue` и выдаются как SSE-события
-с фиксированным словарём (именованные константы): `status` (прогресс узлов), `token` (поток
-ответа — колбэк стрима feat-019), `clarify` (вопрос уточнения + `thread_id`), `result` (контракт
-ответа — общий сериализатор), `error`. Прогон ограничен FSM-гвардом (`fsm_deadline_s`); заголовки
-SSE против буферизации (`Cache-Control: no-cache`, `X-Accel-Buffering: no`) и heartbeat-комментарий
-с интервалом-константой.
+Тело — pydantic-модель `{question}` (`maxLength` 8000 = `GUARD_MAX_INPUT_CHARS`; аудит/enforcement — S51).
+`Authorization: Bearer <token>` → `AuthProvider.verify` → `user_id` → слот прогона → запуск.
+Sync-генератор: `container.answer_question.run(…)` в отдельном потоке (очередь `queue.Queue`),
+события sink-трейсера выдаются как SSE с фиксированным словарём (именованные константы):
+`status` (прогресс узлов — `graph.node`), `clarify` (вопрос уточнения + `thread_id` + `trace_id`),
+`result` (контракт ответа — общий билдер `composition/answer_contract.py`), `error`.
+**`token` в v1 нет** (canon-check R1: потокового объяснения в FSM нет; добавление — совместимое
+расширение). Прогон ограничен FSM-гвардом (`fsm_deadline_s`); заголовки SSE против буферизации
+(`Cache-Control: no-cache`, `X-Accel-Buffering: no`) и heartbeat-комментарий с интервалом
+`API_SSE_HEARTBEAT_S` из Settings.
 
 **✅ Самопроверка:**
 
@@ -131,9 +133,12 @@ curl -N -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d
 ### Task 5: clarify-пауза и resume
 
 `POST /ask/{thread_id}/resume {answer}` → `container.answer_question.resume(answer, thread_id=…,
-question=…)` (контракт `ports/graph_runner.py:40`). TTL чекпоинта 600 s: истёкший — контракт со
-статусом `clarification` (синтез раннера, S08), не 404. Принадлежность: resume только тому же
-identity, что создал прогон (BL-047 п.7: результат — только создавшему запрос пользователю).
+question=…)` (контракт `ports/graph_runner.py:40`). TTL чекпоинта 600 s: истёкший/неизвестный —
+контракт со статусом `clarification` (синтез раннера, S08), не 404. Принадлежность (canon-check R3):
+`user_id` из состояния чекпоинта (`LangGraphRunner.session_owner`), второго реестра нет; чужой
+`thread_id` → `404` ДО открытия потока (не раскрывает существование, security §3); чужой заход —
+trace-событие `session.owner_rejected` для оператора; сбой чтения на peek — идти в `resume`
+(он мапит в `fail`), не 5xx.
 
 **✅ Самопроверка:**
 
@@ -145,14 +150,14 @@ uv run pytest src/tests/integration/test_agent_api.py -q -k "clarify or resume" 
 
 ### Task 6: Тесты
 
-`src/tests/unit/test_agent_api.py`: 401 без единого LLM-вызова (счётчик мока), маппинг исходов,
+`src/tests/unit/test_agent_api_unit.py`: 401 без единого LLM-вызова (счётчик мока), маппинг исходов,
 catch-all → `fail`. `src/tests/integration/test_agent_api.py` (живые PG/Valkey, LLM — моки;
 skip без инфры): happy, clarify → resume, deny, TTL. Живой шлюз — только в e2e/артефакте (S57).
 
 **✅ Самопроверка:**
 
 ```bash
-make infra-up && make infra-migrate && uv run pytest src/tests/unit/test_agent_api.py src/tests/integration/test_agent_api.py -q   # passed
+make infra-up && make infra-migrate && uv run pytest src/tests/unit/test_agent_api_unit.py src/tests/integration/test_agent_api.py -q   # passed
 ```
 
 ---
@@ -174,9 +179,10 @@ grep -n "agent_api" AGENTS.md                                            # ≥ 1
 
 ## Критерии приёмки
 
-- [ ] `POST /ask` с верным токеном возвращает SSE-поток, завершающийся контрактом ответа; контракт байт-в-байт тот же, что печатает CLI `--fsm` (общий сериализатор)
+- [ ] `POST /ask` с верным токеном возвращает SSE-поток, завершающийся контрактом ответа; контракт — один объект из общего модуля (`composition/answer_contract.py`), пин CLI (BL-063) зелёный
 - [ ] Неавторизованный или поддельный токен → 401 без единого LLM-вызова (подтверждено тестом)
-- [ ] Clarify-пауза закрывает поток событием `clarify`; resume тем же identity продолжает тот же прогон; истёкший TTL → `clarification`
+- [ ] Clarify-пауза закрывает поток событием `clarify`; resume тем же identity продолжает тот же прогон; истёкший/неизвестный TTL → `clarification`; чужой thread → 404 до запуска графа
+- [ ] Второй одновременный прогон → 503 + Retry-After до заголовков потока
 - [ ] Непойманное исключение на границе API даёт контракт `fail`, а не зависший поток
 - [ ] `/livez`, `/readyz`, `/metrics` отвечают по observability §5; event loop не блокируется прогоном (`/livez` отвечает во время чужого прогона)
 - [ ] ADR-012 принят; BL-028 закрыт; c4-l2 различает этап V5 и целевой N1
@@ -188,17 +194,19 @@ grep -n "agent_api" AGENTS.md                                            # ≥ 1
 
 1. **`GraphRunner.run` синхронен**: вызов прямо из `async def`-хендлера заблокирует event loop (`/livez` перестанет отвечать). Sync-генератор Starlette выполняется в threadpool — использовать его.
 2. **Мост поток → SSE**: события трейсера приходят из потока прогона; очередь — `queue.Queue`, терминатор — в `finally` генератора, иначе поток клиента зависает при исключении.
-3. **Резидентный ₽-аккумулятор адаптера шлюза** один на провайдера (`openai_provider.py:134,:529`): в долгоживущем процессе нельзя делить один контейнер между параллельными прогонами — бюджеты смешаются. Контейнер на запрос (сборка лёгкая) либо максимум один прогон; подтвердить на ARCH-GATE.
+3. **Резидентный ₽-аккумулятор адаптера шлюза** один на провайдера (`openai_provider.py:134,:529`): в долгоживущем процессе нельзя делить один контейнер между параллельными прогонами — бюджеты смешаются. Решение canon-check R2: **один общий контейнер + один прогон одновременно** (второй — 503+Retry-After); `Container.close()` — в lifespan.
 4. **Буферизация SSE** (uvicorn, позже Envoy): без `no-cache`/heartbeat длинный прогон рвётся по idle-таймауту.
 5. **`uv add` меняет `uv.lock`**: незакоммиченный lock роняет `./init.sh` (`uv sync --frozen`).
 6. **Контракт ответа**: копия сериализации из CLI разъедется с BL-063 — общий модуль + зелёный stdout-пин CLI.
 7. **Заголовок identity от гейтвея — не identity** (BL-047: «голый `user_id` — не identity»): до Envoy — Bearer-токен; после S54 тот же JWT проверяет сам `agent-api`.
 8. **Windows: `localhost` → IPv6-ловушка**: бинд `127.0.0.1`, в curl — `127.0.0.1`.
 9. **verify-feature требует state=active**: активировать feat-027 в первый же день.
+10. **Владение resume — по чекпоинту** (canon-check R3): не заводить in-process реестр; `session_owner` — read-only шов оркестрации, порт `GraphRunner` не меняется.
+11. **Бюджет на resume** (canon-check R2): в долгоживущем процессе ₽-снапшот сбрасывается на новом прогоне — кап персистентности на resume вынесен в беклог; не маскировать.
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: ✅ needs-decision → R1–R6 приняты и внесены ДО кода (architect canon-check 2026-12-02): R1 `token` убран из v1; R2 один контейнер + один прогон (503/Retry-After), `Container.close()`; R3 владение resume по `user_id` чекпоинта (`session_owner`), чужой → 404; R4 швы apps/infrastructure/composition + `answer_contract.py`; R5 ADR-012 v1.1 + §3.5; R6 правки OpenAPI. Контракт: `docs/api/agent-api-v1.openapi.yaml` (валидирован openapi-spec-validator 3.1).
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)

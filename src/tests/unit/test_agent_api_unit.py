@@ -1,0 +1,408 @@
+"""Юнит-тесты HTTP-входа `agent-api` (S50/feat-027) — без инфры.
+
+Сборка — `AppRuntime.from_parts` с фейк-контейнером (S00 правило 7): LLM/БД не
+вызываются, проверяются контракт SSE, порядок verify → прогон, слот прогона,
+владение resume, служебные маршруты и stdout-пин CLI (BL-063).
+"""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+
+from apps.agent_api import create_app
+from tests.unit.fakes import RecordingTracer
+from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
+from text_to_sql_agent.application.use_cases.answer_question import FSMResult
+from text_to_sql_agent.composition.runtime import AppRuntime
+from text_to_sql_agent.config.settings import Settings
+from text_to_sql_agent.domain.entities import Trace
+from text_to_sql_agent.infrastructure.observability.sse_sink_tracer import SseSinkTracer
+
+_TOKEN = "dev-analyst-token"
+_USER = "u_analyst"
+
+_DONE_ANSWER = {
+    "text": "В отделе продаж 24 сотрудника.",
+    "sql": "SELECT count(*) FROM employees LIMIT 1000",
+    "assumptions": ["период: последний квартал"],
+    "usage_notes": [],
+    "row_count": 1,
+    "truncated": False,
+    "approximate": False,
+    "incomplete": False,
+    "cost_rub": 0.0,
+}
+
+
+def _settings(tmp_path: Path) -> Settings:
+    return Settings(
+        _env_file=None,
+        llm_api_key=SecretStr("sk-test"),
+        model_cheap="cheap",
+        model_mid="mid",
+        model_strong="strong",
+        budget_per_request_rub=2.0,
+        model_cheap_price_in=0,
+        model_cheap_price_out=0,
+        model_mid_price_in=0,
+        model_mid_price_out=0,
+        model_strong_price_in=0,
+        model_strong_price_out=0,
+        embedding_model="embed-1",
+        postgres_dsn="postgresql://postgres:pw@127.0.0.1:5432/agent",
+        agent_ro_dsn="postgresql://agent_ro:pw@127.0.0.1:5432/agent",
+        agent_trace_dsn="postgresql://agent_trace:pw@127.0.0.1:5432/agent",
+        valkey_url="redis://127.0.0.1:6379/0",
+        neo4j_uri="bolt://127.0.0.1:7687",
+        neo4j_user="neo4j",
+        neo4j_password=SecretStr("pw"),
+        agent_ro_password=SecretStr("agent_ro"),
+        agent_planner_password=SecretStr("agent_planner"),
+        agent_trace_password=SecretStr("agent_trace"),
+        registry_writer_password=SecretStr("registry_writer"),
+        agent_dev_tokens=SecretStr(f"{_USER}:{_TOKEN}"),
+        trace_jsonl_path=tmp_path / "trace.jsonl",
+        trace_db_enabled=False,
+        api_sse_heartbeat_s=100.0,  # тест не должен ждать heartbeat
+    )
+
+
+class _FakeAuth:
+    def __init__(self, tokens: dict[str, str]) -> None:
+        self._tokens = tokens
+
+    def verify(self, token: str) -> str:
+        if token not in self._tokens:
+            raise AuthenticationError("токен не распознан — запрос отклонён (fail-closed)")
+        return self._tokens[token]
+
+
+class _FakeAnswerQuestion:
+    def __init__(self, results: list[FSMResult], sink: SseSinkTracer) -> None:
+        self._results = list(results)
+        self._sink = sink
+        self.calls: list[tuple[str, Any]] = []
+        self.records_status = True
+
+    def run(self, question: str, *, user_id: str = "", thread_id: str | None = None) -> FSMResult:
+        self.calls.append(("run", question, user_id, thread_id))
+        if self.records_status:
+            self._sink.record(Trace(event="graph.node", payload={"node": "generate_sql"}))
+        result = self._results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def resume(self, answer: str, *, thread_id: str, question: str | None = None) -> FSMResult:
+        self.calls.append(("resume", answer, thread_id, question))
+        result = self._results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+class _FakeRunner:
+    def __init__(self, owners: dict[str, str]) -> None:
+        self._owners = owners
+
+    def session_owner(self, thread_id: str) -> str | None:
+        return self._owners.get(thread_id)
+
+
+class _FakePing:
+    def __init__(self, ok: bool = True) -> None:
+        self.ok = ok
+        self.calls = 0
+
+    def ping(self) -> None:
+        self.calls += 1
+        if not self.ok:
+            raise RuntimeError("down")
+
+
+class _FakeContainer:
+    def __init__(
+        self,
+        results: list[FSMResult],
+        *,
+        owners: dict[str, str] | None = None,
+        sink: SseSinkTracer,
+        postgres_ok: bool = True,
+        valkey_ok: bool = True,
+    ) -> None:
+        self.auth_provider = _FakeAuth({_TOKEN: _USER})
+        self.answer_question = _FakeAnswerQuestion(results, sink)
+        self.fsm_runner = _FakeRunner(owners or {})
+        self.executor = _FakePing(postgres_ok)
+        self.checkpointer = _FakePing(valkey_ok)
+        self.tracer = RecordingTracer()
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _runtime(
+    tmp_path: Path,
+    results: list[FSMResult],
+    *,
+    owners: dict[str, str] | None = None,
+    postgres_ok: bool = True,
+    valkey_ok: bool = True,
+) -> tuple[AppRuntime, _FakeContainer]:
+    sink = SseSinkTracer()
+    container = _FakeContainer(
+        results,
+        owners=owners,
+        sink=sink,
+        postgres_ok=postgres_ok,
+        valkey_ok=valkey_ok,
+    )
+    runtime = AppRuntime.from_parts(_settings(tmp_path), container, event_sink=sink)
+    return runtime, container
+
+
+def _result(
+    outcome: str | None,
+    *,
+    thread_id: str = "thread-1",
+    state: dict[str, Any] | None = None,
+) -> FSMResult:
+    return FSMResult(outcome=outcome, state=state or {}, thread_id=thread_id)
+
+
+def _events(body: str) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    for block in body.strip().split("\n\n"):
+        data_lines = [line[6:] for line in block.splitlines() if line.startswith("data: ")]
+        if data_lines:
+            events.append(json.loads("\n".join(data_lines)))
+    return events
+
+
+def _auth() -> dict[str, str]:
+    return {"Authorization": f"Bearer {_TOKEN}"}
+
+
+def test_ask_without_token_is_401_and_never_runs(tmp_path: Path) -> None:
+    runtime, container = _runtime(tmp_path, [_result("done")])
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post("/ask", json={"question": "вопрос"})
+    assert response.status_code == 401
+    assert response.json()["code"] == "unauthorized"
+    assert container.answer_question.calls == []
+
+
+def test_ask_streams_status_and_result_contract(tmp_path: Path) -> None:
+    result = _result(
+        "done",
+        state={
+            "final_answer": _DONE_ANSWER,
+            "trace_id": "trace-1",
+            "visited_nodes": ["resolve_access", "interpret_result"],
+        },
+    )
+    runtime, _ = _runtime(tmp_path, [result])
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post("/ask", json={"question": "вопрос"}, headers=_auth())
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["cache-control"] == "no-cache"
+    events = _events(response.text)
+    assert events[0] == {"type": "status", "node": "generate_sql"}
+    assert events[-1]["type"] == "result"
+    contract = events[-1]
+    assert contract["outcome"] == "done"
+    assert contract["thread_id"] == "thread-1"
+    assert contract["trace_id"] == "trace-1"
+    assert contract["route"] == ["resolve_access", "interpret_result"]
+    assert contract["answer"]["text"] == _DONE_ANSWER["text"]
+    assert contract["error"] is None
+
+
+def test_ask_clarify_closes_stream_with_thread_and_trace(tmp_path: Path) -> None:
+    result = _result(
+        None,
+        thread_id="pause-1",
+        state={
+            "clarify_question": "Уточните период",
+            "trace_id": "trace-2",
+            "visited_nodes": ["clarify"],
+        },
+    )
+    runtime, _ = _runtime(tmp_path, [result])
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post("/ask", json={"question": "вопрос"}, headers=_auth())
+    events = _events(response.text)
+    assert events[-1] == {
+        "type": "clarify",
+        "thread_id": "pause-1",
+        "trace_id": "trace-2",
+        "question": "Уточните период",
+    }
+
+
+def test_resume_foreign_thread_is_404_without_run_and_traced(tmp_path: Path) -> None:
+    runtime, container = _runtime(tmp_path, [_result("done")], owners={"thread-1": "u_logist"})
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post("/ask/thread-1/resume", json={"answer": "ответ"}, headers=_auth())
+    assert response.status_code == 404
+    assert container.answer_question.calls == []
+    assert "session.owner_rejected" in container.tracer.names()
+
+
+def test_resume_unknown_thread_yields_clarification_result(tmp_path: Path) -> None:
+    result = _result("clarification", state={"visited_nodes": []})
+    runtime, container = _runtime(tmp_path, [result], owners={})
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post("/ask/thread-1/resume", json={"answer": "ответ"}, headers=_auth())
+    assert response.status_code == 200
+    assert container.answer_question.calls[0][0] == "resume"
+    assert _events(response.text)[-1]["outcome"] == "clarification"
+
+
+def test_resume_same_owner_continues_run(tmp_path: Path) -> None:
+    result = _result(
+        "done",
+        state={"final_answer": _DONE_ANSWER, "trace_id": "trace-3", "visited_nodes": []},
+    )
+    runtime, container = _runtime(tmp_path, [result], owners={"thread-1": _USER})
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post("/ask/thread-1/resume", json={"answer": "ответ"}, headers=_auth())
+    assert response.status_code == 200
+    assert container.answer_question.calls[0][0] == "resume"
+    assert _events(response.text)[-1]["outcome"] == "done"
+
+
+def test_busy_run_slot_is_503_with_retry_after(tmp_path: Path) -> None:
+    runtime, container = _runtime(tmp_path, [_result("done")])
+    assert runtime.try_acquire_run()
+    try:
+        with TestClient(create_app(runtime=runtime)) as client:
+            response = client.post("/ask", json={"question": "вопрос"}, headers=_auth())
+    finally:
+        runtime.release_run()
+    assert response.status_code == 503
+    assert response.json()["code"] == "run_slot_busy"
+    assert response.headers["retry-after"] == str(runtime.settings.api_run_retry_after_s)
+    assert container.answer_question.calls == []
+
+
+def test_unhandled_run_exception_becomes_fail_contract(tmp_path: Path) -> None:
+    runtime, _ = _runtime(tmp_path, [RuntimeError("boom")])
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post("/ask", json={"question": "вопрос"}, headers=_auth())
+    contract = _events(response.text)[-1]
+    assert contract["type"] == "result"
+    assert contract["outcome"] == "fail"
+    assert contract["error"]["class"] == "RuntimeError"
+    assert "boom" not in contract["error"]["message"]
+
+
+def test_readyz_reports_dependencies(tmp_path: Path) -> None:
+    runtime, _ = _runtime(tmp_path, [])
+    with TestClient(create_app(runtime=runtime)) as client:
+        ready = client.get("/readyz")
+    assert ready.status_code == 200
+    assert ready.json()["checks"] == {"postgres": "ok", "valkey": "ok"}
+
+    runtime, _ = _runtime(tmp_path, [], postgres_ok=False)
+    with TestClient(create_app(runtime=runtime)) as client:
+        not_ready = client.get("/readyz")
+    assert not_ready.status_code == 503
+    assert not_ready.json()["checks"]["postgres"] == "unavailable"
+
+
+def test_livez_and_metrics(tmp_path: Path) -> None:
+    runtime, _ = _runtime(tmp_path, [])
+    with TestClient(create_app(runtime=runtime)) as client:
+        live = client.get("/livez")
+        metrics = client.get("/metrics")
+    assert live.status_code == 200
+    assert live.json() == {"status": "ok"}
+    assert metrics.status_code == 200
+    assert "agent_api_info" in metrics.text
+    assert 'version="test"' in metrics.text
+
+
+def test_validation_error_does_not_echo_input(tmp_path: Path) -> None:
+    runtime, container = _runtime(tmp_path, [])
+    too_long = "x" * 8001
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post("/ask", json={"question": too_long}, headers=_auth())
+    assert response.status_code == 422
+    assert response.json() == {
+        "code": "validation_error",
+        "message": "тело запроса не соответствует контракту",
+    }
+    assert too_long not in response.text
+    assert container.answer_question.calls == []
+
+
+def test_resume_invalid_thread_id_is_422(tmp_path: Path) -> None:
+    runtime, container = _runtime(tmp_path, [])
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post("/ask/bad..id/resume", json={"answer": "ответ"}, headers=_auth())
+    assert response.status_code == 422
+    assert container.answer_question.calls == []
+
+
+# --- BL-063: stdout-пин CLI на общем контракте ---
+
+
+class _CliAuth:
+    def verify(self, token: str) -> str:
+        return _USER
+
+
+class _CliAnswerQuestion:
+    def __init__(self, result: FSMResult) -> None:
+        self._result = result
+
+    def run(self, question: str, *, user_id: str = "", thread_id: str | None = None) -> FSMResult:
+        return self._result
+
+    def resume(self, answer: str, *, thread_id: str, question: str | None = None) -> FSMResult:
+        return self._result
+
+
+class _CliContainer:
+    def __init__(self, result: FSMResult) -> None:
+        self.auth_provider = _CliAuth()
+        self.answer_question = _CliAnswerQuestion(result)
+
+
+def test_cli_degrade_with_text_prints_no_raw_error(capsys: pytest.CaptureFixture[str]) -> None:
+    from apps.cli import _run_fsm
+
+    answer = dict(_DONE_ANSWER, text="Нет доступа к данным", sql=None)
+    result = _result(
+        "degrade",
+        state={
+            "final_answer": dict(answer, cause="rights", has_variant=False),
+            "error": {"class": "x", "message": "сырая деталь БД"},
+            "visited_nodes": ["degrade"],
+        },
+    )
+    code = _run_fsm(_CliContainer(result), "вопрос", token=_TOKEN)  # type: ignore[arg-type]
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "Ответ: Нет доступа к данным" in out
+    assert "Ошибка:" not in out
+
+
+def test_cli_fail_without_text_prints_fixed_message(capsys: pytest.CaptureFixture[str]) -> None:
+    from apps.cli import _run_fsm
+
+    result = _result(
+        "fail",
+        state={"error": {"class": "x", "message": "фиксированный текст"}, "visited_nodes": []},
+    )
+    code = _run_fsm(_CliContainer(result), "вопрос", token=_TOKEN)  # type: ignore[arg-type]
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "Ошибка: фиксированный текст" in out

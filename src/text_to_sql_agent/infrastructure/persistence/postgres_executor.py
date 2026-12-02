@@ -148,6 +148,17 @@ class PostgresExecutor:
         self._row_limit = row_limit
         self._statement_timeout_s = statement_timeout_s
 
+    def ping(self) -> None:
+        """Проверка доступности канала (S50, `/readyz`; observability §5).
+
+        Дешёвый `SELECT 1` под той же ролью `agent_ro` и тем же bounded
+        `connect_timeout`, что у исполнения: readiness не должна висеть на
+        недоступной БД. Исключение пробрасывается — решение (ok/unavailable)
+        принимает composition.
+        """
+        with psycopg.connect(self._dsn, connect_timeout=CONNECT_TIMEOUT_S) as conn:
+            conn.execute("SELECT 1")
+
     def execute(self, request: QueryRequest, *, ctx: RunContext) -> QueryResult:
         if request.kind != "sql":
             raise SQLExecutionError(

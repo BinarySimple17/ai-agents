@@ -88,6 +88,21 @@ class Container:
     fsm_runner: LangGraphRunner
     answer_question: AnswerQuestion
 
+    def close(self) -> None:
+        """Закрыть долгоживущие ресурсы (S50: lifespan `agent-api`; CLI — руками).
+
+        Neo4j-драйвер и пул сессий Valkey держат соединения; PG-адаптеры
+        коннектятся на вызов и закрытия не требуют. Best-effort: закрытие одного
+        ресурса не мешает закрыть остальные.
+        """
+        for resource in (self.graph_store, self.checkpointer):
+            close = getattr(resource, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    continue
+
 
 def build_container(
     settings: Settings | None = None,
@@ -105,6 +120,7 @@ def build_container(
     generate_sql_service: GenerateSqlService | None = None,
     validate_sql_service: ValidateSqlService | None = None,
     executor: SQLExecutor | None = None,
+    tracer_sink: Tracer | None = None,
 ) -> Container:
     """Дефолтная сборка; `settings=None` → fail-fast чтение окружения.
 
@@ -136,6 +152,10 @@ def build_container(
             settings.agent_trace_dsn.get_secret_value(), fallback_tracer=base_tracer
         )
         tracer = TeeTracer(base_tracer, trace_writer)
+    # HTTP-вход (S50/feat-027, ADR-012): sink-трейсер SSE — последний приёмник
+    # цепочки; очередь привязывается на время прогона (SseSinkTracer.bind).
+    if tracer_sink is not None:
+        tracer = TeeTracer(tracer, tracer_sink)
     llm = OpenAIProvider(settings, tracer=tracer)
     # BudgetGuard (S15/feat-015, ruling R4 ARCH-GATE): read-side снапшот над
     # резидентным аккумулятором адаптера S03 — порт не расширяет LLMProvider;

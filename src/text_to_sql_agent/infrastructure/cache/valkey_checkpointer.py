@@ -111,6 +111,14 @@ class ValkeyCheckpointer(BaseCheckpointSaver[str]):
         self._client = Redis.from_url(url, decode_responses=False)
         self._ttl_s = ttl_s  # канон 10 мин (S00 стык 1); инъекция короткого — тесты
 
+    def ping(self) -> None:
+        """Проверка доступности Valkey (S50, `/readyz`; observability §5).
+
+        Исключение (redis/сеть) пробрасывается — решение `ok`/`unavailable`
+        принимает composition.
+        """
+        self._client.ping()
+
     # --- ключи: {prefix}:{thread_id}:{ns}:{segment} ---
 
     @staticmethod

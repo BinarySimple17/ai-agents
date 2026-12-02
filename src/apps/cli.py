@@ -24,6 +24,10 @@ import uuid
 
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
 from text_to_sql_agent.application.ports.vector_store import DocKind, KnowledgeDocument
+from text_to_sql_agent.composition.answer_contract import (
+    build_answer_contract,
+    render_answer_lines,
+)
 from text_to_sql_agent.composition.container import Container, build_container
 
 # --- Контекст знаний (S06, hw-plan §3; потребители вне CLI) ---
@@ -116,48 +120,21 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _run_fsm(container, question, token=token)
     finally:
-        # Графовый драйвер создаётся при сборке контейнера (bolt, пул сокетов) —
-        # FSM читает пути через порты (plan_joins), закрываем аккуратно
-        container.graph_store.close()
-        # Checkpointer (S08): пул redis-соединений сессий interrupt; фейк в
-        # тестах может не иметь ни поля, ни close() — гигиена по наличию
-        checkpointer_close = getattr(getattr(container, "checkpointer", None), "close", None)
-        if callable(checkpointer_close):
-            checkpointer_close()
+        # Долгоживущие ресурсы контейнера (Neo4j-драйвер, пул Valkey) — общий
+        # close() composition (S50); CLI закрывает сам, lifespan API — тоже.
+        container.close()
 
 
 def _print_final_answer(result: object) -> None:
-    """Финальный payload исхода (S15, FSMResult.answer): ответ + контракт feat-015.
+    """Финальный payload исхода через общий контракт (S50/BL-063).
 
-    done — текст + SQL + допущения/usage_notes + флаги + стоимость; degrade —
-    текст отказа + причина. Печатается только содержимое final_answer — S9-
-    инварианты текста гарантированы узлом (санитайзер/шаблоны), CLI ничего не
-    переформулирует. ASCII-вывод (ревью S04 M3): без «→» в строках печати.
+    Строки рендерит `composition.answer_contract` — тот же объект, что отдаёт
+    HTTP-событие `result`; CLI ничего не переформулирует (S9-инварианты текста
+    гарантированы узлами). ASCII-вывод (ревью S04 M3): без «→».
     """
-    answer = getattr(result, "answer", None) or {}
-    text = answer.get("text")
-    if text:
-        print("Ответ: " + str(text))
-    sql = answer.get("sql")
-    if sql:
-        print("SQL: " + str(sql))
-    notes = [*(answer.get("assumptions") or []), *(answer.get("usage_notes") or [])]
-    for note in notes:
-        print("Допущение: " + str(note))
-    flags = [
-        label
-        for label, value in (
-            ("усечение", answer.get("truncated")),
-            ("approximate", answer.get("approximate")),
-            ("неполный", answer.get("incomplete")),
-        )
-        if value
-    ]
-    if flags:
-        print("Флаги: " + ", ".join(flags))
-    cost = answer.get("cost_rub")
-    if cost is not None:
-        print("Стоимость: " + format(float(cost), ".4f") + " руб.")
+    contract = build_answer_contract(result)  # type: ignore[arg-type]
+    for line in render_answer_lines(contract["answer"]):
+        print(line)
 
 
 def _run_fsm(container: Container, question: str, *, token: str) -> int:
@@ -203,15 +180,16 @@ def _run_fsm(container: Container, question: str, *, token: str) -> int:
     print("Маршрут: " + " -> ".join(result.visited_nodes))
     print("Исход: " + str(result.outcome))
     _print_final_answer(result)
-    answer = getattr(result, "answer", None) or {}
-    error = result.state.get("error")
+    contract = build_answer_contract(result)  # type: ignore[arg-type]
+    answer = contract["answer"] or {}
+    error = contract["error"]
     if error and not answer.get("text"):
         # Сообщение отказа — фиксированный текст узла (S9): деталей настройки
         # (host/роль БД) здесь нет, они — только в операторском трейсе (ревью I1).
         # A7/S33: печать только для исходов БЕЗ текста ответа — сырая ошибка БД
         # в stdout не попадает ни через message (фиксированный), ни вторым
         # каналом поверх содержательного отказа
-        print("Ошибка: " + str(error.get("message")))
+        print("Ошибка: " + str(error["message"]))
     # Отказы — единообразный non-zero для скриптов (ревью S05 Minor-4 + re-review
     # Minor-2): rejected (отказ на входе) и fail (технический сбой прогона —
     # recursion_limit/missing_outcome); содержательные исходы с ответом

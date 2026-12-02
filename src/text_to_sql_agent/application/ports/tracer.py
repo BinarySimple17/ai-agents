@@ -39,6 +39,10 @@ EVENT_CLARIFY_INTERRUPT = "clarify.interrupt"
 # FSM clarify (S08): сбой классификации (LLM/retrieval) — деталь сбоя оператору
 # (JSONL), не пользователю (S9-политика — прецедент resolve.rights_unavailable)
 EVENT_CLARIFY_UNAVAILABLE = "clarify.unavailable"
+# HTTP-вход agent-api (S50/feat-027, ADR-012 R3): попытка resume чужого thread_id —
+# оператору (security §3: клиенту 404, существование не раскрывается).
+# payload: user_id (caller), thread_id
+EVENT_SESSION_OWNER_REJECTED = "session.owner_rejected"
 # FSM (S08, ревью Important-2): сбой хранилища сессий (Valkey) — деталь оператору,
 # не пользователю; раннер переводит в валидный fail-исход
 EVENT_CHECKPOINT_UNAVAILABLE = "checkpoint.unavailable"

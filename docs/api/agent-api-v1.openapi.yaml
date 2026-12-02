@@ -1,0 +1,536 @@
+openapi: 3.1.0
+info:
+  title: Text-to-SQL Agent API
+  version: 1.0.0
+  summary: Синхронный HTTP-вход агента (этап V5) — SSE-прогон FSM и служебные маршруты
+  description: |
+    Контракт `agent-api` v1 (feat-027, S50; BL-047 этап 1, D-045/ADR-012).
+    Источник истины для реализации: хендлеры и pydantic-модели приводятся к
+    этому файлу, а не наоборот. Ревизия после canon-check архитектора (R1–R6).
+
+    ## Топология этапа (ADR-012)
+
+    Сервис — **синхронный** вход: `POST /ask` держит HTTP-ответ и стримит
+    события прогона (Server-Sent Events). FSM выполняется в потоке запроса
+    (`GraphRunner.run` синхронен, sync-генератор Starlette), event loop не
+    блокируется. **Один процесс — один прогон одновременно** (R2): контейнер
+    собран один раз в lifespan, конкурентный запуск получает `503` +
+    `Retry-After` до заголовков потока. Очередь, воркеры и `job_id` — целевой
+    этап N1 и в v1 не реализуются. Порт прослушивания — 127.0.0.1; наружу
+    сервис не публикуется (перед ним — Envoy, S54).
+
+    Отключение клиента **не отменяет** прогон: слот занят до конца FSM
+    (≤ `fsm_deadline_s`), затем событие уходит в уже закрытый поток.
+
+    ## Аутентификация
+
+    `Authorization: Bearer <token>` → порт `AuthProvider.verify(token)` →
+    проверенный `user_id`. Проверка выполняется **до** запуска графа: без
+    валидной identity — `401` и ни одного LLM-вызова. «Голый» `user_id` из
+    заголовка/тела не принимается (BL-047 п. 7).
+
+    ## SSE-протокол
+
+    Формат кадра — стандартный SSE: `event: <name>` + `data: <json>` +
+    пустая строка. JSON-поле `type` в `data` дублирует имя события для
+    клиентов, которые не читают поле `event`. Поток заканчивается одним из:
+
+    - `result` — терминальный контракт ответа (валидный исход FSM, включая
+      `fail`/`degrade`/`budget_stop`/`clarification`);
+    - `error` — граница API не смогла построить контракт;
+    - `clarify` — пауза на уточняющем вопросе: поток **закрывается без
+      терминального события**, продолжение — `POST /ask/{thread_id}/resume`
+      с тем же `thread_id`.
+
+    События `status` — промежуточные, идут только до финального. События
+    `token` в v1 **нет**: потокового объяснения в FSM нет (structured
+    `report_answer`); добавление — обратно совместимое расширение набора
+    событий (см. «Версионирование»).
+
+    Keep-alive: строки-комментарии `: keep-alive` с интервалом
+    `API_SSE_HEARTBEAT_S` (Settings); заголовки `Cache-Control: no-cache` и
+    `X-Accel-Buffering: no` обязательны (буферизация прокси/Envoy).
+
+    Непойманное исключение на границе API маппится в `result` с
+    `outcome: fail` (catch-all, BL-047); событие `error` остаётся для случая,
+    когда построить контракт уже нельзя. Исходы FSM (`rejected`/`degrade`/
+    `clarification`) — валидные ответы `200`, а не HTTP-ошибки. `503` —
+    только занятость слота прогона до открытия потока; сбои зависимостей
+    внутри прогона — всегда `result`.
+
+    ## Версионирование
+
+    `v1` — путь-независимая версия (`info.version`); ломающие изменения —
+    новый major и, при необходимости, префикс `/v2`. Расширение набора
+    событий SSE или полей `result` — обратно совместимо (клиенты обязаны
+    игнорировать неизвестные поля).
+servers:
+  - url: http://127.0.0.1:{api_port}
+    description: Локальный процесс (bind 127.0.0.1); порт — `API_PORT` из Settings
+    variables:
+      api_port:
+        default: "8000"
+security:
+  - bearerAuth: []
+tags:
+  - name: run
+    description: Прогон бизнес-вопроса
+  - name: ops
+    description: Служебные маршруты процесса
+paths:
+  /ask:
+    post:
+      tags: [run]
+      operationId: ask
+      summary: Запустить вопрос и стримить прогресс/ответ (SSE)
+      description: |
+        Запускает FSM для verified identity. Прогон ограничен FSM-гвардом
+        (`fsm_deadline_s`), а не таймаутом HTTP-границы. Порядок: verify
+        identity → слот прогона → запуск. События из sink-трейсера: `status`
+        на входе содержательных узлов (`graph.node`), `clarify` — пауза,
+        `result` — терминальный контракт.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AskRequest"
+      responses:
+        "200":
+          description: |
+            SSE-поток. Последний кадр — `result`, `error` или `clarify`
+            (пауза, поток закрывается без терминального события).
+          headers:
+            Cache-Control:
+              schema: {type: string}
+              description: "`no-cache` — против буферизации SSE"
+            X-Accel-Buffering:
+              schema: {type: string}
+              description: "`no` — против буферизации Envoy/nginx"
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: Поток кадров SSE. Типы и payload — в `x-sse-events`.
+              x-sse-events:
+                status:
+                  $ref: "#/components/schemas/StatusEvent"
+                  description: Содержательный узел FSM вошёл в исполнение
+                clarify:
+                  $ref: "#/components/schemas/ClarifyEvent"
+                  description: |
+                    Пауза на уточняющем вопросе; поток закрывается, продолжение —
+                    POST /ask/{thread_id}/resume
+                result:
+                  $ref: "#/components/schemas/ResultEvent"
+                  description: Терминальный контракт ответа (валидный исход FSM)
+                error:
+                  $ref: "#/components/schemas/ErrorEvent"
+                  description: |
+                    Терминальная ошибка границы API, если контракт `result`
+                    построить нельзя
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/RunSlotBusy"
+  /ask/{thread_id}/resume:
+    post:
+      tags: [run]
+      operationId: resume
+      summary: Продолжить приостановленный прогон ответом (SSE)
+      description: |
+        Продолжает ТОТ ЖЕ прогон (checkpointer, `clarify_session_ttl_s` 600 s).
+        Принадлежность проверяется по `user_id` в состоянии чекпоинта (R3):
+        чужой `thread_id` → `404` **до** открытия потока (ни шага графа, ни
+        утечки `status`); неизвестный или истёкший чекпоинт неразличимы →
+        `200` + `result{outcome: clarification}` (синтез раннера, S08).
+        `403` не используется: отказ не раскрывает существование (security §3).
+      parameters:
+        - name: thread_id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9_-]{1,128}$"
+          description: Идентификатор сессии checkpointer'а (из события `clarify`)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResumeRequest"
+      responses:
+        "200":
+          description: |
+            SSE-поток продолжения. Последний кадр — `result`, `error` или `clarify`.
+          headers:
+            Cache-Control:
+              schema: {type: string}
+            X-Accel-Buffering:
+              schema: {type: string}
+            Retry-After:
+              schema: {type: integer}
+              description: Только при 503 — секунды до повтора
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              x-sse-events:
+                status:
+                  $ref: "#/components/schemas/StatusEvent"
+                clarify:
+                  $ref: "#/components/schemas/ClarifyEvent"
+                result:
+                  $ref: "#/components/schemas/ResultEvent"
+                error:
+                  $ref: "#/components/schemas/ErrorEvent"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/RunSlotBusy"
+  /livez:
+    get:
+      tags: [ops]
+      operationId: liveness
+      summary: Процесс жив (без зависимостей)
+      security: []
+      responses:
+        "200":
+          description: Процесс отвечает
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Liveness"
+  /readyz:
+    get:
+      tags: [ops]
+      operationId: readiness
+      summary: Готовность — PG и Valkey доступны
+      description: |
+        Зависимости проверяются только здесь, не в `/livez` (observability §5):
+        перезапуск не лечит недоступный PG. Ответ 503 — не готов.
+      security: []
+      responses:
+        "200":
+          description: Зависимости доступны
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+        "503":
+          description: Хотя бы одна зависимость недоступна
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+  /metrics:
+    get:
+      tags: [ops]
+      operationId: metrics
+      summary: Prometheus exposition (OTel SDK)
+      description: |
+        Текст exposition Prometheus (`text/plain; version=0.0.4`), тот же
+        HTTP-сервер, что `/livez` и `/readyz` (ADR-010 §4). Инструменты
+        агента заводит S18; v1 отдаёт минимум процесса (`agent_api_info`).
+      security: []
+      responses:
+        "200":
+          description: Exposition-текст
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: |
+                # HELP agent_api_info Agent API process information
+                # TYPE agent_api_info gauge
+                agent_api_info{version="0.1.0"} 1
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        Dev-токен (`AGENT_DEV_TOKENS`, `DevTokenAuth`) до S53; JWT, проверяемый
+        тем же портом `AuthProvider`, — после S53/S54. Пустой/неизвестный
+        токен — 401 (fail-closed).
+  responses:
+    Unauthorized:
+      description: Нет или невалиден Bearer-токен (identity не подтверждена)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: unauthorized
+            message: токен не распознан — запрос отклонён (fail-closed)
+    NotFound:
+      description: Прогон принадлежит другой identity (или неизвестен — неразличимо)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: not_found
+            message: сессия не найдена
+    ValidationError:
+      description: Тело запроса не соответствует схеме (без эха присланного ввода)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: validation_error
+            message: тело запроса не соответствует контракту
+    RunSlotBusy:
+      description: |
+        Слот прогона занят (один прогон на процесс — ADR-012). До заголовков
+        потока; повторить после `Retry-After`.
+      headers:
+        Retry-After:
+          schema: {type: integer}
+          description: Секунды до повтора
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: run_slot_busy
+            message: процесс занят другим прогоном — повторите позже
+  schemas:
+    AskRequest:
+      type: object
+      additionalProperties: false
+      required: [question]
+      properties:
+        question:
+          type: string
+          minLength: 1
+          maxLength: 8000
+          description: |
+            Бизнес-вопрос на естественном языке. Лимит — `GUARD_MAX_INPUT_CHARS`
+            (8000, security §3); enforcement/аудит категории — S51.
+      example:
+        question: "Сколько сотрудников в отделе продаж?"
+    ResumeRequest:
+      type: object
+      additionalProperties: false
+      required: [answer]
+      properties:
+        answer:
+          type: string
+          minLength: 1
+          maxLength: 8000
+          description: Ответ пользователя на уточняющий вопрос
+      example:
+        answer: "За последний квартал"
+    StatusEvent:
+      type: object
+      additionalProperties: false
+      required: [type, node]
+      properties:
+        type:
+          const: status
+        node:
+          type: string
+          description: Имя содержательного узла FSM (e.g. `resolve_access`, `generate_sql`)
+      example:
+        type: status
+        node: generate_sql
+    ClarifyEvent:
+      type: object
+      additionalProperties: false
+      required: [type, thread_id, trace_id, question]
+      properties:
+        type:
+          const: clarify
+        thread_id:
+          type: string
+          description: Идентификатор сессии для POST /ask/{thread_id}/resume
+        trace_id:
+          type: string
+          description: Сквозной идентификатор прогона (FR-11)
+        question:
+          type: string
+          description: Уточняющий вопрос пользователю
+      example:
+        type: clarify
+        thread_id: 4f2c9a0b8e7d4c1f9a6b3d2e1f0a9b8c
+        trace_id: 9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e
+        question: "Уточните период: за какой месяц нужен отчёт?"
+    ResultEvent:
+      type: object
+      additionalProperties: false
+      required: [type, outcome, thread_id, trace_id, route, answer, error]
+      properties:
+        type:
+          const: result
+        outcome:
+          $ref: "#/components/schemas/TerminalOutcome"
+        thread_id:
+          type: string
+          description: Идентификатор прогона (сессия checkpointer'а)
+        trace_id:
+          type: [string, "null"]
+          description: Сквозной идентификатор прогона (FR-11; null — сбой до старта FSM)
+        route:
+          type: array
+          items: {type: string}
+          description: Порядок посещённых содержательных узлов FSM (`visited_nodes`)
+        answer:
+          oneOf:
+            - $ref: "#/components/schemas/AnswerPayload"
+            - type: "null"
+        error:
+          oneOf:
+            - $ref: "#/components/schemas/ErrorDetail"
+            - type: "null"
+      example:
+        type: result
+        outcome: done
+        thread_id: 4f2c9a0b8e7d4c1f9a6b3d2e1f0a9b8c
+        trace_id: 9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e
+        route: [resolve_access, clarify, plan_joins, build_skeleton, generate_sql, validate_sql, execute_sql, compact_result, interpret_result]
+        answer:
+          text: "В отделе продаж 24 сотрудника."
+          sql: "SELECT count(*) AS cnt FROM employees WHERE department_id = 3 LIMIT 1000"
+          assumptions: ["период: последний квартал"]
+          usage_notes: []
+          row_count: 1
+          truncated: false
+          approximate: false
+          incomplete: false
+          cost_rub: 0.0123
+        error: null
+    TerminalOutcome:
+      type: string
+      description: |
+        Терминальный исход FSM (`TerminalOutcome`). `done` — ответ получен;
+        `degrade`/`degraded_out` — содержательный отказ; `budget_stop` —
+        исчерпан кап прогона; `fail` — технический сбой; `rejected` — отказ
+        прав/identity; `short_circuit`/`overflow` — исходы декомпозиции;
+        `clarification` — сессия истекла/нет продолжения.
+      enum:
+        - done
+        - degrade
+        - short_circuit
+        - overflow
+        - fail
+        - rejected
+        - degraded_out
+        - budget_stop
+        - clarification
+    AnswerPayload:
+      type: object
+      additionalProperties: false
+      required: [text, assumptions, usage_notes, row_count, truncated, approximate, incomplete]
+      properties:
+        text:
+          type: [string, "null"]
+          description: Ответ на языке бизнеса (или фиксированный текст отказа)
+        sql:
+          type: [string, "null"]
+          description: Исполненный SQL (null — SQL не показывается, e.g. degrade)
+        assumptions:
+          type: array
+          items: {type: string}
+          description: Допущения прогона (классификатор/ответ пользователя)
+        usage_notes:
+          type: array
+          items: {type: string}
+          description: Замечания связей из плана (раскрытые для человека)
+        row_count:
+          type: integer
+          minimum: 0
+          description: Число строк результата
+        truncated:
+          type: boolean
+          description: Результат усечён LIMIT/капом
+        approximate:
+          type: boolean
+          description: Приближённый результат (декомпозиция/капы)
+        incomplete:
+          type: boolean
+          description: Ответ честно неполон (усечённый reasoning/сбой объяснения)
+        cost_rub:
+          type: [number, "null"]
+          description: Стоимость прогона в ₽ (null — не учтена)
+        cause:
+          type: [string, "null"]
+          description: Причина отказа (только degrade-исход)
+        has_variant:
+          type: [boolean, "null"]
+          description: Есть ли доступная тема-вариант (только degrade-исход)
+    ErrorDetail:
+      type: object
+      additionalProperties: false
+      required: [class, message]
+      properties:
+        class:
+          type: string
+          description: Технический класс ошибки (операторская диагностика)
+        message:
+          type: string
+          description: |
+            Пользовательский фиксированный текст (S9): без сырых текстов БД,
+            SQL-фрагментов и деталей инфраструктуры
+    ErrorEvent:
+      type: object
+      additionalProperties: false
+      required: [type, code, message]
+      properties:
+        type:
+          const: error
+        code:
+          type: string
+          description: Машиночитаемый код ошибки границы API
+        message:
+          type: string
+      example:
+        type: error
+        code: internal_error
+        message: прогон прерван на границе API
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+    Liveness:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          const: ok
+    Readiness:
+      type: object
+      additionalProperties: false
+      required: [status, checks, version]
+      properties:
+        status:
+          type: string
+          enum: [ready, not_ready]
+        checks:
+          type: object
+          additionalProperties:
+            type: string
+            enum: [ok, unavailable]
+          description: Статус зависимостей (`postgres`, `valkey`)
+        version:
+          type: string
+          description: Версия сборки/приложения
+      example:
+        status: ready
+        checks:
+          postgres: ok
+          valkey: ok
+        version: "0.1.0"

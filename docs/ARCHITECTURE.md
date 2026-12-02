@@ -8,18 +8,20 @@ READ ONLY — D-011; `hw-01/README.md` — решение ДЗ-1, ужатый �
 
 ## Overview
 
-**Построено (as-is, MVP на compose):** CLI-контур (`apps/cli.py --fsm --token`) — единственный
-контур исполнения: FSM на коде ведёт маршрут, модель наполняет узлы (ADR-002); тул-контур
-удалён (BL-048/D-041, коммит 1533749 на `inter/hw05-hw06`); SQL проходит AST-валидатор
-sqlglot (`application/services/validate_sql_service.py`) и исполняется под read-only ролью
-`agent_ro`; инфраструктура — compose из трёх сервисов (PostgreSQL 17 + pgvector, Neo4j,
-Valkey); наблюдаемость — JSONL-трейсер и консольные события + писатель `query_trace`/`agent_audit`
+**Построено (as-is, MVP на compose):** CLI-контур (`apps/cli.py --fsm --token`) и HTTP-вход
+V5 `agent-api` (`src/apps/agent_api.py`: `POST /ask` SSE, `POST /ask/{thread_id}/resume`,
+`/livez`, `/readyz`, `/metrics`; feat-027/S50, ADR-012) — оба исполняют один и тот же FSM:
+маршрут ведёт код, модель наполняет узлы (ADR-002); тул-контур удалён (BL-048/D-041, коммит
+1533749 на `inter/hw05-hw06`); SQL проходит AST-валидатор sqlglot
+(`application/services/validate_sql_service.py`) и исполняется под read-only ролью `agent_ro`;
+инфраструктура — compose из трёх сервисов (PostgreSQL 17 + pgvector, Neo4j, Valkey);
+наблюдаемость — JSONL-трейсер и консольные события + писатель `query_trace`/`agent_audit`
 под INSERT-only ролью `agent_trace` (feat-026/S49: одна строка на прогон, `node_timings`, fail-open;
 аналитический слой — views `v_metrics_*` для роли `agent_analytics`); live-стек OTel — целевое (S18).
 
-**Целевое (не построено):** HTTP-контур N1 (целевая зона вехи V5) — FastAPI `agent-api` (`POST /ask → 202 + job_id`,
-SSE) + arq-воркеры `agent-worker` с очередью в Valkey (развёртывание — [c4-l2](diagrams/c4-l2-container.md);
-вход в прод-контур — BL-047, веха V5 по D-040); live-наблюдаемость — OTel SDK → Jaeger +
+**Целевое (не построено):** очередь прогонов N1 — arq-воркеры `agent-worker` с очередью в Valkey
+(развёртывание — [c4-l2](diagrams/c4-l2-container.md); ADR-012 §3.4 — триггеры перехода;
+ретрай/идемпотентность — BL-053); live-наблюдаемость — OTel SDK → Jaeger +
 Prometheus + Grafana (+Alertmanager) как Observability Plane (ADR-010, S18/ДЗ-06);
 k8s/minikube — BL-028.
 
