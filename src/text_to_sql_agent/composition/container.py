@@ -34,6 +34,7 @@ from text_to_sql_agent.application.services.resolve_access_service import Resolv
 from text_to_sql_agent.application.services.validate_sql_node import make_validate_sql_node
 from text_to_sql_agent.application.services.validate_sql_service import ValidateSqlService
 from text_to_sql_agent.application.use_cases.answer_question import AnswerQuestion
+from text_to_sql_agent.composition.graph_sync_runner import GraphSyncRunner
 from text_to_sql_agent.config.settings import Settings, load_settings
 from text_to_sql_agent.infrastructure.cache.valkey_checkpointer import ValkeyCheckpointer
 from text_to_sql_agent.infrastructure.graph.neo4j_graph_store import Neo4jGraphStore
@@ -279,7 +280,13 @@ def build_container(
             ),
         },
     )
-    answer_question = AnswerQuestion(runner=fsm_runner, llm=llm)
+    answer_question = AnswerQuestion(
+        # Сверка ревизий графа на старте прогона (S35, ADR-006 §4.3): обёртка в
+        # composition — слой приложения о графовой памяти не знает; сбой синка —
+        # честный fail-исход, не прогон по устаревшему снимку (S00-8).
+        runner=GraphSyncRunner(fsm_runner, graph_store, tracer=tracer),
+        llm=llm,
+    )
     return Container(
         settings=settings,
         llm=llm,

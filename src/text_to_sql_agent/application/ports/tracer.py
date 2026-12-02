@@ -23,6 +23,8 @@ EVENT_AGENT_DEGRADE = "agent.degrade"  # деградация-исход (reason
 EVENT_AGENT_ANSWER = "agent.answer"  # финальный ответ (source)
 EVENT_AGENT_RETRIEVE = "agent.retrieve"  # retrieval контура ДЗ-03 (docs, source_refs)
 EVENT_GRAPH_NODE = "graph.node"  # FSM: содержательный узел вошёл (node; S04, ADR-002 §2)
+# Сверка ревизий графа на старте прогона (S35): action = synced|fresh|unavailable
+EVENT_GRAPH_SYNC = "graph.sync"
 # FSM resolve_access: сбой чтения прав — деталь сбоя оператору (JSONL), не
 # пользователю (S9/ревью S05 Important-1: отказ в state — фиксированный текст)
 EVENT_RESOLVE_RIGHTS_UNAVAILABLE = "resolve.rights_unavailable"

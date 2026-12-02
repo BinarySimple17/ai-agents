@@ -21,14 +21,18 @@
   НЕ против внедрения SQL: `SET TRANSACTION READ WRITE` в той же транзакции его
   снял бы, но пользовательский SQL не доходит — multi-command режет `prepare=True`,
   SET/`COPY`/`DO` держит AST-валидатор (рубеж 2);
-- `set_config('app.user_id' / 'app.trace_id', …, is_local=true)` — эквивалент
-  `SET LOCAL` с bind-параметрами (значения — данные, не литералы SQL): RLS-tripwire
-  миграции 0004 (рубеж 5) и корреляция аудита БД (security §2.1, ADR-011).
+- `set_config('app.user_id' / 'app.trace_id' / 'app.allowed_tables', …, is_local=true)` —
+  эквивалент `SET LOCAL` с bind-параметрами (значения — данные, не литералы SQL):
+  RLS (рубеж 5) и корреляция аудита БД (security §2.1, ADR-011).
 
-RLS (миграция 0004): employees/bonuses отдают строки только при выставленном
-`app.user_id` — fail-closed tripwire `current_setting('app.user_id', true) IS NOT
-NULL`, ENABLE без FORCE (владелец postgres не обрезается; ruling ARCH-GATE S13 Q2).
-Колоночный PII (`employees.salary`) RLS не решает — S05/S11.
+RLS (миграции 0004 → 0011): все 7 бизнес-таблиц отдают строки только при выставленных
+`app.user_id` И таблице в `app.allowed_tables` — fail-closed по построению
+(`current_setting(..., true)` = NULL → `= ANY(NULL)` = NULL). Список таблиц — из
+проверенных прав прогона (`ctx.scope`, заполняет узел из state.permissions), не из
+текста SQL: граница RLS совпадает с границей прав и не зависит от вердикта валидатора
+(ADR-005 §4 «RLS поверх scope»; ruling ARCH-GATE S35). ENABLE без FORCE (владелец
+postgres не обрезается; ruling ARCH-GATE S13 Q2). Колоночный PII (`employees.salary`)
+RLS не решает — S05/S11.
 
 Соединение — на вызов (MVP без пула; transaction-pooling совместим с `SET LOCAL` —
 ADR-005 §4), `connect_timeout` — установка соединения вне statement_timeout
@@ -41,6 +45,8 @@ UndefinedColumn/UndefinedTable/UndefinedFunction → SEMANTICS (несущест
 FeatureNotSupported/ProgrammingError → SYNTAX (грамматика, DML, отклонённый
 обёрткой); OperationalError → CONNECTION; прочее → UNKNOWN.
 """
+
+from typing import Any
 
 import psycopg
 from psycopg.rows import dict_row
@@ -102,6 +108,24 @@ def _shorten(message: str) -> str:
     return message[: _DB_ERROR_MESSAGE_MAX_CHARS - 1] + "…"
 
 
+def _allowed_tables_value(scope: dict[str, Any] | None) -> str:
+    """`ctx.scope` → значение `app.allowed_tables` для RLS-политики 0011.
+
+    Формат — имена через запятую без пробелов: SQL-сторона (`string_to_array`)
+    элементы не тримит, `' orders'` ≠ `'orders'` — пробел дал бы тихие 0 строк
+    (canon-check S35 note). Имена — из проверенных прав (state.permissions), не
+    из текста SQL. Отсутствующий/битый scope или пустой список → пустая строка:
+    fail-closed (0 строк), не «всё разрешено» (S00-8).
+    """
+    if not isinstance(scope, dict):
+        return ""
+    raw = scope.get("tables")
+    if not isinstance(raw, (list, tuple, set, frozenset)):
+        return ""
+    names = {name.strip() for name in raw if isinstance(name, str) and name.strip()}
+    return ",".join(sorted(names))
+
+
 class PostgresExecutor:
     """Реализация `SQLExecutor` под read-only ролью `agent_ro` (psycopg 3)."""
 
@@ -153,6 +177,12 @@ class PostgresExecutor:
             conn.execute("SET LOCAL transaction_read_only = on")
             conn.execute("SELECT set_config('app.user_id', %s, true)", (ctx.user_id,))
             conn.execute("SELECT set_config('app.trace_id', %s, true)", (ctx.trace_id,))
+            # Рубеж 5 (0011): табличный скоуп прогона — RLS отдаёт строки только
+            # таблицам из списка прав; пустой scope → 0 строк (fail-closed), не «всё».
+            conn.execute(
+                "SELECT set_config('app.allowed_tables', %s, true)",
+                (_allowed_tables_value(ctx.scope),),
+            )
             # prepare=True → extended protocol: PostgreSQL отвергает multi-command
             # («cannot insert multiple commands…»). Без него psycopg уходит в simple
             # protocol, и текст LLM вида `SELECT 1) AS q; SET statement_timeout=0;

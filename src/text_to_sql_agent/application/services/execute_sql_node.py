@@ -158,6 +158,15 @@ def make_execute_sql_node(
             # trace_id ставит раннер (uuid прогона); fallback — прямые вызовы в тестах
             trace_id=state.get("trace_id") or uuid4().hex,
             user_id=user_id,
+            # Рубеж 5 (S35/0011): табличный скоуп RLS = проверенные права identity,
+            # не таблицы SQL: граница БД совпадает с границей прав и не зависит от
+            # вердикта валидатора (ADR-005 §4 «RLS поверх scope»; ruling S35).
+            # Битая/отсутствующая карта прав → пустой список: fail-closed (0 строк).
+            scope={
+                "tables": sorted(permissions)
+                if isinstance((permissions := state.get("permissions")), dict)
+                else []
+            },
         )
         result = ExecuteSqlNode(executor).run(dict(state), ctx=ctx)
         update: dict[str, Any] = {

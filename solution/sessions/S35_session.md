@@ -1,6 +1,6 @@
 # S35 — Рубеж 5 в БД: RLS по списку таблиц и автосинк графа
 
-Этап: Веха V4 (ДЗ-05) · долг аудита, окно 14–20.12.2026 | Владелец: агент | Зависимости: S31 | Оценка: 1 | Статус: [ ] не начата
+Этап: Веха V4 (ДЗ-05) · долг аудита, окно 14–20.12.2026 | Владелец: агент | Зависимости: S31 | Оценка: 1 | Статус: ◐ в работе
 Фичи: — (сессия без фичи, states не меняются; затронут behavior feat-002 и feat-013 — их verification-команды прогоняются, результат в отчёт, прецедент S24)
 Роль по фиче: — (сессия без фичи, states не меняются)
 
@@ -73,7 +73,7 @@
 - [ ] `make check` зелёный (baseline репозитория)
 - [ ] feat-002, feat-005, feat-007, feat-011, feat-013 в state=passing (сверка `feature_list.json`)
 - [ ] Инфра поднята: `make infra-up`; миграции применены: `make infra-migrate`
-- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
+- [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
 
 ## Задачи
 
@@ -96,9 +96,12 @@ uv run pytest src/tests/integration/test_infra_schema.py -q    # новые пр
 ### Task 2: Исполнитель и `RunContext.scope`
 
 `postgres_executor.py`: `set_config('app.allowed_tables', …, true)` из `ctx.scope`; пустой или
-отсутствующий scope — пустая строка (0 строк, fail-closed). Unit-тесты `test_postgres_executor.py`
-(значение подстановки), integration `test_execute_sql.py`: без scope — 0 строк; scope `{'orders'}`
-— `orders` читается, `customers` — 0 строк; `employees` без прав — 0 строк.
+отсутствующий scope — пустая строка (0 строк, fail-closed). **Формат сериализации пинится
+здесь же** (canon-check note): `",".join(sorted(name.strip() for name in tables if name.strip()))`
+— без пробелов; `'customers, orders'` дал бы `' orders'` ≠ `'orders'` → тихие 0 строк.
+Unit-тесты `test_postgres_executor.py` (значение подстановки, в т.ч. с пробелами/пустыми),
+integration `test_execute_sql.py`: без scope — 0 строк; scope `{'orders'}` — `orders` читается,
+`customers` — 0 строк; `employees` без прав — 0 строк.
 
 **Обязательная регрессия** (падает на до-фиксовом коде): сырой SQL `SELECT * FROM bonuses` под
 `agent_ro` с выставленным `app.user_id`, но без прав — до фикса строки возвращались, после — 0 строк.
@@ -133,11 +136,27 @@ make infra-up && uv run pytest src/tests/integration/test_join_graph.py src/test
 
 ### Task 5: Документы (тот же коммит, что и код)
 
-`er-data-model.md` → следующая версия (RLS-строка), `security.md` §2.1, ADR-005 §4, ADR-006 §4.3,
-S00 контракт 4 (порты: `ensure_synced`), `ARCHITECTURE.md`, `docs/quality-document.md`,
-`behavior` feat-002/013 в `feature_list.json`.
+`er-data-model.md` → следующая версия (RLS-строка), `security.md` §2.1 (в т.ч. факт
+«agent_planner на 7 бизнес-таблицах → 0 строк: default-deny RLS, не поломка»), ADR-005 §4,
+ADR-006 §4.3 (`ensure_synced` — кто будит синк), ADR-013 §4.4/§5 (находка canon-check:
+рамка рубежа 5 синхронизируется с решением ADR), S00 контракт 4 (порт: +`ensure_synced`),
+`ARCHITECTURE.md`, `docs/quality-document.md`, docstring `RunContext.scope` (`entities.py`:
+формат `{"tables": [...]}`, ключ RLS `app.allowed_tables`), `behavior` feat-002/013 в
+`feature_list.json`.
 
 **✅ Самопроверка:** `git grep -n "allowed_tables" -- docs solution/sessions/S00_session.md | wc -l` > 0 — политика описана в каноне.
+
+### Task 7: Спецификация onboarding-kit + capability-check (рамка §10.1, R7)
+
+Новый `docs/onboarding-kit.md` — контракт подключения внешней БД (рубеж 5 переносимого
+контура): роль `agent_ro` источника (read-only, timeout, `GRANT SELECT` по allowlist);
+capability-check на старте с **честным статусом** четырёх заявленных свойств
+(read-only / timeout / RLS на заявленных таблицах / allowlist-гранты) — отказ не
+маскируется, это статус, а не «всё ок». DDL стенда re-homing-совместим (R8): миграция
+0011 — отдельный файл, политики переезжают в бизнес-историю при split без обнуления.
+Код-проба и реализация волны — BL-067 волна 1 (после заморозки ДЗ-06), здесь — рамка.
+
+**✅ Самопроверка:** `test -s docs/onboarding-kit.md` и `git grep -c "capability" docs/onboarding-kit.md` > 0.
 
 ### Task 6: Слой 3 — живые прогоны
 
@@ -157,16 +176,24 @@ uv run --env-file .env python -m apps.cli "Сколько заказов у кл
 - [ ] Без scope — 0 строк на всех бизнес-таблицах; со scope — только разрешённые
 - [ ] FSM без регрессий (контур исполнения один — тул-контур удалён, S39/D-041): verification feat-002/005/011/013 прогнаны; happy-path hw-05 даёт прежний ответ
 - [ ] Синк графа происходит сам при устаревшем снимке; при равных ревизиях вызова нет; недоступный синк — честный отказ
-- [ ] Миграция — новый файл, идемпотентна, чистая комната зелёная; er/security/ADR-005/ADR-006/S00 синхронны
+- [ ] Миграция — новый файл, идемпотентна, чистая комната зелёная; er/security/ADR-005/ADR-006/ADR-013/S00 синхронны
+- [ ] `agent_planner` на 7 бизнес-таблицах → 0 строк (default-deny RLS, явный ассерт), `columns_catalog` жив
+- [ ] `docs/onboarding-kit.md` — контракт роли источника + capability-check с честным статусом (рамка §10.1/R7)
 - [ ] `make check` EXIT=0, CI зелёный (S30); вердикт ARCH-GATE записан до кода
 
 ## Ловушки
 
 1. **PERMISSIVE-политики складываются через ИЛИ:** вторая политика рядом с 0004 открыла бы
    доступ шире прежнего. Одна политика на таблицу.
-2. **Кого ещё режет RLS:** политика `TO agent_ro`; `agent_planner` и сервисный DSN (владелец) не
-   должны пострадать — но `agent_planner` с SELECT-грантом на бизнес-таблицу (если появится) молча
-   получит 0 строк: проверить гранты 0002 после миграции тестом.
+2. **Кого ещё режет RLS:** политика `TO agent_ro`; сервисный DSN (владелец) не режется
+   (`ENABLE` без `FORCE`). **`agent_planner` SELECT-грант на 7 бизнес-таблиц уже имеет
+   с 0002 (`20261118_0002_roles_hardening.py:75-79`)** — не «если появится»: после 0011
+   (ENABLE + политика только `TO agent_ro`) default-deny даст планёру 0 строк на всех
+   7 бизнес-таблицах **сразу**. Функциональной поломки нет (планировщик читает реестр,
+   права-таблицы и `information_schema`; RLS на `information_schema.columns`/`has_table_privilege`
+   не влияет — `columns_catalog` S33 жив), но это надо **покрыть тестом явно**
+   (test_infra_schema: планёр на бизнес-таблице → 0 строк; columns_catalog непуст) и
+   зафиксировать в `security.md` §2.1.
 3. **Миграции и сид идут под владельцем** — RLS их не режет (`ENABLE` без `FORCE`); случайно
    поставленный `FORCE` сломает `test_infra_schema` и демо-данные.
 4. **Синк на старте — обращение к Neo4j при каждом прогоне:** сверка ревизий — один дешёвый запрос;
@@ -175,7 +202,7 @@ uv run --env-file .env python -m apps.cli "Сколько заказов у кл
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: ✅ compliant — canon-check архитектора 2026-12-02 до кода: (а) порт `ensure_synced` — каноничное место стыка S00 контракт 4, сверка ревизий ВНУТРИ адаптера, composition только делегирует (узел FSM не добавлен — контракт 1 «15 узлов» не тронут); (б) миграция 0011 — предписанный D-028 механизм, снятие 0004 + новая политика с downgrade легально (PERMISSIVE-политики складываются через OR); (в) scope = права (не таблицы SQL) — ADR-005 §4 «RLS поверх scope», подтверждено v1; (г) нарушений слоёв/схемы/ER нет. Findings закрыты ДО кода: warning 1 (ловушка 2 — грант agent_planner с 0002 уже есть; 0 строк после 0011 — default-deny, не поломка) → формулировка исправлена + явные ассерты в test_infra_schema и security §2.1; warning 2 (рамка onboarding-kit без задачи) → добавлены Task 7 + критерий приёмки + синк ADR-013 §4.4/§5 в Task 5; note (сериализация scope с пробелами → тихие 0 строк) → формат `",".join(strip)` запинен в Task 2, docstring `RunContext.scope` — в Task 5.
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)

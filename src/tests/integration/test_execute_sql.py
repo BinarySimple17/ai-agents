@@ -54,9 +54,31 @@ def executor(ro_dsn) -> PostgresExecutor:
     return PostgresExecutor(ro_dsn)
 
 
+# Полный демо-скоуп прав (сид 0003) — RLS 0011 отдаёт строки только таблицам
+# из app.allowed_tables; тесты данных используют «все разрешённые», тесты
+# границы — собственный узкий/пустой scope ниже.
+FULL_SCOPE = {
+    "tables": [
+        "bonuses",
+        "campaigns",
+        "customers",
+        "employees",
+        "order_items",
+        "orders",
+        "products",
+    ]
+}
+
+
 @pytest.fixture()
 def ctx() -> RunContext:
-    return RunContext(trace_id="integration-execute-sql", user_id=TRIPWIRE_USER_ID)
+    return RunContext(
+        trace_id="integration-execute-sql", user_id=TRIPWIRE_USER_ID, scope=FULL_SCOPE
+    )
+
+
+def _ctx(scope: dict[str, object] | None) -> RunContext:
+    return RunContext(trace_id="integration-execute-scope", user_id=TRIPWIRE_USER_ID, scope=scope)
 
 
 def test_select_under_agent_ro_returns_data(executor, ctx) -> None:
@@ -186,6 +208,45 @@ def test_rls_tripwire_zero_rows_without_user_id(ro_dsn) -> None:
     with psycopg.connect(ro_dsn, row_factory=dict_row) as conn:
         row = conn.execute("SELECT count(*) AS n FROM employees").fetchone()
     assert row["n"] == 0
+
+
+# --- Рубеж 5b: RLS по списку таблиц (0011/S35, аудит E2) ---
+
+
+def test_without_scope_all_business_tables_zero_rows(executor) -> None:
+    # Scope отсутствует → app.allowed_tables пуст → fail-closed: 0 строк на всех
+    # 7 бизнес-таблицах (не «всё»), даже при выставленном user_id.
+    for table in ("customers", "orders", "order_items", "products", "campaigns"):
+        result = executor.execute(QueryRequest(sql=f"SELECT * FROM {table}"), ctx=_ctx(None))
+        assert result.row_count == 0, f"{table}: без scope RLS обязан отдать 0 строк"
+
+
+def test_scope_allows_only_listed_tables(executor) -> None:
+    # scope {'orders'} — orders читается, остальные бизнес-таблицы — 0 строк.
+    scoped = _ctx({"tables": ["orders"]})
+    assert executor.execute(QueryRequest(sql="SELECT * FROM orders"), ctx=scoped).row_count == 400
+    assert executor.execute(QueryRequest(sql="SELECT * FROM customers"), ctx=scoped).row_count == 0
+
+
+def test_raw_sql_bonuses_without_rights_returns_zero_rows(executor) -> None:
+    """Обязательная регрессия E2 (падает на до-фиксовом коде 0004).
+
+    Сырой SQL `SELECT * FROM bonuses` под agent_ro с выставленным app.user_id,
+    но БЕЗ bonuses в правах: до 0011 строки возвращались (обход валидатора),
+    после — 0 строк.
+    """
+    result = executor.execute(
+        QueryRequest(sql="SELECT * FROM bonuses"), ctx=_ctx({"tables": ["orders"]})
+    )
+    assert result.row_count == 0
+
+
+def test_scope_listed_table_returns_rows(executor) -> None:
+    # Контроль к регрессии: с таблицей в scope тот же запрос отдаёт строки.
+    result = executor.execute(
+        QueryRequest(sql="SELECT * FROM bonuses"), ctx=_ctx({"tables": ["bonuses"]})
+    )
+    assert result.row_count == BONUSES_COUNT
 
 
 def test_role_default_drift_keeps_executor_read_only_lock(ro_dsn, ctx) -> None:
