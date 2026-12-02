@@ -162,6 +162,20 @@ erDiagram
     }
 ```
 
+### Представления аналитического слоя (миграция 0013, S49/feat-026)
+
+Над `query_trace` — SQL-представления (observability §2.3, eval-слой ДЗ-06):
+
+- **`v_metrics_daily`** — по дням: `runs`, `ok_runs`, `success_rate`, `p95_latency_ms`,
+  `total_cost_rub`, `avg_cost_rub`.
+- **`v_metrics_per_node`** — из `node_timings` по узлам: `calls`, `p95_latency_ms`,
+  `p95_ttft_ms`, `tokens_in/out`, `cost_rub`, `timeouts`.
+
+Читает только отдельная read-only роль **`agent_analytics`**: `GRANT SELECT` на views
+(базовая `query_trace` не читается — views исполняются с правами владельца).
+Роль записи `agent_trace` — INSERT-only на `query_trace` и `agent_audit` (у обеих
+таблиц — append-only триггер).
+
 ## Контракты состояния и pydantic-модели (N3)
 
 Структурированные выходы LLM — pydantic-модели (ADR-007/008, temperature 0); всё
