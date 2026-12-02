@@ -1,0 +1,15 @@
+# Provisioning дашбордов (S18/feat-018): JSON из репозитория — as code.
+# Правки — только файлами в infra/observability/grafana/dashboards/.
+apiVersion: 1
+
+providers:
+  - name: agent-observability
+    orgId: 1
+    folder: Agent
+    type: file
+    disableDeletion: true
+    updateIntervalSeconds: 30
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

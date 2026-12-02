@@ -53,6 +53,126 @@ services:
       timeout: 3s
       retries: 20
 
+  # --- Observability Plane (S18/feat-018, ADR-010 §4-5) ---
+  # Профиль `observability`: поднимается по требованию make infra-obs-up; базовая
+  # инфра (postgres/neo4j/valkey) от него не зависит. Публикация — только
+  # 127.0.0.1 (R4/security §5); сеть плоскости отдельная — телеметрия не делит
+  # bridge с данными. Образы запинены (правило 10 S00).
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    container_name: hw-text2sql-jaeger
+    profiles: ["observability"]
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+      SPAN_STORAGE_TYPE: badger
+      # Badger на bind mount Windows медленный (ловушка 8 S18) — named volume.
+      BADGER_DIRECTORY_VALUE: /badger/data
+      BADGER_DIRECTORY_KEY: /badger/key
+    ports:
+      - "127.0.0.1:16686:16686"  # UI
+      - "127.0.0.1:4317:4317"    # OTLP/gRPC (резерв; приложение шлёт HTTP)
+      - "127.0.0.1:4318:4318"    # OTLP/HTTP — целевой канал
+    volumes:
+      - jaegerdata:/badger
+    networks:
+      - telemetry
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:14269/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: hw-text2sql-prometheus
+    profiles: ["observability"]
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=15d"
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./infra/observability/prometheus:/etc/prometheus:ro
+      - prometheusdata:/prometheus
+    # v1: agent-api — процесс на хосте (ADR-010 v1.4); Linux Engine требует
+    # host-gateway, Docker Desktop понимает host.docker.internal из коробки.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - telemetry
+    depends_on:
+      jaeger:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/healthy"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: hw-text2sql-grafana
+    profiles: ["observability"]
+    environment:
+      # R4: администратор — из .env, анонимный доступ выключен (security §5).
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-local-dev-only-change-me}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      # Datasource'ы и дашборды — provisioning из репозитория (as code).
+      GF_PATHS_PROVISIONING: /etc/grafana/provisioning
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    networks:
+      - telemetry
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # Опциональный профиль уведомлений (ADR-010 §5: «−1 контейнер —
+  # конфигурационное решение»); webhook-секрет — только .env (R4).
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: hw-text2sql-alertmanager
+    profiles: ["observability-alerts"]
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+      - "--config.expand-env=true"
+      - "--storage.path=/alertmanager"
+    environment:
+      ALERTMANAGER_WEBHOOK_URL: ${ALERTMANAGER_WEBHOOK_URL:-http://127.0.0.1:9099/webhook}
+    ports:
+      - "127.0.0.1:9093:9093"
+    volumes:
+      - ./infra/observability/alertmanager:/etc/alertmanager:ro
+      - alertmanagerdata:/alertmanager
+    networks:
+      - telemetry
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/healthy"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
 volumes:
   pgdata:
   neo4jdata:
+  jaegerdata:
+  prometheusdata:
+  grafanadata:
+  alertmanagerdata:
+
+networks:
+  # Плоскость телеметрии отдельно от данных (R4): бэкенды Observability Plane
+  # видят друг друга, но не делят bridge с postgres/neo4j/valkey.
+  telemetry:
+    name: hw-text2sql-telemetry

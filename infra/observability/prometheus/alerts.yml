@@ -1,0 +1,106 @@
+# Алерт-правила Prometheus — таблица порогов observability §4 (S18/feat-018).
+# Симптомные правила (success rate/latency/TTFT/cost) уведомляют, cause-сигналы
+# (breaker/rate-limit) ведут на дашборд; пейджинга нет (дежурства нет).
+# Метрики — контракт §2.3: имена/типы/лейблы совпадают с инструментами OtelTelemetry.
+groups:
+  - name: agent-symptoms
+    rules:
+      - alert: AgentSuccessRateLow
+        # §4: success rate < 80% (NFR-6). «Успех» — терминал done (status=ok).
+        expr: |
+          (
+            sum(rate(agent_runs_total{status="ok"}[15m]))
+            /
+            sum(rate(agent_runs_total[15m]))
+          ) < 0.8
+        for: 10m
+        labels:
+          severity: warning
+          signal: symptom
+        annotations:
+          summary: "Success rate ниже 80% за 15 минут"
+          description: "Калибровка/eval — R-P1, R-Q1; разбор — дашборд Agent overview."
+
+      - alert: AgentP95LatencyHigh
+        # §4: p95 latency > 20 s (NFR-1).
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(agent_llm_latency_seconds_bucket[10m]))
+          ) > 20
+        for: 10m
+        labels:
+          severity: warning
+          signal: symptom
+        annotations:
+          summary: "p95 латентности LLM выше 20 s"
+          description: "Разбор — waterfall в Jaeger (R-C2/R-C4), роутинг узлов ADR-007."
+
+      - alert: AgentTtftP95High
+        # §4: TTFT p95 > 3 s (R-C2).
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(agent_llm_ttft_seconds_bucket[10m]))
+          ) > 3
+        for: 10m
+        labels:
+          severity: warning
+          signal: symptom
+        annotations:
+          summary: "TTFT p95 выше 3 s"
+          description: "Пересмотр роутинга узлов (ADR-007), проверка шлюза."
+
+      - alert: AgentAverageCostHigh
+        # §4: средняя стоимость прогона > 0,7 ₽ (NFR-2).
+        expr: |
+          (
+            sum(rate(agent_llm_cost_rub_total[1h]))
+            /
+            sum(rate(agent_runs_total[1h]))
+          ) > 0.7
+        for: 30m
+        labels:
+          severity: warning
+          signal: symptom
+        annotations:
+          summary: "Средняя стоимость прогона выше 0,7 ₽"
+          description: "Пересчёт экономики §7 ADR-007 (R-C1)."
+
+  - name: agent-causes
+    rules:
+      - alert: AgentBreakerOpen
+        # §4: breaker / rate-limit — причина; правило «> N за час»: открытие
+        # breaker за час фиксируется событием llm.breaker_open (observability §2.2).
+        expr: max_over_time(agent_breaker_open[1h]) > 0
+        for: 5m
+        labels:
+          severity: info
+          signal: cause
+        annotations:
+          summary: "Circuit breaker LLM-шлюза открыт"
+          description: "Дашборд → разбор R-C4; шлюз/провайдер недоступен."
+
+      - alert: AgentRateLimitedBurst
+        # §4: rate-limit — причина; > 10 отказов за час — повод посмотреть.
+        expr: increase(agent_rate_limited_total[1h]) > 10
+        for: 5m
+        labels:
+          severity: info
+          signal: cause
+        annotations:
+          summary: "Всплеск отказов по rate limit"
+          description: "Экономическая атака или слишком тесный лимит (security §3)."
+
+  - name: watch-the-watcher
+    rules:
+      - alert: TelemetryTargetDown
+        # §1: up-таргеты всех бэкендов — панель «watch the watcher».
+        expr: up == 0
+        for: 5m
+        labels:
+          severity: warning
+          signal: infrastructure
+        annotations:
+          summary: "Цель скрейпа {{ $labels.job }} недоступна"
+          description: "Плоскость телеметрии деградировала — проверьте контейнеры."

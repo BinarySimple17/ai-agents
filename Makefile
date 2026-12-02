@@ -3,7 +3,7 @@
 
 SHELL := /bin/bash
 
-.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-migrate index-knowledge sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
+.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-down infra-migrate index-knowledge sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
 
 # Полная установка + верификация с чистого состояния
 # (в Makefile — через `bash init.sh`: на Windows make гоняет рецепты через
@@ -64,8 +64,19 @@ infra-up:
 	docker compose up -d --build
 	docker compose exec -T postgres pg_isready -U postgres -d agent
 
+# Оба профиля (D-023/S18 R4): базовая инфра + плоскость телеметрии, если поднята.
+# Данные телеметрии и томов не удаляются (`down` без `-v`).
 infra-down:
-	docker compose down
+	docker compose --profile observability --profile observability-alerts down
+
+# Observability Plane (S18/feat-018, ADR-010 §4): jaeger + prometheus + grafana.
+# --wait ждёт healthchecks (старт Grafana после healthy Prometheus).
+infra-obs-up:
+	docker compose --profile observability up -d --wait
+
+# Оба профиля: alertmanager (опциональный) останавливается тем же вызовом, без -v.
+infra-obs-down:
+	docker compose --profile observability --profile observability-alerts down
 
 # Инициализация схемы БД — только миграциями Alembic (D-009, S00 правило 5).
 # .env подхватывает uv (--env-file): alembic читает POSTGRES_DSN из окружения,
