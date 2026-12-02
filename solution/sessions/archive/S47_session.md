@@ -1,6 +1,6 @@
 # S47 — 0.4 CatalogRevision: порт ревизии каталога (R5/A') + рамка S35
 
-Этап: inter/hw05-hw06 («сейчас»-список §10.1 db-separation.md — остаток; пункт 0.4 — до A-lite, R6) | Владелец: агент | Зависимости: S44 (отчёт SoT), S46 (ADR-013/R5 закреплены) | Оценка: S | Статус: ◐ в работе
+Этап: inter/hw05-hw06 («сейчас»-список §10.1 db-separation.md — остаток; пункт 0.4 — до A-lite, R6) | Владелец: агент | Зависимости: S44 (отчёт SoT), S46 (ADR-013/R5 закреплены) | Оценка: S | Статус: ✅ 2026-12-02
 Фичи: — (сессия без фичи, states не меняются)
 Роль по фиче: — (сессия без фичи, states не меняются)
 
@@ -155,15 +155,23 @@ REVIEW-GATE по дельте; `make close-session S=S47 MSG=…` (MSG — вн�
 
 ## Критерии приёмки
 
-- [ ] Порт `application/ports/catalog_revision.py`: Protocol `CatalogRevision.revision()`,
+- [x] Порт `application/ports/catalog_revision.py`: Protocol `CatalogRevision.revision()`,
       имя без «schema_revision», A′-контракт + пин режима видимости + запрет pg_catalog +
-      двухфазная семантика в docstring, ошибки — `RightsUnavailableError` (ре-экспорт)
-- [ ] Адаптер/кэш/wiring НЕ созданы (зона A-lite feat-025 / волн); текущее поведение не
-      менялось (git status — новый порт + тест + 2 docs-правки, больше ничего)
-- [ ] План A-lite `docs/something.md`: alembic-вариант → A′, GRANT-миграция удалена,
-      имена тестов на `catalog_revision`
-- [ ] Рамка §10.1 в `S35_session.md` (два артефакта; окно/сроки S35 не тронуты)
-- [ ] `make check` EXIT=0; states не менялись (feature_list.json не менялся — сессия без фичи)
+      двухфазная семантика в docstring, ошибки — `RightsUnavailableError` (ре-экспорт);
+      идентификатора с «schema_revision» нет (grep — только пометка-отрицание), тест
+      conformance/идентичности 2 passed (23cec50; контракт уточнён fix-волной 62f2fcc:
+      ValueError-клауза снята, zero-row → fail-closed)
+- [x] Адаптер/кэш/wiring НЕ созданы (зона A-lite feat-025 / волн); текущее поведение не
+      менялось — git: волна 23cec50 (6 файлов) + fix 62f2fcc (3 docs/docstring), порт не
+      импортируется ниоткуда (ревью независимо подтвердил)
+- [x] План A-lite `docs/something.md`: alembic-вариант → A′, GRANT-миграция удалена,
+      имена тестов на `catalog_revision` (+ `test_catalog_revision_hash_changes_on_grant_revoke`
+      и `test_catalog_revision_empty_scope_is_fail_closed` — пин и fail-closed в тест-листе
+      A-lite); grep `schema_revision|alembic-вариант` — пусто
+- [x] Рамка §10.1 в `S35_session.md` (два артефакта; окно 14–20.12 в шапке/реестре не
+      тронуто)
+- [x] `make check` EXIT=0 (968 passed — 966 + 2 новых, БД-скипов нет); states не менялись
+      (feature_list.json не менялся — сессия без фичи)
 
 ## Ловушки
 
@@ -184,13 +192,61 @@ REVIEW-GATE по дельте; `make close-session S=S47 MSG=…` (MSG — вн�
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ compliant + canon-check архитектора 2026-12-02 (план S47 до кода): (а) Protocol в application/ports — штатный стык, имя без «schema_revision» (db-separation.md:339), ре-экспорт RightsUnavailableError — один тип на стык (permission_store.py:73/:85, S00:29), import-linter не запрещает (pyproject.toml:84-91); (б) docstring-двухфазность достаточно — решение владельца R5 «записать, не обнаруживать в волне 2» (db-separation.md:443), сигнал reconciliation — контракт волны 2 (ADR-013:73-77), revision() стабилен между фазами; (в) пин — только docstring, без параметра mode (пин = инвариант адаптера/config; параметр mode = степень свободы для misuse — pg_catalog-проба); warning закрыт: пин-тест «GRANT отозван → хэш изменился» (§9 п. 0.4) добавлен в тест-лист A-lite + объявлен в Task 3 (адаптер — A-lite); note закрыт: правки «Сводки» :127-132 объявлены в Task 3, самопроверка сужена до `schema_revision|alembic-вариант`; note: до записи вердикта не коммитилось (правки docs не в счёт — коммита не было, MUST NOT D-027 не нарушен)
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ Ready to merge? Yes (0C/0I/5M, code-reviewer 2026-12-02) — 78e9639..62f2fcc (ревью-1 по дельте 78e9639..23cec50: дисциплина скоупа — порт не импортируется ниоткуда, поведение `data_catalog`/`columns_catalog` не тронуто; контракт A′/пин режима видимости/двухфазность — на месте одним местом; ошибка стыка переиспользована с identity-тестом; планы A-lite/S35 консистентны, окно S35 не сдвинуто; ruff/format чисто, import-linter 10/10 kept; Minor 1-2 — контракт (ValueError-клауза у без-аргументного `revision()`; zero-row fail-closed «0 строк → `RightsUnavailableError`, не `md5('')`» + ассерт `test_catalog_revision_empty_scope_is_fail_closed` в тест-лист A-lite), Minor 3 — `CatalogRevision` в списке портов docs/ARCHITECTURE.md:32, Minor 5 — выравнивание тест-листа — закрыты fix-волной 62f2fcc; Minor 4 — номера строк `docs/something.md` в отчёте S44 сместились — отчёт НЕ правится (system-of-record исследования, прецедент archive/; актуальные ориентиры — по содержимому), зафиксировано в отчёте сессии; re-ревью не диспетчеризовалось — 0C/0I, docstring/docs-полировка без поведения (прецедент close-time Minor — ре-ревью-3 S45))
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - Task 1 — порт `CatalogRevision` (23cec50; контракт уточнён 62f2fcc):
+    `src/text_to_sql_agent/application/ports/catalog_revision.py` — Protocol
+    `CatalogRevision.revision()` по образцу `permission_store.py`; контракт A′ (R5/§7):
+    md5 по `information_schema.columns` в скоупе ПОД ролью каталога (`agent_planner`), без
+    новых GRANT; хэш — надмножество содержимого кэша (тип/порядок — тоже дрейф, лишняя
+    инвалидация безопасна); пин режима видимости (pg_catalog-проба запрещена — не
+    фильтруется привилегиями → GRANT-дрейфт меняет кэш, но не хэш → тихий stale; ADR-013
+    §5); двухфазная семантика записана сейчас (до split — инвалидация и живой каталог;
+    после — снимок + отдельный сигнал reconciliation, волна 2; `revision()` сохраняется);
+    TTL — только ограничитель частоты (вариант E §7); ошибки — `RightsUnavailableError`
+    ре-экспортом (один тип на стык) + 0 строк в скоупе → fail-closed (не `md5('')`);
+    иных ошибок нет (`ValueError` не предусмотрен — аргументов нет). Имя без
+    «schema_revision» (§7).
+  - Task 2 — тест контракта (23cec50): `src/tests/unit/test_catalog_revision_port.py` —
+    runtime_checkable conformance (фейки A-lite подменяют адаптер без наследования) +
+    идентичность типа ошибки `RightsUnavailableError is permission_store.…` (не клон,
+    S00-8). 2 passed.
+  - Task 3 — план A-lite исправлен (23cec50 + 62f2fcc): `docs/something.md` — alembic-вариант
+    `schema_revision()` → адаптер A′ порта `CatalogRevision` (порт заведён 0.4/S47);
+    GRANT-миграция `alembic_version` удалена (§10.1: не нужна); тест-лист —
+    `per_catalog_revision`/`by_catalog_revision` + пин `…_hash_changes_on_grant_revoke`
+    (§9 п. 0.4) + `…_empty_scope_is_fail_closed`; «Сводка» без stale (DDL-колонка
+    «нет (порт A′)», «До A-lite: выбрать probe-fork» зачёркнут как решённый); пометка
+    «порт заведён до A-lite». Плюс синк docs/ARCHITECTURE.md:32 (список портов +
+    `CatalogRevision`) — Minor 3 ревью.
+  - Task 4 — рамка §10.1 в файл S35 (23cec50): `solution/sessions/S35_session.md` — блок
+    «Рамка onboarding-kit + capability-check» (два артефакта: re-homing-совместимый DDL
+    R8; спецификация onboarding-kit чужой БД + capability-check R7(а)(в)); «до артефактов
+    внешние БД не подключаются»; рамку, не сроки — окно 14–20.12 не тронуто.
+  - Task 5 — верификация и закрытие: canon-check архитектора до кода (compliant (а)-(в),
+    warning/note закрыты); `make check` EXIT=0 — 968 passed (966 + 2 новых), БД-скипов
+    нет (первый прогон шёл со скипами — инфра была опущена; после поднятия контейнеров
+    повторный прогон все БД-тесты прогнал); ревью-1 «Ready to merge? Yes» 0C/0I/5M
+    (78e9639..23cec50) → fix-волна 62f2fcc (Minor 1-3, 5) → `make close-session S=S47`.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - Сужение 0.4 против §9 отчёта: §9 описывает 0.4 как «1 SQL, адаптер, фейк, 3 теста
+    (в т.ч. пин «GRANT отозван → хэш изменился»)», здесь — порт + 2 unit-теста.
+    Осознанно: роль 0.4 — зафиксировать КЛЮЧ до A-lite (R6/R5, «иначе A-lite фиксирует
+    неверный ключ»), адаптер/кэш/wiring — зона feat-025; пин-тест и fail-closed-тест
+    адаптера внесены в тест-лист A-lite (docs/something.md), т.е. пин не оставлен без
+    проверки (warning canon-check). Расхождение с оценкой §9 зафиксировано.
+  - Minor 4 ревью (номера строк `docs/something.md` в `solution/research/db-separation.md`
+    сместились правкой плана) — отчёт S44 НЕ правится: system-of-record исследования
+    (прецедент archive/ закрытых сессий), актуальные ориентиры — по содержимому.
+  - Fix-волна 62f2fcc без re-ревью: 0C/0I, docstring/docs-полировка без поведения
+    (прецедент close-time Minor — ре-ревью-3 S45).
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/ (см. backlog/README.md)]
+  - A-lite (feat-025, не зарегистрирована): адаптер A′ порта `CatalogRevision` (1 SQL),
+    пин-тест «GRANT отозван → хэш изменился», fail-closed-тест пустого скоупа, фейк и
+    связка с `ColumnsCatalogCache` — явно в тест-листе и задачах плана `docs/something.md`.
+  - Остаток «сейчас» §10.1 (условия в файлы сессий при создании, старты по команде
+    владельца): границы B — в файл сессии B (feat-024 не зарегистрирован); eval ДЗ-06
+    `(schema, table)`+diff — в сессию eval-сета; волны 0-3 — BL-067 после V5 (R6).
