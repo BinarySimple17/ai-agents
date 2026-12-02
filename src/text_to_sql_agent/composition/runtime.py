@@ -14,17 +14,23 @@ from typing import Any
 
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
 from text_to_sql_agent.composition.container import Container, build_container
+from text_to_sql_agent.composition.observability import build_observability, watch_breaker
 from text_to_sql_agent.config.settings import Settings, load_settings
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.guardrails.input_guard import InputGuard
 from text_to_sql_agent.infrastructure.guardrails.rate_limiter import UserRateLimiter
-from text_to_sql_agent.infrastructure.observability.otel import ProcessMetrics
+from text_to_sql_agent.infrastructure.observability.json_logging import (
+    LOG_FORMAT_CONSOLE,
+    LOG_FORMAT_JSON,
+)
+from text_to_sql_agent.infrastructure.observability.otel import OtelTelemetry
 from text_to_sql_agent.infrastructure.observability.sse_sink_tracer import SseSinkTracer
 
 __all__ = ["AppRuntime", "AuthenticationError", "package_version"]
 
 _PACKAGE_NAME = "text-to-sql-agent"
 _FALLBACK_VERSION = "0.1.0-dev"
+_SERVICE_NAME = "agent-api"
 
 
 def package_version() -> str:
@@ -35,6 +41,30 @@ def package_version() -> str:
         return _FALLBACK_VERSION
 
 
+def build_cli_process(*, console_trace: bool) -> tuple[Container, OtelTelemetry]:
+    """CLI-контур (S18): тот же OTel-состав, что у API, но `auto` → console.
+
+    `apps` не импортируют `config`/`infrastructure` (import-linter): настройки и
+    телеметрию собирает composition; CLI получает контейнер и финализатор.
+    """
+    settings = load_settings()
+    version = package_version()
+    observability = build_observability(
+        settings,
+        service_name="agent-cli",
+        service_version=version,
+        default_log_format=LOG_FORMAT_CONSOLE,
+    )
+    container = build_container(
+        settings,
+        console_trace=console_trace,
+        tracer_sinks=observability.tracer_sinks,
+        run_finalizers=[observability.telemetry],
+    )
+    watch_breaker(observability.telemetry, container.llm)
+    return container, observability.telemetry
+
+
 @dataclass(slots=True)
 class AppRuntime:
     """Собранный процесс: контейнер, SSE-sink, метрики, слот прогона, guardrails."""
@@ -42,7 +72,7 @@ class AppRuntime:
     settings: Settings
     container: Container
     event_sink: SseSinkTracer
-    metrics: ProcessMetrics
+    telemetry: OtelTelemetry
     version: str
     # Guardrails границы API (S51/feat-028): process-level состояние того же
     # рода, что слот прогона, — живёт здесь, не в Container (его собирает и CLI).
@@ -52,16 +82,32 @@ class AppRuntime:
 
     @classmethod
     def build(cls, settings: Settings | None = None) -> "AppRuntime":
-        """Production-сборка: один контейнер, sink в цепочке Tracer, метрики."""
+        """Production-сборка: контейнер, OTel-контур (спаны/метрики/JSON-логи)."""
         settings = settings or load_settings()
-        event_sink = SseSinkTracer()
-        container = build_container(settings, tracer_sink=event_sink)
         version = package_version()
+        # R3: `auto` у долгоживущего процесса → json (stdout); CLI резолвит console.
+        observability = build_observability(
+            settings,
+            service_name=_SERVICE_NAME,
+            service_version=version,
+            default_log_format=LOG_FORMAT_JSON,
+        )
+        telemetry = observability.telemetry
+        event_sink = SseSinkTracer()
+        container = build_container(
+            settings,
+            tracer_sink=event_sink,
+            tracer_sinks=observability.tracer_sinks,
+            run_finalizers=[telemetry],
+        )
+        # R2: gauge `agent_breaker_open` — состояние breaker из адаптера (события
+        # «закрыт» в потоке нет); порт LLMProvider геттера не обещает — getattr.
+        watch_breaker(telemetry, container.llm)
         return cls(
             settings=settings,
             container=container,
             event_sink=event_sink,
-            metrics=ProcessMetrics(version),
+            telemetry=telemetry,
             version=version,
             input_guard=InputGuard(max_chars=settings.guard_max_input_chars),
             rate_limiter=UserRateLimiter(per_minute=settings.rate_limit_user),
@@ -74,7 +120,7 @@ class AppRuntime:
         container: Any,
         *,
         event_sink: SseSinkTracer | None = None,
-        metrics: ProcessMetrics | None = None,
+        telemetry: OtelTelemetry | None = None,
         version: str = "test",
         input_guard: InputGuard | None = None,
         rate_limiter: UserRateLimiter | None = None,
@@ -84,7 +130,7 @@ class AppRuntime:
             settings=settings,
             container=container,
             event_sink=event_sink or SseSinkTracer(),
-            metrics=metrics or ProcessMetrics(version),
+            telemetry=telemetry or _inert_telemetry(version),
             version=version,
             input_guard=input_guard or InputGuard(max_chars=settings.guard_max_input_chars),
             rate_limiter=rate_limiter or UserRateLimiter(per_minute=settings.rate_limit_user),
@@ -147,7 +193,7 @@ class AppRuntime:
         return {"status": status, "checks": checks, "version": self.version}
 
     def metrics_text(self) -> str:
-        return self.metrics.render()
+        return self.telemetry.render()
 
     def record_event(self, event: str, payload: dict[str, Any]) -> None:
         """Операторское событие вне прогона (e.g. чужой resume) — через общий tracer."""
@@ -157,7 +203,19 @@ class AppRuntime:
         close = getattr(self.container, "close", None)
         if callable(close):
             close()
-        self.metrics.shutdown()
+        # Хвост BatchSpanProcessor иначе теряется при остановке процесса.
+        self.telemetry.flush()
+        self.telemetry.shutdown()
+
+
+def _inert_telemetry(version: str) -> OtelTelemetry:
+    """Метрики тестовой сборки: без экспортёра, `/metrics` детерминирован (S00-7)."""
+    return OtelTelemetry(
+        traces_endpoint="",
+        service_name="agent-api-test",
+        service_version=version,
+        enabled=False,
+    )
 
 
 def _check(resource: Any) -> str:

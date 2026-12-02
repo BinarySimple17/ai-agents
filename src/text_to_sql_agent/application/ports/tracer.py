@@ -115,10 +115,23 @@ EVENT_LLM_BUDGET_STOP = "llm.budget_stop"
 # разъедется при правке (AGENTS.md Working Rules).
 PAYLOAD_NODE = "node"  # текущий узел FSM (из graph.node) — восстанавливает писатель
 PAYLOAD_ATTEMPT = "attempt"  # порядковый llm.*-вызов внутри узла
+PAYLOAD_ROLE = "role"  # роль модели (cheap/mid/strong) у llm.*
 PAYLOAD_TTFT_MS = "ttft_ms"  # TTFT стрима; None — честно у буферизованного вызова
 PAYLOAD_TIMEOUT_S = "timeout_s"  # лимит таймаута шлюза у llm.timeout
 PAYLOAD_TIMEOUT = "timeout"  # признак таймаута в node_timings
 PAYLOAD_CACHE_HIT = "cache_hit"  # семантического кэша нет (S16) — false
+PAYLOAD_OUTCOME = "outcome"  # исход события (вердикты узлов, sql.query)
+PAYLOAD_LATENCY_MS = "latency_ms"  # длительность операции, мс
+# --- Канал SQL (S18/feat-018): обёртка `SQLExecutor` эмитит факт исполнения ---
+# Текста SQL в событии НЕТ (observability §2.2): только идентификаторы/счётчики.
+# payload: datasource, outcome (ok|error), latency_ms, row_count, truncated
+# [, error_class]. Спан `sql.execute` строит sink OTel — авто-инструментация
+# psycopg запрещена: `db.statement` понёс бы текст SQL.
+EVENT_SQL_QUERY = "sql.query"
+PAYLOAD_DATASOURCE = "datasource"
+PAYLOAD_ROW_COUNT = "row_count"
+PAYLOAD_TRUNCATED = "truncated"
+PAYLOAD_ERROR_CLASS = "error_class"
 # Fail-open писателя трейса (security §2.2): недоступная БД трейса не ломает
 # прогон — событие в JSONL/консоль, ответ пользователю не теряется.
 EVENT_TRACE_WRITE_FAILED = "trace_write_failed"

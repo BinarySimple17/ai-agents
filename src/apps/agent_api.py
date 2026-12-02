@@ -448,7 +448,14 @@ def main() -> int:
     """`python -m apps.agent_api` — production-процесс (один worker, ADR-012)."""
     active = AppRuntime.build()
     app = create_app(runtime=active)
-    uvicorn.run(app, host=active.settings.api_host, port=active.settings.api_port)
+    # R3 S18: логи uvicorn — тот же dictConfig приложения (JSON в stdout);
+    # `log_config=None` не даёт uvicorn подменить корневые handlers.
+    uvicorn.run(
+        app,
+        host=active.settings.api_host,
+        port=active.settings.api_port,
+        log_config=None,
+    )
     return 0
 
 

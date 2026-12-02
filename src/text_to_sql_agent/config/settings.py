@@ -11,6 +11,7 @@
 """
 
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator
@@ -237,6 +238,25 @@ class Settings(BaseSettings):
     # умолчанию (FR-11 — строка на каждый прогон), выключается для юнит-тестов
     # без БД. Сбой записи при True — fail-open (security §2.2), не отказ прогона.
     trace_db_enabled: bool = True
+
+    # --- Наблюдаемость live (S18/feat-018, ADR-010 §4) ---
+    # OTLP/HTTP-эндпоинт спанов: для HTTP — ПОЛНЫЙ URL `/v1/traces`, не host:4318
+    # (протоколоспецифично; ловушка 1 S18). Jaeger all-in-one принимает 4318.
+    otel_traces_endpoint: str = "http://127.0.0.1:4318/v1/traces"
+    # Экспорт включён по умолчанию (канон §2.3: live-контур); выключается для
+    # стендов без плоскости телеметрии — fail-open иначе пишет ошибки экспорта.
+    otel_enabled: bool = True
+    # Формат логов (R3 ARCH-GATE S18): `auto` → json у agent-api, console у CLI
+    # (резолвит composition; CLI-контур уже рендерит этапы в stderr, D-022).
+    log_format: Literal["console", "json", "auto"] = "auto"
+    # URL'ы плоскости наблюдаемости локального стенда (127.0.0.1): используются
+    # интеграционными тестами стека и дашбордом; сервисы публикуют только loopback.
+    jaeger_url: str = "http://127.0.0.1:16686"
+    prometheus_url: str = "http://127.0.0.1:9090"
+    grafana_url: str = "http://127.0.0.1:3000"
+    # Пароль администратора Grafana (R4: `.env`, анонимный доступ выключен).
+    # Пусто — compose берёт локальный fallback, тест datasource-проверку скипает.
+    grafana_admin_password: SecretStr = SecretStr("")
 
     @property
     def agent_planner_dsn(self) -> str:

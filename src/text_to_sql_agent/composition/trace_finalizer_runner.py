@@ -1,4 +1,10 @@
-"""GraphRunner-обёртка: запись трейса прогона в БД (S49/feat-026, BL-021).
+"""GraphRunner-обёртка: финализация прогона на терминальном исходе (S49 → S18).
+
+Два потребителя терминального state (ruling R1 ARCH-GATE S18):
+- `PgTraceWriter` — строка `query_trace`/`agent_audit` (S49/feat-026, BL-021);
+- `OtelTelemetry` — закрытие корневого спана и `agent_runs_total` (S18).
+Обёртка ставится при наличии ХОТЯ БЫ одного финализатора: терминального события
+в порту `Tracer` нет, момент терминала знает только раннер.
 
 PII-поля `query_trace` (вопрос, SQL, допущения, план) по дизайну отсутствуют в
 потоке порта `Tracer` (observability §2.2) — их даёт снимок терминального state.
@@ -6,31 +12,36 @@ PII-поля `query_trace` (вопрос, SQL, допущения, план) п�
 `application/services` и `orchestration` не правятся, тексты в JSONL/консоль не
 попадают.
 
-Одна строка на прогон: пишет `PgTraceWriter` только на терминальном исходе.
-Interrupt-пауза (clarify) строку не пишет — пишет завершение того же прогона
-(resume; буфер событий живёт в писателе до финализации).
+Interrupt-пауза (clarify) финализаторы не зовёт — финализирует завершение того же
+прогона (resume; буферы событий живут в финализаторах до терминала).
 
-Fail-open (security §2.2): сбой записи не меняет result прогона — ответ
-пользователю возвращается как есть, событие `trace_write_failed` уходит в
-fallback-трейсер внутри писателя.
+Fail-open (security §2.2): сбой финализатора не меняет result прогона — ответ
+пользователю возвращается как есть; `PgTraceWriter` сам шлёт `trace_write_failed`
+в fallback-трейсер.
 """
 
 import time
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from text_to_sql_agent.application.ports.graph_runner import GraphRunner
-from text_to_sql_agent.infrastructure.observability.pg_trace_writer import PgTraceWriter
 
 _MS_PER_S = 1000.0
 
 
-class TraceWriterRunner:
-    """GraphRunner-обёртка: финализация строки трейса на терминальном исходе."""
+@runtime_checkable
+class RunFinalizer(Protocol):
+    """Приёмник снимка терминального state (строка трейса, закрытие спана)."""
 
-    def __init__(self, runner: GraphRunner, writer: PgTraceWriter) -> None:
+    def write_run(self, result: dict[str, Any], *, latency_ms: int | None = None) -> None: ...
+
+
+class TraceFinalizerRunner:
+    """GraphRunner-обёртка: финализаторы получают снимок на терминальном исходе."""
+
+    def __init__(self, runner: GraphRunner, *finalizers: RunFinalizer) -> None:
         self._runner = runner
-        self._writer = writer
+        self._finalizers = finalizers
         # Пауза → терминал: TTL-ветка resume синтезирует state только из question
         # (чекпоинта нет), теряя identity прогона — помним её по thread_id, чтобы
         # строка clarification осталась в том же trace_id/user_id (S49 review I2).
@@ -66,13 +77,8 @@ class TraceWriterRunner:
             # уже нет, память паузы пуста). Строка под случайным uuid не связана с
             # прогоном — честнее не писать (ревью S49 I2: «либо исходный id, либо нет»).
             return
-        self._finalize(result, started)
+        latency_ms = round((time.monotonic() - started) * _MS_PER_S)
+        for finalizer in self._finalizers:
+            finalizer.write_run(result, latency_ms=latency_ms)
         if thread_id:
             self._paused_runs.pop(thread_id, None)
-
-    def _finalize(self, result: dict[str, Any], started: float) -> None:
-        # Пауза — не терминал: строка пишется завершением того же прогона (resume).
-        if result.get("interrupted") or result.get("outcome") is None:
-            return
-        latency_ms = round((time.monotonic() - started) * _MS_PER_S)
-        self._writer.write_run(result, latency_ms=latency_ms)

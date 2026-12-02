@@ -28,7 +28,8 @@ from text_to_sql_agent.composition.answer_contract import (
     build_answer_contract,
     render_answer_lines,
 )
-from text_to_sql_agent.composition.container import Container, build_container
+from text_to_sql_agent.composition.container import Container
+from text_to_sql_agent.composition.runtime import build_cli_process
 
 # --- Контекст знаний (S06, hw-plan §3; потребители вне CLI) ---
 # Топ-8 документов в контекст поиска. «Ранжирование топ-5» в каноне (ADR-003/006,
@@ -115,7 +116,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     question = " ".join(args.question)
-    container = build_container(console_trace=not args.quiet)
+    # R3: `auto` у CLI → console (этапы уже рендерит ConsoleTracer в stderr;
+    # stdout занят ответом — D-022); явный `json` в Settings включает JSON-логи.
+    # Настройки и OTel-контур собирает composition (apps не трогает config).
+    container, telemetry = build_cli_process(console_trace=not args.quiet)
     token = args.token or container.settings.dev_token.get_secret_value()
     try:
         return _run_fsm(container, question, token=token)
@@ -123,6 +127,10 @@ def main(argv: list[str] | None = None) -> int:
         # Долгоживущие ресурсы контейнера (Neo4j-драйвер, пул Valkey) — общий
         # close() composition (S50); CLI закрывает сам, lifespan API — тоже.
         container.close()
+        # BatchSpanProcessor асинхронен: без force_flush хвост спанов теряется
+        # при выходе процесса (ловушка 2 S18).
+        telemetry.flush()
+        telemetry.shutdown()
 
 
 def _print_final_answer(result: object) -> None:

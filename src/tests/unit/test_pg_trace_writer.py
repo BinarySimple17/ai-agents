@@ -22,7 +22,7 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_TRACE_WRITE_FAILED,
     EVENT_VALIDATE_SQL_VERDICT,
 )
-from text_to_sql_agent.composition.trace_writer_runner import TraceWriterRunner
+from text_to_sql_agent.composition.trace_finalizer_runner import TraceFinalizerRunner
 from text_to_sql_agent.domain.entities import Assumption, Trace
 from text_to_sql_agent.infrastructure.observability.pg_trace_writer import PgTraceWriter
 
@@ -271,17 +271,17 @@ class _FakeRunner:
         return self._resume_result
 
 
-class TestTraceWriterRunner:
+class TestTraceFinalizerRunner:
     def test_interrupt_does_not_write(self) -> None:
         writer = _FakeWriter()
-        runner = TraceWriterRunner(_FakeRunner({"interrupted": True}), writer)  # type: ignore[arg-type]
+        runner = TraceFinalizerRunner(_FakeRunner({"interrupted": True}), writer)  # type: ignore[arg-type]
         runner.run({"question": "q"})
         assert writer.calls == []
 
     def test_terminal_writes_with_latency(self) -> None:
         writer = _FakeWriter()
         result = _state()
-        runner = TraceWriterRunner(_FakeRunner(result), writer)  # type: ignore[arg-type]
+        runner = TraceFinalizerRunner(_FakeRunner(result), writer)  # type: ignore[arg-type]
         runner.run({"question": "q"})
         assert len(writer.calls) == 1
         assert writer.calls[0][0]["trace_id"] == _TRACE_ID
@@ -293,7 +293,7 @@ class TestTraceWriterRunner:
         writer = _FakeWriter()
         paused = {"interrupted": True, "trace_id": _TRACE_ID, "user_id": "u_analyst"}
         expired = {"outcome": "clarification", "question": "q"}  # чекпоинта нет
-        runner = TraceWriterRunner(
+        runner = TraceFinalizerRunner(
             _FakeRunner(paused, resume_result=expired),  # type: ignore[arg-type]
             writer,
         )
@@ -310,6 +310,6 @@ class TestTraceWriterRunner:
         # (случайный uuid хуже отсутствия строки, ревью S49 I2).
         writer = _FakeWriter()
         expired = {"outcome": "clarification", "question": "q"}
-        runner = TraceWriterRunner(_FakeRunner(expired), writer)  # type: ignore[arg-type]
+        runner = TraceFinalizerRunner(_FakeRunner(expired), writer)  # type: ignore[arg-type]
         runner.resume("поздний ответ", thread_id="unknown-thread", question="q")
         assert writer.calls == []

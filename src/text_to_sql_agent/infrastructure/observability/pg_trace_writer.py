@@ -44,21 +44,7 @@ from text_to_sql_agent.application.ports.tracer import (
     Tracer,
 )
 from text_to_sql_agent.domain.entities import Trace
-
-# Контракт терминалов FSM (state-agent) → CHECK статусов query_trace (ER).
-# done — протокол ответа, ok — значение колонки (er-data-model, QUERY_TRACE).
-_STATUS_BY_OUTCOME = {
-    "done": "ok",
-    "clarification": "clarification",
-    "degrade": "degrade",
-    "fail": "fail",
-    "overflow": "overflow",
-    "short_circuit": "short_circuit",
-    "rejected": "rejected",
-    "budget_stop": "budget_stop",
-    "degraded_out": "degraded_out",
-}
-_UNKNOWN_OUTCOME_STATUS = "fail"  # fail-closed: чужой исход не маскируется «ok»
+from text_to_sql_agent.infrastructure.observability.terminal_status import terminal_status
 
 # Отказы-классы аудита (security §2, S8): deny по ACL / validator / identity.
 _DENIED_VALIDATION_OUTCOME = "denied"
@@ -321,7 +307,7 @@ class PgTraceWriter:
             bool(state.get("truncated")),
             bool(state.get("approximate")),
             bool(state.get("incomplete")),
-            _STATUS_BY_OUTCOME.get(state.get("outcome"), _UNKNOWN_OUTCOME_STATUS),
+            terminal_status(state),
         )
 
     def _build_audit(

@@ -5,6 +5,7 @@
 (юнит-тесты адаптера инжектируют мок-клиент в `OpenAIProvider`).
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -35,7 +36,10 @@ from text_to_sql_agent.application.services.validate_sql_node import make_valida
 from text_to_sql_agent.application.services.validate_sql_service import ValidateSqlService
 from text_to_sql_agent.application.use_cases.answer_question import AnswerQuestion
 from text_to_sql_agent.composition.graph_sync_runner import GraphSyncRunner
-from text_to_sql_agent.composition.trace_writer_runner import TraceWriterRunner
+from text_to_sql_agent.composition.trace_finalizer_runner import (
+    RunFinalizer,
+    TraceFinalizerRunner,
+)
 from text_to_sql_agent.config.settings import Settings, load_settings
 from text_to_sql_agent.infrastructure.cache.valkey_checkpointer import ValkeyCheckpointer
 from text_to_sql_agent.infrastructure.graph.neo4j_graph_store import Neo4jGraphStore
@@ -43,6 +47,7 @@ from text_to_sql_agent.infrastructure.llm.openai_provider import OpenAIProvider
 from text_to_sql_agent.infrastructure.memory.pgvector_store import PgVectorStore
 from text_to_sql_agent.infrastructure.observability.composite_tracer import TeeTracer
 from text_to_sql_agent.infrastructure.observability.console_tracer import ConsoleTracer
+from text_to_sql_agent.infrastructure.observability.executor import InstrumentedSQLExecutor
 from text_to_sql_agent.infrastructure.observability.jsonl_tracer import JsonlTracer
 from text_to_sql_agent.infrastructure.observability.pg_trace_writer import PgTraceWriter
 from text_to_sql_agent.infrastructure.persistence.dev_token_auth import DevTokenAuth
@@ -63,7 +68,7 @@ class Container:
     llm: LLMProvider
     tracer: Tracer
     budget_guard: BudgetGuard
-    executor: PostgresExecutor
+    executor: SQLExecutor
     vector_store: PgVectorStore
     graph_store: Neo4jGraphStore
     edge_proposal_store: PgEdgeProposalStore
@@ -122,6 +127,8 @@ def build_container(
     validate_sql_service: ValidateSqlService | None = None,
     executor: SQLExecutor | None = None,
     tracer_sink: Tracer | None = None,
+    tracer_sinks: Sequence[Tracer] = (),
+    run_finalizers: Sequence[RunFinalizer] = (),
 ) -> Container:
     """Дефолтная сборка; `settings=None` → fail-fast чтение окружения.
 
@@ -137,6 +144,11 @@ def build_container(
     LLM (S00 правило 7 — LLM в тестах только моки; реальный контур собирает
     сервисы со швом бюджета Q7). `executor` — инъекция SQLExecutor (S14: узел
     execute_sql в FSM — юнит-тесты без БД; None → PostgresExecutor agent_ro).
+
+    `tracer_sinks` — дополнительные приёмники событий (S18: OTel-спаны и
+    JSON-логи) в порядке цепочки; `run_finalizers` — приёмники снимка
+    терминального state (S18: закрытие корневого спана) — обёртка раннера
+    ставится при наличии любого финализатора (R1 ARCH-GATE S18).
     """
     settings = settings or load_settings()
     base_tracer: Tracer = JsonlTracer(settings.trace_jsonl_path)
@@ -153,6 +165,10 @@ def build_container(
             settings.agent_trace_dsn.get_secret_value(), fallback_tracer=base_tracer
         )
         tracer = TeeTracer(base_tracer, trace_writer)
+    # Порядок важен: OTel-sink открывает корневой спан до JSON-лога, иначе первое
+    # событие прогона (`agent.start`) осталось бы без trace_id (R3).
+    for sink in tracer_sinks:
+        tracer = TeeTracer(tracer, sink)
     # HTTP-вход (S50/feat-027, ADR-012): sink-трейсер SSE — последний приёмник
     # цепочки; очередь привязывается на время прогона (SseSinkTracer.bind).
     if tracer_sink is not None:
@@ -167,7 +183,10 @@ def build_container(
         resetter=llm.reset_request_budget,
     )
     # Канал SQL — строго AGENT_RO_DSN (security §2.1); сервисный POSTGRES_DSN — не здесь.
+    # Обёртка S18 эмитит событие `sql.query` (текст SQL в телеметрию не идёт);
+    # `ping`/прочие методы делегируются адаптеру (`__getattr__`) — readiness S50.
     executor = executor or PostgresExecutor(settings.agent_ro_dsn.get_secret_value())
+    executor = InstrumentedSQLExecutor(executor, tracer=tracer)
     # Векторная память (S06/S26): поиск — agent_planner (c4-l2 v1.8 «пул agent_planner:
     # retrieval»); write_dsn (сервисный) — только офлайн-индексация
     # make index-knowledge; runtime-роли в память знаний не пишут (ruling W1).
@@ -321,9 +340,13 @@ def build_container(
     # composition — слой приложения о графовой памяти не знает; сбой синка —
     # честный fail-исход, не прогон по устаревшему снимку (S00-8).
     graph_runner: Any = GraphSyncRunner(fsm_runner, graph_store, tracer=tracer)
+    # Финализаторы — снаружи синка: терминал пишется и на fail синка (до FSM).
+    # Список (R1): строка query_trace (S49) + закрытие корневого спана (S18).
+    finalizers: list[RunFinalizer] = [*run_finalizers]
     if trace_writer is not None:
-        # Писатель — снаружи синка: строка пишется и на fail синка (терминал до FSM).
-        graph_runner = TraceWriterRunner(graph_runner, trace_writer)
+        finalizers.insert(0, trace_writer)
+    if finalizers:
+        graph_runner = TraceFinalizerRunner(graph_runner, *finalizers)
     answer_question = AnswerQuestion(runner=graph_runner, llm=llm)
     return Container(
         settings=settings,
