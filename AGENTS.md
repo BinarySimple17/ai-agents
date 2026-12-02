@@ -147,7 +147,7 @@ The repo is in a consistent state when `make check` exits 0.
 - `src/text_to_sql_agent/domain/` — сущности (AgentState, JoinPlan), value objects, ошибки: без внешних зависимостей, без IO, без LLM;
 - `src/text_to_sql_agent/application/ports/` — Protocol-интерфейсы стыков (LLMProvider, VectorStore, SchemaGraphStore, SQLExecutor, SemanticCache (целевой, S16 — порт не создан), Tracer, BudgetGuard);
 - `src/text_to_sql_agent/application/services/` — по одному классу на узел графа;
-- `src/text_to_sql_agent/infrastructure/` — адаптеры портов (openai_provider, pgvector_store, neo4j_graph_store, postgres_executor, valkey_cache, guardrails, jsonl_tracer);
+- `src/text_to_sql_agent/infrastructure/` — адаптеры портов (openai_provider, pgvector_store, neo4j_graph_store, postgres_executor, jsonl_tracer; guardrails — пустая заготовка; valkey_cache — целевой, S16);
 - `src/text_to_sql_agent/orchestration/` — LangGraph: граф и условные переходы — только рёбра;
 - `src/text_to_sql_agent/config/` — pydantic-settings, единственная точка чтения env;
 - `src/text_to_sql_agent/composition/` — единственное место сборки зависимостей;
