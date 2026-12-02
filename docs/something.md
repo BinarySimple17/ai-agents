@@ -117,7 +117,8 @@ test_rights_update_effective_next_query_with_cached_catalog  # NFR-5
 test_data_catalog_not_cached_by_catalog_revision             # стык 3
 test_three_seams_share_one_catalog_cache                     # wiring
 test_cached_catalog_hints_remain_grant_filtered              # NFR-4
-test_catalog_revision_hash_changes_on_grant_revoke          # 0.4-пин: GRANT отозван → хэш изменился (R5/§9 db-separation.md)
+test_catalog_revision_hash_changes_on_grant_revoke           # 0.4-пин: GRANT отозван → хэш изменился (R5/§9 db-separation.md)
+test_catalog_revision_empty_scope_is_fail_closed             # 0 строк в скоупе → RightsUnavailableError, не md5('')
 ```
 
 ---
