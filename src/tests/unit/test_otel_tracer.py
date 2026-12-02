@@ -215,14 +215,17 @@ def test_abandoned_paused_run_swept_after_ttl(
     _record(telemetry, EVENT_AGENT_START, trace_id=_TRACE_ID, user_id="u")
     _record(telemetry, EVENT_GRAPH_NODE, node="clarify")
     telemetry.pause_run(_TRACE_ID)
-    # Имитируем истечение TTL чекпоинта: прогон стартовал раньше окна паузы.
-    telemetry._runs[_TRACE_ID].started_monotonic -= (  # noqa: SLF001 — TTL-сценарий
+    # Имитируем истечение TTL чекпоинта: окно считается от момента паузы.
+    telemetry._runs[_TRACE_ID].paused_monotonic -= (  # noqa: SLF001 — TTL-сценарий
         telemetry._paused_run_ttl_s + 1  # noqa: SLF001
     )
 
     _record(telemetry, EVENT_AGENT_START, trace_id=_OTHER_TRACE_ID, user_id="u")
     assert _TRACE_ID not in telemetry._runs  # noqa: SLF001 — sweep снял брошенный
     telemetry.write_run({"trace_id": _OTHER_TRACE_ID, "outcome": "done"}, latency_ms=5)
+
+    # Брошенный прогон — не терминал FSM: в agent_runs_total он не считается.
+    assert 'agent_runs_total{status="clarification"}' not in telemetry.render()
 
     spans = _spans(telemetry, exporter)
     roots = [
@@ -233,6 +236,38 @@ def test_abandoned_paused_run_swept_after_ttl(
     assert len(roots) == 1
     assert roots[0].attributes["status"] == "clarification"
     assert roots[0].attributes["outcome"] == "clarification"
+    # Как у терминала: не-ok корень — ERROR (единый вид статуса в Jaeger).
+    assert roots[0].status.status_code.name == "ERROR"
+
+
+def test_long_run_recent_pause_not_swept(
+    telemetry: OtelTelemetry, exporter: InMemorySpanExporter
+) -> None:
+    """Регресс I1 финального ревью: TTL паузы не зависит от длительности прогона."""
+    _record(telemetry, EVENT_AGENT_START, trace_id=_TRACE_ID, user_id="u")
+    _record(telemetry, EVENT_GRAPH_NODE, node="plan_joins")
+    # Долгий активный сегмент: прогон стартовал задолго до паузы.
+    telemetry._runs[_TRACE_ID].started_monotonic -= (  # noqa: SLF001 — сценарий
+        telemetry._paused_run_ttl_s * 2  # noqa: SLF001
+    )
+    _record(telemetry, EVENT_GRAPH_NODE, node="clarify")
+    telemetry.pause_run(_TRACE_ID)
+
+    _record(telemetry, EVENT_AGENT_START, trace_id=_OTHER_TRACE_ID, user_id="u")
+    assert _TRACE_ID in telemetry._runs  # noqa: SLF001 — свежая пауза не снята
+    telemetry.write_run({"trace_id": _OTHER_TRACE_ID, "outcome": "done"}, latency_ms=5)
+
+    telemetry.resume_run(_TRACE_ID)
+    _record(telemetry, EVENT_GRAPH_NODE, node="generate_sql")
+    _record(telemetry, EVENT_LLM_COMPLETE, role="mid", model="m", latency_ms=10)
+    telemetry.write_run({"trace_id": _TRACE_ID, "outcome": "done"}, latency_ms=200)
+
+    spans = _spans(telemetry, exporter)
+    traced = [span for span in spans if format(span.context.trace_id, "032x") == _TRACE_ID]
+    names = {span.name for span in traced}
+    assert "node.generate_sql" in names  # resume-сегмент не потерян
+    assert "llm.complete" in names
+    assert len([span for span in traced if span.name == "agent.run"]) == 1
 
 
 def test_span_durations_match_latency_ms(

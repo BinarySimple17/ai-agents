@@ -2,7 +2,7 @@
 
 - **Статус:** открыт
 - **Дата:** 2026-12-02
-- **Сессия-источник:** S18/feat-018 (REVIEW-GATE: With fixes, 3C/3I/6M)
+- **Сессия-источник:** S18/feat-018 (REVIEW-GATE: ревью-1 3C/3I/6M, ре-ревью 2I, финальное ревью 2I/7M; Crit/Important закрыты в S18)
 - **Приоритет:** P3
 - **Назначение:** S56 (канон-волна) или ближайшая сессия, трогающая
   `docker-compose.yml` / `infra/observability/**`
@@ -25,6 +25,11 @@ S18, остаток вынесен сюда:
 3. `docs/observability.md` §2.3 — таблица метрик перечисляет серии
    `validator_rejects{class=join|step}` и `cache_hits{result=…}` как контракт,
    но эмитентов у них нет (сноска есть). При feat-016 сверить таблицу с фактом.
+4. `composition/trace_finalizer_runner.py` — `_paused_runs` (`thread_id →
+   (trace_id, user_id)`) не ограничен TTL: запись брошенной clarify-сессии живёт
+   до терминала. OTel-sweep чистит только спаны; в долгоживущем `agent-api`
+   медленный рост. Добавить TTL-чистку рядом с политикой `OtelTelemetry`
+   (финальное ревью S18 Minor-5).
 
 ## Почему вне скоупа S18
 

@@ -74,7 +74,10 @@ from text_to_sql_agent.application.ports.tracer import (
 )
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.observability.privacy import public_payload
-from text_to_sql_agent.infrastructure.observability.terminal_status import terminal_status
+from text_to_sql_agent.infrastructure.observability.terminal_status import (
+    STATUS_BY_OUTCOME,
+    terminal_status,
+)
 
 _METER_NAME = "text-to-sql-agent"
 _RUN_SPAN_NAME = "agent.run"
@@ -124,6 +127,9 @@ class _RunState:
     # Пауза clarify: корень остаётся открытым, прогон ждёт resume — новый
     # `agent.start` не должен его закрывать/вытеснять (ревью S18 I6).
     paused: bool = False
+    # TTL паузы отсчитывается от момента паузы, не от старта прогона: долгий
+    # активный сегмент не должен «съедать» окно ожидания ответа (финальное ревью).
+    paused_monotonic: float | None = None
 
 
 def _forced_parent_context(trace_id: str | None) -> Any:
@@ -292,6 +298,7 @@ class OtelTelemetry:
             if run is not None:
                 self._close_node(run)
                 run.paused = True
+                run.paused_monotonic = time.monotonic()
             if self._current_trace_id == trace_id:
                 self._current_trace_id = None
 
@@ -311,6 +318,7 @@ class OtelTelemetry:
             if run is None:
                 return
             run.paused = False
+            run.paused_monotonic = None
             self._current_trace_id = trace_id
 
     def _sweep_paused(self) -> None:
@@ -319,14 +327,20 @@ class OtelTelemetry:
         expired = [
             run
             for run in self._runs.values()
-            if run.paused and now - run.started_monotonic >= self._paused_run_ttl_s
+            if run.paused
+            and run.paused_monotonic is not None
+            and now - run.paused_monotonic >= self._paused_run_ttl_s
         ]
         for run in expired:
             self._close_node(run)
             # Исход — не терминал FSM, но и не «живой» прогон: фиксируем
             # clarification, чтобы брошенный трейс был различим в Jaeger.
-            run.root.set_attribute("status", "clarification")
-            run.root.set_attribute("outcome", "clarification")
+            status = STATUS_BY_OUTCOME["clarification"]
+            run.root.set_attribute("status", status)
+            run.root.set_attribute("outcome", status)
+            # Как у терминала (`write_run`): не-ok корень — ERROR, иначе
+            # одинаковые статусы в Jaeger выглядели бы по-разному.
+            run.root.set_status(Status(StatusCode.ERROR, status))
             run.root.end(end_time=_now_ns())
             self._runs.pop(run.trace_id, None)
             if self._current_trace_id == run.trace_id:

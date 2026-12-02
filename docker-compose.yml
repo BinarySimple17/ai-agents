@@ -150,7 +150,7 @@ services:
     command:
       - |
         set -e
-        escaped=$$(printf '%s' "$$ALERTMANAGER_WEBHOOK_URL" | sed 's/[&|]/\\&/g')
+        escaped=$$(printf '%s' "$$ALERTMANAGER_WEBHOOK_URL" | sed 's/[&|\\]/\\&/g')
         sed "s|__ALERTMANAGER_WEBHOOK_URL__|$$escaped|g" \
           /etc/alertmanager/alertmanager.yml > /tmp/alertmanager.yml
         exec /bin/alertmanager --config.file=/tmp/alertmanager.yml --storage.path=/alertmanager

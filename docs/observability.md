@@ -6,7 +6,7 @@
   событий + обёртки, авто-инструментация psycopg/httpx/fastapi выключена; R2:
   validator только hallucination/deny, cache заведён без эмиссии, breaker —
   observable-gauge; trace_id = OTel id корневого спана). **История ревизий:**
-  История ревизий (продолжение): v1.9 (2026-12-02 — S36: источник `/metrics` — целевой `agent-api` (BL-047, веха V5); Streamlit-демо не строится (D-040); до BL-047 в силе запись ADR-010 v1.2. v1.8 — S35, E3b: +`graph.sync` — сверка ревизий графа на старте прогона (action: synced|fresh|unavailable, user_id/trace_id; composition-обёртка GraphSyncRunner, ADR-006 §4.3 v1.11); реестр событий дополнен. v1.7 (2026-11-28 — S33, аудит A3/A4/A7: `diagnose.verdict` — три контура разбора (futile/semantics — код без LLM, enum тула без futile-классов, retry_futile — решение только кода); `validate_sql.unavailable` — +дефект стыка «каталог колонок не покрывает '*'-таблицу» (R1); stdout-политика A7 — сырой текст БД уходит в внутренний канал `error["detail"]` → diagnose, CLI печатает фиксированный `message` и только при отсутствии текста ответа). v1.6 (2026-11-22 — S15/feat-015: события финального контура `interpret.*`/`degrade.*` (R7 ARCH-GATE S15) + константы `EVENT_LLM_*` в порту Tracer (BL-005). v1.5 — 2026-11-19: консольные этапы CLI: события `agent.*` через порт Tracer, ConsoleTracer/TeeTracer, stderr/stdout-политика — S21/BL-004, D-022. v1.4 — 2026-11-18: синхронизация с ревью-03: OTel-instrumentation fastapi/psycopg/httpx (развёртывание N1 — c4-l2 v1.8); аудит S8 — отдельная append-only таблица `agent_audit`, отдельно от трейсов; PII-редакция. v1.3 — источник `/metrics`: Streamlit-демо; v1.2 — live-стек (ADR-010): Jaeger вместо Tempo, без коллектора)
+  v1.10 (2026-12-02 — S18: live-стек ADR-010 v1.4 — OTLP→Jaeger, метрики §2.3 на `agent-api`, JSON-логи, профиль observability, BL-023). v1.9 (2026-12-02 — S36: источник `/metrics` — целевой `agent-api` (BL-047, веха V5); Streamlit-демо не строится (D-040); до BL-047 в силе запись ADR-010 v1.2. v1.8 — S35, E3b: +`graph.sync` — сверка ревизий графа на старте прогона (action: synced|fresh|unavailable, user_id/trace_id; composition-обёртка GraphSyncRunner, ADR-006 §4.3 v1.11); реестр событий дополнен. v1.7 (2026-11-28 — S33, аудит A3/A4/A7: `diagnose.verdict` — три контура разбора (futile/semantics — код без LLM, enum тула без futile-классов, retry_futile — решение только кода); `validate_sql.unavailable` — +дефект стыка «каталог колонок не покрывает '*'-таблицу» (R1); stdout-политика A7 — сырой текст БД уходит в внутренний канал `error["detail"]` → diagnose, CLI печатает фиксированный `message` и только при отсутствии текста ответа). v1.6 (2026-11-22 — S15/feat-015: события финального контура `interpret.*`/`degrade.*` (R7 ARCH-GATE S15) + константы `EVENT_LLM_*` в порту Tracer (BL-005). v1.5 — 2026-11-19: консольные этапы CLI: события `agent.*` через порт Tracer, ConsoleTracer/TeeTracer, stderr/stdout-политика — S21/BL-004, D-022. v1.4 — 2026-11-18: синхронизация с ревью-03: OTel-instrumentation fastapi/psycopg/httpx (развёртывание N1 — c4-l2 v1.8); аудит S8 — отдельная append-only таблица `agent_audit`, отдельно от трейсов; PII-редакция. v1.3 — источник `/metrics`: Streamlit-демо; v1.2 — live-стек (ADR-010): Jaeger вместо Tempo, без коллектора)
 - **Назначение:** операционный уровень поверх prd FR-11 и NFR-1/2/6/8: что собираем,
   где хранится, что считаем, на какие пороги смотрим. Состав стека и его альтернативы —
   ADR-010; здесь — контракты сигналов и реакции. PII-политика телеметрии согласована
@@ -74,8 +74,13 @@
   `db.statement` и HTTP-payload понесли бы текст вопроса/SQL (PII §2.2). В порту
   нет терминального события: корневой спан открывается на `agent.start`,
   закрывается финализатором composition снимком терминального state (ruling R1
-  ARCH-GATE S18). Живой waterfall в Grafana (data source
-  Jaeger) — ответ «где зависло / где деньги» без ручного разбора (R-C2/R-C4).
+  ARCH-GATE S18). Clarify-пауза: `pause_run` закрывает спан узла и оставляет
+  корень открытым до resume; брошенный прогон снимается TTL-sweep (TTL от
+  момента паузы = `CLARIFY_SESSION_TTL_S`) с исходом `clarification`. Профиль
+  алертов поднимается `make infra-obs-alerts-up`; live-гейт доставки —
+  `OBSERVABILITY_ALERTS=1` (иначе тест скипается). Живой waterfall в Grafana
+  (data source Jaeger) — ответ «где зависло / где деньги» без ручного разбора
+  (R-C2/R-C4).
   Retention Jaeger (Badger, локальный volume) ~14д — поэтому бизнес-истина в
   `query_trace`, не в спанах.
 - **Аудит (S8) — отдельно от трейсов:** `agent_audit` — append-only таблица

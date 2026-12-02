@@ -51,7 +51,7 @@ D-020) с Intent-Based роутингом «узел → навык → моде
 | `src/migrations/` | инициализация и эволюция схемы БД — только миграции Alembic (`make infra-migrate`) | alembic + sqlalchemy |
 | `src/tests/` | unit / integration / e2e (БД-тесты скипаются без инфры) | pytest |
 
-Инфраструктура (построено): PostgreSQL 17 + pgvector (официальный образ), Neo4j (граф связей, ADR-003 v2.0) и Valkey — docker compose (три сервиса базовой инфры). **Live-наблюдаемость построена (S18/feat-018, ADR-010 v1.4):** профиль compose `observability` — Jaeger (OTLP/HTTP 4318, Badger), Prometheus (скрейп `/metrics` `agent-api`), Grafana (provisioning datasource'ов и дашборда); Alertmanager — опциональный профиль `observability-alerts`; конфигурация — `infra/observability/`; цели `make infra-obs-up` / `infra-obs-down`. Целевое: k8s-развёртывание N1 — BL-028/BL-047.
+Инфраструктура (построено): PostgreSQL 17 + pgvector (официальный образ), Neo4j (граф связей, ADR-003 v2.0) и Valkey — docker compose (три сервиса базовой инфры). **Live-наблюдаемость построена (S18/feat-018, ADR-010 v1.4):** профиль compose `observability` — Jaeger (OTLP/HTTP 4318, Badger), Prometheus (скрейп `/metrics` `agent-api`), Grafana (provisioning datasource'ов и дашборда); Alertmanager — опциональный профиль `observability-alerts` (поднимается `make infra-obs-alerts-up`; live-гейт доставки — `OBSERVABILITY_ALERTS=1`); конфигурация — `infra/observability/`; цели `make infra-obs-up` / `infra-obs-down`. Целевое: k8s-развёртывание N1 — BL-028/BL-047.
 
 ## Boundaries & Layer Model
 

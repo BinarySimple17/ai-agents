@@ -3,7 +3,7 @@
 
 SHELL := /bin/bash
 
-.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-down infra-migrate index-knowledge sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
+.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate index-knowledge sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
 
 # Полная установка + верификация с чистого состояния
 # (в Makefile — через `bash init.sh`: на Windows make гоняет рецепты через
@@ -73,6 +73,11 @@ infra-down:
 # --wait ждёт healthchecks (старт Grafana после healthy Prometheus).
 infra-obs-up:
 	docker compose --profile observability up -d --wait
+
+# Опциональный профиль алертов: Alertmanager (+ Prometheus delivery).
+# Live-гейт доставки включается OBSERVABILITY_ALERTS=1 (иначе тест скипается).
+infra-obs-alerts-up:
+	docker compose --profile observability --profile observability-alerts up -d --wait
 
 # Только сервисы плоскости: `down` без имён гасит весь проект (postgres/neo4j/
 # valkey тоже) — против ожидания от имени цели; данные не теряются (ревью S18 M7).

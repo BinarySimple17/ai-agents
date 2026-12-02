@@ -15,6 +15,7 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_EXECUTE_UNAVAILABLE,
     EVENT_GUARDRAIL_BLOCK,
     EVENT_LLM_TIMEOUT,
+    EVENT_RESOLVE_RIGHTS_UNAVAILABLE,
 )
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.observability.json_logging import (
@@ -139,3 +140,14 @@ def test_failure_event_logged_as_warning() -> None:
     entry = _captured_line(stream.getvalue())
     assert entry["level"] == "WARNING"
     assert entry["timeout_s"] == 30
+
+
+def test_rights_unavailable_logged_as_warning() -> None:
+    """`resolve.rights_unavailable` — WARNING (суффикс `_unavailable` не ловится)."""
+    import io
+
+    stream = io.StringIO()
+    tracer = _make_tracer(stream)
+    tracer.record(Trace(event=EVENT_RESOLVE_RIGHTS_UNAVAILABLE, payload={"user_id": "u_analyst"}))
+    entry = _captured_line(stream.getvalue())
+    assert entry["level"] == "WARNING"

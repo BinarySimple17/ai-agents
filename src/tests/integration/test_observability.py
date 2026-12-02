@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import time
 from typing import Any
@@ -38,6 +39,10 @@ _SCRAPE_TIMEOUT_S = 45.0
 _POLL_INTERVAL_S = 2.0
 _TELEMETRY_PORTS = {"jaeger": 16686, "prometheus": 9090, "grafana": 3000}
 _ALERTMANAGER_PORT = 9093
+# Явный opt-in: профиль alerts не входит в базовый infra-obs-up, поэтому без
+# флага отсутствие Alertmanager — skip (осознанно выключен), с флагом — fail
+# (профиль обещан, но контейнер не поднялся/упал). Финальное ревью S18 I2.
+_ALERTS_ENFORCED = os.getenv("OBSERVABILITY_ALERTS") == "1"
 # Fallback пароля Grafana = дефолт docker-compose.yml (R4: .env переопределяет).
 _DEFAULT_GRAFANA_PASSWORD = "local-dev-only-change-me"
 
@@ -203,6 +208,10 @@ def test_prometheus_forwards_alerts_to_alertmanager(urls: dict[str, str]) -> Non
     с ним Prometheus обязан видеть target `alertmanager:9093` активным.
     """
     if not _reachable(_ALERTMANAGER_PORT):
+        if _ALERTS_ENFORCED:
+            pytest.fail(
+                "OBSERVABILITY_ALERTS=1, но Alertmanager недоступен — make infra-obs-alerts-up"
+            )
         pytest.skip("Alertmanager не поднят (профиль observability-alerts)")
 
     def active_alertmanagers() -> list[str]:
