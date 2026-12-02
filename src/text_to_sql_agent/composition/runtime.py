@@ -16,6 +16,8 @@ from text_to_sql_agent.application.ports.auth_provider import AuthenticationErro
 from text_to_sql_agent.composition.container import Container, build_container
 from text_to_sql_agent.config.settings import Settings, load_settings
 from text_to_sql_agent.domain.entities import Trace
+from text_to_sql_agent.infrastructure.guardrails.input_guard import InputGuard
+from text_to_sql_agent.infrastructure.guardrails.rate_limiter import UserRateLimiter
 from text_to_sql_agent.infrastructure.observability.otel import ProcessMetrics
 from text_to_sql_agent.infrastructure.observability.sse_sink_tracer import SseSinkTracer
 
@@ -35,13 +37,17 @@ def package_version() -> str:
 
 @dataclass(slots=True)
 class AppRuntime:
-    """Собранный процесс: контейнер, SSE-sink, метрики, слот прогона."""
+    """Собранный процесс: контейнер, SSE-sink, метрики, слот прогона, guardrails."""
 
     settings: Settings
     container: Container
     event_sink: SseSinkTracer
     metrics: ProcessMetrics
     version: str
+    # Guardrails границы API (S51/feat-028): process-level состояние того же
+    # рода, что слот прогона, — живёт здесь, не в Container (его собирает и CLI).
+    input_guard: InputGuard
+    rate_limiter: UserRateLimiter
     _run_slot: threading.Lock = field(default_factory=threading.Lock)
 
     @classmethod
@@ -57,6 +63,8 @@ class AppRuntime:
             event_sink=event_sink,
             metrics=ProcessMetrics(version),
             version=version,
+            input_guard=InputGuard(max_chars=settings.guard_max_input_chars),
+            rate_limiter=UserRateLimiter(per_minute=settings.rate_limit_user),
         )
 
     @classmethod
@@ -68,6 +76,8 @@ class AppRuntime:
         event_sink: SseSinkTracer | None = None,
         metrics: ProcessMetrics | None = None,
         version: str = "test",
+        input_guard: InputGuard | None = None,
+        rate_limiter: UserRateLimiter | None = None,
     ) -> "AppRuntime":
         """Тестовая сборка: инъекция контейнера/метрик без инфры (прецедент S00-7)."""
         return cls(
@@ -76,6 +86,8 @@ class AppRuntime:
             event_sink=event_sink or SseSinkTracer(),
             metrics=metrics or ProcessMetrics(version),
             version=version,
+            input_guard=input_guard or InputGuard(max_chars=settings.guard_max_input_chars),
+            rate_limiter=rate_limiter or UserRateLimiter(per_minute=settings.rate_limit_user),
         )
 
     # --- identity / прогон ---
@@ -99,6 +111,20 @@ class AppRuntime:
 
     def bind_events(self, target: queue.Queue[Trace]) -> Any:
         return self.event_sink.bind(target)
+
+    # --- guardrails границы API (S51/feat-028) ---
+
+    def sanitize_input(self, text: str) -> str:
+        """I2: невидимые символы сняты до длины и до передачи агенту."""
+        return self.input_guard.sanitize(text)
+
+    def input_within_limit(self, text: str) -> bool:
+        """I1: длина по кодовым точкам уже очищенного текста."""
+        return self.input_guard.within_limit(text)
+
+    def rate_limit_retry_after(self, user_id: str) -> int | None:
+        """Token bucket per user: None — можно, иначе Retry-After в секундах."""
+        return self.rate_limiter.acquire(user_id)
 
     # --- слот прогона (ADR-012 R2) ---
 

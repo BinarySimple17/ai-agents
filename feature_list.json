@@ -677,8 +677,8 @@
       "dependencies": [
         "feat-027"
       ],
-      "state": "not_started",
-      "status": "not-started",
+      "state": "active",
+      "status": "active",
       "evidence": "",
       "layers": [
         {
@@ -693,7 +693,7 @@
         },
         {
           "label": "layer-3-e2e",
-          "cmd": "11 запросов POST /ask одного пользователя за минуту через curl → последний 429 с Retry-After; вопрос в 8001 символ → 4xx; в трейсе события rate_limited и guardrail_block(length)",
+          "cmd": "RATE_LIMIT_USER=1 в окружении процесса: два POST /ask подряд одного пользователя → второй 429 с Retry-After (burst, без ожидания восполнения); вопрос в 8001 символ → 422 input_too_long; в трейсе события rate_limited и guardrail_block(category=length)",
           "repair": "Проверить порядок guardrails в хендлере (verify identity → sanitizer → length → bucket) и пороги Settings; повторить."
         }
       ]

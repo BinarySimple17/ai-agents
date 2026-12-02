@@ -40,7 +40,12 @@ _DONE_ANSWER = {
 }
 
 
-def _settings(tmp_path: Path) -> Settings:
+def _settings(
+    tmp_path: Path,
+    *,
+    rate_limit_user: int = 10,
+    guard_max_input_chars: int = 8000,
+) -> Settings:
     return Settings(
         _env_file=None,
         llm_api_key=SecretStr("sk-test"),
@@ -70,6 +75,8 @@ def _settings(tmp_path: Path) -> Settings:
         trace_jsonl_path=tmp_path / "trace.jsonl",
         trace_db_enabled=False,
         api_sse_heartbeat_s=100.0,  # тест не должен ждать heartbeat
+        rate_limit_user=rate_limit_user,
+        guard_max_input_chars=guard_max_input_chars,
     )
 
 
@@ -163,6 +170,7 @@ def _runtime(
     valkey_ok: bool = True,
     heartbeat_s: float = 100.0,
     delay_s: float = 0.0,
+    rate_limit_user: int = 10,
 ) -> tuple[AppRuntime, _FakeContainer]:
     sink = SseSinkTracer()
     container = _FakeContainer(
@@ -173,7 +181,9 @@ def _runtime(
         valkey_ok=valkey_ok,
         delay_s=delay_s,
     )
-    settings = _settings(tmp_path).model_copy(update={"api_sse_heartbeat_s": heartbeat_s})
+    settings = _settings(tmp_path, rate_limit_user=rate_limit_user).model_copy(
+        update={"api_sse_heartbeat_s": heartbeat_s}
+    )
     runtime = AppRuntime.from_parts(settings, container, event_sink=sink)
     return runtime, container
 
@@ -403,18 +413,67 @@ def test_livez_and_metrics(tmp_path: Path) -> None:
     assert 'version="test"' in metrics.text
 
 
-def test_validation_error_does_not_echo_input(tmp_path: Path) -> None:
+def test_long_question_is_422_input_too_long_without_run(tmp_path: Path) -> None:
     runtime, container = _runtime(tmp_path, [])
     too_long = "x" * 8001
     with TestClient(create_app(runtime=runtime)) as client:
         response = client.post("/ask", json={"question": too_long}, headers=_auth())
     assert response.status_code == 422
     assert response.json() == {
-        "code": "validation_error",
-        "message": "тело запроса не соответствует контракту",
+        "code": "input_too_long",
+        "message": "текст запроса превышает допустимую длину — сократите формулировку",
     }
     assert too_long not in response.text
     assert container.answer_question.calls == []
+    blocked = [trace for trace in container.tracer.events if trace.event == "guardrail_block"]
+    assert len(blocked) == 1
+    assert blocked[0].payload == {
+        "category": "length",
+        "user_id": _USER,
+        "length": 8001,
+        "limit": 8000,
+    }
+
+
+def test_long_question_without_token_is_401_before_guard(tmp_path: Path) -> None:
+    runtime, container = _runtime(tmp_path, [])
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post("/ask", json={"question": "x" * 8001})
+    assert response.status_code == 401
+    assert container.answer_question.calls == []
+    assert container.tracer.names() == []
+
+
+def test_zero_width_padding_is_cleaned_before_run(tmp_path: Path) -> None:
+    runtime, container = _runtime(tmp_path, [_result("done")])
+    raw = "я" * 7995 + "\u200b" * 10  # 8005 код-точек до очистки, 7995 после
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post("/ask", json={"question": raw}, headers=_auth())
+    assert response.status_code == 200
+    assert container.answer_question.calls[0][1] == "я" * 7995
+
+
+def test_question_empty_after_sanitizing_is_422_without_run(tmp_path: Path) -> None:
+    runtime, container = _runtime(tmp_path, [])
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post("/ask", json={"question": "\u200b\u200d"}, headers=_auth())
+    assert response.status_code == 422
+    assert response.json()["code"] == "validation_error"
+    assert container.answer_question.calls == []
+
+
+def test_rate_limit_exhausted_is_429_with_retry_after(tmp_path: Path) -> None:
+    runtime, container = _runtime(tmp_path, [_result("done"), _result("done")], rate_limit_user=1)
+    with TestClient(create_app(runtime=runtime)) as client:
+        first = client.post("/ask", json={"question": "вопрос"}, headers=_auth())
+        second = client.post("/ask", json={"question": "вопрос"}, headers=_auth())
+    assert first.status_code == 200
+    assert second.status_code == 429
+    assert second.headers["retry-after"] == "60"  # per_minute=1 → 60 s до токена
+    assert second.json()["code"] == "rate_limited"
+    assert len(container.answer_question.calls) == 1
+    limited = [trace for trace in container.tracer.events if trace.event == "rate_limited"]
+    assert limited[0].payload == {"user_id": _USER, "retry_after_s": 60}
 
 
 def test_resume_invalid_thread_id_is_422(tmp_path: Path) -> None:

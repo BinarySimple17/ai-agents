@@ -7,14 +7,17 @@ FastAPI не публикуется, чтобы не держать вторую
 
 Правила этапа (ADR-012):
 - verify identity ДО запуска графа; исходы FSM — валидные 200, HTTP-ошибки только
-  identity/валидация/занятость слота;
+  identity/валидация/занятость слота/guardrails;
+- guardrails времени выполнения (S51/feat-028): после identity — санитайзер I2,
+  лимит длины I1, token bucket per user; отказ не запускает граф и не занимает слот;
 - один контейнер на процесс, один прогон одновременно (canon-check R2): занятый
   слот — 503 + Retry-After до заголовков потока;
 - принадлежность resume — `user_id` из чекпоинта (R3), чужой thread → 404;
 - catch-all границы API → контракт `fail`, не зависший поток.
 
 Слой: приложение и хендлеры. Вся сборка — `composition.runtime.AppRuntime`
-(границы apps → composition).
+(границы apps → composition); guardrails хендлер получает facade-методами
+рантайма и `infrastructure` не импортирует.
 """
 
 import json
@@ -37,6 +40,8 @@ from starlette.concurrency import run_in_threadpool
 from text_to_sql_agent.composition.answer_contract import (
     API_BOUNDARY_FAIL_EVENT,
     GRAPH_NODE_EVENT,
+    GUARDRAIL_BLOCK_EVENT,
+    RATE_LIMITED_EVENT,
     SESSION_OWNER_REJECTED_EVENT,
     build_answer_contract,
     build_fail_contract,
@@ -45,10 +50,11 @@ from text_to_sql_agent.composition.runtime import AppRuntime, AuthenticationErro
 
 _LOGGER = logging.getLogger(__name__)
 
-# Предел ввода — security §3 (`GUARD_MAX_INPUT_CHARS`, 8000). Enforcement/аудит
-# категории — S51. TODO(S51): поле `guard_max_input_chars` вводится в Settings —
-# читать оттуда, единый источник с runtime-guardrail (иначе литералы разъедутся).
-MAX_INPUT_CHARS = 8000
+# Пользовательские тексты guardrail-отказов (S9/security §3: фиксированные, без
+# деталей инфраструктуры; порог и категория — только в событии аудита).
+EMPTY_INPUT_MESSAGE = "тело запроса не соответствует контракту"
+INPUT_TOO_LONG_MESSAGE = "текст запроса превышает допустимую длину — сократите формулировку"
+RATE_LIMITED_MESSAGE = "слишком много запросов — повторите позже"
 
 # SSE: имена событий и служебные кадры (контракт yaml, `x-sse-events`)
 EVENT_STATUS = "status"
@@ -66,11 +72,16 @@ _SENTINEL = object()
 
 
 class AskRequest(BaseModel):
-    """Тело `POST /ask` (контракт `AskRequest`)."""
+    """Тело `POST /ask` (контракт `AskRequest`).
+
+    Длину не ограничиваем здесь (R1 canon-check S51): pydantic отклонил бы 8001
+    символ до identity и без события аудита, а лимит считается по тексту ПОСЛЕ
+    санитайзера — это решение хендлера (`AppRuntime.input_within_limit`).
+    """
 
     model_config = ConfigDict(extra="forbid")
 
-    question: str = Field(min_length=1, max_length=MAX_INPUT_CHARS)
+    question: str = Field(min_length=1)
 
 
 class ResumeRequest(BaseModel):
@@ -78,7 +89,7 @@ class ResumeRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    answer: str = Field(min_length=1, max_length=MAX_INPUT_CHARS)
+    answer: str = Field(min_length=1)
 
 
 def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
@@ -145,6 +156,11 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
     async def ask(payload: AskRequest, request: Request) -> Any:
         active = _runtime(request)
         user_id = _verified_user(active, request)
+        # Guardrails — до слота: отказ не занимает слот и не запускает граф.
+        question = active.sanitize_input(payload.question)
+        rejection = _guard_rejection(active, user_id=user_id, text=question)
+        if rejection is not None:
+            return rejection
         if not active.try_acquire_run():
             return _busy_response(active)
         thread_id = uuid4().hex
@@ -155,7 +171,7 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
             active,
             thread_id=thread_id,
             user_id=user_id,
-            question=payload.question,
+            question=question,
         )
         return StreamingResponse(
             _stream_run(handle, active, thread_id=thread_id),
@@ -171,6 +187,12 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
     ) -> Any:
         active = _runtime(request)
         user_id = _verified_user(active, request)
+        # Порядок R1 canon-check S51: identity → санитайзер → длина → бакет →
+        # владелец (404) → слот. Бакет ограничивает и чтение чекпоинта.
+        answer = active.sanitize_input(payload.answer)
+        rejection = _guard_rejection(active, user_id=user_id, text=answer, thread_id=thread_id)
+        if rejection is not None:
+            return rejection
         owner = await run_in_threadpool(active.session_owner, thread_id)
         if owner is not None and owner != user_id:
             # security §3: отказ не раскрывает существование; оператору — событие.
@@ -188,7 +210,7 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
             active,
             thread_id=thread_id,
             user_id=user_id,
-            resume_answer=payload.answer,
+            resume_answer=answer,
         )
         return StreamingResponse(
             _stream_run(handle, active, thread_id=thread_id),
@@ -222,6 +244,63 @@ def _busy_response(runtime: AppRuntime) -> JSONResponse:
         },
         headers={"Retry-After": str(retry_after)},
     )
+
+
+def _guard_rejection(
+    runtime: AppRuntime,
+    *,
+    user_id: str,
+    text: str,
+    thread_id: str | None = None,
+) -> JSONResponse | None:
+    """Отказ guardrails до слота и графа: пусто → длина → бакет (порядок R1).
+
+    События аудита — через порт `Tracer` (payload без текста вопроса, R4):
+    `guardrail_block` с `category="length"`, `rate_limited` с `retry_after_s`.
+    """
+    if not text:
+        # Вопрос из одних zero-width проходит `min_length=1` — в граф пустым не идёт.
+        return _error_response(422, "validation_error", EMPTY_INPUT_MESSAGE)
+    if not runtime.input_within_limit(text):
+        runtime.record_event(
+            GUARDRAIL_BLOCK_EVENT,
+            _event_payload(
+                {
+                    "category": "length",
+                    "user_id": user_id,
+                    "length": len(text),
+                    "limit": runtime.settings.guard_max_input_chars,
+                },
+                thread_id,
+            ),
+        )
+        return _error_response(422, "input_too_long", INPUT_TOO_LONG_MESSAGE)
+    retry_after = runtime.rate_limit_retry_after(user_id)
+    if retry_after is not None:
+        runtime.record_event(
+            RATE_LIMITED_EVENT,
+            _event_payload(
+                {"user_id": user_id, "retry_after_s": retry_after},
+                thread_id,
+            ),
+        )
+        return JSONResponse(
+            status_code=429,
+            content={"code": "rate_limited", "message": RATE_LIMITED_MESSAGE},
+            headers={"Retry-After": str(retry_after)},
+        )
+    return None
+
+
+def _event_payload(payload: dict[str, Any], thread_id: str | None) -> dict[str, Any]:
+    """thread_id — только у resume (у нового /ask его ещё нет)."""
+    if thread_id is not None:
+        payload["thread_id"] = thread_id
+    return payload
+
+
+def _error_response(status_code: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse(status_code=status_code, content={"code": code, "message": message})
 
 
 @dataclass(slots=True)

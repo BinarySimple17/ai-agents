@@ -84,10 +84,17 @@ JSON-строка на событие (не free-text), docker logs / journald +
 
 - **События:** старт/терминал FSM (статусы — er-data-model), аудит-события
   security §2 (`identity_rejected`, `degrade`, `validator_reject`,
-  `guardrail_block(injection)`, `budget_stop`, `overflow`, `short_circuit`,
+  `guardrail_block`, `budget_stop`, `overflow`, `short_circuit`,
   `retry_exhausted`, `rate_limited`), `llm_call` / `llm_timeout` / `breaker_open`,
   запись трейса — все с `trace_id`; `trace_write_failed` (S49) — сбой записи строки
   `query_trace`/`agent_audit` (fail-open, деталь оператору).
+- **Guardrails (S51/feat-028):** имя события — `guardrail_block` без суффикса
+  (S18 маппит «событие Tracer → инструмент» по имени); запись
+  `guardrail_block(injection)` в security §3 — это **категория** payload'а, не имя.
+  Payload: `category` (`length` | `injection` | `injection_indirect`), `user_id`,
+  `length`, `limit`; у `rate_limited` — `user_id`, `retry_after_s`; у resume-отказа —
+  ещё `thread_id`. Текста вопроса, его префикса и хэша в событиях нет (политика
+  содержания ниже): длина и порог — счётчики, не payload вопроса.
 - **Политика содержания:** текст вопроса, SQL-результаты, содержимое payload —
   **только в `query_trace`**, не в логах и не в span-атрибутах; в телеметрии —
   идентификаторы, счётчики, латентности, категории ошибок. PII-маскирование

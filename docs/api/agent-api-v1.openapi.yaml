@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Text-to-SQL Agent API
-  version: 1.0.0
+  version: 1.1.0
   summary: Синхронный HTTP-вход агента (этап V5) — SSE-прогон FSM и служебные маршруты
   description: |
     Контракт `agent-api` v1 (feat-027, S50; BL-047 этап 1, D-045/ADR-012).
@@ -87,9 +87,11 @@ paths:
       description: |
         Запускает FSM для verified identity. Прогон ограничен FSM-гвардом
         (`fsm_deadline_s`), а не таймаутом HTTP-границы. Порядок: verify
-        identity → слот прогона → запуск. События из sink-трейсера: `status`
-        на входе содержательных узлов (`graph.node`), `clarify` — пауза,
-        `result` — терминальный контракт.
+        identity → санитайзер I2 → лимит длины I1 → rate limit per user →
+        слот прогона → запуск (отказ гварда не запускает граф и не занимает
+        слот). События из sink-трейсера: `status` на входе содержательных
+        узлов (`graph.node`), `clarify` — пауза, `result` — терминальный
+        контракт.
       requestBody:
         required: true
         content:
@@ -134,6 +136,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "422":
           $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
         "503":
@@ -150,6 +154,9 @@ paths:
         утечки `status`); неизвестный или истёкший чекпоинт неразличимы →
         `200` + `result{outcome: clarification}` (синтез раннера, S08).
         `403` не используется: отказ не раскрывает существование (security §3).
+        Порядок: verify identity → санитайзер I2 → лимит длины I1 → rate limit
+        per user → владелец сессии (`404`) → слот прогона; отказ гварда не
+        запускает граф и не читает чекпоинт.
       parameters:
         - name: thread_id
           in: path
@@ -192,6 +199,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "422":
           $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
         "500":
           $ref: "#/components/responses/InternalError"
         "503":
@@ -284,7 +293,10 @@ components:
             code: not_found
             message: сессия не найдена
     ValidationError:
-      description: Тело запроса не соответствует схеме (без эха присланного ввода)
+      description: |
+        Тело запроса не соответствует схеме, либо текст превышает лимит длины
+        (`code: input_too_long`, `GUARD_MAX_INPUT_CHARS` по тексту после
+        санитайзера I2). Без эха присланного ввода.
       content:
         application/json:
           schema:
@@ -318,6 +330,22 @@ components:
           example:
             code: run_slot_busy
             message: процесс занят другим прогоном — повторите позже
+    RateLimited:
+      description: |
+        Превышен rate limit per user (token bucket `RATE_LIMIT_USER` в памяти
+        процесса — одна реплика = один бакет, ADR-012). До заголовков потока;
+        повторить после `Retry-After`.
+      headers:
+        Retry-After:
+          schema: {type: integer}
+          description: Секунды до доступного токена (ceil, ≥ 1)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: rate_limited
+            message: слишком много запросов — повторите позже
   schemas:
     AskRequest:
       type: object
@@ -330,7 +358,8 @@ components:
           maxLength: 8000
           description: |
             Бизнес-вопрос на естественном языке. Лимит — `GUARD_MAX_INPUT_CHARS`
-            (8000, security §3); enforcement/аудит категории — S51.
+            (8000, security §3) по тексту ПОСЛЕ санитайзера I2; превышение —
+            `422` с `code: input_too_long` (аудит — событие `guardrail_block`).
       example:
         question: "Сколько сотрудников в отделе продаж?"
     ResumeRequest:
@@ -342,7 +371,9 @@ components:
           type: string
           minLength: 1
           maxLength: 8000
-          description: Ответ пользователя на уточняющий вопрос
+          description: |
+            Ответ пользователя на уточняющий вопрос. Лимит — `GUARD_MAX_INPUT_CHARS`
+            (8000) по тексту после санитайзера; превышение — `422` `input_too_long`.
       example:
         answer: "За последний квартал"
     StatusEvent:

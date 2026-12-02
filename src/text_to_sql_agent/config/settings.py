@@ -172,6 +172,17 @@ class Settings(BaseSettings):
     # 5 s — прогон обычно короче десятков секунд; клиенту есть что подождать.
     api_run_retry_after_s: int = Field(default=5, gt=0)
 
+    # --- Guardrails времени выполнения (S51/feat-028; security §3) ---
+    # I1: максимум символов вопроса — кодовых точек, не байтов (кириллица —
+    # 2 байта/символ). 8000 — канон security §3; считается по тексту ПОСЛЕ
+    # санитайзера (I2), чтобы zero-width не съедали бюджет легитимной фразы.
+    guard_max_input_chars: int = Field(default=8000, gt=0)
+    # Rate limit per user (security §3: `RATE_LIMIT_USER`, «напр. 10 запросов/мин»):
+    # одна ручка — и восполнение (1 токен в 60/лимит секунд), и ёмкость бакета
+    # (burst = минутный лимит). В памяти процесса: одна реплика = один бакет
+    # (граница этапа ADR-012; общее хранилище — вне v1).
+    rate_limit_user: int = Field(default=10, gt=0)
+
     # --- Цены ролей (₽/1М токенов, вход/выход; model-card; дрейф цен — R-C1) ---
     model_cheap_price_in: float = Field(ge=0)
     model_cheap_price_out: float = Field(ge=0)

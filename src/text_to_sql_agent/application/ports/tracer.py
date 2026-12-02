@@ -47,6 +47,13 @@ EVENT_SESSION_OWNER_REJECTED = "session.owner_rejected"
 # BL-047). Пользователю — фиксированный `fail`-контракт; оператору — класс
 # ошибки и thread_id (без message/PII). payload: error_class, thread_id
 EVENT_API_BOUNDARY_FAIL = "api.boundary_fail"
+# Guardrails времени выполнения (S51/feat-028; security §3): отказ до запуска
+# графа. Имя — без суффикса категории (S18 маппит события в метрики по имени):
+# `guardrail_block` несёт payload category ("length"|"injection"|"injection_indirect"),
+# user_id, length, limit[, thread_id]; `rate_limited` — user_id, retry_after_s
+# [, thread_id]. Текста вопроса в событиях нет (observability §2.2).
+EVENT_GUARDRAIL_BLOCK = "guardrail_block"
+EVENT_RATE_LIMITED = "rate_limited"
 # FSM (S08, ревью Important-2): сбой хранилища сессий (Valkey) — деталь оператору,
 # не пользователю; раннер переводит в валидный fail-исход
 EVENT_CHECKPOINT_UNAVAILABLE = "checkpoint.unavailable"

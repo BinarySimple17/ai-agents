@@ -109,7 +109,7 @@ def _dsn(env_var: str) -> str:
     return dsn
 
 
-def _settings(tmp_path: Path, *, ttl_s: int = 600) -> Settings:
+def _settings(tmp_path: Path, *, ttl_s: int = 600, rate_limit_user: int = 10) -> Settings:
     return Settings(
         _env_file=None,
         llm_api_key=SecretStr("sk-test"),
@@ -140,6 +140,7 @@ def _settings(tmp_path: Path, *, ttl_s: int = 600) -> Settings:
         trace_db_enabled=False,
         clarify_session_ttl_s=ttl_s,
         api_sse_heartbeat_s=100.0,
+        rate_limit_user=rate_limit_user,
     )
 
 
@@ -159,6 +160,32 @@ def api(tmp_path, postgres_available, valkey_available):
     runtime = AppRuntime.from_parts(settings, container, event_sink=sink)
     with TestClient(create_app(runtime=runtime)) as client:
         yield client, service
+
+
+@pytest.fixture()
+def api_guard(tmp_path, postgres_available, valkey_available):
+    """Runtime с rate_limit_user=1: burst из одного токена — тест 429 без сна."""
+    service = _ScriptedClarify()
+    sink = SseSinkTracer()
+    settings = _settings(tmp_path / "guard", rate_limit_user=1)
+    container = build_container(
+        settings,
+        clarify_service=service,
+        plan_joins_service=_ScriptedPlanJoins(),  # type: ignore[arg-type]
+        generate_sql_service=_ScriptedGenerateSql(),  # type: ignore[arg-type]
+        interpret_service=_ScriptedInterpret(),  # type: ignore[arg-type]
+        tracer_sink=sink,
+    )
+    runtime = AppRuntime.from_parts(settings, container, event_sink=sink)
+    with TestClient(create_app(runtime=runtime)) as client:
+        yield client, service, settings
+
+
+def _trace_events(settings: Settings) -> list[dict[str, Any]]:
+    path = settings.trace_jsonl_path
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -257,3 +284,35 @@ def test_health_and_metrics_on_live_infra(api) -> None:
     assert ready.json()["checks"] == {"postgres": "ok", "valkey": "ok"}
     metrics = client.get("/metrics")
     assert "agent_api_info" in metrics.text
+
+
+def test_guard_long_question_is_422_without_llm(api_guard) -> None:
+    client, service, settings = api_guard
+    response = client.post("/ask", json={"question": "я" * 8001}, headers=_auth(_ANALYST_TOKEN))
+    assert response.status_code == 422
+    assert response.json()["code"] == "input_too_long"
+    assert service.classifications == 0  # ни одного LLM-вызова
+    blocked = [e for e in _trace_events(settings) if e["event"] == "guardrail_block"]
+    assert blocked
+    assert blocked[-1]["payload"]["category"] == "length"
+    assert blocked[-1]["payload"]["length"] == 8001
+    assert blocked[-1]["payload"]["limit"] == 8000
+
+
+def test_rate_limit_second_request_is_429_without_llm(api_guard) -> None:
+    client, service, settings = api_guard
+    first = client.post("/ask", json={"question": _QUESTION}, headers=_auth(_ANALYST_TOKEN))
+    assert first.status_code == 200
+    calls_after_first = service.classifications
+
+    second = client.post("/ask", json={"question": _QUESTION}, headers=_auth(_ANALYST_TOKEN))
+    assert second.status_code == 429
+    assert second.headers["retry-after"] == "60"  # RATE_LIMIT_USER=1 → 60 s
+    assert second.json()["code"] == "rate_limited"
+    assert service.classifications == calls_after_first  # отказ не запускает граф
+
+    other = client.post("/ask", json={"question": _QUESTION}, headers=_auth(_LOGIST_TOKEN))
+    assert other.status_code == 200  # бакет per user
+
+    limited = [e for e in _trace_events(settings) if e["event"] == "rate_limited"]
+    assert limited and limited[-1]["payload"]["retry_after_s"] == 60
