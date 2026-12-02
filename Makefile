@@ -74,9 +74,10 @@ infra-down:
 infra-obs-up:
 	docker compose --profile observability up -d --wait
 
-# Оба профиля: alertmanager (опциональный) останавливается тем же вызовом, без -v.
+# Только сервисы плоскости: `down` без имён гасит весь проект (postgres/neo4j/
+# valkey тоже) — против ожидания от имени цели; данные не теряются (ревью S18 M7).
 infra-obs-down:
-	docker compose --profile observability --profile observability-alerts down
+	docker compose --profile observability --profile observability-alerts rm -sf jaeger prometheus grafana alertmanager
 
 # Инициализация схемы БД — только миграциями Alembic (D-009, S00 правило 5).
 # .env подхватывает uv (--env-file): alembic читает POSTGRES_DSN из окружения,

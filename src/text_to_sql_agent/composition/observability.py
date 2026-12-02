@@ -57,7 +57,17 @@ def build_observability(
 
 
 def watch_breaker(telemetry: OtelTelemetry, llm: Any) -> None:
-    """R2: observable-gauge `agent_breaker_open` — геттер адаптера (порт не обещает)."""
-    breaker_open = getattr(llm, "breaker_open", None)
-    if callable(breaker_open):
-        telemetry.watch_breaker(breaker_open)
+    """R2: observable-gauge `agent_breaker_open` — состояние адаптера (порт не обещает).
+
+    Реальный адаптер (`openai_provider`) отдаёт состояние **property**
+    `breaker_open`, а не метод (ревью S18 C3): регистрируем лямбду, которая
+    перечитывает атрибут на каждый scrape. callable-ветка — совместимость с
+    адаптерами-методами и стабами.
+    """
+    breaker = getattr(llm, "breaker_open", None)
+    if breaker is None:
+        return
+    if callable(breaker):
+        telemetry.watch_breaker(lambda: bool(breaker()))
+        return
+    telemetry.watch_breaker(lambda: bool(getattr(llm, "breaker_open", False)))

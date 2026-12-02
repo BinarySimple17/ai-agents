@@ -249,13 +249,15 @@ class Settings(BaseSettings):
     # Формат логов (R3 ARCH-GATE S18): `auto` → json у agent-api, console у CLI
     # (резолвит composition; CLI-контур уже рендерит этапы в stderr, D-022).
     log_format: Literal["console", "json", "auto"] = "auto"
-    # URL'ы плоскости наблюдаемости локального стенда (127.0.0.1): используются
-    # интеграционными тестами стека и дашбордом; сервисы публикуют только loopback.
+    # URL'ы плоскости наблюдаемости локального стенда (127.0.0.1): адресация
+    # оператора и интеграционных тестов; сервисы публикуют только loopback.
+    # Дашборд Grafana адресует datasource внутренними именами compose.
     jaeger_url: str = "http://127.0.0.1:16686"
     prometheus_url: str = "http://127.0.0.1:9090"
     grafana_url: str = "http://127.0.0.1:3000"
-    # Пароль администратора Grafana (R4: `.env`, анонимный доступ выключен).
-    # Пусто — compose берёт локальный fallback, тест datasource-проверку скипает.
+    # Пароль администратора Grafana (R4: `.env`, анонимный доступ выключен);
+    # нужен интеграционному тесту datasource-health. Пусто — тест берёт
+    # документированный локальный fallback compose.
     grafana_admin_password: SecretStr = SecretStr("")
 
     @property

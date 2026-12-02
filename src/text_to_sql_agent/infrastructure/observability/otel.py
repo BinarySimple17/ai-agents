@@ -100,6 +100,8 @@ _LLM_TTFT_BUCKETS_S: tuple[float, ...] = (0.1, 0.25, 0.5, 1, 2, 3, 4, 5, 10)
 _VALIDATOR_REJECT_LABELS = {"hallucination": "hallucination", "denied": "deny"}
 
 _MS_PER_S = 1000.0
+# Обратный перевод мс → нс для start_time спанов: OTel SDK принимает нс.
+_NS_PER_MS = 1_000_000
 _TRACE_ID_HEX_LEN = 32
 # span_id родителя-заглушки: валидный ненулевой id — Jaeger покажет
 # экспортированный спан корнем трейса (родителя в трейсе нет).
@@ -115,6 +117,9 @@ class _RunState:
     node_span: Span | None = None
     node_name: str | None = None
     started_monotonic: float = field(default_factory=time.monotonic)
+    # Пауза clarify: корень остаётся открытым, прогон ждёт resume — новый
+    # `agent.start` не должен его закрывать/вытеснять (ревью S18 I6).
+    paused: bool = False
 
 
 def _forced_parent_context(trace_id: str | None) -> Any:
@@ -272,6 +277,32 @@ class OtelTelemetry:
         value = 1 if breaker is not None and breaker() else 0
         return [Observation(value)]
 
+    # --- пауза/возобновление прогона (ревью S18 I6) ---
+
+    def pause_run(self, trace_id: str) -> None:
+        """Clarify-пауза: корень остаётся открытым, корреляция событий — на resume."""
+        with self._lock:
+            run = self._runs.get(trace_id)
+            if run is not None:
+                run.paused = True
+            if self._current_trace_id == trace_id:
+                self._current_trace_id = None
+
+    def resume_run(self, trace_id: str) -> None:
+        """Resume: вернуть прогон активным; cross-process — открыть корень сейчас.
+
+        Без этого события resume-сегмента (`graph.node`, `llm.*`, `sql.query`)
+        не к кому привязать: `agent.start` при продолжении не эмитится, а
+        финализатор открыл бы лишь синтетический корень в самом конце.
+        """
+        with self._lock:
+            run = self._runs.get(trace_id)
+            if run is None:
+                run = self._open_run(trace_id)
+                run.root.set_attribute("agent.trace_id", trace_id)
+            run.paused = False
+            self._current_trace_id = trace_id
+
     # --- порт Tracer ---
 
     def record(self, trace: Trace) -> None:
@@ -321,8 +352,9 @@ class OtelTelemetry:
                 # Resume в другом процессе/TTL-ветка: `agent.start` здесь не
                 # звучал — синтетический корень, чтобы прогон был виден в Jaeger.
                 duration_ms = latency_ms if latency_ms is not None else 0
-                start_ns = _now_ns() - int(duration_ms * _MS_PER_S) * 1_000_000
+                start_ns = _now_ns() - int(duration_ms * _NS_PER_MS)
                 run = self._open_run(str(trace_id), start_ns=start_ns)
+                run.root.set_attribute("agent.trace_id", str(trace_id))
             self._close_node(run)
             span_status = StatusCode.OK if status == "ok" else StatusCode.ERROR
             run.root.set_attribute("status", status)
@@ -373,9 +405,10 @@ class OtelTelemetry:
     def _start_run(self, payload: Mapping[str, Any]) -> None:
         trace_id = str(payload.get("trace_id") or "")
         previous = self._current_run()
-        if previous is not None:
+        if previous is not None and not previous.paused:
             # Защита от незакрытого прогона (дефект протокола): закрываем, чтобы
-            # не растить открытые спаны бесконечно.
+            # не растить открытые спаны бесконечно. Приостановленный clarify
+            # прогон не трогаем — resume вернёт его в `_current_trace_id`.
             self._close_node(previous)
             previous.root.end(end_time=_now_ns())
             self._runs.pop(previous.trace_id, None)
@@ -415,7 +448,7 @@ class OtelTelemetry:
     def _record_llm_complete(self, run: _RunState, payload: Mapping[str, Any]) -> None:
         latency_ms = _float(payload.get(PAYLOAD_LATENCY_MS))
         end_ns = _now_ns()
-        start_ns = end_ns - int(latency_ms * _MS_PER_S) * 1_000_000 if latency_ms else end_ns
+        start_ns = end_ns - int(latency_ms * _NS_PER_MS) if latency_ms else end_ns
         span = self._tracer.start_span(
             _LLM_COMPLETE_SPAN_NAME, context=self._node_context(run), start_time=start_ns
         )
@@ -469,7 +502,7 @@ class OtelTelemetry:
     def _record_sql(self, run: _RunState, payload: Mapping[str, Any]) -> None:
         latency_ms = _float(payload.get(PAYLOAD_LATENCY_MS))
         end_ns = _now_ns()
-        start_ns = end_ns - int(latency_ms * _MS_PER_S) * 1_000_000 if latency_ms else end_ns
+        start_ns = end_ns - int(latency_ms * _NS_PER_MS) if latency_ms else end_ns
         span = self._tracer.start_span(
             _SQL_SPAN_NAME, context=self._node_context(run), start_time=start_ns
         )

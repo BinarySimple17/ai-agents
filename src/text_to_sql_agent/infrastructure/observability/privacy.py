@@ -14,7 +14,18 @@ from typing import Any
 
 PII_PAYLOAD_KEYS = frozenset({"question", "sql", "rows_preview"})
 
+# JSON-лог пишется в stdout (agent-api) — канал, куда сырой текст БД не идёт
+# (security §3, A7/S9): `detail` ошибок execute/diagnose/resolve содержит
+# фрагменты SQL и сообщения psycopg. Оператору он доступен в JSONL-трейсе
+# (`query_trace`/dev-sink), поэтому фильтруем только log-sink (ревью S18 C2).
+LOG_SINK_PII_KEYS = PII_PAYLOAD_KEYS | frozenset({"detail"})
+
 
 def public_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     """Копия payload'а без PII-полей (вложенные структуры не поддерживаются — payload плоский)."""
     return {key: value for key, value in payload.items() if key not in PII_PAYLOAD_KEYS}
+
+
+def log_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Payload для JSON-лога: строже `public_payload` (без сырого текста БД)."""
+    return {key: value for key, value in payload.items() if key not in LOG_SINK_PII_KEYS}

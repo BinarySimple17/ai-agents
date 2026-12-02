@@ -10,7 +10,12 @@ from __future__ import annotations
 import json
 import logging
 
-from text_to_sql_agent.application.ports.tracer import EVENT_AGENT_START, EVENT_GUARDRAIL_BLOCK
+from text_to_sql_agent.application.ports.tracer import (
+    EVENT_AGENT_START,
+    EVENT_EXECUTE_UNAVAILABLE,
+    EVENT_GUARDRAIL_BLOCK,
+    EVENT_LLM_TIMEOUT,
+)
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.observability.json_logging import (
     JsonFormatter,
@@ -96,3 +101,41 @@ def test_resolve_log_format() -> None:
     assert resolve_log_format("auto", default="console") == "console"
     assert resolve_log_format("json", default="console") == "json"
     assert resolve_log_format("console", default="json") == "console"
+
+
+def test_raw_db_detail_not_in_stdout_log() -> None:
+    """Регресс C2: сырой текст БД (`detail`) в stdout JSON-лога не попадает.
+
+    security §3/A7: `detail` ошибок execute/diagnose — внутренний канал
+    (query_trace/JSONL), в лог-строку agent-api идёт только класс дефекта.
+    """
+    import io
+
+    stream = io.StringIO()
+    tracer = _make_tracer(stream)
+    tracer.record(
+        Trace(
+            event=EVENT_EXECUTE_UNAVAILABLE,
+            payload={
+                "user_id": "u_analyst",
+                "class": "sql_execution",
+                "detail": 'relation "x" does not exist LINE 1: SELECT secret FROM x',
+            },
+        )
+    )
+    entry = _captured_line(stream.getvalue())
+    assert entry["class"] == "sql_execution"
+    assert "detail" not in entry
+    assert "SELECT secret" not in stream.getvalue()
+
+
+def test_failure_event_logged_as_warning() -> None:
+    """§2.2: `llm.timeout` — WARNING, а не INFO (фильтрация по уровню работает)."""
+    import io
+
+    stream = io.StringIO()
+    tracer = _make_tracer(stream)
+    tracer.record(Trace(event=EVENT_LLM_TIMEOUT, payload={"role": "mid", "timeout_s": 30}))
+    entry = _captured_line(stream.getvalue())
+    assert entry["level"] == "WARNING"
+    assert entry["timeout_s"] == 30

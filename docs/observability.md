@@ -91,7 +91,8 @@ JSON-строка на событие (не free-text), docker logs / journald +
 `JsonFormatter` stdlib `logging` (`infrastructure/observability/json_logging.py`),
 sink `JsonLogTracer` — тот же порт `Tracer`, третий приёмник цепочки; формат
 выбирает composition (R3: `LOG_FORMAT=auto` → json у `agent-api`, console у CLI);
-логи uvicorn идут тем же `dictConfig` (без смешанного stdout); `trace_id` —
+логи uvicorn идут в тот же root-handler (uvicorn запускается с `log_config=None`,
+собственные handlers снимаются) — без смешанного stdout; `trace_id` —
 OTel trace id текущего прогона (у `llm.*`/`graph.node` его в payload нет):
 
 ```json
@@ -108,6 +109,10 @@ OTel trace id текущего прогона (у `llm.*`/`graph.node` его в
   `query_trace`/`agent_audit` (fail-open, деталь оператору). Событие `sql.query`
   (S18) — факт исполнения SQL от обёртки `SQLExecutor`: `datasource`, `outcome`,
   `latency_ms`, `row_count`, `truncated` [, `error_class`]; текста SQL нет.
+  Отказы (`llm.timeout`/`llm.reject`/`*.unavailable`/`guardrail_block`) пишутся
+  уровнем `WARNING`; поле `detail` (сырой текст БД/SQL из `error`) в JSON-лог
+  stdout **не выводится** — только класс дефекта (security §3/A7); оператору
+  он доступен в JSONL-трейсе и `query_trace`.
 - **Guardrails (S51/feat-028):** имя события — `guardrail_block` без суффикса
   (S18 маппит «событие Tracer → инструмент» по имени); запись
   `guardrail_block(injection)` в security §3 — это **категория** payload'а, не имя.
@@ -146,11 +151,12 @@ SDK — тот же крошечный HTTP-сервер, что `/livez`/`/read
 `hallucination`/`deny` (серии `join`/`step` заведены в контракте, но не эмитятся —
 эмитента нет); `agent_cache_hits_total` — инструмент заведён, эмиссия — с
 семантическим кэшем (feat-016); `agent_breaker_open` — **observable-gauge**:
-колбэк `LLMProvider.breaker_open()` регистрирует composition (события «breaker
-закрыт» в потоке нет). Бакеты гистограмм покрывают пороги §4 (латентность до
-60 s при пороге 20 s, TTFT до 10 s при пороге 3 s).
-Лейблы — только низкой кардинальности (`node`, `role`, `model`, `status`,
-`class`): никакого `user_id`/вопроса в лейблах — иначе взрыв серий.
+колбэк читает property `breaker_open` адаптера (`openai_provider`), регистрирует
+composition (события «breaker закрыт» в потоке нет). Бакеты гистограмм покрывают
+пороги §4 (латентность до 60 s при пороге 20 s, TTFT до 10 s при пороге 3 s).
+Лейблы — только низкой кардинальности (`node`, `role`, `status`, `class`):
+`model` — атрибут спана, не лейбл; никакого `user_id`/вопроса в лейблах — иначе
+взрыв серий.
 
 | Метрика | Тип | Лейблы | Для чего |
 |---|---|---|---|
@@ -243,7 +249,7 @@ hex-id прогона (32 символа, `RunContext.trace_id`), sink откр�
 
 | Место | Как |
 |---|---|
-| `query_trace` | PK `trace_id` (= OTel trace_id) |
+| `query_trace` | PK `trace_id` (= OTel trace_id; не-hex — исходный id прогона) |
 | OTel | корневой спан + дочерние (узлы, LLM-вызовы, SQL) — Jaeger находит waterfall |
 | лог-события | поле `trace_id` (провайдер из текущего прогона/спана) |
 | лог PostgreSQL | `SET LOCAL app.trace_id` (видно в `pg_stat_activity`) + комментарий `/* trace_id:… */` в SQL — в логах и `pg_stat_statements` |

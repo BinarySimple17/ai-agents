@@ -24,12 +24,15 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_SQL_QUERY,
     EVENT_VALIDATE_SQL_VERDICT,
 )
+from text_to_sql_agent.composition.observability import watch_breaker
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.observability.otel import OtelTelemetry
 
 _TRACE_ID = "ab" * 16  # 32 hex — валидный OTel trace id
+_OTHER_TRACE_ID = "ef" * 16
 _QUESTION = "Сколько заказов у клиентов из РФ?"
 _SQL = "SELECT count(*) FROM orders"
+_NS_PER_MS = 1_000_000
 
 
 @pytest.fixture
@@ -197,3 +200,94 @@ def test_paused_run_does_not_finalize(
     # незавершённый корень остаётся открытым (в экспорт не попал).
     spans = _spans(telemetry, exporter)
     assert all(span.name != "agent.run" for span in spans)
+
+
+def test_span_durations_match_latency_ms(
+    telemetry: OtelTelemetry, exporter: InMemorySpanExporter
+) -> None:
+    """Регресс C1: длительность спана = latency_ms, а не latency_ms×1000 секунд.
+
+    Единица OTel — наносекунды: 1500 мс = 1_500_000_000 нс. Ошибка множителя
+    давала 1500 с и ломала waterfall в Jaeger (ревью S18 C1).
+    """
+    _run_full_flight(telemetry)
+    spans = _spans(telemetry, exporter)
+    llm = _by_name(spans, "llm.complete")
+    sql = _by_name(spans, "sql.execute")
+    assert llm.end_time - llm.start_time == 1_500 * _NS_PER_MS
+    assert sql.end_time - sql.start_time == 80 * _NS_PER_MS
+    root = _by_name(spans, "agent.run")
+    assert format(llm.context.trace_id, "032x") == _TRACE_ID
+    assert llm.parent.span_id == _by_name(spans, "node.generate_sql").context.span_id
+    assert root.context.trace_id == llm.context.trace_id
+
+
+def test_synthetic_root_duration_matches_latency(
+    telemetry: OtelTelemetry, exporter: InMemorySpanExporter
+) -> None:
+    """Регресс C1: cross-process resume — корень не длиннее/короче latency_ms."""
+    telemetry.write_run({"trace_id": _TRACE_ID, "outcome": "done"}, latency_ms=1800)
+    root = _by_name(_spans(telemetry, exporter), "agent.run")
+    duration = root.end_time - root.start_time
+    assert duration == pytest.approx(1800 * _NS_PER_MS, rel=0.01)
+    assert root.attributes["agent.trace_id"] == _TRACE_ID
+
+
+def test_pause_resume_keeps_waterfall(
+    telemetry: OtelTelemetry, exporter: InMemorySpanExporter
+) -> None:
+    """Регресс I6: пауза A → новый вопрос B → resume A не теряет спаны A."""
+    _record(telemetry, EVENT_AGENT_START, trace_id=_TRACE_ID, user_id="u")
+    _record(telemetry, EVENT_GRAPH_NODE, node="clarify")
+    telemetry.pause_run(_TRACE_ID)
+
+    _record(telemetry, EVENT_AGENT_START, trace_id=_OTHER_TRACE_ID, user_id="u")
+    _record(telemetry, EVENT_GRAPH_NODE, node="generate_sql")
+    telemetry.write_run({"trace_id": _OTHER_TRACE_ID, "outcome": "done"}, latency_ms=100)
+
+    telemetry.resume_run(_TRACE_ID)
+    _record(telemetry, EVENT_GRAPH_NODE, node="generate_sql")
+    _record(telemetry, EVENT_LLM_COMPLETE, role="mid", model="m", latency_ms=10)
+    telemetry.write_run({"trace_id": _TRACE_ID, "outcome": "done"}, latency_ms=200)
+
+    spans = _spans(telemetry, exporter)
+    roots = [
+        span
+        for span in spans
+        if span.name == "agent.run" and format(span.context.trace_id, "032x") == _TRACE_ID
+    ]
+    assert len(roots) == 1  # корень A закрыт ровно один раз (не вытеснен B)
+    root = roots[0]
+    assert root.status.status_code.name == "OK"
+    assert root.attributes["status"] == "ok"
+    nodes = [
+        span
+        for span in spans
+        if span.name == "node.generate_sql" and format(span.context.trace_id, "032x") == _TRACE_ID
+    ]
+    assert len(nodes) == 1
+    node = nodes[0]
+    assert node.parent.span_id == root.context.span_id  # resume-спаны в трейсе A
+    assert _by_name(spans, "llm.complete").parent.span_id == node.context.span_id
+
+
+class _PropertyBreaker:
+    """Как реальный адаптер: состояние breaker — property, не метод."""
+
+    def __init__(self) -> None:
+        self.open = False
+
+    @property
+    def breaker_open(self) -> bool:
+        return self.open
+
+
+def test_breaker_gauge_reads_property(
+    telemetry: OtelTelemetry, exporter: InMemorySpanExporter
+) -> None:
+    """Регресс C3: `breaker_open` — property; gauge обязан её перечитывать."""
+    llm = _PropertyBreaker()
+    watch_breaker(telemetry, llm)
+    assert "agent_breaker_open 0.0" in telemetry.render()
+    llm.open = True
+    assert "agent_breaker_open 1.0" in telemetry.render()

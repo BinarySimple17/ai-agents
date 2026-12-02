@@ -25,9 +25,20 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from text_to_sql_agent.application.ports.tracer import Tracer
+from text_to_sql_agent.application.ports.tracer import (
+    EVENT_API_BOUNDARY_FAIL,
+    EVENT_GUARDRAIL_BLOCK,
+    EVENT_LLM_BREAKER_OPEN,
+    EVENT_LLM_BUDGET_STOP,
+    EVENT_LLM_REJECT,
+    EVENT_LLM_TIMEOUT,
+    EVENT_RATE_LIMITED,
+    EVENT_SESSION_OWNER_REJECTED,
+    EVENT_TRACE_WRITE_FAILED,
+    Tracer,
+)
 from text_to_sql_agent.domain.entities import Trace
-from text_to_sql_agent.infrastructure.observability.privacy import public_payload
+from text_to_sql_agent.infrastructure.observability.privacy import log_payload
 
 LOG_FORMAT_CONSOLE = "console"
 LOG_FORMAT_JSON = "json"
@@ -37,11 +48,35 @@ _EVENT_LOGGER_NAME = "agent.events"
 # Ключи верхнего уровня JSON-строки: payload не должен их перезаписывать.
 _RESERVED_FIELDS = frozenset({"ts", "level", "event", "trace_id", "user_id", "message", "fields"})
 _LOG_LEVEL = logging.INFO
+# Отказы и сбои — WARNING (observability §2.2: `llm.timeout` с уровнем WARN),
+# иначе фильтрация логов по уровню не отличает проблему от нормы.
+# `*.unavailable` добавляется суффиксом — семейство шире списка (S18 ревью 11).
+_WARNING_EVENTS = frozenset(
+    {
+        EVENT_LLM_TIMEOUT,
+        EVENT_LLM_REJECT,
+        EVENT_LLM_BREAKER_OPEN,
+        EVENT_LLM_BUDGET_STOP,
+        EVENT_TRACE_WRITE_FAILED,
+        EVENT_RATE_LIMITED,
+        EVENT_GUARDRAIL_BLOCK,
+        EVENT_API_BOUNDARY_FAIL,
+        EVENT_SESSION_OWNER_REJECTED,
+    }
+)
+_WARNING_EVENT_SUFFIX = ".unavailable"
 
 
 def resolve_log_format(value: str, *, default: str) -> str:
     """`auto` → дефолт вызывающего (composition), явный формат — как задан."""
     return default if value == LOG_FORMAT_AUTO else value
+
+
+def _event_level(event: str, default: int = _LOG_LEVEL) -> int:
+    """Уровень строки по событию: отказы/сбои — WARNING, остальное — INFO."""
+    if event in _WARNING_EVENTS or event.endswith(_WARNING_EVENT_SUFFIX):
+        return logging.WARNING
+    return default
 
 
 def _utc_timestamp() -> str:
@@ -107,10 +142,11 @@ class JsonLogTracer:
         self._level = level
 
     def record(self, trace: Trace) -> None:
-        fields = public_payload(trace.payload)
+        # log_payload: `detail` (сырой текст БД) в stdout не попадает (C2).
+        fields = log_payload(trace.payload)
         trace_id = self._trace_id_provider() if self._trace_id_provider is not None else None
         self._logger.log(
-            self._level,
+            _event_level(trace.event, self._level),
             "event: %s",
             trace.event,
             extra={

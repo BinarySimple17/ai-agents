@@ -313,3 +313,44 @@ class TestTraceFinalizerRunner:
         runner = TraceFinalizerRunner(_FakeRunner(expired), writer)  # type: ignore[arg-type]
         runner.resume("поздний ответ", thread_id="unknown-thread", question="q")
         assert writer.calls == []
+
+    def test_failing_finalizer_is_fail_open(self) -> None:
+        """Регресс I4: сбой одного финализатора не рвёт прогон и не глушит второй."""
+        good = _FakeWriter()
+
+        class _ExplodingWriter:
+            def write_run(self, state: dict, *, latency_ms: int | None = None) -> None:
+                raise RuntimeError("telemetry backend down")
+
+        result = _state()
+        runner = TraceFinalizerRunner(
+            _FakeRunner(result),  # type: ignore[arg-type]
+            _ExplodingWriter(),
+            good,
+        )
+        with pytest.warns(RuntimeWarning, match="write_run"):
+            returned = runner.run({"question": "q"})
+        assert returned["trace_id"] == _TRACE_ID
+        assert len(good.calls) == 1  # второй финализатор отработал
+
+    def test_pause_resume_notifies_lifecycle_hooks(self) -> None:
+        """Регресс I6: финализатор получает pause_run/resume_run до событий resume."""
+        calls: list[tuple[str, str]] = []
+
+        class _HookWriter(_FakeWriter):
+            def pause_run(self, trace_id: str) -> None:
+                calls.append(("pause", trace_id))
+
+            def resume_run(self, trace_id: str) -> None:
+                calls.append(("resume", trace_id))
+
+        paused = {"interrupted": True, "trace_id": _TRACE_ID, "user_id": "u"}
+        terminal = _state()
+        writer = _HookWriter()
+        runner = TraceFinalizerRunner(
+            _FakeRunner(paused, resume_result=terminal),  # type: ignore[arg-type]
+            writer,
+        )
+        runner.run({"question": "q"}, thread_id="thread-1")
+        runner.resume("ответ", thread_id="thread-1", question="q")
+        assert calls == [("pause", _TRACE_ID), ("resume", _TRACE_ID)]

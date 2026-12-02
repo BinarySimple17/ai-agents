@@ -21,12 +21,17 @@ Fail-open (security §2.2): сбой финализатора не меняет 
 """
 
 import time
+import warnings
 from collections.abc import Mapping
 from typing import Any, Protocol, runtime_checkable
 
 from text_to_sql_agent.application.ports.graph_runner import GraphRunner
 
 _MS_PER_S = 1000.0
+# Хуки жизненного цикла (pause/resume) — необязательные методы финализатора
+# (ревью S18 I6): `OtelTelemetry` перепривязывает спаны к прогону.
+_HOOK_PAUSE = "pause_run"
+_HOOK_RESUME = "resume_run"
 
 
 @runtime_checkable
@@ -54,10 +59,14 @@ class TraceFinalizerRunner:
         return result
 
     def resume(self, answer: str, *, thread_id: str, question: str | None = None) -> dict[str, Any]:
+        remembered = self._paused_runs.get(thread_id)
+        if remembered is not None:
+            # До первых событий resume: финализаторы (OTel) возвращают прогон
+            # активным, иначе waterfall продолжения теряется (ревью S18 I6).
+            self._notify(_HOOK_RESUME, remembered[0])
         started = time.monotonic()
         result = self._runner.resume(answer, thread_id=thread_id, question=question)
         if result.get("trace_id") is None:
-            remembered = self._paused_runs.get(thread_id)
             if remembered is not None:
                 result["trace_id"], result["user_id"] = remembered
         self._track_and_finalize(result, started, thread_id)
@@ -71,6 +80,7 @@ class TraceFinalizerRunner:
             trace_id = result.get("trace_id")
             if thread_id and trace_id:
                 self._paused_runs[thread_id] = (trace_id, result.get("user_id") or "")
+                self._notify(_HOOK_PAUSE, trace_id)
             return
         if not result.get("trace_id"):
             # Терминал без identity прогона (TTL-resume в другом процессе: чекпоинта
@@ -79,6 +89,30 @@ class TraceFinalizerRunner:
             return
         latency_ms = round((time.monotonic() - started) * _MS_PER_S)
         for finalizer in self._finalizers:
-            finalizer.write_run(result, latency_ms=latency_ms)
+            try:
+                finalizer.write_run(result, latency_ms=latency_ms)
+            except Exception as exc:  # noqa: BLE001 — fail-open канон (security §2.2)
+                warnings.warn(
+                    f"{type(finalizer).__name__}.write_run упал ({exc}) — "
+                    "телеметрия потеряна, прогон продолжается",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
         if thread_id:
             self._paused_runs.pop(thread_id, None)
+
+    def _notify(self, hook: str, trace_id: str) -> None:
+        """Позвать необязательный хук финализатора; сбой хука прогон не рвёт."""
+        for finalizer in self._finalizers:
+            callback = getattr(finalizer, hook, None)
+            if not callable(callback):
+                continue
+            try:
+                callback(trace_id)
+            except Exception as exc:  # noqa: BLE001 — fail-open канон
+                warnings.warn(
+                    f"{type(finalizer).__name__}.{hook} упал ({exc}) — "
+                    "корреляция эпизода теряется, прогон продолжается",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )

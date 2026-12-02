@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-import os
+import json
 import socket
 import time
 from typing import Any
@@ -26,6 +26,7 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_GRAPH_NODE,
     EVENT_LLM_COMPLETE,
 )
+from text_to_sql_agent.composition.observability import watch_breaker
 from text_to_sql_agent.composition.runtime import AppRuntime
 from text_to_sql_agent.config.settings import load_settings
 from text_to_sql_agent.domain.entities import Trace
@@ -76,6 +77,14 @@ class _StubContainer:
 
     def close(self) -> None:
         return None
+
+
+class _OpenBreaker:
+    """Реальный адаптер отдаёт состояние property (регресс C3 живого гейта)."""
+
+    @property
+    def breaker_open(self) -> bool:
+        return True
 
 
 def _poll_until(check: Any, *, timeout: float = _SCRAPE_TIMEOUT_S) -> Any:
@@ -134,6 +143,7 @@ def test_trace_lands_in_jaeger_and_metrics_exposed(settings: Any, urls: dict[str
         service_version="test",
         enabled=True,
     )
+    watch_breaker(telemetry, _OpenBreaker())
     runtime = AppRuntime.from_parts(settings, _StubContainer(), telemetry=telemetry)
     with TestClient(create_app(runtime=runtime)) as client:
         _emit_run(telemetry)
@@ -142,12 +152,18 @@ def test_trace_lands_in_jaeger_and_metrics_exposed(settings: Any, urls: dict[str
         assert metrics.status_code == _HTTP_OK
         assert "agent_runs_total" in metrics.text
         assert 'agent_runs_total{status="ok"} 1.0' in metrics.text
+        # Регресс C3: gauge читает property адаптера (без подключения — 0.0).
+        assert "agent_breaker_open 1.0" in metrics.text
 
         trace = _poll_until(lambda: _jaeger_trace(urls))
         assert trace is not None, "спан прогона не дошёл до Jaeger"
         assert trace["traceID"] == _TRACE_ID
-        names = {span["operationName"] for span in trace["spans"]}
-        assert {"agent.run", "node.generate_sql", "llm.complete"} <= names
+        spans = {span["operationName"]: span for span in trace["spans"]}
+        assert {"agent.run", "node.generate_sql", "llm.complete"} <= set(spans)
+        # Регресс C1: Jaeger duration — микросекунды; 500 мс, а не 500 с.
+        assert spans["llm.complete"]["duration"] == pytest.approx(500_000, rel=0.2)
+        # Регресс C2: текст вопроса не уходит в атрибуты/трейс Jaeger.
+        assert "не попадает в телеметрию" not in json.dumps(trace, ensure_ascii=False)
 
 
 def test_prometheus_scrapes_targets(urls: dict[str, str]) -> None:
@@ -164,8 +180,9 @@ def test_prometheus_scrapes_targets(urls: dict[str, str]) -> None:
     assert _poll_until(targets_up), "Prometheus не скрейбит плоскость телеметрии"
 
 
-def test_grafana_datasource_healthy(urls: dict[str, str]) -> None:
-    password = os.getenv("GRAFANA_ADMIN_PASSWORD") or _DEFAULT_GRAFANA_PASSWORD
+def test_grafana_datasource_healthy(settings: Any, urls: dict[str, str]) -> None:
+    # Пароль — из Settings (`.env`), fallback — дефолт compose для loopback-стенда.
+    password = settings.grafana_admin_password.get_secret_value() or _DEFAULT_GRAFANA_PASSWORD
     response = httpx.get(
         f"{urls['grafana']}/api/datasources/uid/prometheus/health",
         auth=("admin", password),
