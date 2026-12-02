@@ -316,7 +316,8 @@ class OtelTelemetry:
         outcome = result.get("outcome")
         with self._lock:
             run = self._runs.pop(str(trace_id), None)
-            if run is None:
+            synthetic = run is None
+            if synthetic:
                 # Resume в другом процессе/TTL-ветка: `agent.start` здесь не
                 # звучал — синтетический корень, чтобы прогон был виден в Jaeger.
                 duration_ms = latency_ms if latency_ms is not None else 0
@@ -329,6 +330,10 @@ class OtelTelemetry:
                 run.root.set_attribute("outcome", str(outcome))
             run.root.set_status(Status(span_status, None if status == "ok" else str(outcome)))
             run.root.end(end_time=_now_ns())
+            if synthetic:
+                # Синтетический корень не переживает финализацию: иначе словарь
+                # копил бы закрытые прогоны (утечка на каждый TTL-resume).
+                self._runs.pop(run.trace_id, None)
             if self._current_trace_id == run.trace_id:
                 self._current_trace_id = None
             self._runs_total.add(1, _labels(status=status))

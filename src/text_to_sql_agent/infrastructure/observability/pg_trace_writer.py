@@ -10,7 +10,7 @@
   восстанавливаются корреляцией по `graph.node` — адаптер шлюза их не знает,
   observability §2.1) и факты отказов из `validate_sql.verdict`;
 - `write_run(state, latency_ms=…)` — канал PII-полей: снимок терминального state
-  передаёт composition-обёртка (`composition/trace_writer_runner.py`), тексты
+  передаёт composition-обёртка (`composition/trace_finalizer_runner.py`), тексты
   вопроса/SQL в поток `Tracer` не попадают (observability §2.2).
 
 Fail-open — канон (security §2.2, observability §2.2): недоступная БД трейса не

@@ -179,6 +179,16 @@ def test_non_hex_trace_id_falls_back_to_new_otel_id(
     assert root.status.status_code.name == "ERROR"
 
 
+def test_synthetic_finalize_does_not_leak_run_state(
+    telemetry: OtelTelemetry, exporter: InMemorySpanExporter
+) -> None:
+    """Resume без agent.start: синтетический корень закрыт и снят со словаря."""
+    telemetry.write_run({"trace_id": _TRACE_ID, "outcome": "done"}, latency_ms=5)
+    assert telemetry.current_trace_id() is None
+    assert telemetry._runs == {}  # noqa: SLF001 — инвариант отсутствия утечки
+    assert _by_name(_spans(telemetry, exporter), "agent.run") is not None
+
+
 def test_paused_run_does_not_finalize(
     telemetry: OtelTelemetry, exporter: InMemorySpanExporter
 ) -> None:
