@@ -1,6 +1,6 @@
 # S35 — Рубеж 5 в БД: RLS по списку таблиц и автосинк графа
 
-Этап: Веха V4 (ДЗ-05) · долг аудита, окно 14–20.12.2026 | Владелец: агент | Зависимости: S31 | Оценка: 1 | Статус: ◐ в работе
+Этап: Веха V4 (ДЗ-05) · долг аудита, окно 14–20.12.2026 | Владелец: агент | Зависимости: S31 | Оценка: 1 | Статус: ✅ 2026-12-02
 Фичи: — (сессия без фичи, states не меняются; затронут behavior feat-002 и feat-013 — их verification-команды прогоняются, результат в отчёт, прецедент S24)
 Роль по фиче: — (сессия без фичи, states не меняются)
 
@@ -103,6 +103,10 @@ Unit-тесты `test_postgres_executor.py` (значение подстанов
 integration `test_execute_sql.py`: без scope — 0 строк; scope `{'orders'}` — `orders` читается,
 `customers` — 0 строк; `employees` без прав — 0 строк.
 
+> **План-снимок, superseded C1 (ревью):** `set_config` заменён на utility-`SET LOCAL`
+> с `psycopg.sql.Literal` + отзыв `set_config` у PUBLIC/`agent_ro` (миграция 0012) —
+> иначе GUC рубежа переписывался сырым SQL. Детали — fix-волна в отчёте.
+
 **Обязательная регрессия** (падает на до-фиксовом коде): сырой SQL `SELECT * FROM bonuses` под
 `agent_ro` с выставленным `app.user_id`, но без прав — до фикса строки возвращались, после — 0 строк.
 
@@ -203,7 +207,7 @@ uv run --env-file .env python -m apps.cli "Сколько заказов у кл
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ compliant — canon-check архитектора 2026-12-02 до кода: (а) порт `ensure_synced` — каноничное место стыка S00 контракт 4, сверка ревизий ВНУТРИ адаптера, composition только делегирует (узел FSM не добавлен — контракт 1 «15 узлов» не тронут); (б) миграция 0011 — предписанный D-028 механизм, снятие 0004 + новая политика с downgrade легально (PERMISSIVE-политики складываются через OR); (в) scope = права (не таблицы SQL) — ADR-005 §4 «RLS поверх scope», подтверждено v1; (г) нарушений слоёв/схемы/ER нет. Findings закрыты ДО кода: warning 1 (ловушка 2 — грант agent_planner с 0002 уже есть; 0 строк после 0011 — default-deny, не поломка) → формулировка исправлена + явные ассерты в test_infra_schema и security §2.1; warning 2 (рамка onboarding-kit без задачи) → добавлены Task 7 + критерий приёмки + синк ADR-013 §4.4/§5 в Task 5; note (сериализация scope с пробелами → тихие 0 строк) → формат `",".join(strip)` запинен в Task 2, docstring `RunContext.scope` — в Task 5.
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ Ready to merge: Yes — ревью-1 «No» (1C/2I/6M, 7468215..80dced2) → fix-волна 4f321a5 → re-review «Yes» 0C/0I/0M (80dced2..4f321a5; полный рубеж 7468215..4f321a5). Minor re-review (опциональный `has_function_privilege('agent_ro', set_config)=false` ассерт) — не добавлен: поведенческая bite-регрессия `test_forged_guc_via_set_config_denied` уже ловит; канон-документы и код синхронны.
 
 ## Отчёт по сессии (заполняется по факту)
 
@@ -261,7 +265,9 @@ uv run --env-file .env python -m apps.cli "Сколько заказов у кл
       `test_forged_guc_via_set_config_denied`: до фикса 12 строк, после —
       `permission_denied`; на стенде после 0012 форжа отклонена, обычный запрос
       работает. Чистая комната на новом head (`s35_0012_revoke_set_config`) — PASS;
-      bite 7→0 — PASS (probe переведён на `SET LOCAL`).
+      bite 7→0 — PASS (probe переведён на `SET LOCAL`); downgrade 0012+0011 →
+      состояние 0004 (политики `agent_ro_requires_user_id`, RLS только на
+      employees/bonuses, EXECUTE set_config возвращён) → upgrade head — PASS.
     - **I1** — событие `graph.sync` внесено в реестр `docs/observability.md` v1.8
       (payload: user_id/trace_id/action[, detail]).
     - **I2** — прозаическая часть ADR-005 §4 (и вариант D) синхронизирована:
@@ -272,8 +278,9 @@ uv run --env-file .env python -m apps.cli "Сколько заказов у кл
       M4 — имя с запятой отбрасывается (fail-closed); M5 — корреляция
       user_id/trace_id в `graph.sync`; M6 — `Mapping` вместо `dict` для
       state.permissions в узле.
-  - Верификация после fix-волны: `make check` — см. ниже; чистая комната и bite
-    перепрогнаны на head 0012.
+  - Верификация после fix-волны: `make check` EXIT=0 — **990 passed** (987 + 3),
+    import-linter 10/10, self-tests 29/0; чистая комната на head 0012 — PASS;
+    bite E2 7→0 — PASS.
 - Отклонения от плана:
   - Окно сессии — 14–20.12.2026, старт по команде владельца 2026-12-02 (раньше
     окна; рамка §10.1 S47 «окно не менялось» — старт не сдвигает план-график).
