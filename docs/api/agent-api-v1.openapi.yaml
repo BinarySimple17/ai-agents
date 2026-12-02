@@ -357,9 +357,11 @@ components:
           minLength: 1
           maxLength: 8000
           description: |
-            Бизнес-вопрос на естественном языке. Лимит — `GUARD_MAX_INPUT_CHARS`
-            (8000, security §3) по тексту ПОСЛЕ санитайзера I2; превышение —
-            `422` с `code: input_too_long` (аудит — событие `guardrail_block`).
+            Бизнес-вопрос на естественном языке. `maxLength` — декларативная
+            граница для клиента; сервер применяет `GUARD_MAX_INPUT_CHARS` (8000,
+            security §3) к тексту ПОСЛЕ санитайзера I2 (raw-текст с невидимыми
+            символами может быть длиннее). Превышение — `422` с
+            `code: input_too_long` (аудит — событие `guardrail_block`).
       example:
         question: "Сколько сотрудников в отделе продаж?"
     ResumeRequest:
@@ -372,8 +374,9 @@ components:
           minLength: 1
           maxLength: 8000
           description: |
-            Ответ пользователя на уточняющий вопрос. Лимит — `GUARD_MAX_INPUT_CHARS`
-            (8000) по тексту после санитайзера; превышение — `422` `input_too_long`.
+            Ответ пользователя на уточняющий вопрос. `maxLength` — декларативная
+            граница для клиента; сервер применяет `GUARD_MAX_INPUT_CHARS` (8000)
+            к тексту после санитайзера; превышение — `422` `input_too_long`.
       example:
         answer: "За последний квартал"
     StatusEvent:

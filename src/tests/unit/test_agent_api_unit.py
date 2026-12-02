@@ -122,8 +122,10 @@ class _FakeAnswerQuestion:
 class _FakeRunner:
     def __init__(self, owners: dict[str, str]) -> None:
         self._owners = owners
+        self.calls: list[str] = []
 
     def session_owner(self, thread_id: str) -> str | None:
+        self.calls.append(thread_id)
         return self._owners.get(thread_id)
 
 
@@ -474,6 +476,49 @@ def test_rate_limit_exhausted_is_429_with_retry_after(tmp_path: Path) -> None:
     assert len(container.answer_question.calls) == 1
     limited = [trace for trace in container.tracer.events if trace.event == "rate_limited"]
     assert limited[0].payload == {"user_id": _USER, "retry_after_s": 60}
+
+
+def test_resume_long_answer_is_422_before_owner_and_run(tmp_path: Path) -> None:
+    runtime, container = _runtime(tmp_path, [], owners={"thread-1": _USER})
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post("/ask/thread-1/resume", json={"answer": "x" * 8001}, headers=_auth())
+    assert response.status_code == 422
+    assert response.json()["code"] == "input_too_long"
+    assert container.fsm_runner.calls == []  # владелец не читался — гвард раньше
+    assert container.answer_question.calls == []
+    blocked = [trace for trace in container.tracer.events if trace.event == "guardrail_block"]
+    assert blocked[0].payload["thread_id"] == "thread-1"
+
+
+def test_resume_answer_is_sanitized_before_run(tmp_path: Path) -> None:
+    runtime, container = _runtime(tmp_path, [_result("done")], owners={"thread-1": _USER})
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post(
+            "/ask/thread-1/resume",
+            json={"answer": "за 2026\u200b"},
+            headers=_auth(),
+        )
+    assert response.status_code == 200
+    assert container.answer_question.calls[0] == ("resume", "за 2026", "thread-1", None)
+    assert container.fsm_runner.calls == ["thread-1"]  # владелец — после гвардов
+
+
+def test_resume_rate_limit_is_429_before_owner(tmp_path: Path) -> None:
+    runtime, container = _runtime(
+        tmp_path,
+        [_result("done"), _result("done")],
+        owners={"thread-1": _USER},
+        rate_limit_user=1,
+    )
+    with TestClient(create_app(runtime=runtime)) as client:
+        first = client.post("/ask", json={"question": "вопрос"}, headers=_auth())
+        second = client.post("/ask/thread-1/resume", json={"answer": "ответ"}, headers=_auth())
+    assert first.status_code == 200
+    assert second.status_code == 429
+    assert container.fsm_runner.calls == []  # owner lookup не состоялся
+    assert len(container.answer_question.calls) == 1
+    limited = [trace for trace in container.tracer.events if trace.event == "rate_limited"]
+    assert limited[-1].payload["thread_id"] == "thread-1"
 
 
 def test_resume_invalid_thread_id_is_422(tmp_path: Path) -> None:

@@ -124,10 +124,7 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
         # Без эха присланного ввода (security §3): только фиксированный текст.
         return JSONResponse(
             status_code=422,
-            content={
-                "code": "validation_error",
-                "message": "тело запроса не соответствует контракту",
-            },
+            content={"code": "validation_error", "message": EMPTY_INPUT_MESSAGE},
         )
 
     @app.exception_handler(Exception)
