@@ -133,6 +133,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "422":
           $ref: "#/components/responses/ValidationError"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "503":
           $ref: "#/components/responses/RunSlotBusy"
   /ask/{thread_id}/resume:
@@ -170,9 +172,6 @@ paths:
               schema: {type: string}
             X-Accel-Buffering:
               schema: {type: string}
-            Retry-After:
-              schema: {type: integer}
-              description: Только при 503 — секунды до повтора
           content:
             text/event-stream:
               schema:
@@ -192,6 +191,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "422":
           $ref: "#/components/responses/ValidationError"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "503":
           $ref: "#/components/responses/RunSlotBusy"
   /livez:
@@ -270,7 +271,10 @@ components:
             code: unauthorized
             message: токен не распознан — запрос отклонён (fail-closed)
     NotFound:
-      description: Прогон принадлежит другой identity (или неизвестен — неразличимо)
+      description: |
+        Прогон принадлежит другой identity. Неизвестный/истёкший `thread_id` сюда
+        не попадает — он даёт `200` + `result{outcome: clarification}`, поэтому
+        404 не подтверждает существование чужой сессии (security §3).
       content:
         application/json:
           schema:
@@ -287,6 +291,17 @@ components:
           example:
             code: validation_error
             message: тело запроса не соответствует контракту
+    InternalError:
+      description: |
+        Необработанная ошибка вне прогона (до открытия SSE-потока). Ошибки
+        внутри прогона сюда не попадают — они приходят кадром `result{fail}`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: internal_error
+            message: внутренняя ошибка API
     RunSlotBusy:
       description: |
         Слот прогона занят (один прогон на процесс — ADR-012). До заголовков
@@ -353,8 +368,8 @@ components:
           type: string
           description: Идентификатор сессии для POST /ask/{thread_id}/resume
         trace_id:
-          type: string
-          description: Сквозной идентификатор прогона (FR-11)
+          type: [string, "null"]
+          description: Сквозной идентификатор прогона (FR-11; null — сбой до старта FSM)
         question:
           type: string
           description: Уточняющий вопрос пользователю

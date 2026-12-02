@@ -92,10 +92,11 @@ class Container:
         """Закрыть долгоживущие ресурсы (S50: lifespan `agent-api`; CLI — руками).
 
         Neo4j-драйвер и пул сессий Valkey держат соединения; PG-адаптеры
-        коннектятся на вызов и закрытия не требуют. Best-effort: закрытие одного
+        коннектятся на вызов и закрытия не требуют; LLM-адаптер держит
+        httpx-пул клиента шлюза (S50, ревью). Best-effort: закрытие одного
         ресурса не мешает закрыть остальные.
         """
-        for resource in (self.graph_store, self.checkpointer):
+        for resource in (self.graph_store, self.checkpointer, self.llm):
             close = getattr(resource, "close", None)
             if callable(close):
                 try:

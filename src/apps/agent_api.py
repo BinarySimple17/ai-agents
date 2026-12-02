@@ -18,10 +18,12 @@ FastAPI не публикуется, чтобы не держать вторую
 """
 
 import json
+import logging
 import queue
 import threading
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
 
@@ -33,6 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from text_to_sql_agent.composition.answer_contract import (
+    API_BOUNDARY_FAIL_EVENT,
     GRAPH_NODE_EVENT,
     SESSION_OWNER_REJECTED_EVENT,
     build_answer_contract,
@@ -40,8 +43,11 @@ from text_to_sql_agent.composition.answer_contract import (
 )
 from text_to_sql_agent.composition.runtime import AppRuntime, AuthenticationError
 
+_LOGGER = logging.getLogger(__name__)
+
 # Предел ввода — security §3 (`GUARD_MAX_INPUT_CHARS`, 8000). Enforcement/аудит
-# категории — S51; здесь схема запроса отсекает неограниченное тело до промпта.
+# категории — S51. TODO(S51): читать из Settings (`guard_max_input_chars`) —
+# единый источник с runtime-guardrail, иначе литералы разъедутся.
 MAX_INPUT_CHARS = 8000
 
 # SSE: имена событий и служебные кадры (контракт yaml, `x-sse-events`)
@@ -115,6 +121,7 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
 
     @app.exception_handler(Exception)
     async def _on_unhandled(request: Request, exc: Exception) -> JSONResponse:
+        _LOGGER.exception("agent-api: необработанная ошибка на %s", request.url.path)
         return JSONResponse(
             status_code=500,
             content={"code": "internal_error", "message": "внутренняя ошибка API"},
@@ -141,13 +148,20 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
         if not active.try_acquire_run():
             return _busy_response(active)
         thread_id = uuid4().hex
-        stream = _stream_run(
+        # Поток прогона стартует СРАЗУ (до ответа): освобождение слота не зависит
+        # от того, прочитает ли клиент тело (C1 ревью S50 — disconnect до первого
+        # чанка иначе оставлял слот занятым навсегда).
+        handle = _start_run(
             active,
             thread_id=thread_id,
             user_id=user_id,
             question=payload.question,
         )
-        return StreamingResponse(stream, media_type=_SSE_MEDIA_TYPE, headers=_SSE_HEADERS)
+        return StreamingResponse(
+            _stream_run(handle, active, thread_id=thread_id),
+            media_type=_SSE_MEDIA_TYPE,
+            headers=_SSE_HEADERS,
+        )
 
     @app.post("/ask/{thread_id}/resume")
     async def resume(
@@ -170,13 +184,17 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
             )
         if not active.try_acquire_run():
             return _busy_response(active)
-        stream = _stream_run(
+        handle = _start_run(
             active,
             thread_id=thread_id,
             user_id=user_id,
             resume_answer=payload.answer,
         )
-        return StreamingResponse(stream, media_type=_SSE_MEDIA_TYPE, headers=_SSE_HEADERS)
+        return StreamingResponse(
+            _stream_run(handle, active, thread_id=thread_id),
+            media_type=_SSE_MEDIA_TYPE,
+            headers=_SSE_HEADERS,
+        )
 
     return app
 
@@ -206,18 +224,28 @@ def _busy_response(runtime: AppRuntime) -> JSONResponse:
     )
 
 
-def _stream_run(
+@dataclass(slots=True)
+class _RunHandle:
+    """Стартованный прогон: очередь событий, результат/ошибка, поток."""
+
+    events: queue.Queue[Any]
+    outcome: dict[str, Any]
+    thread: threading.Thread | None
+
+
+def _start_run(
     runtime: AppRuntime,
     *,
     thread_id: str,
     user_id: str,
     question: str | None = None,
     resume_answer: str | None = None,
-) -> Iterator[str]:
-    """Sync-генератор SSE: прогон в отдельном потоке, события — через очередь.
+) -> _RunHandle:
+    """Стартовать поток прогона СРАЗУ (слот уже захвачен вызывающим).
 
-    Слот прогона освобождает поток прогона в `finally` — даже если клиент
-    отключился и генератор закрыт (ADR-012: отключение не отменяет прогон).
+    C1 ревью S50: владелец слота — поток прогона, а не SSE-генератор; поток
+    стартует в хендлере, поэтому `release_run` в его `finally` выполнится, даже
+    если клиент отключится до первого чанка и тело не будет прочитано.
     """
     events: queue.Queue[Any] = queue.Queue()
     outcome: dict[str, Any] = {}
@@ -233,6 +261,9 @@ def _stream_run(
                     outcome["result"] = runtime.resume(resume_answer, thread_id=thread_id)
         except BaseException as exc:  # noqa: BLE001 — catch-all границы API (BL-047)
             outcome["error"] = exc
+            # I2 ревью S50: операторский след — класс ошибки и thread_id, без
+            # message/PII; пользователю уйдёт фиксированный fail-контракт.
+            _record_boundary_fail(runtime, thread_id, exc)
         finally:
             events.put(_SENTINEL)
             runtime.release_run()
@@ -240,29 +271,52 @@ def _stream_run(
     thread = threading.Thread(target=worker, name="agent-api-run", daemon=True)
     try:
         thread.start()
-    except Exception as exc:  # слот уже занят нами — освободить и отдать fail
+    except Exception as exc:  # старт не удался — слот освободить, отдать fail
+        outcome["error"] = exc
+        events.put(_SENTINEL)
         runtime.release_run()
-        yield _sse_frame(
-            EVENT_RESULT,
-            build_fail_contract(thread_id=thread_id, error_class=type(exc).__name__),
-        )
-        return
+        thread = None
+    return _RunHandle(events=events, outcome=outcome, thread=thread)
 
+
+def _stream_run(handle: _RunHandle, runtime: AppRuntime, *, thread_id: str) -> Iterator[str]:
+    """Sync-генератор SSE: разбирает очередь уже стартовавшего прогона.
+
+    Терминальный кадр — `result`/`clarify`; если сам кадр собрать не удалось —
+    `error` (контракт: последний шанс, I1 ревью S50).
+    """
     heartbeat_s = runtime.settings.api_sse_heartbeat_s
-    while True:
-        try:
-            item = events.get(timeout=heartbeat_s)
-        except queue.Empty:
-            yield _HEARTBEAT_FRAME
-            continue
-        if item is _SENTINEL:
-            break
-        frame = _status_frame(item)
-        if frame is not None:
-            yield frame
+    try:
+        while True:
+            try:
+                item = handle.events.get(timeout=heartbeat_s)
+            except queue.Empty:
+                yield _HEARTBEAT_FRAME
+                continue
+            if item is _SENTINEL:
+                break
+            frame = _status_frame(item)
+            if frame is not None:
+                yield frame
+        if handle.thread is not None:
+            handle.thread.join(timeout=1.0)
+        yield _terminal_frame(handle.outcome, thread_id=thread_id)
+    except Exception:  # терминальный кадр не собрался — последний шанс контракта
+        _LOGGER.exception("agent-api: не удалось собрать терминальный SSE-кадр")
+        yield _sse_frame(
+            EVENT_ERROR,
+            {"code": "internal_error", "message": "прогон прерван на границе API"},
+        )
 
-    thread.join(timeout=1.0)
-    yield _terminal_frame(outcome, thread_id=thread_id)
+
+def _record_boundary_fail(runtime: AppRuntime, thread_id: str, exc: BaseException) -> None:
+    try:
+        runtime.record_event(
+            API_BOUNDARY_FAIL_EVENT,
+            {"error_class": type(exc).__name__, "thread_id": thread_id},
+        )
+    except Exception:  # best-effort: трейс не должен мешать ответу
+        return
 
 
 def _status_frame(trace: Any) -> str | None:
@@ -298,6 +352,13 @@ def _terminal_frame(outcome: dict[str, Any], *, thread_id: str) -> str:
                 "trace_id": result.state.get("trace_id"),
                 "question": result.clarify_question or "",
             },
+        )
+    if result.outcome is None:
+        # Контракт `ResultEvent.outcome` терминален и не-null: дефект use case —
+        # честный fail, а не кадр с outcome=null (минор ревью S50).
+        return _sse_frame(
+            EVENT_RESULT,
+            build_fail_contract(thread_id=thread_id, error_class="missing_outcome"),
         )
     return _sse_frame(EVENT_RESULT, build_answer_contract(result))
 

@@ -86,6 +86,22 @@ class _ScriptedGenerateSql:
         )
 
 
+class _ScriptedInterpret:
+    """Финальное объяснение — мок (S00-7): тест не вызывает реальный шлюз."""
+
+    def interpret(self, **kwargs: object) -> object:
+        from text_to_sql_agent.application.services.interpret_result_service import (
+            InterpretOutcome,
+            InterpretResult,
+        )
+
+        return InterpretResult(
+            outcome=InterpretOutcome.ANSWER,
+            text="В базе 1000 заказов.",
+            llm_calls=1,
+        )
+
+
 def _dsn(env_var: str) -> str:
     dsn = os.getenv(env_var)
     if not dsn:
@@ -137,12 +153,12 @@ def api(tmp_path, postgres_available, valkey_available):
         clarify_service=service,
         plan_joins_service=_ScriptedPlanJoins(),  # type: ignore[arg-type]
         generate_sql_service=_ScriptedGenerateSql(),  # type: ignore[arg-type]
+        interpret_service=_ScriptedInterpret(),  # type: ignore[arg-type]
         tracer_sink=sink,
     )
     runtime = AppRuntime.from_parts(settings, container, event_sink=sink)
     with TestClient(create_app(runtime=runtime)) as client:
         yield client, service
-    container.close()
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -216,26 +232,22 @@ def test_expired_ttl_resume_yields_clarification(
         clarify_service=_ScriptedClarify(),
         plan_joins_service=_ScriptedPlanJoins(),  # type: ignore[arg-type]
         generate_sql_service=_ScriptedGenerateSql(),  # type: ignore[arg-type]
+        interpret_service=_ScriptedInterpret(),  # type: ignore[arg-type]
         tracer_sink=sink,
     )
     runtime = AppRuntime.from_parts(settings, container, event_sink=sink)
-    try:
-        with TestClient(create_app(runtime=runtime)) as client:
-            response = client.post(
-                "/ask", json={"question": _QUESTION}, headers=_auth(_ANALYST_TOKEN)
-            )
-            clarify = _events(response.text)[-1]
-            time.sleep(1.6)  # TTL=1 c + запас
-            resumed = client.post(
-                f"/ask/{clarify['thread_id']}/resume",
-                json={"answer": _ANSWER},
-                headers=_auth(_ANALYST_TOKEN),
-            )
-        result = _events(resumed.text)[-1]
-        assert result["type"] == "result"
-        assert result["outcome"] == "clarification"
-    finally:
-        container.close()
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post("/ask", json={"question": _QUESTION}, headers=_auth(_ANALYST_TOKEN))
+        clarify = _events(response.text)[-1]
+        time.sleep(1.6)  # TTL=1 c + запас
+        resumed = client.post(
+            f"/ask/{clarify['thread_id']}/resume",
+            json={"answer": _ANSWER},
+            headers=_auth(_ANALYST_TOKEN),
+        )
+    result = _events(resumed.text)[-1]
+    assert result["type"] == "result"
+    assert result["outcome"] == "clarification"
 
 
 def test_health_and_metrics_on_live_infra(api) -> None:

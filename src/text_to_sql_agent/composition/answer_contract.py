@@ -13,6 +13,7 @@ BL-063: сериализация контракта живёт в одном м�
 from typing import Any
 
 from text_to_sql_agent.application.ports.tracer import (
+    EVENT_API_BOUNDARY_FAIL,
     EVENT_GRAPH_NODE,
     EVENT_SESSION_OWNER_REJECTED,
 )
@@ -22,6 +23,7 @@ from text_to_sql_agent.application.use_cases.answer_question import FSMResult
 # живут в порту Tracer — единый источник эмиттера/рендерера/SSE).
 GRAPH_NODE_EVENT = EVENT_GRAPH_NODE
 SESSION_OWNER_REJECTED_EVENT = EVENT_SESSION_OWNER_REJECTED
+API_BOUNDARY_FAIL_EVENT = EVENT_API_BOUNDARY_FAIL
 
 # Фиксированный пользовательский текст catch-all (S9: без сырых исключений и
 # деталей инфраструктуры; технический класс — отдельным полем error.class)

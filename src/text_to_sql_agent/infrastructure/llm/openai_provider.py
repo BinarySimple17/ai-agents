@@ -109,6 +109,7 @@ class OpenAIProvider:
         rng: random.Random | None = None,
     ) -> None:
         self._settings = settings
+        self._owns_client = client is None
         self._client = client or openai.OpenAI(
             base_url=settings.llm_base_url,
             api_key=settings.llm_api_key.get_secret_value(),
@@ -117,6 +118,7 @@ class OpenAIProvider:
         )
         # Второй клиент шлюза (эмбеддер, S06/D-025) — лениво при первом embed:
         # контуры без retrieval не строят соединение вовсе
+        self._owns_embed_client = embedding_client is None
         self._embed_client: openai.OpenAI | None = embedding_client
         self._tracer = tracer
         self._clock = clock
@@ -155,6 +157,26 @@ class OpenAIProvider:
     def reset_request_budget(self) -> None:
         """Обнулить учёт на новый запрос пользователя (вызывает оркестратор, S04)."""
         self._budget_used_rub = 0.0
+
+    def close(self) -> None:
+        """Best-effort закрытие HTTP-пулов клиентов, созданных адаптером (S50 lifespan).
+
+        Клиенты, инъецированные тестом/владельцем, не закрываются — их жизнь
+        вне адаптера. Ошибка закрытия одного не мешает закрыть второй.
+        """
+        clients = []
+        if self._owns_client:
+            clients.append(self._client)
+        if self._owns_embed_client and self._embed_client is not None:
+            clients.append(self._embed_client)
+        for client in clients:
+            close = getattr(client, "close", None)
+            if not callable(close):
+                continue
+            try:
+                close()
+            except Exception:
+                continue
 
     # --- трейс: best-effort события; ломающийся трейсер не влияет на вызов ---
     def _emit(self, event: str, **payload: Any) -> None:

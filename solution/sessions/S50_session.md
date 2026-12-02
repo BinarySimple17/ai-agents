@@ -212,8 +212,20 @@ grep -n "agent_api" AGENTS.md                                            # ≥ 1
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - **Task 1** — ADR-012 v1.1 (топология входа + local-first; R1–R6 внесены), реестр ADR/arch-package v1.11, c4-l2 v2.1 (блок V5), ARCHITECTURE as-is/целевое, ADR-005 v1.7/ADR-007 §4.3/ADR-010 v1.3, RISKS R-C1/R-S4, PRODUCT, BL-028 закрыт, BL-047 этап 1 отмечен.
+  - **Task 2** — `uv add fastapi uvicorn opentelemetry-sdk opentelemetry-exporter-prometheus` (lock закоммичен); Settings: `API_HOST/API_PORT/API_SSE_HEARTBEAT_S/API_RUN_RETRY_AFTER_S`; OTel-каркас `infrastructure/observability/otel.py`.
+  - **Task 3** — `create_app`: `/livez` (без зависимостей), `/readyz` (PG+Valkey ping), `/metrics` (тот же сервер, exposition).
+  - **Task 4** — `POST /ask`: verify → слот → SSE (status по `graph.node`, clarify, result; catch-all → result fail); sync-генератор + поток прогона, heartbeat, `Cache-Control`/`X-Accel-Buffering`; контракт `docs/api/agent-api-v1.openapi.yaml` (OpenAPI 3.1, валидирован).
+  - **Task 5** — `POST /ask/{thread_id}/resume`: владение по `user_id` чекпоинта (`LangGraphRunner.session_owner`), чужой → 404 до потока, истёкший/неизвестный → `clarification`.
+  - **Task 6** — 14 unit (`test_agent_api_unit.py`: 401 без LLM, контракт, busy 503, catch-all, readyz, 422 без эха, CLI-пин BL-063) + 5 integration (`test_agent_api.py`: живые PG/Valkey, clarify→resume→done, чужой 404, TTL, health/metrics).
+  - **Task 7** — канон синхронизирован (ADR-005/007/010, observability §2.3/§5, c4-l2, ARCHITECTURE, PRODUCT, AGENTS `src/apps/`).
+  - **Layer 3** — живой процесс на 127.0.0.1:8000: `/livez` 200, `/readyz` 200 (PG+Valkey ok), `/metrics` `agent_api_info`, 401 без токена; `POST /ask` с реальным LM Studio: 10 `status` → `result outcome=done` (SQL + «В базе всего 1000 заказов.», cost 0).
+  - **Метрики**: `./init.sh` EXIT=0 — 1032 passed; `uv run lint-imports` 10/10; OpenAPI-валидатор 3.1 OK.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - `token`-событие убрано из контракта v1 (canon-check R1): потокового объяснения в FSM нет; BL-071.
+  - Вместо «контейнер на запрос + семафор N» — один общий контейнер + один прогон одновременно, 503+Retry-After (R2); добавлен `Container.close()` в lifespan; BL-070 (₽-кап на resume).
+  - Владение resume — по чекпоинту, in-process реестра нет (R3); чужой → 404 (не 403), чтобы не раскрывать существование.
+  - Unit-тест переименован в `test_agent_api_unit.py` (уникальный basename: pytest-коллизия с integration-файлом).
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/ (см. backlog/README.md)]
+  - BL-070 — персистентность ₽-капа на resume (этап B/agent-api v2).
+  - BL-071 — потоковое объяснение `token` (переделка ADR-008 слой 2; S52/S18/выпускная).

@@ -43,6 +43,10 @@ EVENT_CLARIFY_UNAVAILABLE = "clarify.unavailable"
 # оператору (security §3: клиенту 404, существование не раскрывается).
 # payload: user_id (caller), thread_id
 EVENT_SESSION_OWNER_REJECTED = "session.owner_rejected"
+# HTTP-вход agent-api (S50): непойманное исключение на границе API (catch-all,
+# BL-047). Пользователю — фиксированный `fail`-контракт; оператору — класс
+# ошибки и thread_id (без message/PII). payload: error_class, thread_id
+EVENT_API_BOUNDARY_FAIL = "api.boundary_fail"
 # FSM (S08, ревью Important-2): сбой хранилища сессий (Valkey) — деталь оператору,
 # не пользователю; раннер переводит в валидный fail-исход
 EVENT_CHECKPOINT_UNAVAILABLE = "checkpoint.unavailable"

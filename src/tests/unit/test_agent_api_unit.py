@@ -6,6 +6,7 @@
 """
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,8 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from apps.agent_api import create_app
+import apps.agent_api as agent_api_module
+from apps.agent_api import _start_run, create_app
 from tests.unit.fakes import RecordingTracer
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
 from text_to_sql_agent.application.use_cases.answer_question import FSMResult
@@ -82,9 +84,12 @@ class _FakeAuth:
 
 
 class _FakeAnswerQuestion:
-    def __init__(self, results: list[FSMResult], sink: SseSinkTracer) -> None:
+    def __init__(
+        self, results: list[FSMResult], sink: SseSinkTracer, *, delay_s: float = 0.0
+    ) -> None:
         self._results = list(results)
         self._sink = sink
+        self._delay_s = delay_s
         self.calls: list[tuple[str, Any]] = []
         self.records_status = True
 
@@ -92,6 +97,8 @@ class _FakeAnswerQuestion:
         self.calls.append(("run", question, user_id, thread_id))
         if self.records_status:
             self._sink.record(Trace(event="graph.node", payload={"node": "generate_sql"}))
+        if self._delay_s:
+            time.sleep(self._delay_s)
         result = self._results.pop(0)
         if isinstance(result, Exception):
             raise result
@@ -133,9 +140,10 @@ class _FakeContainer:
         sink: SseSinkTracer,
         postgres_ok: bool = True,
         valkey_ok: bool = True,
+        delay_s: float = 0.0,
     ) -> None:
         self.auth_provider = _FakeAuth({_TOKEN: _USER})
-        self.answer_question = _FakeAnswerQuestion(results, sink)
+        self.answer_question = _FakeAnswerQuestion(results, sink, delay_s=delay_s)
         self.fsm_runner = _FakeRunner(owners or {})
         self.executor = _FakePing(postgres_ok)
         self.checkpointer = _FakePing(valkey_ok)
@@ -153,6 +161,8 @@ def _runtime(
     owners: dict[str, str] | None = None,
     postgres_ok: bool = True,
     valkey_ok: bool = True,
+    heartbeat_s: float = 100.0,
+    delay_s: float = 0.0,
 ) -> tuple[AppRuntime, _FakeContainer]:
     sink = SseSinkTracer()
     container = _FakeContainer(
@@ -161,8 +171,10 @@ def _runtime(
         sink=sink,
         postgres_ok=postgres_ok,
         valkey_ok=valkey_ok,
+        delay_s=delay_s,
     )
-    runtime = AppRuntime.from_parts(_settings(tmp_path), container, event_sink=sink)
+    settings = _settings(tmp_path).model_copy(update={"api_sse_heartbeat_s": heartbeat_s})
+    runtime = AppRuntime.from_parts(settings, container, event_sink=sink)
     return runtime, container
 
 
@@ -186,6 +198,17 @@ def _events(body: str) -> list[dict[str, Any]]:
 
 def _auth() -> dict[str, str]:
     return {"Authorization": f"Bearer {_TOKEN}"}
+
+
+def _wait_for_slot(runtime: AppRuntime, timeout_s: float = 2.0) -> bool:
+    """Дождаться освобождения слота прогона (C1: без чтения SSE)."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if runtime.try_acquire_run():
+            runtime.release_run()
+            return True
+        time.sleep(0.01)
+    return False
 
 
 def test_ask_without_token_is_401_and_never_runs(tmp_path: Path) -> None:
@@ -293,7 +316,7 @@ def test_busy_run_slot_is_503_with_retry_after(tmp_path: Path) -> None:
 
 
 def test_unhandled_run_exception_becomes_fail_contract(tmp_path: Path) -> None:
-    runtime, _ = _runtime(tmp_path, [RuntimeError("boom")])
+    runtime, container = _runtime(tmp_path, [RuntimeError("boom")])
     with TestClient(create_app(runtime=runtime)) as client:
         response = client.post("/ask", json={"question": "вопрос"}, headers=_auth())
     contract = _events(response.text)[-1]
@@ -301,6 +324,57 @@ def test_unhandled_run_exception_becomes_fail_contract(tmp_path: Path) -> None:
     assert contract["outcome"] == "fail"
     assert contract["error"]["class"] == "RuntimeError"
     assert "boom" not in contract["error"]["message"]
+    # I2 ревью S50: оператору — событие границы с классом ошибки, без message.
+    assert "api.boundary_fail" in container.tracer.names()
+
+
+def test_worker_releases_slot_without_stream_consumption(tmp_path: Path) -> None:
+    # C1 ревью S50 (регресс): владелец слота — поток прогона, стартующий в
+    # хендлере. Тело SSE не читается вовсе — слот всё равно освобождается.
+    result = _result(
+        "done",
+        state={"final_answer": _DONE_ANSWER, "trace_id": "trace-1", "visited_nodes": []},
+    )
+    runtime, container = _runtime(tmp_path, [result], delay_s=0.05)
+    assert runtime.try_acquire_run()  # слот захватывает хендлер
+    handle = _start_run(runtime, thread_id="thread-1", user_id=_USER, question="вопрос")
+    assert handle.thread is not None
+    assert _wait_for_slot(runtime), "прогон не освободил слот без чтения SSE"
+    assert container.answer_question.calls[0][0] == "run"
+
+
+def test_heartbeat_frames_keep_stream_alive_during_slow_run(tmp_path: Path) -> None:
+    result = _result(
+        "done",
+        state={"final_answer": _DONE_ANSWER, "trace_id": "trace-1", "visited_nodes": []},
+    )
+    runtime, _ = _runtime(tmp_path, [result], heartbeat_s=0.02, delay_s=0.15)
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post("/ask", json={"question": "вопрос"}, headers=_auth())
+    assert ": keep-alive" in response.text
+    assert _events(response.text)[-1]["outcome"] == "done"
+
+
+def test_terminal_frame_build_failure_emits_error_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # I1 ревью S50: если терминальный кадр не собрался, клиент получает
+    # контрактный `error`, а не оборванный поток.
+    result = _result("done", state={"final_answer": _DONE_ANSWER})
+    runtime, _ = _runtime(tmp_path, [result])
+
+    def _boom(_result: FSMResult) -> dict[str, Any]:
+        raise RuntimeError("contract failed")
+
+    monkeypatch.setattr(agent_api_module, "build_answer_contract", _boom)
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post("/ask", json={"question": "вопрос"}, headers=_auth())
+    terminal = _events(response.text)[-1]
+    assert terminal == {
+        "type": "error",
+        "code": "internal_error",
+        "message": "прогон прерван на границе API",
+    }
 
 
 def test_readyz_reports_dependencies(tmp_path: Path) -> None:
