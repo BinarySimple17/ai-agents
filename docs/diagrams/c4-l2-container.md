@@ -153,8 +153,9 @@ graph TB
   деградация планирования («путь не найден»), данные и семантика — в PG (снапшот
   перестраивается из реестра; `ensure_synced` на старте прогона — S35, ADR-006 §4.3).
 - **Guardrails и порты — библиотеки, не сервисы:** компоненты того же кода, что и FSM
-  (порты приложения); AST-валидатор живёт в `application/services/validate_sql_service.py`
-  (пакет `infrastructure/guardrails` — пустая заготовка).
+  (порты приложения); guardrails времени выполнения — `infrastructure/guardrails`
+  (`InputGuard` — I1/I2, `UserRateLimiter` — token bucket per user, S51);
+  AST-валидатор живёт в `application/services/validate_sql_service.py`.
 - **Слои и порты** (code-architecture-draft, AGENTS «Architecture Boundaries»):
   `composition` (DI-сборка) над двумя НЕЗАВИСИМЫМИ ногами — `orchestration` (только рёбра
   графа LangGraph) и `infrastructure` (адаптеры: провайдер LLM, pgvector, neo4j, sqlglot,

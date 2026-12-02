@@ -1,6 +1,6 @@
 # S00 — Канон проекта: единый стек, порты, контракты стыка, запреты, процесс
 
-Этап: Канон | Владелец: общий | Зависимости: — | Оценка: 0.5 | Статус: [x] канон заполнен (harness-сессия, 2026-11-15); ревизия 2026-11-18 — синхронизация с ревью-03 (S20): 15 узлов FSM, политика M1, recursion_limit, interrupt()/checkpointer, graph_version, FastAPI/arq (N1 — целевой контур); ревизия 2026-11-18 (D-020) — LLM-шлюз: локальный LM Studio по умолчанию (пустой LLM_BASE_URL), облако routerai.ru — опция; ревизия 2026-12-02 (S36, факт-синхронизация): порт `EdgeProposalStore` в таблице портов, правило 6 согласовано с контрактами слоёв, место валидатора (`application/services/validate_sql_service.py`, `infrastructure/guardrails` — пустая заготовка), «ДЗ-06 (S17+)» → S18
+Этап: Канон | Владелец: общий | Зависимости: — | Оценка: 0.5 | Статус: [x] канон заполнен (harness-сессия, 2026-11-15); ревизия 2026-11-18 — синхронизация с ревью-03 (S20): 15 узлов FSM, политика M1, recursion_limit, interrupt()/checkpointer, graph_version, FastAPI/arq (N1 — целевой контур); ревизия 2026-11-18 (D-020) — LLM-шлюз: локальный LM Studio по умолчанию (пустой LLM_BASE_URL), облако routerai.ru — опция; ревизия 2026-12-02 (S36, факт-синхронизация): порт `EdgeProposalStore` в таблице портов, правило 6 согласовано с контрактами слоёв, место валидатора (`application/services/validate_sql_service.py`, `infrastructure/guardrails` — `InputGuard`/`UserRateLimiter`, S51), «ДЗ-06 (S17+)» → S18; ревизия 2026-12-02 (S51 follow-up): `infrastructure/guardrails` — не заготовка (I1/I2 + rate limit)
 
 > **Этот файл — источник истины при любом конфликте.** Приоритет источников:
 > 1. S00 (этот файл) → 2. `docs/adr/` → 3. рабочие сессии `solution/sessions/` → 4. свёртки `docs/`.
@@ -68,7 +68,7 @@ src/
 │   │   ├── ports/             # Protocol-интерфейсы стыков (таблица ниже)
 │   │   ├── services/          # по одному классу на узел (clarify, plan_joins, ...)
 │   │   └── use_cases/         # answer_question — точка входа оркестратора
-│   ├── infrastructure/        # адаптеры портов: llm/ memory/ persistence/ graph/ cache/ observability/ guardrails/ (guardrails — пустая заготовка; AST-валидатор фактически application/services/validate_sql_service.py)
+│   ├── infrastructure/        # адаптеры портов: llm/ memory/ persistence/ graph/ cache/ observability/ guardrails/ (guardrails — InputGuard/UserRateLimiter, S51; AST-валидатор фактически application/services/validate_sql_service.py)
 │   ├── orchestration/         # LangGraph: graph.py (StateGraph) + routing.py (условные переходы) — только рёбра
 │   ├── config/                # settings.py (pydantic-settings) — единственная точка чтения env
 │   └── composition/           # container.py — единственное место сборки зависимостей
