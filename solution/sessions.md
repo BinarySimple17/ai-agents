@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S18 — 2026-12-02: feat-018 — закрыто (см. отчёт в sessions/archive/S18_session.md)
+- Последняя ✅: S52 — 2026-12-03: feat-029 — закрыто (см. отчёт в sessions/archive/S52_session.md)
 ## Владельцы треков
 
 | Трек | Владелец | Зона |
@@ -90,7 +90,7 @@
 | S49 | [sessions/S49_session.md](sessions/S49_session.md) | Писатель трейса в БД: `query_trace` + `agent_audit` (BL-021; окно 03–05.12.2026) | агент | S36, S48 | feat-026 — закрывает | 1.5 | P0 | ✅ 2026-12-02 |
 | S50 | [sessions/S50_session.md](sessions/S50_session.md) | `agent-api` v1: синхронный HTTP-вход (SSE) + ADR-012 (BL-047, этап 1; окно 05–08.12.2026) | агент | S49 | feat-027 — закрывает | 2 | P0 | ✅ 2026-12-02 |
 | S51 | [sessions/S51_session.md](sessions/S51_session.md) | Guardrails времени выполнения: длина, санитайзер, rate limit (BL-001; окно 08–09.12.2026) | агент | S50 | feat-028 — закрывает | 0.5 | P1 | ✅ 2026-12-02 |
-| S52 | [sessions/S52_session.md](sessions/S52_session.md) | Страница агента: frontend на FastAPI + NiceGUI (BL-047, этап 2; окно 12–15.12.2026) | агент | S50 | feat-029 — закрывает | 1 | P1 | ⬜ |
+| S52 | [sessions/S52_session.md](sessions/S52_session.md) | Страница агента: frontend на FastAPI + NiceGUI (BL-047, этап 2; окно 12–15.12.2026) | агент | S50 | feat-029 — закрывает | 1 | P1 | ✅ 2026-12-03 |
 | S53 | [sessions/S53_session.md](sessions/S53_session.md) | auth: пользователи, JWT, адаптер проверки (BL-047, этап 3; окно 15–18.12.2026) | агент | S50 | feat-030 — закрывает | 1.5 | P1 | ⬜ |
 | S54 | [sessions/S54_session.md](sessions/S54_session.md) | Envoy: дверь прод-контура (BL-047, этап 4; окно 18–22.12.2026) | агент | S51, S52, S53 | feat-031 — закрывает | 1 | P1 | ⬜ |
 | S55 | [sessions/S55_session.md](sessions/S55_session.md) | Eval-сет ДЗ-06: датасет, раннер, верификатор, отчёт метрик (BL-025; окно 22–26.12.2026) | агент | S49 | feat-032 — закрывает | 2 | P1 | ⬜ |
