@@ -461,12 +461,14 @@
     {
       "id": "feat-018",
       "name": "Observability Plane live (ADR-010)",
-      "description": "Live-стек наблюдаемости для ДЗ-06: Jaeger all-in-one (трейсы OTLP), Prometheus (скрейп /metrics; источник — долгоживущий Streamlit-демо, ADR-010 v1.2 — CLI-прогоны дают спаны и query_trace), Grafana (дашборды: success rate, p95 latency, стоимость ₽), Alertmanager (опц.); compose-сервисы + instrumentation (спаны прогон/узел/LLM/SQL, trace_id = OTel); query_trace остаётся system of record. hw-plan §6.",
-      "behavior": "Вопрос прогоняется через агента (Streamlit-демо): трейс виден в Jaeger (waterfall по узлам), метрики собираются Prometheus со /metrics демо-процесса, дашборд Grafana показывает success rate / p95 / ₽; скриншот дашборда — артефакт ДЗ-06.",
+      "description": "Live-стек наблюдаемости для ДЗ-06 (ADR-010, D-040/D-045): OTel SDK в приложении — спаны прогон/узел FSM/LLM-вызов/SQL (атрибуты — числа и идентификаторы, без payload), OTLP в Jaeger all-in-one; метрики Prometheus — скрейп /metrics процесса agent-api (BL-023/D-040: источник — целевой контур, не демо); compose-профиль observability (jaeger, prometheus, grafana; alertmanager — опционально), provisioning дашбордов и алерт-правил по таблице §4 observability.md; структурные JSON-логи с trace_id в stdout (FR-11); query_trace — system of record. hw-plan §6.",
+      "behavior": "Вопрос прогоняется через agent-api (или CLI): трейс виден в Jaeger (waterfall по узлам; trace_id прогона = OTel trace_id), Prometheus скрейбит /metrics agent-api, дашборд Grafana показывает success rate / p95 latency / TTFT / стоимость ₽ / доли reject и rate-limit; JSON-лог событий несёт trace_id без текста вопроса и SQL; скриншот дашборда — артефакт ДЗ-06.",
       "verification": "make infra-up && make infra-obs-up && uv run pytest src/tests/integration/test_observability.py -q",
       "dependencies": [
         "feat-015",
-        "feat-022"
+        "feat-026",
+        "feat-027",
+        "feat-028"
       ],
       "state": "not_started",
       "status": "not-started",
@@ -474,17 +476,17 @@
       "layers": [
         {
           "label": "layer-1-static",
-          "cmd": "uv run ruff check src",
-          "repair": "Fix lint issues in instrumentation code, then re-run."
+          "cmd": "uv run ruff check src && uv run lint-imports",
+          "repair": "Fix lint and layer boundaries (instrumentation lives in infrastructure/observability; application/services untouched), then re-run."
         },
         {
           "label": "layer-2-runtime",
           "cmd": "make infra-up && make infra-obs-up && uv run pytest src/tests/integration/test_observability.py -q",
-          "repair": "Check compose services (jaeger/prometheus/grafana); fix instrumentation/scrape config and re-run."
+          "repair": "Check compose profile observability (jaeger/prometheus/grafana), scrape config and instrumentation; fix and re-run."
         },
         {
           "label": "layer-3-e2e",
-          "cmd": "прогон вопроса → трейс в Jaeger + метрики на дашборде Grafana (скриншот)",
+          "cmd": "прогон вопроса через agent-api → трейс в Jaeger + метрики на дашборде Grafana (скриншот — артефакт hw-06)",
           "repair": "Fix wiring trace_id → span → dashboard, re-run manually."
         }
       ]
@@ -573,38 +575,6 @@
       ]
     },
     {
-      "id": "feat-022",
-      "name": "Streamlit-демо (презентационный слой)",
-      "description": "Веб-демо src/apps/streamlit_app.py (канон AGENTS.md/PRODUCT/c4-l2, решение владельца D-032): DevTokenAuth — выбор dev-пользователя/токена (prd.md §Auth, MVP); чат с потоковым выводом ответа (порт StreamFinal, feat-019/020); показ полного контракта ответа feat-015 (SQL, допущения, флаги усечения/approximate, стоимость); clarify-interrupt UX — форма уточнения + resume того же прогона (feat-008, checkpointer Valkey); честное отображение 9 терминальных исходов FSM (deny/degrade/rejected — бизнес-языком); долгоживущий процесс — хозяин /metrics для feat-018 (ADR-010 v1.2). Тонкий app: вся логика в application/services + composition, модуль UI — только рендер.",
-      "behavior": "Пользователь открывает демо в браузере, выбирает dev-пользователя (токен), задаёт вопрос; ответ стримится по мере генерации; SQL/допущения/флаги/стоимость разворачиваются; неоднозначный вопрос → форма уточнения → resume того же прогона; отказ по правам — бизнес-формулировкой без имён чужих таблиц.",
-      "verification": "uv run pytest src/tests/unit/test_streamlit_demo.py -q",
-      "dependencies": [
-        "feat-008",
-        "feat-015",
-        "feat-019"
-      ],
-      "state": "not_started",
-      "status": "not-started",
-      "evidence": "",
-      "layers": [
-        {
-          "label": "layer-1-static",
-          "cmd": "uv run ruff check src",
-          "repair": "Fix lint issues in demo/UI code, then re-run."
-        },
-        {
-          "label": "layer-2-runtime",
-          "cmd": "uv run pytest src/tests/unit/test_streamlit_demo.py -q",
-          "repair": "Read failing test (LLM/хранилища мокаются, S00 правило 7); fix UI-логику (auth/стрим/interrupt/исходы) and re-run."
-        },
-        {
-          "label": "layer-3-e2e",
-          "cmd": "uv run streamlit run src/apps/streamlit_app.py → вопрос в браузере → стрим-ответ + SQL/допущения/флаги (ручной прогон)",
-          "repair": "Fix wiring composition → app, re-run manually."
-        }
-      ]
-    },
-    {
       "id": "feat-023",
       "name": "Fan-out guard: защита от двойного счёта (validate_sql)",
       "description": "Инвариант ADR-006 §4.6 / ADR-004 / hw-01 §3.3 принят без реализации (аудит 2026-11-23, E3a): fanout_guard хранится в реестре и читается адаптером графа, но ни один узел его не использует. Агрегация поверх fan-out ребра плана (fanout_guard=true: e_orders_items, e_products_items) без предагрегации не пропускается валидатором. Детекция — в IR валидатора (агрегаты корневого скоупа и колонки GROUP BY — аддитивное расширение SqlAudit), политика — domain.sql_validation, исход — hallucination (retry с детерминированной подсказкой), не исполнение. Планёр получает fanout_guard рядом с cardinality (сейчас в промпт ранжирования уходит только cardinality).",
@@ -631,6 +601,229 @@
           "label": "layer-3-e2e",
           "cmd": "uv run --env-file .env python -m apps.cli \"<вопрос с суммой по заказам и позициям>\" --fsm --token <dev-токен> — живой прогон: двойной счёт не исполняется, виден retry с подсказкой (ручной прогон)",
           "repair": "Fix wiring plan edges → validate_sql (fanout_guard из path_semantics), re-run manually."
+        }
+      ]
+    },
+    {
+      "id": "feat-026",
+      "name": "Писатель трейса в БД: query_trace + agent_audit",
+      "description": "BL-021 (FR-11 P0): второй sink порта Tracer рядом с JsonlTracer — адаптер записи под INSERT-only ролью agent_trace (миграции 0001/0002 уже дают таблицу, триггер append-only и грант). Одна строка query_trace на прогон: вопрос, допущения, план по edge_id, graph_version, SQL, retry_count, latency_ms, ttft_ms, cost_rub, node_timings (события LLM-вызовов — node/role/model/attempt/латентность/токены/стоимость), флаги truncated/approximate/incomplete, статус; agent_audit — события безопасности (deny/degrade/rejected, поля S8). События llm.* обогащаются латентностью/TTFT/попыткой в адаптере шлюза (единственная точка записи — observability §2.1). Аналитический слой: представления v_metrics_daily / v_metrics_per_node — eval-слой ДЗ-06.",
+      "behavior": "Прогон любого исхода (ok, clarification, degrade, fail, rejected, budget_stop…) даёт ровно одну append-only строку query_trace с итоговой стоимостью и node_timings; исход с отказом по правам или валидатору — строку agent_audit. Роль agent_trace может только INSERT (UPDATE/DELETE невозможны: гранты + триггер); недоступность БД трейса не ломает прогон — fail-open с событием, ответ пользователю не теряется.",
+      "verification": "make infra-up && make infra-migrate && uv run pytest src/tests/integration/test_query_trace_writer.py -q",
+      "dependencies": [
+        "feat-004",
+        "feat-014",
+        "feat-015"
+      ],
+      "state": "not_started",
+      "status": "not-started",
+      "evidence": "",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run lint-imports",
+          "repair": "Fix lint and layer boundaries (pyproject.toml [tool.importlinter]); re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "make infra-up && make infra-migrate && uv run pytest src/tests/integration/test_query_trace_writer.py -q",
+          "repair": "Read the failing test; check wiring in composition and the adapter under test; fix and re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "uv run --env-file .env python -m apps.cli \"<вопрос>\" --fsm --token \"$TOKEN\" && psql \"$AGENT_TRACE_DSN\" -c \"SELECT trace_id, status, cost_rub, jsonb_array_length(node_timings) FROM query_trace ORDER BY created_at DESC LIMIT 1\"",
+          "repair": "Строки нет или статус не совпадает с контрактом ответа — проверить точку записи (терминальное событие прогона) и DSN роли agent_trace; повторить."
+        }
+      ]
+    },
+    {
+      "id": "feat-027",
+      "name": "agent-api v1: синхронный HTTP-вход (SSE)",
+      "description": "BL-047, этап 1 (D-040/D-045): первый долгоживущий процесс — FastAPI src/apps/agent_api.py (presentation-слой, сборка — composition): POST /ask — SSE-стрим событий прогона и контракта ответа, FSM выполняется в потоке запроса под семафором одновременных прогонов; resume того же прогона после clarify-паузы (checkpointer Valkey, TTL 600 s); GET /livez, GET /readyz (PG + Valkey), GET /metrics (OTel Prometheus-экспортёр — тот же HTTP-сервер). Identity — Authorization: Bearer → порт AuthProvider.verify ДО запуска графа (S05: rejected fail-closed без единого LLM-вызова); исходы FSM → единый сериализатор контракта с CLI (BL-063); catch-all на границе API → исход fail. Топология — этап к целевой очереди (ADR-012, BL-028).",
+      "behavior": "Авторизованный POST /ask с вопросом возвращает SSE-поток: события прогресса узлов, уточняющий вопрос (clarify) либо поток ответа и итоговый контракт (SQL, допущения, флаги, стоимость, статус). Неавторизованный или поддельный токен → 401 без единого LLM-вызова; после clarify-паузы POST /ask/{thread_id}/resume продолжает ТОТ ЖЕ прогон; /livez и /readyz отвечают по observability §5; /metrics отдаёт текст exposition Prometheus.",
+      "verification": "make infra-up && make infra-migrate && uv run pytest src/tests/integration/test_agent_api.py -q",
+      "dependencies": [
+        "feat-004",
+        "feat-008",
+        "feat-015",
+        "feat-019"
+      ],
+      "state": "not_started",
+      "status": "not-started",
+      "evidence": "",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run lint-imports",
+          "repair": "Fix lint and layer boundaries (pyproject.toml [tool.importlinter]); re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "make infra-up && make infra-migrate && uv run pytest src/tests/integration/test_agent_api.py -q",
+          "repair": "Read the failing test; check wiring in composition and the adapter under test; fix and re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "uv run --env-file .env python -m apps.agent_api & curl -s localhost:<API_PORT>/livez && curl -N -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" -d '{\"question\":\"<вопрос>\"}' localhost:<API_PORT>/ask",
+          "repair": "SSE пуст или 401 с верным токеном — проверить порядок verify → run и мост событий трейсера → очередь SSE; повторить."
+        }
+      ]
+    },
+    {
+      "id": "feat-028",
+      "name": "Guardrails времени выполнения (I1/I2/rate-limit)",
+      "description": "BL-001 (security §3): первый долгоживущий процесс закрыт guardrails на границе API. I1 — лимит длины вопроса (GUARD_MAX_INPUT_CHARS, 8000) → 4xx без деталей, событие guardrail_block(length); I2 — санитайзер control/zero-width/bidi-символов (мутирует текст, не событие; кириллические комбинирующие не трогает — U+0301 нормализует S26); rate limit per user — token bucket (RATE_LIMIT_USER, например 10/мин) → 429 с Retry-After, событие rate_limited. Чистая логика — infrastructure/guardrails/ (input_guard, rate_limiter; заготовка пакета уже есть), пороги — Settings, вызов — хендлеры agent-api после verify identity. CLI не меняется.",
+      "behavior": "Вопрос длиннее порога → 4xx с фиксированным текстом, без LLM-вызова, событие guardrail_block(length); вопрос с zero-width/control-символами очищается до передачи агенту; запросы одного пользователя сверх RATE_LIMIT_USER → 429 с Retry-After и событием rate_limited; другой пользователь лимитом не задет.",
+      "verification": "uv run pytest src/tests/unit/test_guardrails.py src/tests/integration/test_agent_api.py -q",
+      "dependencies": [
+        "feat-027"
+      ],
+      "state": "not_started",
+      "status": "not-started",
+      "evidence": "",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run lint-imports",
+          "repair": "Fix lint and layer boundaries (pyproject.toml [tool.importlinter]); re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "uv run pytest src/tests/unit/test_guardrails.py src/tests/integration/test_agent_api.py -q",
+          "repair": "Read the failing test; check wiring in composition and the adapter under test; fix and re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "11 запросов POST /ask одного пользователя за минуту через curl → последний 429 с Retry-After; вопрос в 8001 символ → 4xx; в трейсе события rate_limited и guardrail_block(length)",
+          "repair": "Проверить порядок guardrails в хендлере (verify identity → sanitizer → length → bucket) и пороги Settings; повторить."
+        }
+      ]
+    },
+    {
+      "id": "feat-029",
+      "name": "Страница агента (frontend: FastAPI + NiceGUI)",
+      "description": "BL-047, этап 2 (UI-библиотека — решение владельца 2026-12-02): сервис frontend — свой сервер на Python: страница агента (вопрос → SSE-поток ответа; разворачиваемые SQL/допущения/флаги/стоимость — контракт feat-015; форма уточнения → resume того же прогона; честное отображение терминальных исходов FSM бизнес-языком) и страница входа (до feat-030 — dev-пользователь, после — имя/пароль в сервис auth); серверный прокси /api/* → agent-api (cookie идёт автоматически, SSE-пасс-трук); токен в браузере не хранится. Тонкий app: логика — в application/services + composition.",
+      "behavior": "Пользователь открывает страницу, проходит вход, задаёт вопрос; ответ стримится по мере генерации; SQL/допущения/флаги/стоимость разворачиваются; неоднозначный вопрос → форма уточнения → продолжение того же прогона; отказ по правам — бизнес-формулировкой без имён чужих таблиц.",
+      "verification": "uv run pytest src/tests/integration/test_frontend.py -q",
+      "dependencies": [
+        "feat-008",
+        "feat-015",
+        "feat-019",
+        "feat-027"
+      ],
+      "state": "not_started",
+      "status": "not-started",
+      "evidence": "",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run lint-imports",
+          "repair": "Fix lint and layer boundaries (pyproject.toml [tool.importlinter]); re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "uv run pytest src/tests/integration/test_frontend.py -q",
+          "repair": "Read the failing test; check wiring in composition and the adapter under test; fix and re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "браузер: вход → вопрос → поток ответа + развёрнутый контракт; clarify → форма → продолжение того же прогона (ручной прогон, скрин — в hw-06)",
+          "repair": "Проверить прокси SSE и рендер исходов; исправить wiring composition → app, повторить."
+        }
+      ]
+    },
+    {
+      "id": "feat-030",
+      "name": "auth: пользователи, JWT, адаптер проверки",
+      "description": "BL-047, этап 3: сервис auth — FastAPI src/apps/auth_service.py: таблица пользователей с хэшами паролей (миграция Alembic; владелец — отдельная роль, грантов агентным ролям нет — ADR-005 «агент не прикасается к паролям»); POST /auth/login — готовая библиотека хэширования, одинаковый ответ при неверном входе, лимит попыток; JWT с асимметричной подписью и сроком (проверяются подпись, срок, iss, aud; алгоритм зафиксирован в конфиге, не берётся из токена); JWKS для Envoy и agent-api; адаптер проверки подписи для порта AuthProvider (verify → user_id), выбор адаптера — Settings; демо-пользователи миграции 0003 (u_analyst, u_logist, u_hr), пароли — только .env.",
+      "behavior": "Вход с верной парой → подписанный токен в cookie (HttpOnly, SameSite=Lax; Secure — по конфигу стенда) и доступ к agent-api под identity пользователя; неверный логин или пароль → одинаковый отказ; токен с чужой подписью, истёкший, с другим aud/iss или алгоритмом none → 401 в agent-api без единого LLM-вызова; роли agent_ro / agent_planner не читают таблицу паролей.",
+      "verification": "make infra-up && make infra-migrate && uv run pytest src/tests/integration/test_auth_service.py -q",
+      "dependencies": [
+        "feat-005",
+        "feat-027"
+      ],
+      "state": "not_started",
+      "status": "not-started",
+      "evidence": "",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run lint-imports",
+          "repair": "Fix lint and layer boundaries (pyproject.toml [tool.importlinter]); re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "make infra-up && make infra-migrate && uv run pytest src/tests/integration/test_auth_service.py -q",
+          "repair": "Read the failing test; check wiring in composition and the adapter under test; fix and re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "вход через браузер или curl → cookie → запрос в agent-api проходит; запрос с подделанным cookie → 401 без LLM-вызова",
+          "repair": "Проверить ключи (приватный — у auth, публичный — у agent-api/Envoy), iss/aud и атрибуты cookie; повторить."
+        }
+      ]
+    },
+    {
+      "id": "feat-031",
+      "name": "Envoy: дверь прод-контура",
+      "description": "BL-047, этап 4 (решение владельца 2026-11-26): гейтвей Envoy — единственная опубликованная дверь: маршруты / → frontend, /auth/* → auth, /api/* → agent-api; jwt_authn читает JWT из cookie и отсекает 401 до сервиса (ранний отсев, не замена проверке в agent-api); стирает подделываемые клиентские заголовки identity; /metrics, /livez, /readyz наружу не маршрутизируются; таймауты маршрутов — под SSE и WebSocket NiceGUI; frontend/auth/agent-api — контейнеры compose во внутренней сети (наружу публикуется только Envoy, 127.0.0.1); образ — фиксированный тег, envoy --mode validate в проверке.",
+      "behavior": "Запрос без cookie или с чужим токеном на /api/ask → 401 от гейтвея, до agent-api; с действующим токеном → ответ/SSE agent-api; / отдаёт страницу агента, /auth/* — сервис auth; /metrics через дверь недоступен; заголовок identity, подставленный клиентом, до сервисов не доходит.",
+      "verification": "make infra-up && make infra-gateway-up && uv run pytest src/tests/integration/test_gateway.py -q",
+      "dependencies": [
+        "feat-028",
+        "feat-029",
+        "feat-030"
+      ],
+      "state": "not_started",
+      "status": "not-started",
+      "evidence": "",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run lint-imports",
+          "repair": "Fix lint and layer boundaries (pyproject.toml [tool.importlinter]); re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "make infra-up && make infra-gateway-up && uv run pytest src/tests/integration/test_gateway.py -q",
+          "repair": "Read the failing test; check wiring in composition and the adapter under test; fix and re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "браузер: http://127.0.0.1:<GATEWAY_PORT>/ → страница → вход → вопрос → ответ через дверь; curl /metrics через дверь → 404",
+          "repair": "Проверить envoy.yaml (validate), маршруты, jwt_authn и таймауты SSE/WS; повторить."
+        }
+      ]
+    },
+    {
+      "id": "feat-032",
+      "name": "Eval-сет ДЗ-06: датасет, раннер, верификатор, отчёт метрик",
+      "description": "RISKS R-P1, BL-025 (датасет-часть — V5), I-7 docs/nvidia-report.md:105-108: 20–30 вопросов по сценам приёмки prd §6 (ok, RBAC допуск и deny, атрибуция first-touch, ретрай/отказ валидатора, 4 таблицы, бюджет) + состязательные наборы (ACL-leak, prompt-инъекции в вопросе/данных/RAG/usage_notes, агрегаты поверх fan-out); фикстуры (schema, table) и режим diff «до/после»; пакетный раннер src/apps/eval_run.py через реальный FSM (живой шлюз — вне CI); детерминированный верификатор — исполняет gold SQL и SQL агента под agent_ro, сравнивает множества строк, без LLM-судьи; метрики из query_trace: success rate, execution accuracy, join-correctness по edge_id, p95 latency/TTFT, ₽/запрос; health-счётчики, пин git-ревизии.",
+      "behavior": "uv run --env-file .env python -m apps.eval_run --dataset <file> --out <dir> прогоняет датасет и пишет отчёт (Markdown + JSON): success rate / exec accuracy / join-correctness / p95 / TTFT / ₽, ACL-leak и исполнения инъекций = 0 по трейсам, список «починено/сломано» против baseline-отчёта, health (доля без ответа; > 5% — headline-цифра не публикуется), ревизия git и модель.",
+      "verification": "make infra-up && make infra-migrate && uv run pytest src/tests/integration/test_eval_set.py -q",
+      "dependencies": [
+        "feat-011",
+        "feat-023",
+        "feat-026"
+      ],
+      "state": "not_started",
+      "status": "not-started",
+      "evidence": "",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run lint-imports",
+          "repair": "Fix lint and layer boundaries (pyproject.toml [tool.importlinter]); re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "make infra-up && make infra-migrate && uv run pytest src/tests/integration/test_eval_set.py -q",
+          "repair": "Read the failing test; check wiring in composition and the adapter under test; fix and re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "живой прогон датасета через шлюз → отчёт с метриками; пороги NFR-6/§6 сопоставлены (в артефакт hw-06)",
+          "repair": "Проверить датасет (пользователи, gold SQL), доступ на чтение query_trace и верификатор; повторить."
         }
       ]
     }
