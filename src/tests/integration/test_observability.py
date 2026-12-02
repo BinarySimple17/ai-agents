@@ -1,0 +1,175 @@
+"""Integration-тесты живого стека наблюдаемости (S18/feat-018).
+
+Скипаются без плоскости телеметрии (как infra-скипы conftest): `make infra-obs-up`
+поднимает jaeger/prometheus/grafana; тест не трогает LLM (события синтетические).
+
+Проверяется контракт acceptance:
+- спан прогона находится в Jaeger по `trace_id` (= OTel trace id, R1);
+- `/metrics` того же рантайма отдаёт `agent_runs_total` после терминала;
+- Prometheus скрейбит (таргеты up), Grafana жива и datasource Prometheus здоров.
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import time
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from apps.agent_api import create_app
+from text_to_sql_agent.application.ports.tracer import (
+    EVENT_AGENT_START,
+    EVENT_GRAPH_NODE,
+    EVENT_LLM_COMPLETE,
+)
+from text_to_sql_agent.composition.runtime import AppRuntime
+from text_to_sql_agent.config.settings import load_settings
+from text_to_sql_agent.domain.entities import Trace
+from text_to_sql_agent.infrastructure.observability.otel import OtelTelemetry
+
+_TRACE_ID = "cd" * 16  # 32 hex — валидный OTel trace id
+_HTTP_OK = 200
+_SCRAPE_TIMEOUT_S = 45.0
+_POLL_INTERVAL_S = 2.0
+_TELEMETRY_PORTS = {"jaeger": 16686, "prometheus": 9090, "grafana": 3000}
+# Fallback пароля Grafana = дефолт docker-compose.yml (R4: .env переопределяет).
+_DEFAULT_GRAFANA_PASSWORD = "local-dev-only-change-me"
+
+
+def _reachable(port: int) -> bool:
+    with socket.socket() as sock:
+        sock.settimeout(0.5)
+        try:
+            sock.connect(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+@pytest.fixture(scope="module", autouse=True)
+def observability_available() -> None:
+    missing = [name for name, port in _TELEMETRY_PORTS.items() if not _reachable(port)]
+    if missing:
+        pytest.skip(f"плоскость телеметрии не поднята ({', '.join(missing)}) — make infra-obs-up")
+
+
+@pytest.fixture(scope="module")
+def settings() -> Any:
+    return load_settings()
+
+
+@pytest.fixture(scope="module")
+def urls(settings: Any) -> dict[str, str]:
+    return {
+        "jaeger": settings.jaeger_url.rstrip("/"),
+        "prometheus": settings.prometheus_url.rstrip("/"),
+        "grafana": settings.grafana_url.rstrip("/"),
+    }
+
+
+class _StubContainer:
+    """Минимум для lifespan `/metrics`: реальные зависимости тесту не нужны."""
+
+    def close(self) -> None:
+        return None
+
+
+def _poll_until(check: Any, *, timeout: float = _SCRAPE_TIMEOUT_S) -> Any:
+    deadline = time.monotonic() + timeout
+    last: Any = None
+    while time.monotonic() < deadline:
+        last = check()
+        if last:
+            return last
+        time.sleep(_POLL_INTERVAL_S)
+    return last
+
+
+def _emit_run(telemetry: OtelTelemetry) -> None:
+    telemetry.record(
+        Trace(
+            event=EVENT_AGENT_START,
+            payload={
+                "trace_id": _TRACE_ID,
+                "user_id": "u_analyst",
+                "mode": "fsm",
+                "question": "не попадает в телеметрию",
+            },
+        )
+    )
+    telemetry.record(Trace(event=EVENT_GRAPH_NODE, payload={"node": "generate_sql"}))
+    telemetry.record(
+        Trace(
+            event=EVENT_LLM_COMPLETE,
+            payload={
+                "role": "mid",
+                "model": "qwen3.8-9b",
+                "tokens_in": 10,
+                "tokens_out": 5,
+                "cost_rub": 0.0,
+                "latency_ms": 500,
+                "ttft_ms": 100,
+            },
+        )
+    )
+    telemetry.write_run({"trace_id": _TRACE_ID, "outcome": "done"}, latency_ms=700)
+
+
+def _jaeger_trace(urls: dict[str, str]) -> dict[str, Any] | None:
+    response = httpx.get(f"{urls['jaeger']}/api/traces/{_TRACE_ID}", timeout=5)
+    if response.status_code != _HTTP_OK:
+        return None
+    traces = response.json().get("data") or []
+    return traces[0] if traces else None
+
+
+def test_trace_lands_in_jaeger_and_metrics_exposed(settings: Any, urls: dict[str, str]) -> None:
+    telemetry = OtelTelemetry(
+        traces_endpoint=settings.otel_traces_endpoint,
+        service_name="agent-api-test",
+        service_version="test",
+        enabled=True,
+    )
+    runtime = AppRuntime.from_parts(settings, _StubContainer(), telemetry=telemetry)
+    with TestClient(create_app(runtime=runtime)) as client:
+        _emit_run(telemetry)
+        telemetry.flush()
+        metrics = client.get("/metrics")
+        assert metrics.status_code == _HTTP_OK
+        assert "agent_runs_total" in metrics.text
+        assert 'agent_runs_total{status="ok"} 1.0' in metrics.text
+
+        trace = _poll_until(lambda: _jaeger_trace(urls))
+        assert trace is not None, "спан прогона не дошёл до Jaeger"
+        assert trace["traceID"] == _TRACE_ID
+        names = {span["operationName"] for span in trace["spans"]}
+        assert {"agent.run", "node.generate_sql", "llm.complete"} <= names
+
+
+def test_prometheus_scrapes_targets(urls: dict[str, str]) -> None:
+    def targets_up() -> bool:
+        response = httpx.get(f"{urls['prometheus']}/api/v1/targets", timeout=5)
+        if response.status_code != _HTTP_OK:
+            return False
+        active = response.json()["data"]["activeTargets"]
+        health = {target["labels"]["job"]: target["health"] for target in active}
+        # app-процесс в тесте не запущен (agent-api target down) — проверяем
+        # сам контур скрейпа: Prometheus и бэкенды плоскости телеметрии.
+        return all(health.get(job) == "up" for job in ("prometheus", "jaeger", "grafana"))
+
+    assert _poll_until(targets_up), "Prometheus не скрейбит плоскость телеметрии"
+
+
+def test_grafana_datasource_healthy(urls: dict[str, str]) -> None:
+    password = os.getenv("GRAFANA_ADMIN_PASSWORD") or _DEFAULT_GRAFANA_PASSWORD
+    response = httpx.get(
+        f"{urls['grafana']}/api/datasources/uid/prometheus/health",
+        auth=("admin", password),
+        timeout=5,
+    )
+    assert response.status_code == _HTTP_OK, response.text
+    assert response.json().get("status") == "OK"
