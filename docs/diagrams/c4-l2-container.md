@@ -1,8 +1,10 @@
 # C4 Level 2 — Container
 
-- **Статус:** каноническая схема v1.9 (2026-11-21 — S09: пул agent_planner — +INSERT заявок agent_edge_proposals, миграция 0009, D-030; остальное — v1.8). v1.8 (2026-11-18 — развёртывание N1 (ревью-03, D-017 Python-native): асинхронный API — `agent-api` FastAPI/uvicorn (stateless Deployment + HPA; `POST /ask → 202 + job_id`, `GET /ask/{id}/stream` — SSE) и `agent-worker` arq (очередь — Valkey Streams; Deployment); PostgreSQL StatefulSet + PVC, миграции — Alembic Job; раздельные psycopg-пулы по ролям (`agent_planner`/`agent_ro`); NetworkPolicy — egress только к LLM-шлюзу; OTel-instrumentation fastapi/psycopg/httpx; аудит (S8) отдельно от трейсов; `asyncio.timeout(90)`; minikube — целевой dev-контур. v1.7 — Neo4j вместо AGE; v1.6 — решения владельца FIX-005 (кэш точного совпадения, источник `/metrics` — Streamlit-демо); v1.5 — ревизия 02 + SAP)
+- **Статус:** каноническая схема v2.0 (2026-12-02 — S36: два блока «as-is: MVP на compose» / «целевой контур N1 (не построен)», факт-синхронизация: валидатор в `application/services`, очередь arq — не Streams (BL-053), дедлайн прогона — FSM-гвард `deadline_at`, Streamlit-демо не строится (D-040); v1.9 — 2026-11-21, S09: пул agent_planner +INSERT заявок `agent_edge_proposals`, миграция 0009, D-030; v1.8 — 2026-11-18: развёртывание N1 — `agent-api` FastAPI/uvicorn + `agent-worker` arq, k8s, NetworkPolicy, OTel; v1.7 — Neo4j вместо AGE; v1.6 — решения владельца FIX-005; v1.5 — ревизия 02 + SAP)
 - **Требования prd.md:** FR-1…FR-14 (контур целиком), NFR-1 (p95/TTFT), NFR-7 (смена провайдера конфигом)
-- **Связанные:** ADR-002 (state machine), ADR-003 (хранилища: PG + Neo4j), ADR-005 (RBAC, AuthProvider, рубеж БД), ADR-006 (реестр-SoT, синк снапшота графа), ADR-007 (роутер моделей), ADR-008 (принудительные форматы), ADR-009 (кэш), ADR-010 (Observability Plane); code-architecture-draft.md (слои и порты); observability.md (сигналы наблюдаемости); security.md §5 (сеть)
+- **Связанные:** ADR-002 (state machine), ADR-003 (хранилища: PG + Neo4j), ADR-005 (RBAC, AuthProvider, рубеж БД), ADR-006 (реестр-SoT, синк снапшота графа), ADR-007 (роутер моделей), ADR-008 (принудительные форматы), ADR-009 (кэш), ADR-010 (Observability Plane), ADR-013 (разделение control/data plane — после ДЗ-06); code-architecture-draft.md (слои и порты); observability.md (сигналы); security.md §5 (сеть)
+
+## As-is: MVP на compose (построено)
 
 ```mermaid
 graph TB
@@ -10,133 +12,131 @@ graph TB
     ADMIN["Администратор<br/>(владелец проекта)"]
     OWNER["Владелец данных<br/>(ревью реестра связей — SQL-настройки)"]
 
-    subgraph APP ["Продуктовый контур — Python-native (D-017), k8s (minikube — целевой dev)"]
-        API["**agent-api** — FastAPI + uvicorn (async)<br/>POST /ask → 202 + job_id (валидация входа, AuthProvider)<br/>GET /ask/{id}/stream — SSE прогресс/результат<br/>stateless Deployment + HPA · asyncio.timeout(90)<br/>OTel: fastapi-instrumentation"]
-        WORKER["**agent-worker** — arq (Deployment)<br/>очередь — Valkey Streams: прогон FSM-графа LangGraph:<br/>resolve_access · clarify (interrupt() + checkpointer) · plan_joins ·<br/>build_skeleton · plan_query · generate_sql · generate_step_sql ·<br/>validate_sql · check_cost · execute_sql · merge_results ·<br/>compact_result · diagnose_error · interpret_result · degrade<br/>OTel: psycopg/httpx-instrumentation · asyncio.timeout(90)"]
-        CLI["CLI (apps/cli)<br/>OTLP-спаны + query_trace"]
-        UI["Streamlit-демо (apps/web)<br/>выбор пользователя — живое демо RBAC;<br/>долгоживущий процесс — источник /metrics (ADR-010 v1.2)"]
-        GUARD["Guardrails (библиотека, не сервис)<br/>AST-валидатор sqlglot + ACL вкл. колонки джойна — главный рубеж (ADR-005)<br/>джойны ⊆ edge_id реестра (ADR-006)<br/>бюджет: per-node ≤ 3 (M1) + recursion_limit · кап 2 ₽ (резерв 0,6 ₽)<br/>backoff/breaker → деградация"]
-        AUTHPORT["Порт AuthProvider<br/>DevTokenAuth (MVP) · OIDCAuth (production)"]
+    subgraph APP ["Приложение — один процесс (Python 3.13)"]
+        CLI["CLI (apps/cli --fsm --token)<br/>единственный контур исполнения<br/>+ утилиты: index_knowledge · sync_graph · plan_joins_demo · bench_retrieval"]
+        FSM["FSM на коде (orchestration + application)<br/>15 узлов; маршрут — только код (ADR-002)<br/>AST-валидатор sqlglot — application/services/validate_sql_service.py<br/>бюджет: per-node M1 + recursion_limit + кап 2 ₽"]
+    end
+
+    subgraph DATA ["Data Plane (docker compose, localhost)"]
+        PG[("PostgreSQL 17 + pgvector<br/>7 бизнес-таблиц · agent_permissions · agent_user_roles ·<br/>agent_relationships (реестр-SoT) · agent_edge_proposals · agent_data_sources ·<br/>settings_version · query_trace · agent_audit<br/>роли: agent_planner · agent_ro (read-only, RLS) · agent_trace · registry_writer<br/>миграции — Alembic (D-009)")]
+        NEO[("Neo4j — граф связей (ADR-003)<br/>производный снапшот active-рёбер;<br/>ensure_synced по ревизии реестра (S35); graph_version — пин на прогон")]
+        VK[("Valkey — кэш вопросов (точное совпадение)<br/>ключ rights_hash + graph_version + assumptions<br/>сессии clarify — checkpointer, TTL 10 мин")]
+    end
+
+    LLM["LLM-шлюз (OpenAI-совместимый)<br/>локальный LM Studio — дефолт (127.0.0.1:1234, D-020)<br/>или облако routerai.ru · роли cheap/mid/strong (ADR-007)"]
+    TRACE["Трейс: JSONL-файл + консольные события<br/>(CompositeTracer: ConsoleTracer + JsonlTracer);<br/>писатель таблицы query_trace — BL-021 (не построен)"]
+
+    U -->|"вопрос + токен"| CLI
+    CLI --> FSM
+    FSM -->|"права, retrieval, EXPLAIN, INSERT заявок (agent_planner)"| PG
+    FSM -->|"исполнение SQL (agent_ro, read-only, RLS + SET LOCAL)"| PG
+    FSM -->|"find_join_paths / sync"| NEO
+    FSM -->|"кэш: lookup после clarify"| VK
+    FSM -->|"LLM-вызовы по ролям узлов"| LLM
+    FSM -.->|"события/спаны"| TRACE
+    OWNER -.->|"ревью рёбер (registry_writer) · заявки"| PG
+    ADMIN -.->|"JSONL-трейсы, query_trace, аудит"| TRACE
+```
+
+## Целевой контур N1 (не построен)
+
+```mermaid
+graph TB
+    U["Пользователь<br/>(identity: проверенный токен)"]
+    IDP["IdP / портал (внешний)<br/>аутентификация до агента"]
+    LLM["LLM-шлюз routerai.ru (внешний)<br/>cheap/mid/strong; тул-based enforcement (ADR-008)"]
+
+    subgraph K8S ["k8s (minikube — целевой dev) — D-017/N1"]
+        API["agent-api — FastAPI + uvicorn (async)<br/>POST /ask → 202 + job_id; GET /ask/{id}/stream — SSE<br/>stateless Deployment + HPA"]
+        WORKER["agent-worker — arq (Deployment)<br/>очередь в Valkey (zset/строковые ключи; НЕ Streams — BL-053)<br/>прогон FSM-графа; ретраи джобов на уровне очереди — не реализовано"]
+        NP["NetworkPolicy:<br/>egress — только LLM-шлюз + Data Plane/OBS"]
     end
 
     subgraph DATA ["Data Plane"]
-        PG[("PostgreSQL — StatefulSet + PVC — хранилище истины (ADR-003)<br/>данные: 7 таблиц · роли: agent_planner (планировщик, search_path<br/>со служебными схемами) · agent_ro (исполнитель, read-only, RLS)<br/>· agent_trace (трейс, INSERT-only) · registry_writer (владелец реестра)<br/>pgvector: DDL, глоссарий, few-shot (RAG, фильтр по scope)<br/>настройки: agent_permissions · agent_user_roles ·<br/>agent_relationships (реестр-SoT) · agent_edge_proposals ·<br/>agent_data_sources · settings_version · аудит S8 (append-only)<br/>trace: query_trace — system of record<br/>миграции — Alembic Job (единственный способ создать схему, D-009)")]
-        NEO[("Neo4j — граф связей (ADR-003)<br/>производный снапшот реестра: только топология active-рёбер (edge_id);<br/>graph_version пинится на прогон; синк по settings_version (ADR-006 §4.3)")]
-        VK[("Valkey — кэш + чекпоинтер + очередь (ADR-009)<br/>кэш вопросов (точное совпадение): ключ rights_hash + graph_version + assumptions<br/>сессии clarify (checkpointer, TTL 10 мин)<br/>очередь задач — Streams (arq)")]
+        PG[("PostgreSQL StatefulSet + PVC<br/>миграции — Alembic Job")]
+        NEO[("Neo4j")]
+        VK[("Valkey — кэш, checkpointer, очередь")]
     end
 
     subgraph OBS ["Observability Plane (ADR-010)"]
-        JAE["Jaeger all-in-one —<br/>трейсы (OTLP-native)"]
-        PROM[("Prometheus — метрики,<br/>алерт-правила")]
-        GRAF["Grafana — дашборды,<br/>поиск трейсов"]
-        AM["Alertmanager —<br/>webhook (опц. контейнер)"]
+        JAE["Jaeger all-in-one — трейсы (OTLP)"]
+        PROM["Prometheus — метрики, алерт-правила"]
+        GRAF["Grafana — дашборды"]
+        AM["Alertmanager — webhook (опц.)"]
     end
 
-    NP["NetworkPolicy (k8s):<br/>egress подов агента — только LLM-шлюз<br/>(+ Data Plane/OBS внутри кластера);<br/>ingress к agent-api — через ingress-контроллер"]
-
-    LLM["LLM-шлюз routerai.ru (внешний)<br/>Роутер моделей: cheap qwen3.7-flash ·<br/>mid deepseek-v4.1-flash · strong glm-5.3-prime<br/>тул-based enforcement для structured output (ADR-008)"]
-    IDP["IdP / портал (внешний)<br/>аутентификация до агента"]
-
-    U -->|"POST /ask → 202 + job_id; SSE"| API
-    U -->|"CLI / Streamlit"| CLI & UI
-    API -->|"enque job (Valkey Streams)"| VK
+    U -->|"POST /ask; SSE"| API
+    IDP -.->|"проверенная identity"| API
+    API -->|"enqueue"| VK
     VK -->|"dequeue"| WORKER
-    IDP -.->|"проверенная identity"| AUTHPORT
-    AUTHPORT --> API
-    API & WORKER --> GUARD
-    WORKER -->|"LLM-вызовы по ролям узлов"| LLM
-    WORKER -->|"кэш: lookup после clarify, ключ с правами и graph_version"| VK
-    WORKER & GUARD -->|"пул agent_planner: retrieval, настройки, EXPLAIN,<br/>INSERT заявек agent_edge_proposals (v1.9 S09)"| PG
-    WORKER & GUARD -->|"пул agent_ro: исполнение SQL (read-only, RLS + SET LOCAL)"| PG
-    WORKER -->|"find_join_paths: k путей по снапшоту"| NEO
-    WORKER -.->|"трейс прогона → query_trace (роль agent_trace, INSERT-only)"| PG
-    WORKER -.->|"аудит S8 — append-only, отдельно от трейсов"| PG
-    OWNER -.->|"ревью рёбер (registry_writer) · заявки agent_edge_proposals"| PG
-    WORKER -.->|"OTLP: спаны (вне запросного пути)"| JAE
-    PROM -.->|"скрейп /metrics (pull; источник — Streamlit-демо)"| UI
-    PROM -.->|"алерт-правила"| AM
+    WORKER --> PG
+    WORKER --> NEO
+    WORKER --> VK
+    WORKER --> LLM
+    WORKER -.->|"OTLP-спаны"| JAE
+    API -.->|"OTLP"| JAE
+    PROM -.->|"скрейп /metrics (источник — BL-047)"| API
     PROM --> GRAF
     JAE --> GRAF
-    ADMIN -.->|"дашборды, waterfall трейса"| GRAF
-    NP -.->|"ограничивает"| API & WORKER
+    PROM -.->|"алерты"| AM
 ```
+
+> Блок «целевой контур» — проектное состояние N1 (ревью-03/D-017), **не построен**:
+> ни FastAPI, ни arq, ни k8s, ни OTel в коде и `pyproject.toml` нет. Вход и `/metrics`
+> в прод-контур — BL-047 (веха V5, D-040); Streamlit-демо не строится и на схемах не
+> показывается. Топология развёртывания и local-first — ADR-012 (зарезервирован,
+> BL-028); разделение control/data plane — ADR-013 (реализация волнами после ДЗ-06).
 
 ## Чтение схемы
 
-- **Развёртывание — Python-native, k8s (N1, D-017; minikube — целевой dev-контур,
-  compose остаётся для локальной отладки):**
-  - **`agent-api` — FastAPI + uvicorn (async, stateless Deployment + HPA):**
-    принимает `POST /ask` → `202 + job_id` (не блокирует соединение на долгий
-    прогон), прогресс и результат — `GET /ask/{id}/stream` (SSE); на каждом хендлере
-    `asyncio.timeout(90)` — дедлайн прогона enforced на границе API; stateless —
-    сессии в checkpointer (Valkey), состояние прогона в checkpointer/state, горизонтальное
-    масштабирование без sticky-сессий.
-  - **`agent-worker` — arq (Deployment):** тяжёлые прогоны FSM-графа вне
-    request-цикла; очередь — **Valkey Streams** (у Valkey они уже есть — отдельный
-    брокер не добавляется); N воркеров → параллелизм прогонов, ретраи джобов —
-    на уровне очереди, не модели.
-  - **CLI/Streamlit** — точки входа дев-контура: CLI — OTLP-спаны + query_trace;
-    Streamlit-демо — живое демо RBAC и источник `/metrics` (ADR-010 v1.2).
-- **PostgreSQL — StatefulSet + PVC** (официальный образ pgvector/pgvector);
-  **схема создаётся только миграциями Alembic** (`make infra-migrate`; Job/init-контур
-  при деплое — D-009). **Раздельные psycopg-пулы по ролям:** планировщик
-  (`agent_planner` — retrieval, настройки, `EXPLAIN`, INSERT заявок (S09), `search_path` со служебными
-  схемами графа), исполнитель (`agent_ro` — read-only, RLS + `SET LOCAL
-  app.user_id`, без служебных схем), трейс (`agent_trace`, INSERT-only), владелец
-  реестра (`registry_writer` — запись рёбер только через ревью; агент read-only).
-  Pooler в transaction-pooling-режиме — только `SET LOCAL` (security §2.1).
-- **NetworkPolicy:** egress подов агента — только к LLM-шлюзу (плюс Data Plane и
-  Observability Plane внутри кластера); ingress — через ingress-контроллер к
-  `agent-api`; Data Plane наружу портов не публикует (security §5).
-- **Guardrails и порт AuthProvider — библиотеки, не сервисы:** компоненты того же
-  кода, что воркер/api (порты приложения); масштаб уровня «учебный проект +
-  пет-проект», не микросервисы.
+- **As-is — один процесс и compose из трёх сервисов.** CLI исполняет FSM целиком;
+  разделение планировщик/исполнитель — по ролям БД, а не по процессам. Дедлайн прогона
+  ставит **FSM-гвард** (`deadline_at` в state, проверка перед LLM-узлами), не таймаут
+  HTTP-границы; `asyncio.timeout` на границе API — возможная деталь целевого контура,
+  не дедлайн прогона (BL-053).
+- **Очередь в целевом контуре — arq поверх Valkey:** arq хранит задачи в zset и
+  строковых ключах, **Streams не используются** (BL-053, решение 2026-11-26).
+  Ретраи джобов на уровне очереди не проектировались: ретраи — политика M1 в FSM.
+- **PostgreSQL — единственное хранилище истины** (данные + pgvector + настройки +
+  трейс + аудит). Раздельные psycopg-пулы по ролям: планировщик (`agent_planner` —
+  retrieval, настройки, `EXPLAIN`, INSERT заявок S09), исполнитель (`agent_ro` —
+  read-only, RLS + `SET LOCAL app.user_id`, без служебных схем), трейс (`agent_trace`,
+  INSERT-only), владелец реестра (`registry_writer`). Pooler — только transaction
+  pooling с `SET LOCAL` (security §2.1).
+- **Neo4j и Valkey — производные:** потеря Valkey — деградация скорости; потеря Neo4j —
+  деградация планирования («путь не найден»), данные и семантика — в PG (снапшот
+  перестраивается из реестра; `ensure_synced` на старте прогона — S35, ADR-006 §4.3).
+- **Guardrails и порты — библиотеки, не сервисы:** компоненты того же кода, что и FSM
+  (порты приложения); AST-валидатор живёт в `application/services/validate_sql_service.py`
+  (пакет `infrastructure/guardrails` — пустая заготовка).
 - **Слои и порты** (code-architecture-draft, AGENTS «Architecture Boundaries»):
-  `composition` (DI-сборка) над двумя НЕЗАВИСИМЫМИ ногами — `orchestration`
-  (только рёбра графа LangGraph) и `infrastructure` (адаптеры: routerai-провайдер,
-  pgvector, neo4j, sqlglot, Valkey, DevToken/OIDC; единственный вместе с
-  composition читает `config`) — обе внутрь: `application` (сервисы узлов + порты
-  `LLMProvider`, `VectorStore`, `SchemaGraphStore`, `SQLExecutor`, `SemanticCache`,
-  `AuthProvider`, `Tracer`, `BudgetGuard`; инфраструктура реализует только порты)
-  → `domain` (сущности AgentState, JoinPlan, JoinEdge, QueryPlan, QueryStep,
-  ResultCompact). Точки входа `apps` — над `composition`; `apps → {infrastructure,
-  orchestration, config}` запрещены напрямую (приложение не импортирует адаптеры,
-  граф и конфиг минуя composition). `orchestration` ↔
-  `infrastructure` независимы (линейная цепочка «orchestration → infrastructure»
-  из прежней формулировки — FIX-018). Правила импортов проверяются `import-linter`
-  (`[tool.importlinter]` в pyproject.toml, 10 контрактов — S30).
-- **Роутер моделей — свойство провайдера:** `LLMProvider.complete(role, ...)` с тремя
-  ролями `cheap / mid / strong`; узлы не знают конкретных моделей (ADR-007). Смена
-  провайдера (routerai ↔ локальный Ollama) — переменная окружения, без правки узлов
-  (NFR-7). Тулы принудительных форматов регистрируются в composition-слое (ADR-008).
-- **Data Plane не публикует порты наружу**; приложение — единственный клиент
-  `agent_ro` (read-only, timeout 30s, one-time hardening — ADR-005). Valkey и Neo4j —
-  вне PostgreSQL, оба — производные: потеря содержимого Valkey — деградация
-  скорости; потеря Neo4j — деградация планирования («путь не найден»), данные и
-  семантика — в PG (перестройка снапшота из реестра).
-- **Потоки данных:** вопрос и права — внутрь state машины; наружу — только LLM-промпты
-  (текст вопроса + DDL разрешённых таблиц) и запись трейса/аудита. Результаты SQL к
-  LLM уходят только через `compact_result`: `row_count`, агрегаты, ≤ 20 строк и
-  флаги усечения/`approximate`; сырые строки сверх N к LLM не ходят никогда — ни на
-  лёгком пути, ни после `merge_results`. **Аудит (S8) — отдельная append-only
-  таблица, отдельно от трейсов** (пользователь, вопрос, SQL, `edge_id`,
-  `graph_version`, строки, отказы, стоимость, уровни моделей).
-- **Наблюдаемость (observability.md, ADR-010):** OTel-instrumentation —
-  **fastapi** (hendler-спаны), **psycopg** (SQL-спаны), **httpx** (LLM-вызовы);
-  трейс прогона — в `query_trace` (system of record: включая `node_timings`/
-  `ttft_ms`); live — спаны OTLP в Jaeger, метрики — скрейп `/metrics` (источник —
-  Streamlit-демо) Prometheus'ом, дашборды и поиск трейсов — Grafana, уведомления —
-  Alertmanager; логи — структурные JSON в stdout подов; алерт-правила — по
-  симптомным сигналам (§4 observability.md).
-- **Точки роста за портами** (не меняя схему): `VectorStore` → отдельная векторная БД
-  при миллионах точек; `SchemaGraphStore` → альтернативное хранилище снапшота
-  (BFS по adjacency — критерий переключения, D-015); `AuthProvider` → корпоративный
-  SSO; `AccessPolicy` → внешний policy-движок (revisit ADR-005); `SQLExecutor` →
-  внешний источник SAP (спека QuerySpec по HTTPS — ручка на ABAP строит Open SQL и
-  проверяет права; ADR-011).
+  `composition` (DI-сборка) над двумя НЕЗАВИСИМЫМИ ногами — `orchestration` (только рёбра
+  графа LangGraph) и `infrastructure` (адаптеры: провайдер LLM, pgvector, neo4j, sqlglot,
+  Valkey, DevToken/OIDC; единственный вместе с composition читает `config`) — обе внутрь:
+  `application` (сервисы узлов + порты `LLMProvider`, `VectorStore`, `SchemaGraphStore`,
+  `SQLExecutor`, `SemanticCache`, `AuthProvider`, `PermissionStore`, `EdgeProposalStore`,
+  `Tracer`, `BudgetGuard`, `GraphRunner`, `InterruptGate`, `CatalogRevision`)
+  → `domain` (AgentState, JoinPlan, JoinEdge, QueryPlan, QueryStep, ResultCompact).
+  Точки входа `apps` — над `composition`; `apps → {infrastructure, orchestration, config}`
+  запрещены напрямую. `orchestration` ↔ `infrastructure` независимы. Правила проверяются
+  `import-linter` (10 контрактов, S30).
+- **Роутер моделей — свойство провайдера:** `LLMProvider.complete(role, ...)`, три роли
+  `cheap / mid / strong`; узлы не знают конкретных моделей (ADR-007). Смена провайдера
+  (routerai ↔ LM Studio) — переменная окружения; локальный шлюз — дефолт (D-020).
+- **Потоки данных:** вопрос и права — внутрь FSM; наружу — только LLM-промпты (вопрос +
+  DDL разрешённых таблиц) и запись трейса/аудита. Результаты SQL уходят к LLM только
+  через `compact_result` (`row_count`, агрегаты, ≤ 20 строк, флаги); сырые строки —
+  никогда. Аудит (S8) — append-only, отдельно от трейсов.
+- **Наблюдаемость:** в MVP — JSONL-трейс + консольные события (CompositeTracer);
+  таблица `query_trace` — system of record по канону, писатель — BL-021 (не построен).
+  Live-слой (OTel/Jaeger/Prometheus/Grafana/Alertmanager, ADR-010) — целевой, ДЗ-06/S18.
+- **Точки роста за портами** (не меняя схему): `VectorStore` → отдельная векторная БД;
+  `SchemaGraphStore` → альтернативное хранилище снапшота (BFS по adjacency — D-015);
+  `AuthProvider` → корпоративный SSO; `SQLExecutor` → внешний источник SAP (QuerySpec по
+  HTTPS, ADR-011); `CatalogRevision` → ревизия каталога для A-lite (S47).
 
 ---
 
 ## Трассировка
 
-Ревизии: v1.8 (развёртывание N1: agent-api/agent-worker, k8s, NetworkPolicy, OTel) · Связанные ADR: ADR-002…011 · Канон: hw-01/README.md §3.2 (развёртывание — N1 ревью-03)
+Ревизии: v2.0 (as-is / целевое, BL-053, S36) · v1.9 (пул agent_planner, заявки) · v1.8 (N1: agent-api/agent-worker, k8s, OTel) · Связанные ADR: ADR-002…011, ADR-013 · Канон: hw-01/README.md §3.2

@@ -1,7 +1,7 @@
 # Sequence Diagram — сквозной путь тяжёлого запроса (с декомпозицией)
 
-- **Статус:** каноническая схема v1.4 (2026-11-18 — пост-приёмочный патч по отзыву (D-019): T2-исходы уточнены (approximate/matview — через interpret_result, async/отказ — терминал), ретрай шага явен. v1.3 — k путей, M1, probe, compact_result, флаги; v1.2 — Neo4j; v1.1 — ревизия 02)
-- **Сценарий:** «Топ-10 категорий продуктов по выручке среди клиентов, пришедших из ads-кампаний за Q4 2026, и их средний чек» — джойн 5 таблиц, срабатывает T1
+- **Статус:** каноническая схема v1.5 (2026-12-02 — S36: схема помечена как целевой тяжёлый путь (декомпозиция — до feat-017 `plan_query` заглушка; кэш-адаптер — S16, порт есть); «джойн пяти таблиц» → 4 (BL-052: кап JoinPlan = 4, порог T1 ≥ 4). v1.4 — 2026-11-18: T2-исходы уточнены (approximate/matview — через interpret_result, async/отказ — терминал), ретрай шага явен. v1.3 — k путей, M1, probe, compact_result, флаги; v1.2 — Neo4j; v1.1 — ревизия 02)
+- **Сценарий:** «Топ-10 категорий продуктов по выручке среди клиентов, пришедших из ads-кампаний за Q4 2026, и их средний чек» — джойн 4 таблиц (кап JoinPlan), срабатывает T1; декомпозиция — целевое (на стенде `plan_query` — заглушка «не декомпозировать»)
 - **Требования prd.md:** FR-1…FR-8, FR-12
 - **Связанные:** state-agent.md (та же FSM в state-нотации), c4-l3-agent.md (компоненты), ADR-002, ADR-004, ADR-005, ADR-006, ADR-007, ADR-009
 
@@ -16,14 +16,14 @@ sequenceDiagram
     participant PJ as plan_joins (qwen — cheap)
     participant SK as build_skeleton (код)
     participant PQ as plan_query (deepseek — mid, reasoning)
-    participant GS as Шаг: generate_step_sql<br/>(deepseek; retry по M1)
-    participant V as validate_sql (код): AST + ACL + скелет + граф
-    participant EX as execute_sql (код): agent_ro
+    participant GS as Шаг — generate_step_sql (deepseek, retry по M1)
+    participant V as validate_sql (код) — AST + ACL + скелет + граф
+    participant EX as execute_sql (код) — agent_ro
     participant MG as merge_results (код)
     participant CR as compact_result (код)
     participant IR as interpret_result (glm — strong)
-    participant DB as PostgreSQL<br/>(данные, pgvector, настройки)
-    participant NEO as Neo4j<br/>(граф связей)
+    participant DB as PostgreSQL (данные, pgvector, настройки)
+    participant NEO as Neo4j (граф связей)
 
     U->>RA: вопрос + identity (проверенный токен)
     RA->>DB: agent_user_roles, agent_permissions<br/>(per-user кэш · версия — счётчик settings_version)
@@ -46,8 +46,8 @@ sequenceDiagram
 
     OR->>PJ: вопрос + допущения + scope
     PJ->>DB: retrieval: DDL, глоссарий, usage_notes (фильтр scope)
-    PJ->>NEO: find_join_paths: k взвешенных путей по снапшоту реестра<br/>(active-рёбра, фильтр intent_tags/temporal; graph_version — ADR-006 §4.3)
-    PJ->>PJ: Reason: ранжирование топ-5 — ребро<br/>«заказ атрибутирован кампании»; JoinPlan: 5 таблиц<br/>→ T1 срабатывает (код, ≥ 4 таблиц)
+    PJ->>NEO: find_join_paths: k взвешенных путей по снапшоту реестра<br/>(active-рёбра, фильтр intent_tags/temporal· graph_version — ADR-006 §4.3)
+    PJ->>PJ: Reason: ранжирование топ-5 — ребро<br/>«заказ атрибутирован кампании»· JoinPlan: 4 таблицы<br/>→ T1 срабатывает (код, ≥ 4 таблиц· декомпозиция — целевая)
     PJ->>SK: JoinPlan (edge_id рёбер)
     SK->>SK: JOIN-скелет от кода: ключи, тип,<br/>mandatory_predicates → skeleton_hash
     SK->>PQ: скелет (T1 — декомпозиция)
@@ -56,12 +56,12 @@ sequenceDiagram
 
     loop каждый шаг s1..s3
         PQ->>GS: purpose + шаблон + статистика key-set
-        GS->>GS: наполнение шага скелетом (mid ·<br/>попытка 2 — та же модель + текст ошибки; попытка 3 — эскалация)
+        GS->>GS: наполнение шага скелетом (mid ·<br/>попытка 2 — та же модель + текст ошибки· попытка 3 — эскалация)
         GS->>V: SQL шага
         V->>V: полный обход AST + ACL (вкл. колонки джойна)<br/>+ skeleton_hash + mandatory_predicates<br/>+ джойны ⊆ edge_id + ANY(:keys) на whitelist-колонке
 
         alt нарушения — галлюцинация (таблицы/колонки нет)
-            V->>GS: diagnose шага → retry по M1<br/>(≤ 3 на узел; исчерпание → fail)
+            V->>GS: diagnose шага → retry по M1<br/>(≤ 3 на узел· исчерпание → fail)
         end
         alt таблица существует, но вне прав
             V-->>U: degrade: отказ/вариант без retry → done
@@ -71,7 +71,7 @@ sequenceDiagram
         EX->>DB: SELECT ... WHERE x = ANY(:keys)<br/>чанки по 1000 · промежуточный key-set без LIMIT<br/>кап кардинальности 50 000 · REPEATABLE READ
 
         alt 0 строк
-            EX->>EX: probe COUNT (код): пусто и с ослабленным фильтром<br/>→ валидный пустой ответ; подозрение на джойн → diagnose
+            EX->>EX: probe COUNT (код): пусто и с ослабленным фильтром<br/>→ валидный пустой ответ· подозрение на джойн → diagnose
         end
         alt пустой key-set
             EX-->>U: short-circuit: «данных нет» → done
@@ -95,6 +95,11 @@ sequenceDiagram
 
 ## Чтение схемы
 
+- **Схема — целевой тяжёлый путь.** As-is: лёгкий путь (без декомпозиции:
+  `plan_joins → build_skeleton → generate_sql → validate_sql → check_cost → execute_sql →
+  compact_result`) + заглушка `plan_query` («не декомпозировать»); декомпозиция и реплей
+  шагов из кэша — целевое (feat-017; кэш-адаптер — S16, порт `SemanticCache` есть,
+  адаптер не собран).
 - **Номера шагов и LLM-вызовы:** вход и права (рубеж 1 — фильтрация мира начинается
   с `resolve_access`), clarify, кэш-lookup, план декомпозиции, цикл шагов, merge →
   `compact_result` → объяснение и `put`. Сообщения к LLM — только через узлы clarify,
@@ -140,4 +145,4 @@ sequenceDiagram
 
 ## Трассировка
 
-Ревизии: v1.4 (T2-исходы уточнены, ретрай шага явен) · Связанные ADR: ADR-002, ADR-004, ADR-005, ADR-006, ADR-007, ADR-009 · Канон: hw-01/README.md §2, §3.1
+Ревизии: v1.5 (as-is/целевое; 4 таблицы — BL-052) · v1.4 (T2-исходы уточнены, ретрай шага явен) · Связанные ADR: ADR-002, ADR-004, ADR-005, ADR-006, ADR-007, ADR-009 · Канон: hw-01/README.md §2, §3.1
