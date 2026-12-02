@@ -51,7 +51,7 @@
     {
       "id": "feat-003",
       "name": "Конфиг и LLM-клиент шлюза",
-      "description": "Settings (pydantic-settings, fail-fast на обязательных переменных) и OpenAI-совместимый клиент routerai.ru: три роли cheap/mid/strong (qwen/deepseek/glm из hw-01 §4.2), экспоненциальный backoff 1→2→4с с jitter (ADR-007 §4.3), circuit breaker (5 сбоев подряд → пауза 60с), учёт расхода бюджета (кап 2₽ на запрос).",
+      "description": "Settings (pydantic-settings, fail-fast на обязательных переменных) и OpenAI-совместимый клиент шлюза: облако routerai.ru или локальный LM Studio (D-020: пустой `LLM_BASE_URL` → `http://127.0.0.1:1234/v1`; локально — одна модель на все роли, цены 0): три роли cheap/mid/strong (qwen/deepseek/glm из hw-01 §4.2 на облаке), экспоненциальный backoff 1→2→4с с jitter (ADR-007 §4.3), circuit breaker (5 сбоев подряд → пауза 60с), учёт расхода бюджета (кап 2₽ на запрос).",
       "behavior": "Клиент принимает роль (cheap/mid/strong) и возвращает ответ; при HTTP 429/5xx — backoff и circuit breaker по коду; при превышении бюджета — исключение до вызова. В тестах — только моки шлюза.",
       "verification": "uv run pytest src/tests/unit/test_llm_client.py src/tests/unit/test_settings.py -q",
       "dependencies": [
@@ -77,7 +77,7 @@
       "id": "feat-004",
       "name": "State machine на LangGraph",
       "description": "Каркас графа агента: состав 15 узлов hw-01 §2.1 (resolve_access, clarify, plan_joins, build_skeleton, plan_query, generate_sql, generate_step_sql, validate_sql, check_cost, execute_sql, merge_results, compact_result, diagnose_error, interpret_result, degrade) как заглушки, маршрутизация на коде (T1/T2-ветвления, probe COUNT, ветка декомпозиции), два уровня предохранителей: per-node счётчики ≤ 3 (политика M1) + recursion_limit на весь граф (ADR-002 v1.2), CLI-точка входа",
-      "behavior": "`uv run python -m apps.cli \"вопрос\" --fsm` прогоняет вопрос через FSM (LangGraph: 15 узлов-заглушек hw-01 §2.1, happy-path порядок по state-agent v1.5, T1 выключен до feat-017) и печатает порядок обхода + терминальный исход; LLM не может изменить маршрут (route_flags/retry_count пишет только код — тест-инвариант); попытки ограничены двумя уровнями кода (per-node ≤ 3 по M1 + recursion_limit) и глобальными капами (≤ 8 вызовов / ≤ 90 s / ≤ 2 ₽ → budget_stop); все 9 терминальных исходов FSM достижимы и различимы в payload; контур исполнения один — FSM (тул-контур удалён — BL-048/D-041, S39)",
+      "behavior": "`uv run python -m apps.cli \"вопрос\" --fsm` прогоняет вопрос через FSM (LangGraph: 15 узлов-заглушек hw-01 §2.1, happy-path порядок по state-agent v1.9, T1 выключен до feat-017) и печатает порядок обхода + терминальный исход; LLM не может изменить маршрут (route_flags/retry_count пишет только код — тест-инвариант); попытки ограничены двумя уровнями кода (per-node ≤ 3 по M1 + recursion_limit) и глобальными капами (≤ 8 вызовов / ≤ 90 s / ≤ 2 ₽ → budget_stop); все 9 терминальных исходов FSM достижимы и различимы в payload; контур исполнения один — FSM (тул-контур удалён — BL-048/D-041, S39)",
       "verification": "uv run pytest src/tests/unit/test_graph.py -q",
       "dependencies": [
         "feat-001",
@@ -138,7 +138,7 @@
     {
       "id": "feat-006",
       "name": "Векторная память (pgvector)",
-      "description": "Четыре типа документов в pgvector: DDL с комментариями колонок, связи с семантикой (meaning/usage_notes), бизнес-глоссарий, few-shot «вопрос → SQL». Загрузка в seed; поиск с фильтром по правам пользователя (недоступное — не существует в retrieval).",
+      "description": "Четыре типа документов в pgvector: DDL с комментариями колонок, связи с семантикой (meaning/usage_notes), бизнес-глоссарий, few-shot «вопрос → SQL». Индексация знаний — `make index-knowledge` (apps/index_knowledge.py, S06; демо-данные — миграциями); поиск с фильтром по правам пользователя (недоступное — не существует в retrieval).",
       "behavior": "Поиск по эмбеддингу возвращает только документы разрешённых таблиц; в выдачу входят глоссарий-определения и few-shot для релевантных таблиц; недоступные таблицы не попадают в контекст даже при близком совпадении.",
       "verification": "make infra-up && uv run pytest src/tests/integration/test_vector_memory.py -q",
       "dependencies": [
@@ -296,8 +296,8 @@
     {
       "id": "feat-012",
       "name": "check_cost (EXPLAIN-порог T2)",
-      "description": "EXPLAIN (без ANALYZE) над валидированным SQL, сравнение оценки стоимости с порогом T2; тяжёлый запрос → план_query (feat-017), в норме → execute_sql. Без LLM. Веха: выпускная (после ДЗ-05, вместе с декомпозицией feat-017 — hw-plan §7).",
-      "behavior": "Для валидного SQL узел возвращает оценку EXPLAIN и вердикт; при превышении порога — исход в декомпозицию; EXPLAIN ANALYZE не вызывается никогда.",
+      "description": "EXPLAIN (без ANALYZE) над валидированным SQL, сравнение оценки стоимости с порогом T2; тяжёлый одиночный план → async/matview/approximate/отказ (ADR-004 v1.4 — декомпозиция НЕ выполняется), в норме → execute_sql; структурный T1 → feat-017. Без LLM. Веха: выпускная (после ДЗ-05, вместе с декомпозицией feat-017 — hw-plan §7).",
+      "behavior": "Для валидного SQL узел возвращает оценку EXPLAIN и вердикт; при превышении порога — терминальный исход/approximate (не декомпозиция); EXPLAIN ANALYZE не вызывается никогда.",
       "verification": "make infra-up && uv run pytest src/tests/integration/test_check_cost.py -q",
       "dependencies": [
         "feat-011",
@@ -322,8 +322,8 @@
     {
       "id": "feat-013",
       "name": "SQLExecutor: узел execute_sql (тул run_sql удалён — BL-048/D-041)",
-      "description": "Выполнение под read-only ролью agent_ro: LIMIT 1000, statement_timeout 30s. Ошибка SQL → diagnose_error, пустой результат → probe COUNT (state-agent v1.4). Тул run_sql (function calling, ДЗ-02) и свободный вход удалены (BL-048/D-041, S39) — исполнение пользовательского SQL только узлом execute_sql на ребре FSM после validate_sql. Артефакты ДЗ-02 (JSON-схема тулa, function-calling цикл в apps.cli, SOP) — исторические; воспроизведение — milestone/v2 (якорь ДЗ-03; ДЗ-04 — milestone/v3, D-041).",
-      "behavior": "Узел execute_sql исполняет валидированный SQL под read-only ролью agent_ro (LIMIT 1000, timeout 30s, extended protocol против multi-command — S13); SQL-ошибка маршрутизирует в diagnose_error, 0 строк — probe COUNT (state-agent v1.4); read-only проверен попыткой INSERT (рубеж 5 ADR-005). С S35 (0011, аудит E2): исполнитель выставляет app.allowed_tables из ctx.scope (проверенные права identity, не текст SQL); пустой scope — 0 строк (fail-closed), таблица вне прав — 0 строк даже при обходе валидатора; проба COUNT идёт тем же скоупом. (S39/BL-048/D-041: тул run_sql за единым рубежом S31 удалён вместе с тул-контуром — валидация всегда FSM-ребро; поведение узла не менялось; регрессия «SQL чужой таблицы не доходит до исполнителя» живёт в FSM-корпусе test_validate_sql.)",
+      "description": "Выполнение под read-only ролью agent_ro: LIMIT 1000, statement_timeout 30s. Ошибка SQL → diagnose_error, пустой результат → probe COUNT (state-agent v1.9). Тул run_sql (function calling, ДЗ-02) и свободный вход удалены (BL-048/D-041, S39) — исполнение пользовательского SQL только узлом execute_sql на ребре FSM после validate_sql. Артефакты ДЗ-02 (JSON-схема тулa, function-calling цикл в apps.cli, SOP) — исторические; воспроизведение — milestone/v2 (якорь ДЗ-03; ДЗ-04 — milestone/v3, D-041).",
+      "behavior": "Узел execute_sql исполняет валидированный SQL под read-only ролью agent_ro (LIMIT 1000, timeout 30s, extended protocol против multi-command — S13); SQL-ошибка маршрутизирует в diagnose_error, 0 строк — probe COUNT (state-agent v1.9); read-only проверен попыткой INSERT (рубеж 5 ADR-005). С S35 (0011, аудит E2): исполнитель выставляет app.allowed_tables из ctx.scope (проверенные права identity, не текст SQL); пустой scope — 0 строк (fail-closed), таблица вне прав — 0 строк даже при обходе валидатора; проба COUNT идёт тем же скоупом. (S39/BL-048/D-041: тул run_sql за единым рубежом S31 удалён вместе с тул-контуром — валидация всегда FSM-ребро; поведение узла не менялось; регрессия «SQL чужой таблицы не доходит до исполнителя» живёт в FSM-корпусе test_validate_sql.)",
       "verification": "make infra-up && uv run pytest src/tests/integration/test_execute_sql.py -q",
       "dependencies": [
         "feat-002"
