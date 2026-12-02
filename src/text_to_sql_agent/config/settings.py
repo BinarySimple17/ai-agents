@@ -209,6 +209,10 @@ class Settings(BaseSettings):
 
     # --- Трейс (FR-11): JSONL вне git; дефолт — канонный путь наблюдаемости ---
     trace_jsonl_path: Path = Path(".harness/traces/trace.jsonl")
+    # Писатель query_trace/agent_audit (S49/feat-026): DB-канал включается по
+    # умолчанию (FR-11 — строка на каждый прогон), выключается для юнит-тестов
+    # без БД. Сбой записи при True — fail-open (security §2.2), не отказ прогона.
+    trace_db_enabled: bool = True
 
     @property
     def agent_planner_dsn(self) -> str:

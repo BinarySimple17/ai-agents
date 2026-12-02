@@ -1,0 +1,271 @@
+"""Юнит-тесты писателя query_trace/agent_audit (S49/feat-026, Tasks 2-3).
+
+БД не нужна: запись проверяется двойником `psycopg.connect` (перехват SQL и
+параметров), fail-open — двойником, бросающим OperationalError. Проверяется:
+- node/attempt восстанавливаются по graph.node (сервисы не правятся);
+- ttft стрима / None буфера, стоимость, статус done→ok;
+- Decimal не валит jsonb (BL-059), допущения — pydantic-модели;
+- agent_audit пишется только при отказе (denied/validator/identity),
+  дубли события+state дедуплицируются;
+- недоступная БД → событие trace_write_failed, прогон не падает;
+- composition-обёртка не пишет строку на interrupt-паузе.
+"""
+
+from decimal import Decimal
+
+import psycopg
+import pytest
+
+from text_to_sql_agent.application.ports.tracer import (
+    EVENT_LLM_COMPLETE,
+    EVENT_LLM_TIMEOUT,
+    EVENT_TRACE_WRITE_FAILED,
+    EVENT_VALIDATE_SQL_VERDICT,
+)
+from text_to_sql_agent.composition.trace_writer_runner import TraceWriterRunner
+from text_to_sql_agent.domain.entities import Assumption, Trace
+from text_to_sql_agent.infrastructure.observability.pg_trace_writer import PgTraceWriter
+
+_DSN = "postgresql://agent_trace:secret@127.0.0.1:5432/agent"
+_TRACE_ID = "0123456789abcdef0123456789abcdef"
+
+
+class _RecordingTracer:
+    def __init__(self) -> None:
+        self.events: list[Trace] = []
+
+    def record(self, trace: Trace) -> None:
+        self.events.append(trace)
+
+
+class _FakeCursor:
+    def __init__(self, log: list[tuple[str, tuple]]) -> None:
+        self._log = log
+
+    def execute(self, sql: str, params: tuple) -> None:
+        self._log.append((sql, params))
+
+    def __enter__(self) -> "_FakeCursor":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+
+class _FakeConnection:
+    def __init__(self, log: list[tuple[str, tuple]]) -> None:
+        self._log = log
+
+    def cursor(self) -> _FakeCursor:
+        return _FakeCursor(self._log)
+
+    def __enter__(self) -> "_FakeConnection":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+
+@pytest.fixture()
+def executed(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, tuple]]:
+    log: list[tuple[str, tuple]] = []
+    monkeypatch.setattr(
+        "text_to_sql_agent.infrastructure.observability.pg_trace_writer.psycopg.connect",
+        lambda _dsn, **_kwargs: _FakeConnection(log),
+    )
+    return log
+
+
+def _state(**overrides: object) -> dict:
+    state: dict = {
+        "trace_id": _TRACE_ID,
+        "user_id": "u_analyst",
+        "question": "Сколько заказов у клиентов из РФ?",
+        "assumptions": [Assumption(source="user_answer", text="за 2026 год")],
+        "join_plan": {
+            "edges": [{"edge_id": "e_orders_items"}, {"edge_id": "e_orders_customers"}],
+            "tables": ["orders", "order_items", "customers"],
+        },
+        "graph_version": 3,
+        "query_plan": None,
+        "sql": "SELECT count(*) FROM orders",
+        "retry_count": 1,
+        "budget_used": {"llm_calls": 3, "rub": 0.42},
+        "row_count": 400,
+        "truncated": False,
+        "approximate": False,
+        "incomplete": False,
+        "validation": None,
+        "outcome": "done",
+    }
+    state.update(overrides)
+    return state
+
+
+def _feed_call(
+    writer: PgTraceWriter, *, node: str = "generate_sql", ttft: int | None = None
+) -> None:
+    writer.record(Trace(event="graph.node", payload={"node": node}))
+    writer.record(
+        Trace(
+            event=EVENT_LLM_COMPLETE,
+            payload={
+                "role": "mid",
+                "model": "mid-1",
+                "ttft_ms": ttft,
+                "latency_ms": 5200,
+                "tokens_in": 3100,
+                "tokens_out": 210,
+                "cost_rub": 0.18,
+            },
+        )
+    )
+
+
+class TestQueryTraceRow:
+    def test_one_insert_status_cost_and_join_plan(self, executed) -> None:
+        writer = PgTraceWriter(_DSN)
+        _feed_call(writer, ttft=1400)
+        writer.write_run(_state(), latency_ms=6000)
+
+        assert len(executed) == 1  # без отказа — только query_trace
+        params = executed[0][1]
+        assert str(params[0]) == "01234567-89ab-cdef-0123-456789abcdef"
+        assert params[1] == "u_analyst"
+        assert params[2] == "Сколько заказов у клиентов из РФ?"
+        assert params[3].obj == [{"source": "user_answer", "text": "за 2026 год"}]
+        assert params[4].obj == {
+            "edge_ids": ["e_orders_items", "e_orders_customers"],
+            "tables": ["orders", "order_items", "customers"],
+        }
+        assert params[5] == "3"
+        assert params[9] == 6000  # latency_ms
+        assert params[10] == 1400  # ttft первого llm.complete
+        assert params[11] == Decimal("0.42")
+        assert params[17] == "ok"  # done → ok (CHECK query_trace)
+
+    def test_node_and_attempt_restored_from_graph_node(self, executed) -> None:
+        writer = PgTraceWriter(_DSN)
+        writer.record(Trace(event="graph.node", payload={"node": "generate_sql"}))
+        for _ in range(2):  # два llm.* в одном визите узла
+            writer.record(
+                Trace(
+                    event=EVENT_LLM_COMPLETE,
+                    payload={"role": "mid", "model": "mid-1", "latency_ms": 100},
+                )
+            )
+        writer.write_run(_state())
+        timings = executed[0][1][12].obj
+        assert [timing["node"] for timing in timings] == ["generate_sql", "generate_sql"]
+        assert [timing["attempt"] for timing in timings] == [1, 2]
+
+    def test_timeout_entry_and_null_ttft(self, executed) -> None:
+        writer = PgTraceWriter(_DSN)
+        writer.record(Trace(event="graph.node", payload={"node": "diagnose_error"}))
+        writer.record(
+            Trace(
+                event=EVENT_LLM_TIMEOUT,
+                payload={"role": "cheap", "elapsed_ms": 15000, "timeout_s": 15.0},
+            )
+        )
+        writer.write_run(_state(outcome="degrade"))
+        params = executed[0][1]
+        assert params[10] is None  # ttft не измерен — NULL, не 0
+        timing = params[12].obj[0]
+        assert timing["timeout"] is True
+        assert timing["timeout_s"] == 15.0
+        assert params[17] == "degrade"
+
+    def test_decimal_in_state_does_not_break_jsonb(self, executed) -> None:
+        # BL-059: Decimal в payload валит json.dumps — маппинг типов на границе
+        writer = PgTraceWriter(_DSN)
+        writer.write_run(_state(query_plan={"estimated_cost": Decimal("1.25")}))
+        assert executed[0][1][6].obj == {"estimated_cost": 1.25}
+
+
+class TestAuditRow:
+    def test_denied_validation_writes_audit_once(self, executed) -> None:
+        writer = PgTraceWriter(_DSN)
+        _feed_call(writer)
+        writer.record(
+            Trace(
+                event=EVENT_VALIDATE_SQL_VERDICT,
+                payload={"outcome": "denied", "issues_count": 1},
+            )
+        )
+        writer.write_run(
+            _state(outcome="degrade", validation={"outcome": "denied", "issues_count": 1})
+        )
+        assert len(executed) == 2  # trace + audit
+        audit = executed[1][1]
+        assert audit[0] == "u_analyst"
+        assert audit[3] == "e_orders_items,e_orders_customers"
+        assert audit[5] == 400
+        refusals = audit[6].obj
+        assert len(refusals) == 1  # событие и state — один отказ
+        assert refusals[0]["class"] == "acl_denied"
+        assert refusals[0]["outcome"] == "degrade"
+
+    def test_identity_reject_writes_audit(self, executed) -> None:
+        writer = PgTraceWriter(_DSN)
+        writer.write_run(_state(outcome="rejected", validation=None, budget_used={}))
+        assert len(executed) == 2
+        assert [item["class"] for item in executed[1][1][6].obj] == ["identity_rejected"]
+
+    def test_clean_run_has_no_audit(self, executed) -> None:
+        writer = PgTraceWriter(_DSN)
+        writer.write_run(_state())
+        assert len(executed) == 1
+
+
+class TestFailOpen:
+    def test_unavailable_db_emits_event_and_does_not_raise(self, monkeypatch) -> None:
+        fallback = _RecordingTracer()
+
+        def _down(_dsn: str, **_kwargs: object) -> None:
+            raise psycopg.OperationalError("trace db down")
+
+        monkeypatch.setattr(
+            "text_to_sql_agent.infrastructure.observability.pg_trace_writer.psycopg.connect",
+            _down,
+        )
+        writer = PgTraceWriter(_DSN, fallback_tracer=fallback)
+        writer.write_run(_state())  # не бросает — fail-open (security §2.2)
+        events = [trace.event for trace in fallback.events]
+        assert events == [EVENT_TRACE_WRITE_FAILED]
+
+
+class _FakeWriter:
+    def __init__(self) -> None:
+        self.calls: list[tuple[dict, int | None]] = []
+
+    def write_run(self, state: dict, *, latency_ms: int | None = None) -> None:
+        self.calls.append((state, latency_ms))
+
+
+class _FakeRunner:
+    def __init__(self, result: dict) -> None:
+        self._result = result
+
+    def run(self, state, *, thread_id=None):
+        return self._result
+
+    def resume(self, answer, *, thread_id, question=None):
+        return self._result
+
+
+class TestTraceWriterRunner:
+    def test_interrupt_does_not_write(self) -> None:
+        writer = _FakeWriter()
+        runner = TraceWriterRunner(_FakeRunner({"interrupted": True}), writer)  # type: ignore[arg-type]
+        runner.run({"question": "q"})
+        assert writer.calls == []
+
+    def test_terminal_writes_with_latency(self) -> None:
+        writer = _FakeWriter()
+        result = _state()
+        runner = TraceWriterRunner(_FakeRunner(result), writer)  # type: ignore[arg-type]
+        runner.run({"question": "q"})
+        assert len(writer.calls) == 1
+        assert writer.calls[0][0]["trace_id"] == _TRACE_ID
+        assert isinstance(writer.calls[0][1], int)

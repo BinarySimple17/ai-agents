@@ -75,6 +75,8 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_LLM_REJECT,
     EVENT_LLM_RETRY,
     EVENT_LLM_TIMEOUT,
+    PAYLOAD_TIMEOUT_S,
+    PAYLOAD_TTFT_MS,
     Tracer,
 )
 from text_to_sql_agent.config.settings import Settings
@@ -270,6 +272,7 @@ class OpenAIProvider:
                     EVENT_LLM_TIMEOUT,
                     role=role,
                     elapsed_ms=round((self._clock() - started) * 1000),
+                    **{PAYLOAD_TIMEOUT_S: self._settings.llm_request_timeout_s},
                 )
                 raise LLMRequestError(
                     f"таймаут шлюза ({self._settings.llm_request_timeout_s}s) на роли {role}"
@@ -382,6 +385,7 @@ class OpenAIProvider:
                 role=role,
                 elapsed_ms=round((self._clock() - started) * 1000),
                 stream=True,
+                **{PAYLOAD_TIMEOUT_S: self._settings.llm_request_timeout_s},
             )
             raise LLMRequestError(
                 f"таймаут шлюза посреди стрима ({self._settings.llm_request_timeout_s}s)"
@@ -444,7 +448,7 @@ class OpenAIProvider:
             latency_ms=round((self._clock() - started) * 1000),
             budget_used_rub=round(self._budget_used_rub, 6),
             stream=True,
-            ttft_ms=ttft_ms,
+            **{PAYLOAD_TTFT_MS: ttft_ms},
         )
         tool_calls = [
             ToolCall(id=slot["id"], name=slot["name"], arguments=slot["arguments"])
@@ -578,5 +582,8 @@ class OpenAIProvider:
             cost_rub=round(cost_rub, 6),
             latency_ms=round(latency_s * 1000),
             budget_used_rub=round(self._budget_used_rub, 6),
+            # Буферизованный вызов: TTFT не измеряется — честный NULL, не latency
+            # (S49 Task 1; латентность вместо TTFT исказила бы NFR-1).
+            **{PAYLOAD_TTFT_MS: None},
         )
         return llm_response

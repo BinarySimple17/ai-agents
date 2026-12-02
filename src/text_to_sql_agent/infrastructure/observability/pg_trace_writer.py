@@ -1,0 +1,366 @@
+"""Писатель трейса в БД (S49/feat-026, BL-021): второй sink порта `Tracer`.
+
+Пишет одну append-only строку `query_trace` на терминальный исход прогона и
+строку `agent_audit` на прогон с отказом по правам/валидатору (FR-11, S8).
+Канал записи — отдельная INSERT-only роль `agent_trace` (security §2.2), DSN —
+`Settings.agent_trace_dsn`; соединение короткоживущее (CLI), без пула.
+
+Две роли одного адаптера:
+- `record(Trace)` — sink событий: копит `node_timings` из `llm.*` (node/attempt
+  восстанавливаются корреляцией по `graph.node` — адаптер шлюза их не знает,
+  observability §2.1) и факты отказов из `validate_sql.verdict`;
+- `write_run(state, latency_ms=…)` — канал PII-полей: снимок терминального state
+  передаёт composition-обёртка (`composition/trace_writer_runner.py`), тексты
+  вопроса/SQL в поток `Tracer` не попадают (observability §2.2).
+
+Fail-open — канон (security §2.2, observability §2.2): недоступная БД трейса не
+ломает прогон; сбой записи даёт событие `trace_write_failed` в fallback-трейсер
+(JSONL/консоль), ответ пользователю не теряется.
+"""
+
+import threading
+import warnings
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+from uuid import UUID, uuid4
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from text_to_sql_agent.application.ports.tracer import (
+    EVENT_GRAPH_NODE,
+    EVENT_LLM_COMPLETE,
+    EVENT_LLM_REJECT,
+    EVENT_LLM_TIMEOUT,
+    EVENT_TRACE_WRITE_FAILED,
+    EVENT_VALIDATE_SQL_VERDICT,
+    PAYLOAD_ATTEMPT,
+    PAYLOAD_CACHE_HIT,
+    PAYLOAD_NODE,
+    PAYLOAD_TIMEOUT,
+    PAYLOAD_TIMEOUT_S,
+    PAYLOAD_TTFT_MS,
+    Tracer,
+)
+from text_to_sql_agent.domain.entities import Trace
+
+# Контракт терминалов FSM (state-agent) → CHECK статусов query_trace (ER).
+# done — протокол ответа, ok — значение колонки (er-data-model, QUERY_TRACE).
+_STATUS_BY_OUTCOME = {
+    "done": "ok",
+    "clarification": "clarification",
+    "degrade": "degrade",
+    "fail": "fail",
+    "overflow": "overflow",
+    "short_circuit": "short_circuit",
+    "rejected": "rejected",
+    "budget_stop": "budget_stop",
+    "degraded_out": "degraded_out",
+}
+_UNKNOWN_OUTCOME_STATUS = "fail"  # fail-closed: чужой исход не маскируется «ok»
+
+# Отказы-классы аудита (security §2, S8): deny по ACL / validator / identity.
+_DENIED_VALIDATION_OUTCOME = "denied"
+_HALLUCINATION_VALIDATION_OUTCOME = "hallucination"
+_CLASS_ACL_DENIED = "acl_denied"
+_CLASS_VALIDATOR_HALLUCINATION = "validator_hallucination"
+_CLASS_IDENTITY_REJECTED = "identity_rejected"
+
+# Таймаут соединения трейс-канала: fail-open не должен задерживать ответ
+# пользователю. libpq на Windows без явного лимита ждёт ~130 с на недоступный
+# хост — 2 с покрывают локальный стенд и не превращают сбой трейса в простой.
+_CONNECT_TIMEOUT_S = 2
+
+_QUERY_TRACE_INSERT = """
+INSERT INTO query_trace (
+    trace_id, user_id, question, assumptions, join_plan, graph_version,
+    query_plan, sql, retry_count, latency_ms, ttft_ms, cost_rub, node_timings,
+    cache_hit, truncated, approximate, incomplete, status
+) VALUES (
+    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+)
+"""
+
+_AGENT_AUDIT_INSERT = """
+INSERT INTO agent_audit (
+    user_id, question, sql, edge_ids, graph_version, row_count, refusals,
+    cost_rub, model_levels
+) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+"""
+
+
+def _jsonable(value: Any) -> Any:
+    """Маппинг state/событий на типы jsonb (BL-059: Decimal валит json.dumps)."""
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, UUID):
+        return str(value)
+    if hasattr(value, "model_dump"):
+        return _jsonable(value.model_dump(mode="json"))
+    if isinstance(value, dict):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_jsonable(item) for item in value]
+    return value
+
+
+def _as_uuid(value: Any) -> UUID:
+    """trace_id ER — uuid, в коде — строка (`RunContext.trace_id`): приводим на границе."""
+    if isinstance(value, UUID):
+        return value
+    if isinstance(value, str):
+        try:
+            return UUID(value)
+        except ValueError:
+            pass
+    return uuid4()
+
+
+def _optional_int(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+class PgTraceWriter:
+    """Sink `Tracer` + запись `query_trace`/`agent_audit` под ролью `agent_trace`."""
+
+    def __init__(self, dsn: str, *, fallback_tracer: Tracer | None = None) -> None:
+        self._dsn = dsn
+        self._fallback = fallback_tracer
+        self._lock = threading.Lock()
+        self._node: str | None = None
+        self._attempt = 0
+        self._node_timings: list[dict[str, Any]] = []
+        self._refusals: list[dict[str, Any]] = []
+        self._latency_by_trace: dict[UUID, int] = {}
+
+    # --- Порт Tracer ---------------------------------------------------------
+    def record(self, trace: Trace) -> None:
+        """Best-effort приём события: сбой буфера не рвёт прогон (observability §2.2)."""
+        try:
+            with self._lock:
+                self._capture(trace)
+        except Exception as exc:  # noqa: BLE001 — fail-open канон
+            warnings.warn(
+                f"PgTraceWriter: событие {trace.event} не обработано ({exc}) — прогон продолжается",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+
+    def _capture(self, trace: Trace) -> None:
+        event = trace.event
+        payload = trace.payload
+        if event == EVENT_GRAPH_NODE:
+            self._node = payload.get(PAYLOAD_NODE)
+            self._attempt = 0  # attempt — порядковый llm.*-вызов внутри визита узла
+            return
+        if event == EVENT_VALIDATE_SQL_VERDICT:
+            outcome = payload.get("outcome")
+            if outcome in (_DENIED_VALIDATION_OUTCOME, _HALLUCINATION_VALIDATION_OUTCOME):
+                # validate_sql.verdict payload: outcome/issues_count (без SQL-текста)
+                self._refusals.append(
+                    {
+                        "class": _CLASS_ACL_DENIED
+                        if outcome == _DENIED_VALIDATION_OUTCOME
+                        else _CLASS_VALIDATOR_HALLUCINATION,
+                        "issues_count": payload.get("issues_count"),
+                    }
+                )
+            return
+        if event == EVENT_LLM_COMPLETE:
+            self._append_timing(payload, timeout=False)
+            return
+        if event == EVENT_LLM_TIMEOUT:
+            self._append_timing(payload, timeout=True)
+            return
+        if event == EVENT_LLM_REJECT:
+            # Конфиг-отказ шлюза — попытка вызова без токенов/стоимости
+            self._append_timing(payload, timeout=False, reject=True)
+
+    def _append_timing(
+        self, payload: dict[str, Any], *, timeout: bool, reject: bool = False
+    ) -> None:
+        self._attempt += 1
+        entry: dict[str, Any] = {
+            PAYLOAD_NODE: self._node,
+            "role": payload.get("role"),
+            "model": payload.get("model"),
+            PAYLOAD_ATTEMPT: self._attempt,
+            PAYLOAD_TTFT_MS: payload.get(PAYLOAD_TTFT_MS),
+            "latency_ms": payload.get("latency_ms", payload.get("elapsed_ms")),
+            "tokens_in": payload.get("tokens_in", 0),
+            "tokens_out": payload.get("tokens_out", 0),
+            "cost_rub": payload.get("cost_rub", 0.0),
+            PAYLOAD_CACHE_HIT: False,
+            PAYLOAD_TIMEOUT: timeout,
+        }
+        if reject:
+            entry["reject"] = True
+            entry["status_code"] = payload.get("status_code")
+        if timeout:
+            entry[PAYLOAD_TIMEOUT_S] = payload.get(PAYLOAD_TIMEOUT_S)
+        self._node_timings.append(entry)
+
+    # --- Канал PII-полей: терминальный state ---------------------------------
+    def write_run(self, state: dict[str, Any], *, latency_ms: int | None = None) -> None:
+        """Записать строку прогона (и аудит при отказе); fail-open."""
+        with self._lock:
+            trace_id = _as_uuid(state.get("trace_id"))
+            if latency_ms is not None:
+                self._latency_by_trace[trace_id] = (
+                    self._latency_by_trace.get(trace_id, 0) + latency_ms
+                )
+            total_latency = self._latency_by_trace.get(trace_id)
+            timings = list(self._node_timings)
+            refusals = list(self._refusals)
+
+        row = self._build_row(state, timings, total_latency)
+        audit = self._build_audit(state, timings, refusals)
+        try:
+            with (
+                psycopg.connect(self._dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn,
+                conn.cursor() as cur,
+            ):
+                cur.execute(_QUERY_TRACE_INSERT, row)
+                if audit is not None:
+                    cur.execute(_AGENT_AUDIT_INSERT, audit)
+        except Exception as exc:  # noqa: BLE001 — fail-open: потеря строки допустима
+            self._report_failure(exc)
+        finally:
+            with self._lock:
+                self._reset()
+
+    def _reset(self) -> None:
+        self._node = None
+        self._attempt = 0
+        self._node_timings.clear()
+        self._refusals.clear()
+        self._latency_by_trace.clear()
+
+    def _report_failure(self, exc: Exception) -> None:
+        if self._fallback is not None:
+            self._fallback.record(
+                Trace(event=EVENT_TRACE_WRITE_FAILED, payload={"detail": str(exc)})
+            )
+        else:
+            warnings.warn(
+                f"PgTraceWriter: запись трейса не удалась ({exc}) — "
+                "строка потеряна, прогон завершён",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+
+    def _build_row(
+        self,
+        state: dict[str, Any],
+        timings: list[dict[str, Any]],
+        latency_ms: int | None,
+    ) -> tuple[Any, ...]:
+        """Снимок state → параметры INSERT (юнит-тесты проверяют маппинг)."""
+        plan = state.get("join_plan") or {}
+        edge_ids = [
+            edge.get("edge_id")
+            for edge in (plan.get("edges") or [])
+            if isinstance(edge, dict) and edge.get("edge_id")
+        ]
+        join_plan = (
+            {"edge_ids": edge_ids, "tables": list(plan.get("tables") or [])} if plan else None
+        )
+        budget = state.get("budget_used") or {}
+        cost = budget.get("rub")
+        ttft = next(
+            (
+                timing.get(PAYLOAD_TTFT_MS)
+                for timing in timings
+                if timing.get(PAYLOAD_TTFT_MS) is not None
+            ),
+            None,
+        )
+        graph_version = state.get("graph_version")
+        return (
+            _as_uuid(state.get("trace_id")),
+            state.get("user_id") or "",
+            state.get("question") or "",
+            Jsonb(_jsonable(state.get("assumptions") or [])),
+            Jsonb(join_plan) if join_plan is not None else None,
+            str(graph_version) if graph_version is not None else None,
+            Jsonb(_jsonable(state.get("query_plan")))
+            if state.get("query_plan") is not None
+            else None,
+            state.get("sql"),
+            _optional_int(state.get("retry_count")) or 0,
+            latency_ms,
+            ttft,
+            Decimal(str(cost)) if cost is not None else None,
+            Jsonb(_jsonable(timings)),
+            False,  # семантический кэш не построен (S16) — cache_hit фиксирован
+            bool(state.get("truncated")),
+            bool(state.get("approximate")),
+            bool(state.get("incomplete")),
+            _STATUS_BY_OUTCOME.get(state.get("outcome"), _UNKNOWN_OUTCOME_STATUS),
+        )
+
+    def _build_audit(
+        self,
+        state: dict[str, Any],
+        timings: list[dict[str, Any]],
+        refusals: list[dict[str, Any]],
+    ) -> tuple[Any, ...] | None:
+        """Строка `agent_audit` только для прогона с отказом (S8, security §2)."""
+        collected = list(refusals)
+        outcome = state.get("outcome")
+        if outcome == "rejected":
+            collected.append({"class": _CLASS_IDENTITY_REJECTED, "issues_count": None})
+        validation = state.get("validation") or {}
+        if validation.get("outcome") == _DENIED_VALIDATION_OUTCOME:
+            collected.append({"class": _CLASS_ACL_DENIED, "issues_count": None})
+        if not collected:
+            return None
+        # Дедупликация по классу: событие и state могут сообщить один отказ;
+        # первым остаётся событие (несёт issues_count)
+        by_class: dict[str, dict[str, Any]] = {}
+        for item in collected:
+            by_class.setdefault(item["class"], item)
+        unique = list(by_class.values())
+        for item in unique:
+            item["outcome"] = outcome
+        plan = state.get("join_plan") or {}
+        edge_ids = [
+            edge.get("edge_id")
+            for edge in (plan.get("edges") or [])
+            if isinstance(edge, dict) and edge.get("edge_id")
+        ]
+        budget = state.get("budget_used") or {}
+        cost = budget.get("rub")
+        model_levels = [
+            {
+                PAYLOAD_NODE: timing.get(PAYLOAD_NODE),
+                "role": timing.get("role"),
+                "model": timing.get("model"),
+            }
+            for timing in timings
+            if timing.get("model") is not None
+        ]
+        graph_version = state.get("graph_version")
+        return (
+            state.get("user_id") or "",
+            state.get("question") or "",
+            state.get("sql"),
+            ",".join(edge_ids) if edge_ids else None,
+            str(graph_version) if graph_version is not None else None,
+            _optional_int(state.get("row_count")),
+            Jsonb(_jsonable(unique)),
+            Decimal(str(cost)) if cost is not None else None,
+            Jsonb(_jsonable(model_levels)),
+        )
+
+
+# Публичные помощники для тестов/композиции не нужны: класс самодостаточен.
+__all__ = ["PgTraceWriter"]

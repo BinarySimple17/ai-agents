@@ -42,6 +42,7 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_LLM_RETRY,
     EVENT_LLM_TIMEOUT,
     EVENT_PLAN_JOINS_VERDICT,
+    EVENT_TRACE_WRITE_FAILED,
     EVENT_VALIDATE_SQL_VERDICT,
     OBSERVATION_PREVIEW_ROWS,
 )
@@ -62,6 +63,8 @@ _TROUBLE_EVENTS = {
     EVENT_LLM_REJECT,
     EVENT_LLM_BREAKER_OPEN,
     EVENT_LLM_BUDGET_STOP,
+    # Fail-open писателя трейса (S49): потеря строки — неполадка, видимая оператору
+    EVENT_TRACE_WRITE_FAILED,
 }
 
 

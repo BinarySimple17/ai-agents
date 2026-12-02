@@ -94,6 +94,20 @@ EVENT_LLM_REJECT = "llm.reject"
 EVENT_LLM_BREAKER_OPEN = "llm.breaker_open"
 EVENT_LLM_BUDGET_STOP = "llm.budget_stop"
 
+# --- Ключи payload llm.* и служебных событий писателя (S49/feat-026) ---
+# Единый источник для эмиттера (адаптер LLMProvider) и писателя query_trace:
+# node_timings собирается из событий llm.* — литерал ключа в двух местах
+# разъедется при правке (AGENTS.md Working Rules).
+PAYLOAD_NODE = "node"  # текущий узел FSM (из graph.node) — восстанавливает писатель
+PAYLOAD_ATTEMPT = "attempt"  # порядковый llm.*-вызов внутри узла
+PAYLOAD_TTFT_MS = "ttft_ms"  # TTFT стрима; None — честно у буферизованного вызова
+PAYLOAD_TIMEOUT_S = "timeout_s"  # лимит таймаута шлюза у llm.timeout
+PAYLOAD_TIMEOUT = "timeout"  # признак таймаута в node_timings
+PAYLOAD_CACHE_HIT = "cache_hit"  # семантического кэша нет (S16) — false
+# Fail-open писателя трейса (security §2.2): недоступная БД трейса не ломает
+# прогон — событие в JSONL/консоль, ответ пользователю не теряется.
+EVENT_TRACE_WRITE_FAILED = "trace_write_failed"
+
 # BL-004 (требование владельца): результат тулa показывается строками данных,
 # хоть обрезанными; единый контракт эмиссии (apps.cli) и рендера (ConsoleTracer)
 OBSERVATION_PREVIEW_ROWS = 5

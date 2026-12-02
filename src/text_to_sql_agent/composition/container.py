@@ -35,6 +35,7 @@ from text_to_sql_agent.application.services.validate_sql_node import make_valida
 from text_to_sql_agent.application.services.validate_sql_service import ValidateSqlService
 from text_to_sql_agent.application.use_cases.answer_question import AnswerQuestion
 from text_to_sql_agent.composition.graph_sync_runner import GraphSyncRunner
+from text_to_sql_agent.composition.trace_writer_runner import TraceWriterRunner
 from text_to_sql_agent.config.settings import Settings, load_settings
 from text_to_sql_agent.infrastructure.cache.valkey_checkpointer import ValkeyCheckpointer
 from text_to_sql_agent.infrastructure.graph.neo4j_graph_store import Neo4jGraphStore
@@ -43,6 +44,7 @@ from text_to_sql_agent.infrastructure.memory.pgvector_store import PgVectorStore
 from text_to_sql_agent.infrastructure.observability.composite_tracer import TeeTracer
 from text_to_sql_agent.infrastructure.observability.console_tracer import ConsoleTracer
 from text_to_sql_agent.infrastructure.observability.jsonl_tracer import JsonlTracer
+from text_to_sql_agent.infrastructure.observability.pg_trace_writer import PgTraceWriter
 from text_to_sql_agent.infrastructure.persistence.dev_token_auth import DevTokenAuth
 from text_to_sql_agent.infrastructure.persistence.edge_proposal_store import PgEdgeProposalStore
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
@@ -77,6 +79,9 @@ class Container:
     # схемы промпта — ТЕ ЖЕ экземпляр и канал, что у тула и resolve_access
     permission_store: PermissionStore
     resolve_access_service: ResolveAccessService
+    # Писатель трейса (S49/feat-026, BL-021): None — DB-канал выключен Settings;
+    # присутствие наружу — тесты wiring/интеграционные проверки
+    trace_writer: PgTraceWriter | None
     # Сессии interrupt (S08, ruling R2): ValkeyCheckpointer в проде;
     # MemorySaver/фейк в тестах — контракт сейвера задан LangGraph (Any)
     checkpointer: Any
@@ -117,9 +122,20 @@ def build_container(
     execute_sql в FSM — юнит-тесты без БД; None → PostgresExecutor agent_ro).
     """
     settings = settings or load_settings()
-    tracer: Tracer = JsonlTracer(settings.trace_jsonl_path)
+    base_tracer: Tracer = JsonlTracer(settings.trace_jsonl_path)
     if console_trace:
-        tracer = TeeTracer(tracer, ConsoleTracer())
+        base_tracer = TeeTracer(base_tracer, ConsoleTracer())
+    # Писатель query_trace/agent_audit (S49/feat-026): второй sink порта Tracer
+    # рядом с JSONL-персистентностью (BL-021). События — через TeeTracer, PII-поля
+    # строки — снимком терминального state через composition-обёртку раннера;
+    # сбой записи уходит в base_tracer событием trace_write_failed (fail-open).
+    trace_writer: PgTraceWriter | None = None
+    tracer: Tracer = base_tracer
+    if settings.trace_db_enabled:
+        trace_writer = PgTraceWriter(
+            settings.agent_trace_dsn.get_secret_value(), fallback_tracer=base_tracer
+        )
+        tracer = TeeTracer(base_tracer, trace_writer)
     llm = OpenAIProvider(settings, tracer=tracer)
     # BudgetGuard (S15/feat-015, ruling R4 ARCH-GATE): read-side снапшот над
     # резидентным аккумулятором адаптера S03 — порт не расширяет LLMProvider;
@@ -280,13 +296,14 @@ def build_container(
             ),
         },
     )
-    answer_question = AnswerQuestion(
-        # Сверка ревизий графа на старте прогона (S35, ADR-006 §4.3): обёртка в
-        # composition — слой приложения о графовой памяти не знает; сбой синка —
-        # честный fail-исход, не прогон по устаревшему снимку (S00-8).
-        runner=GraphSyncRunner(fsm_runner, graph_store, tracer=tracer),
-        llm=llm,
-    )
+    # Сверка ревизий графа на старте прогона (S35, ADR-006 §4.3): обёртка в
+    # composition — слой приложения о графовой памяти не знает; сбой синка —
+    # честный fail-исход, не прогон по устаревшему снимку (S00-8).
+    graph_runner: Any = GraphSyncRunner(fsm_runner, graph_store, tracer=tracer)
+    if trace_writer is not None:
+        # Писатель — снаружи синка: строка пишется и на fail синка (терминал до FSM).
+        graph_runner = TraceWriterRunner(graph_runner, trace_writer)
+    answer_question = AnswerQuestion(runner=graph_runner, llm=llm)
     return Container(
         settings=settings,
         llm=llm,
@@ -308,5 +325,6 @@ def build_container(
         resolve_access_service=resolve_access_service,
         checkpointer=checkpointer,
         fsm_runner=fsm_runner,
+        trace_writer=trace_writer,
         answer_question=answer_question,
     )
