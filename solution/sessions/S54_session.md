@@ -38,9 +38,9 @@ rate limit на гейтвее не строится (per-user лимит — S5
 
 ## Предусловия
 
-- [ ] S51 закрыта: `grep -n "| S51 |" solution/sessions.md` → ✅ (строка со ссылкой на archive)
-- [ ] S52 закрыта: `grep -n "| S52 |" solution/sessions.md` → ✅ (строка со ссылкой на archive)
-- [ ] S53 закрыта: `grep -n "| S53 |" solution/sessions.md` → ✅ (строка со ссылкой на archive)
+- [ ] S51 закрыта: `grep -n "| S51 |" solution/sessions.md` → ✅ (✅ + дата; файл — в `sessions/archive/`)
+- [ ] S52 закрыта: `grep -n "| S52 |" solution/sessions.md` → ✅ (✅ + дата; файл — в `sessions/archive/`)
+- [ ] S53 закрыта: `grep -n "| S53 |" solution/sessions.md` → ✅ (✅ + дата; файл — в `sessions/archive/`)
 - [ ] `make check` зелёный (baseline репозитория)
 - [ ] Фичи-зависимости полей «Фичи» уже в state=passing (сверка `feature_list.json`; незакрытая зависимость = сессия не начинается, а переупорядочивается)
 - [ ] Docker Desktop запущен: `docker info` → OK (гейтвей и тесты двери — контейнеры)

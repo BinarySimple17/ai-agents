@@ -20,11 +20,11 @@ jsonb`, append-only триггер `:229-236`), INSERT-only роль `agent_trac
 `20261118_0002_roles_hardening.py:90-91`; единственный INSERT в репо — тест
 `src/tests/integration/test_infra_schema.py:303` (прецедент DSN/роль). Контракты: колонки —
 `docs/diagrams/er-data-model.md` (блок QUERY_TRACE, :117-141) и observability §2.1.
-Опоры кода: порт `Tracer.record(Trace)` (`application/ports/tracer.py:102`), `Trace = {event,
+Опоры кода: порт `Tracer.record(Trace)` (`application/ports/tracer.py:104`), `Trace = {event,
 payload}` (`domain/entities.py:10`), константы событий `tracer.py:16-95`, адаптеры
 `infrastructure/observability/{jsonl,console,composite}_tracer.py` (TeeTracer), `cost_rub` в
 payload `llm.complete` (`infrastructure/llm/openai_provider.py:443,578`), usage — `LLMResponse`
-(`ports/llm_provider.py:48`), `trace_id` — `RunContext` (`domain/entities.py:61`), сборка —
+(`ports/llm_provider.py:54`), `trace_id` — `RunContext` (`domain/entities.py:61`), сборка —
 `composition/container.py:120-122`.
 
 Границы скоупа: БЕЗ OTel, спанов, метрик и стека (S18 — здесь только события с числами);
@@ -55,7 +55,7 @@ payload `llm.complete` (`infrastructure/llm/openai_provider.py:443,578`), usage 
 
 ## Предусловия
 
-- [ ] S48 закрыта: `grep -n "| S48 |" solution/sessions.md` → ✅ (строка со ссылкой на archive)
+- [ ] S48 закрыта: `grep -n "| S48 |" solution/sessions.md` → ✅ (✅ + дата; файл — в `sessions/archive/`)
 - [ ] Ветка вехи готова: `git branch --list milestone/v5` непусто; `git merge-base --is-ancestor d63f17b milestone/v5` → exit 0 (S36 влита в `inter/hw05-hw06` до отпочкования)
 - [ ] `make check` зелёный (baseline репозитория)
 - [ ] Фичи-зависимости полей «Фичи» уже в state=passing (сверка `feature_list.json`; незакрытая зависимость = сессия не начинается, а переупорядочивается)

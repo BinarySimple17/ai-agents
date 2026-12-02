@@ -45,7 +45,7 @@ security §3, BL-047 (схема и пункты «Что обязательно
 
 ## Предусловия
 
-- [ ] S49 закрыта: `grep -n "| S49 |" solution/sessions.md` → ✅ (строка со ссылкой на archive)
+- [ ] S49 закрыта: `grep -n "| S49 |" solution/sessions.md` → ✅ (✅ + дата; файл — в `sessions/archive/`)
 - [ ] `make check` зелёный (baseline репозитория)
 - [ ] Фичи-зависимости полей «Фичи» уже в state=passing (сверка `feature_list.json`; незакрытая зависимость = сессия не начинается, а переупорядочивается)
 - [ ] Инфра поднята: `make infra-up` → OK (интеграционные тесты API идут на живых PG/Valkey с моками LLM)

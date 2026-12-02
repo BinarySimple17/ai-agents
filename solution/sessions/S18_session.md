@@ -37,10 +37,10 @@ trace-to-logs, без семплирования (100 %), без метрик CL
 
 ## Предусловия
 
-- [ ] S15 закрыта: `grep -n "| S15 |" solution/sessions.md` → ✅ (строка со ссылкой на archive)
-- [ ] S49 закрыта: `grep -n "| S49 |" solution/sessions.md` → ✅ (строка со ссылкой на archive)
-- [ ] S50 закрыта: `grep -n "| S50 |" solution/sessions.md` → ✅ (строка со ссылкой на archive)
-- [ ] S51 закрыта: `grep -n "| S51 |" solution/sessions.md` → ✅ (строка со ссылкой на archive)
+- [ ] S15 закрыта: `grep -n "| S15 |" solution/sessions.md` → ✅ (✅ + дата; файл — в `sessions/archive/`)
+- [ ] S49 закрыта: `grep -n "| S49 |" solution/sessions.md` → ✅ (✅ + дата; файл — в `sessions/archive/`)
+- [ ] S50 закрыта: `grep -n "| S50 |" solution/sessions.md` → ✅ (✅ + дата; файл — в `sessions/archive/`)
+- [ ] S51 закрыта: `grep -n "| S51 |" solution/sessions.md` → ✅ (✅ + дата; файл — в `sessions/archive/`)
 - [ ] `make check` зелёный (baseline репозитория)
 - [ ] Фичи-зависимости полей «Фичи» уже в state=passing (сверка `feature_list.json`; незакрытая зависимость = сессия не начинается, а переупорядочивается)
 - [ ] Docker Desktop запущен: `docker info` → OK (профиль observability — контейнеры; без Docker тесты стека скипируются, но закрыть фичу без них нельзя)

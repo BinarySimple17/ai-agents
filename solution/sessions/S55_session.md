@@ -40,7 +40,7 @@ NFR-6, observability §2.3 (аналитический слой — SQL), BL-025
 
 ## Предусловия
 
-- [ ] S49 закрыта: `grep -n "| S49 |" solution/sessions.md` → ✅ (строка со ссылкой на archive)
+- [ ] S49 закрыта: `grep -n "| S49 |" solution/sessions.md` → ✅ (✅ + дата; файл — в `sessions/archive/`)
 - [ ] `make check` зелёный (baseline репозитория)
 - [ ] Фичи-зависимости полей «Фичи» уже в state=passing (сверка `feature_list.json`; незакрытая зависимость = сессия не начинается, а переупорядочивается)
 - [ ] Инфра поднята: `make infra-up && make infra-migrate` → OK (gold SQL исполняется на живой БД)

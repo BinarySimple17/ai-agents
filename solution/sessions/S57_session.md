@@ -32,8 +32,8 @@
 
 ## Предусловия
 
-- [ ] S55 закрыта: `grep -n "| S55 |" solution/sessions.md` → ✅ (строка со ссылкой на archive)
-- [ ] S56 закрыта: `grep -n "| S56 |" solution/sessions.md` → ✅ (строка со ссылкой на archive)
+- [ ] S55 закрыта: `grep -n "| S55 |" solution/sessions.md` → ✅ (✅ + дата; файл — в `sessions/archive/`)
+- [ ] S56 закрыта: `grep -n "| S56 |" solution/sessions.md` → ✅ (✅ + дата; файл — в `sessions/archive/`)
 - [ ] `make check` зелёный (baseline репозитория)
 - [ ] Фичи-зависимости полей «Фичи» уже в state=passing (сверка `feature_list.json`; незакрытая зависимость = сессия не начинается, а переупорядочивается)
 - [ ] Стек поднят целиком: `make infra-up && make infra-migrate && make infra-obs-up && make infra-gateway-up` → OK; сервисы запущены (вариант отреза — без `infra-gateway-up` и сервиса `auth`: S53/S54 перенесены, D-045)

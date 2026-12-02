@@ -40,7 +40,7 @@ V5), без досрочного отзыва токена (BL-047 п.6: пра�
 
 ## Предусловия
 
-- [ ] S50 закрыта: `grep -n "| S50 |" solution/sessions.md` → ✅ (строка со ссылкой на archive)
+- [ ] S50 закрыта: `grep -n "| S50 |" solution/sessions.md` → ✅ (✅ + дата; файл — в `sessions/archive/`)
 - [ ] `make check` зелёный (baseline репозитория)
 - [ ] Фичи-зависимости полей «Фичи» уже в state=passing (сверка `feature_list.json`; незакрытая зависимость = сессия не начинается, а переупорядочивается)
 - [ ] Инфра поднята: `make infra-up && make infra-migrate` → OK (тесты грантов — на живой БД)

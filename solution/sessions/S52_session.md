@@ -29,13 +29,13 @@ NiceGUI и FastAPI-приложения страниц в репо нет (S50 �
 
 1. Ветка `feat-029-frontend` от `milestone/v5`; merge — в `milestone/v5` напрямую (D-045); пуш — по команде владельца.
 2. Сервис — `src/apps/frontend.py` (или пакет): presentation-слой, тонкое приложение; обращение к `agent-api` — только через порт (Protocol в `application/ports/`), HTTP-транспорт клиента — адаптер в `infrastructure/`, сборка — `composition`; приложение импортирует только `composition` и сторонние библиотеки (контракт import-linter «Точка входа apps…»: apps → infrastructure напрямую запрещён); бизнес-логика в страницах не дублируется.
-3. Токен в браузере не хранится: страница работает через серверный прокси `/api/*` → `agent-api` (cookie идёт автоматически, SSE — пасс-трук). Это же решает ограничение `EventSource` (не умеет заголовки).
+3. Токен в браузере не хранится: страница работает через серверный прокси `/api/*` → `agent-api` (cookie идёт автоматически, SSE — пасс-тру). Это же решает ограничение `EventSource` (не умеет заголовки).
 4. Текст ответа и SQL рендерятся как текст с экранированием; Markdown — только через санитайзер. Отказы — бизнес-формулировкой из контракта, без имён чужих таблиц (S9).
 5. Монтирование NiceGUI в FastAPI, страницы, потоковый показ и доступ к identity на сервере — сверить по документации зафиксированной версии до кода (BL-047 вопрос 4: «детали NiceGUI агент не проверял»); результат сверки — в строке ARCH-GATE.
 
 ## Предусловия
 
-- [ ] S50 закрыта: `grep -n "| S50 |" solution/sessions.md` → ✅ (строка со ссылкой на archive)
+- [ ] S50 закрыта: `grep -n "| S50 |" solution/sessions.md` → ✅ (✅ + дата; файл — в `sessions/archive/`)
 - [ ] `make check` зелёный (baseline репозитория)
 - [ ] Фичи-зависимости полей «Фичи» уже в state=passing (сверка `feature_list.json`; незакрытая зависимость = сессия не начинается, а переупорядочивается)
 - [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
@@ -81,7 +81,7 @@ uv run pytest src/tests/integration/test_frontend.py -q -k login   # passed: б�
 **✅ Самопроверка:**
 
 ```bash
-uv run pytest src/tests/integration/test_frontend.py -q -k "proxy or clarify or outcome"   # passed: SSE пасс-трук на мок-агенте; clarify → resume; deny/degrade — без имён таблиц
+uv run pytest src/tests/integration/test_frontend.py -q -k "proxy or clarify or outcome"   # passed: SSE пасс-тру на мок-агенте; clarify → resume; deny/degrade — без имён таблиц
 ```
 
 ---

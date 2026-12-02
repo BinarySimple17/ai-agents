@@ -52,7 +52,7 @@ feat-022 снимается по D-040); `docs/` не правится (прав
 
 ## Предусловия
 
-- [x] S36 закрыта: `grep -n "| S36 |" solution/sessions.md` → ✅ 2026-12-02 (строка со ссылкой на archive)
+- [x] S36 закрыта: `grep -n "| S36 |" solution/sessions.md` → ✅ 2026-12-02 (✅ + дата; файл — в `sessions/archive/`)
 - [x] `make check` зелёный на базовой ветке (S36 закрыта с clean-state: 990 passed, EXIT=0 — `d63f17b`)
 - [x] Дерево чистое до старта: `git status --short` пусто (ветка `harness/docs-target-vs-fact`, `d63f17b`)
 - [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
@@ -121,7 +121,7 @@ grep -c -E '^\| S(18|4[89]|5[0-7]) \|' solution/sessions.md   # 11 строк р
 ### Task 5: Журналы
 
 Назначения беклогов (BL-001/018/021/023/025/028/047 — сессии-исполнители), `DECISIONS.md`
-(D-045 + пометки в D-040/D-042), `progress.md` (Notes for Next Session, Blockers),
+(D-045 + пометки в D-040/D-044), `progress.md` (Notes for Next Session, Blockers),
 `docs/quality-document.md`.
 
 **✅ Самопроверка:**
@@ -186,6 +186,7 @@ grep -n "^- ARCH-GATE" solution/sessions/S48_session.md | grep -c "✅"   # 1 �
   - Самопроверка Task 3 заменена с `grep` по диффу на сравнение состояний по id с HEAD: выравнивание диффа показывает `passing` чужой фичи (feat-023) — по правилу «состояния не выставлялись» это ложное срабатывание (canon-check note 6).
   - Линия отреза не переносилась (решение владельца); по canon-check warning 4 заявлен вариант отреза — S53/S54 → выпускная, S56/S57 идут с условными предусловиями (синк без фактов Envoy, прогоны напрямую в `agent-api`).
   - `docs/` в S48 правился только в `quality-document.md` (строка `solution/`); PRD/ADR — задачи S50/S56, как в плане.
+  - Task 5 плана называл пометки «D-040/D-042», фактически — D-040/D-044 (D-042 не правился): опечатка плана, исправлена.
 - Перенесено в другие сессии:
   - **Следующий чат (после сброса лимита, 22:21):** `code-reviewer` по `d63f17b..2aac9ce`, fix-волна, REVIEW-GATE, `make close-session S=S48` — пауза не по скоупу, а по лимиту модели.
   - S49 — rulings ARCH-GATE: fail-open писателя, канал PII-полей, читающая роль `v_metrics_*`. S54 — контейнеры или upstream'ы на хосте. S55 — читающая роль `query_trace` для отчёта.
