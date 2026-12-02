@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S51 — 2026-12-02: feat-028 — закрыто (см. отчёт в sessions/archive/S51_session.md)
+- Последняя ✅: S18 — 2026-12-02: feat-018 — закрыто (см. отчёт в sessions/archive/S18_session.md)
 ## Владельцы треков
 
 | Трек | Владелец | Зона |
@@ -56,7 +56,7 @@
 | S15 | [sessions/S15_session.md](sessions/archive/S15_session.md) | interpret_result + degrade + incomplete-флаг + BudgetGuard (порт; compact_result — код) | агент | S05, S14 | feat-015 — закрывает | 1 | P0 | ✅ 2026-11-22 |
 | S16 | sessions/S16_session.md | Кэш вопросов Valkey (точное совпадение): допущения-сверка, ключ с правами | агент | S05, S10 | feat-016 — закрывает | 1 | P1 | ⬜ |
 | S17 | sessions/S17_session.md | plan_query: декомпозиция T1 (основной путь; на стенде — заглушка), T2 → async/matview/approximate; key-set без LIMIT, кап кардинальности 50 000, флаг approximate (выпускная) | агент | S11, S12 | feat-017 — закрывает | 2 | P2 | ⬜ |
-| S18 | [sessions/S18_session.md](sessions/S18_session.md) | Observability Plane live: Jaeger + Prometheus + Grafana, дашборды (ADR-010); файл оформлен в S48 (батч ДЗ-06), окно 09–12.12.2026 | агент | S15, S49, S50, S51 | feat-018 — закрывает | 1.5 | P0 | ⬜ |
+| S18 | [sessions/S18_session.md](sessions/S18_session.md) | Observability Plane live: Jaeger + Prometheus + Grafana, дашборды (ADR-010); файл оформлен в S48 (батч ДЗ-06), окно 09–12.12.2026 | агент | S15, S49, S50, S51 | feat-018 — закрывает | 1.5 | P0 | ✅ 2026-12-02 |
 | S19 | sessions/S19_session.md | Стриминг объяснения в CLI/Streamlit | агент | S03, S06 | feat-019 — закрывает | 0.5 | P0 | ✅ |
 | S20 | sessions/S20_session.md | Синхронизация архпакета docs/ с ревью-03 + addition (Python-стек): ADR-004/005/006/007 v+1, prd, диаграммы, model-card, RISKS, S00, провода feature_list (BL-002, FIX-006, D-015…017) | агент | S00, S01 | — (док-сессия, states фич не меняются) | 1.5 | P1 | ✅ 2026-11-18 (BL-002 закрыт, пакет v1.8) |
 | S21 | [sessions/S21_session.md](sessions/archive/S21_session.md) | Консольная наблюдаемость CLI: этапы агента (модель/тул/результат ≤5 строк/ретраи/деградация) через порт Tracer — ConsoleTracer + TeeTracer + agent.* (BL-004) | агент | S03, S13 | — (сессия без фичи, states не меняются) | 0.5 | P1 | ✅ 2026-11-19 (BL-004 закрыт, D-022; REVIEW-GATE «Принято» 200ed11..7385012; 145 passed) |

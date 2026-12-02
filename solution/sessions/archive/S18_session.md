@@ -1,6 +1,6 @@
 # S18 — Observability Plane live: Jaeger + Prometheus + Grafana (feat-018)
 
-Этап: V5 (ДЗ-06 «Контроль качества») · окно 09–12.12.2026 | Владелец: агент | Зависимости: S15, S49, S50, S51 | Оценка: 1.5 | Статус: ◐ в работе
+Этап: V5 (ДЗ-06 «Контроль качества») · окно 09–12.12.2026 | Владелец: агент | Зависимости: S15, S49, S50, S51 | Оценка: 1.5 | Статус: ✅ 2026-12-02
 Фичи: feat-018 — Observability Plane live (ADR-010); их dependencies уже в passing
 Роль по фиче: закрывает feat-018 — финальная сессия, через make verify-feature
 
@@ -212,13 +212,13 @@ grep -n "закрыт" solution/backlog/BL-023-observability-metrics-source.md  
 
 ## Критерии приёмки
 
-- [ ] Прогон через `agent-api` даёт трейс в Jaeger с waterfall по узлам; `trace_id` прогона = OTel trace id
-- [ ] Prometheus скрейбит `/metrics` `agent-api`; на дашборде есть success rate, p95 latency, TTFT, стоимость ₽, доли reject и rate-limit
-- [ ] В атрибутах спанов, лейблах метрик и JSON-логах нет текста вопроса, SQL и `user_id` в лейблах (проверено тестом)
-- [ ] JSON-логи несут `trace_id`; формат переключается настройкой
-- [ ] `make infra-obs-up` поднимает стек; тесты стека зелёные на живых контейнерах
-- [ ] `make verify-feature F=feat-018` PASS (state=passing, evidence записан); `make check` EXIT=0 (без Docker — со скипами стека)
-- [ ] Фичи закрыты или переданы: сессия-«закрывает» — все свои фичи в state=passing с evidence (`make verify-feature F=<id>` для каждой); сессия-«продолжает» — фича остаётся active с allowlist (`bash scripts/clean-state-check.sh . <id>`), продолжение зафиксировано в `progress.md`
+- [x] Прогон через `agent-api` даёт трейс в Jaeger с waterfall по узлам; `trace_id` прогона = OTel trace id (live: 17 спанов, `086159689c9041d0a3cf3ce3a8fdd350`)
+- [x] Prometheus скрейбит `/metrics` `agent-api`; на дашборде есть success rate, p95 latency, TTFT, стоимость ₽, доли reject и rate-limit (target `agent-api` up; дашборд `agent-overview` провижинится)
+- [x] В атрибутах спанов, лейблах метрик и JSON-логах нет текста вопроса, SQL и `user_id` в лейблах (проверено тестом)
+- [x] JSON-логи несут `trace_id`; формат переключается настройкой (22 строки с `trace_id` в live-прогоне)
+- [x] `make infra-obs-up` поднимает стек; тесты стека зелёные на живых контейнерах (3 passed)
+- [x] `make verify-feature F=feat-018` PASS (state=passing, evidence записан); `make check` EXIT=0 (без Docker — со скипами стека)
+- [x] Фичи закрыты или переданы: сессия-«закрывает» — все свои фичи в state=passing с evidence (`make verify-feature F=<id>` для каждой); сессия-«продолжает» — фича остаётся active с allowlist (`bash scripts/clean-state-check.sh . <id>`), продолжение зафиксировано в `progress.md`
 
 ## Ловушки
 
@@ -236,13 +236,27 @@ grep -n "закрыт" solution/backlog/BL-023-observability-metrics-source.md  
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ needs-decision → rulings R1–R4 и правки плана внесены ДО кода (architect canon-check 2026-12-02, `solution/sessions/S18_session.md`): R1 (blocker) корневой спан на `agent.start` + финализатор composition по снимку терминального state — терминального события в порту `Tracer` нет; R2 метрики — `runs_total{status}` из терминала, validator только hallucination/deny, breaker — observable-gauge по колбэку, cache заведён без эмиссии; R3 JSON-логи `auto` (резолвит composition), `json_logging.py`, uvicorn тем же dictConfig; R4 compose/security — 127.0.0.1-публикация, сеть телеметрии, Grafana admin из `.env`, профили в `infra-obs-down`/`infra-down`. Экспортёр — OTLP/HTTP 1.45.3; ADR не нужен (ревизия ADR-010 до v1.4 + observability §2.1/§2.3/§3 + security §5 — Task 8).
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ With fixes — code-reviewer (диапазон 286efc9..b68dc17): 3 Critical + 3 Important закрыты фиксами `c5c5c22` (+ `b0cfae7` — утечка синтетического корня) с регрессионными тестами (C1 нс-длительности спанов, C2 `detail` в stdout-логе, C3 breaker-property, I4 fail-open финализаторов, I5 усиленный live-гейт, I6 pause→resume waterfall); Minor 5/6 исправлены (Makefile `infra-obs-down`, WARNING-уровни, `agent.trace_id`, доки, `.env`/Settings), 1 → BL-073. Финальный диапазон волны: 286efc9..c5c5c22.
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - Task 1: `opentelemetry-api==1.45.3` и `opentelemetry-exporter-otlp-proto-http==1.45.3` в `pyproject.toml`/`uv.lock` (коммит 93b5686).
+  - Task 2: спаны — `OtelTelemetry` (один TracerProvider/MeterProvider, OTLP/HTTP → Jaeger, BatchSpanProcessor, короткий таймаут экспортёра), корневой спан на `agent.start` с trace_id прогона, финализатор `write_run` закрывает корень статусом терминала; спаны `node.<имя>`, `llm.complete`, `llm.timeout`, `llm.reject`, `sql.execute`; не-hex trace_id → новый OTel id + атрибут `agent.trace_id` (R1). `TraceWriterRunner` обобщён до `TraceFinalizerRunner` (список финализаторов). Коммит 93b5686.
+  - Task 3: метрики §2.3 — `agent_runs_total{status}`, `agent_llm_calls_total{node,role}`, `agent_llm_latency_seconds`, `agent_llm_ttft_seconds`, `agent_llm_cost_rub_total`, `agent_validator_rejects_total{class}`, `agent_cache_hits_total` (заведён без эмиссии), `agent_breaker_open` (observable-gauge по колбэку), `agent_rate_limited_total`; бакеты покрывают пороги §4 (R2). Коммит 93b5686.
+  - Task 4: JSON-логи — `JsonFormatter`/`JsonLogTracer`, `trace_id` из OTel-прогона, `LOG_FORMAT=auto` → json у agent-api / console у CLI, uvicorn тем же dictConfig; PII-фильтр `privacy.public_payload` (R3). Коммит 93b5686.
+  - Task 5: compose-профиль `observability` (jaeger/prometheus/grafana, healthchecks, отдельная сеть, 127.0.0.1), `observability-alerts` (Alertmanager, webhook из `.env`), `make infra-obs-up`/`infra-obs-down`, `infra-down` гасит оба профиля (R4, BL-023). Коммит 170c275.
+  - Task 6: дашборд `infra/observability/grafana/dashboards/agent-overview.json` (success rate, средняя стоимость, breaker, rate-limit, исходы, p95 latency, TTFT p95, rejects, up-таргеты) + 7 правил Prometheus по §4. Коммит 170c275.
+  - Task 7: `src/tests/integration/test_observability.py` — спан в Jaeger по trace_id, `/metrics` с `agent_runs_total`, up-таргеты Prometheus, health datasource Grafana; 3 passed на живых контейнерах. Коммит 21dd61e.
+  - Task 8: канон — observability v1.10, ADR-010 v1.4 + реестр, c4-l2 v2.2, ARCHITECTURE (`infra/` — путь скоупа), security §5, RISKS R-C2/R-C4, docs/README, `.env.example`; BL-023 закрыт. Коммит b68dc17.
+  - Тесты: 21 новый unit (спаны/метрики/PII, JSON-логи, SQL-обёртка, регрессы C1/C2/C3/I4/I6) + 3 integration; `make check` EXIT=0, `pytest -q` 1079 passed.
+  - Layer 3 (живой): `agent-api` + `/ask` («Сколько всего заказов в базе?») → result `done`, trace_id `086159689c9041d0a3cf3ce3a8fdd350`; Jaeger `/api/traces/...` — 17 спанов (agent.run, 10 узлов, llm.complete, sql.execute); `/metrics` — `agent_runs_total{status="ok"} 1`, llm-серии по node/role; target Prometheus `agent-api` — up; Grafana дашборд «Agent overview» в provisioning; JSON-логи — 22 строки с `trace_id`, без текста вопроса.
+  - Ревью-волна (c5c5c22): C1 — единица нс (`_NS_PER_MS`) в `llm.complete`/`sql.execute`/синтетическом корне, waterfall больше не раздут ×1000; C2 — `log_payload` скрывает `detail` (сырой текст БД/SQL) из stdout, отказы — WARNING; C3 — `watch_breaker` читает property `breaker_open` (gauge и алерт `AgentBreakerOpen` живые); I4 — fail-open цикл финализаторов; I5 — live-гейт проверяет длительность спана, отсутствие вопроса в Jaeger и gauge breaker; I6 — хуки `pause_run`/`resume_run` в `TraceFinalizerRunner`/`OtelTelemetry` — waterfall resume-сегмента не теряется, корень паузы не вытесняется новым вопросом; Minor → BL-073.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - Тест стека не поднимает `agent-api` как процесс: `/metrics` проверяется через `TestClient` того же рантайма (маршрут и `OtelTelemetry` реальные), target `agent-api` в Prometheus проверен вручную на Layer 3. Причина — тест не должен зависеть от живого LLM/занятого порта; сквозной прогон выполнен отдельно.
+  - `api_port` в `prometheus.yml` зафиксирован 8000 (Prometheus не раскрывает env в конфиге); при смене `API_PORT` правится конфиг — отмечено комментарием.
+  - `integration`-тест Grafana берёт пароль из `Settings.grafana_admin_password` (`.env`) с fallback из compose-дефолта (локальный стенд); auth обязателен — анонимный доступ выключен (R4).
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/ (см. backlog/README.md)]
+  - S57 — скриншот живого дашборда как артефакт ДЗ-06 (по плану сессии).
+  - BL-023 закрыт в этой сессии; Minor-остаток ревью — BL-073 (порт скрейпа Prometheus, fallback пароля Grafana, серии без эмитентов).
+
