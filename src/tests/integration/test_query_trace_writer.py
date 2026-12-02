@@ -25,7 +25,11 @@ import psycopg
 import pytest
 from pydantic import SecretStr
 
-from text_to_sql_agent.application.ports.tracer import EVENT_LLM_COMPLETE, Trace
+from text_to_sql_agent.application.ports.tracer import (
+    EVENT_LLM_COMPLETE,
+    EVENT_VALIDATE_SQL_VERDICT,
+    Trace,
+)
 from text_to_sql_agent.application.services.clarify_service import (
     ClarifyOutcome,
     ClarifyResult,
@@ -45,6 +49,7 @@ from text_to_sql_agent.application.services.plan_joins_service import (
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.config.settings import Settings
 from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
+from text_to_sql_agent.infrastructure.observability.pg_trace_writer import PgTraceWriter
 
 _QUESTION = "Сколько заказов у клиентов из РФ?"
 _SQL = "SELECT count(*) FROM orders o INNER JOIN order_items i ON o.order_id = i.order_id"
@@ -161,16 +166,21 @@ def _settings(tmp_path: Path, *, trace_dsn: str | None = None) -> Settings:
 
 @pytest.fixture()
 def cleanup_trace(postgres_available):
-    """Удаление тестовых строк (append-only снимается владельцем на время)."""
+    """Удаление ровно тестовых строк (append-only снимается владельцем на время).
+
+    Аудит чистится по уникальному вопросу, а не по демо-user_id: иначе вычищались
+    бы чужие/ручные строки того же пользователя (ревью S49 Minor-4).
+    """
     trace_ids: list[uuid.UUID] = []
-    yield trace_ids
-    if not trace_ids:
+    audit_questions: list[str] = []
+    yield trace_ids, audit_questions
+    if not trace_ids and not audit_questions:
         return
     with psycopg.connect(_dsn("POSTGRES_DSN")) as conn:
         conn.execute("ALTER TABLE query_trace DISABLE TRIGGER query_trace_append_only")
         conn.execute("ALTER TABLE agent_audit DISABLE TRIGGER agent_audit_append_only")
         conn.execute("DELETE FROM query_trace WHERE trace_id = ANY(%s)", (trace_ids,))
-        conn.execute("DELETE FROM agent_audit WHERE user_id = 'u_analyst'")
+        conn.execute("DELETE FROM agent_audit WHERE question = ANY(%s)", (audit_questions,))
         conn.execute("ALTER TABLE query_trace ENABLE TRIGGER query_trace_append_only")
         conn.execute("ALTER TABLE agent_audit ENABLE TRIGGER agent_audit_append_only")
 
@@ -210,7 +220,7 @@ class TestTerminalRun:
             result = ck.answer_question.run(_QUESTION, user_id=user_id, thread_id=uuid.uuid4().hex)
             assert result.outcome == "done"
             rows = _fetch_trace(result.state["trace_id"])
-            cleanup_trace.append(uuid.UUID(hex=result.state["trace_id"]))
+            cleanup_trace[0].append(uuid.UUID(hex=result.state["trace_id"]))
         finally:
             ck.checkpointer.close()
 
@@ -266,6 +276,47 @@ class TestAppendOnly:
             conn.rollback()
 
 
+class TestAuditRun:
+    def test_denied_state_writes_audit_row(self, cleanup_trace, postgres_available) -> None:
+        """Путь agent_audit через реальную роль/грант/триггер (ревью S49 Important-3)."""
+        trace_ids, audit_questions = cleanup_trace
+        trace_hex = uuid.uuid4().hex
+        question = f"S49 audit probe {trace_hex}"
+        writer = PgTraceWriter(_dsn("AGENT_TRACE_DSN"))
+        writer.record(
+            Trace(
+                event=EVENT_VALIDATE_SQL_VERDICT,
+                payload={"outcome": "denied", "issues_count": 2},
+            )
+        )
+        writer.write_run(
+            {
+                "trace_id": trace_hex,
+                "user_id": "u_analyst",
+                "question": question,
+                "sql": "SELECT * FROM bonuses",
+                "join_plan": {"edges": [{"edge_id": "e_employees_bonuses"}]},
+                "graph_version": 2,
+                "row_count": 0,
+                "budget_used": {"rub": 0.1},
+                "validation": {"outcome": "denied", "issues_count": 2},
+                "outcome": "degrade",
+            }
+        )
+        trace_ids.append(uuid.UUID(hex=trace_hex))
+        audit_questions.append(question)
+        with psycopg.connect(_dsn("POSTGRES_DSN")) as conn:
+            rows = conn.execute(
+                "SELECT refusals, edge_ids FROM agent_audit WHERE question = %s", (question,)
+            ).fetchall()
+        assert len(rows) == 1
+        refusals, edge_ids = rows[0]
+        if isinstance(refusals, str):
+            refusals = json.loads(refusals)
+        assert refusals[0]["class"] == "acl_denied"
+        assert edge_ids == "e_employees_bonuses"
+
+
 class TestClarifyResume:
     def test_pause_writes_no_row_resume_writes_one(
         self, tmp_path, postgres_available, valkey_available, cleanup_trace
@@ -277,7 +328,7 @@ class TestClarifyResume:
             paused = ck.answer_question.run(_QUESTION, user_id=user_id, thread_id=thread_id)
             assert paused.paused is True
             trace_id = paused.state["trace_id"]
-            cleanup_trace.append(uuid.UUID(hex=trace_id))
+            cleanup_trace[0].append(uuid.UUID(hex=trace_id))
             assert _fetch_trace(trace_id) == []  # пауза — не терминал, строки нет
 
             final = ck.answer_question.resume(

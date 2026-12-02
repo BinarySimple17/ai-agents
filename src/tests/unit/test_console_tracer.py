@@ -223,11 +223,13 @@ def test_trouble_lines() -> None:
     tracer.record(Trace(event="llm.breaker_open", payload={"failures": 5}))
     tracer.record(Trace(event="llm.breaker_open", payload={"reason": "half-open probe failed"}))
     tracer.record(Trace(event="llm.budget_stop", payload={"budget_used_rub": 0.5, "cap_rub": 2.0}))
+    tracer.record(Trace(event="trace_write_failed", payload={"detail": "db down"}))
     assert "  ! шлюз: повтор (попытка 2, причина 429)" in stream.getvalue()
     assert "  ! шлюз: таймаут (mid, 60000мс)" in stream.getvalue()
     assert "  ! breaker открыт (сбоев подряд: 5)" in stream.getvalue()
     assert "  ! breaker открыт (half-open probe failed)" in stream.getvalue()
     assert "  ! бюджет исчерпан (0.50₽ из 2.00₽)" in stream.getvalue()
+    assert "  ! трейс: запись не удалась (db down)" in stream.getvalue()
 
 
 def test_console_best_effort_on_write_failure() -> None:

@@ -31,18 +31,39 @@ class TraceWriterRunner:
     def __init__(self, runner: GraphRunner, writer: PgTraceWriter) -> None:
         self._runner = runner
         self._writer = writer
+        # Пауза → терминал: TTL-ветка resume синтезирует state только из question
+        # (чекпоинта нет), теряя identity прогона — помним её по thread_id, чтобы
+        # строка clarification осталась в том же trace_id/user_id (S49 review I2).
+        self._paused_runs: dict[str, tuple[str, str]] = {}
 
     def run(self, state: Mapping[str, Any], *, thread_id: str | None = None) -> dict[str, Any]:
         started = time.monotonic()
         result = self._runner.run(state, thread_id=thread_id)
-        self._finalize(result, started)
+        self._track_and_finalize(result, started, thread_id)
         return result
 
     def resume(self, answer: str, *, thread_id: str, question: str | None = None) -> dict[str, Any]:
         started = time.monotonic()
         result = self._runner.resume(answer, thread_id=thread_id, question=question)
-        self._finalize(result, started)
+        if result.get("trace_id") is None:
+            remembered = self._paused_runs.get(thread_id)
+            if remembered is not None:
+                result["trace_id"], result["user_id"] = remembered
+        self._track_and_finalize(result, started, thread_id)
         return result
+
+    def _track_and_finalize(
+        self, result: dict[str, Any], started: float, thread_id: str | None
+    ) -> None:
+        paused = result.get("interrupted") or result.get("outcome") is None
+        if paused:
+            trace_id = result.get("trace_id")
+            if thread_id and trace_id:
+                self._paused_runs[thread_id] = (trace_id, result.get("user_id") or "")
+            return
+        self._finalize(result, started)
+        if thread_id:
+            self._paused_runs.pop(thread_id, None)
 
     def _finalize(self, result: dict[str, Any], started: float) -> None:
         # Пауза — не терминал: строка пишется завершением того же прогона (resume).

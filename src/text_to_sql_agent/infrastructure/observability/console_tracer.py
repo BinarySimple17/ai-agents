@@ -204,6 +204,10 @@ def _render_trouble(event: str, payload: dict[str, Any]) -> str:
         used = float(payload.get("budget_used_rub", 0))
         cap = float(payload.get("cap_rub", 0))
         return f"  ! бюджет исчерпан ({used:.2f}₽ из {cap:.2f}₽)"
+    if event == EVENT_TRACE_WRITE_FAILED:
+        # S49: fail-open — строка трейса потеряна, прогон продолжается
+        detail = _one_line(payload.get("detail", "?"), _MESSAGE_MAX_CHARS)
+        return f"  ! трейс: запись не удалась ({detail})"
     return f"  · {event}"  # недостижимо из _render (контроль полноты словаря событий)
 
 

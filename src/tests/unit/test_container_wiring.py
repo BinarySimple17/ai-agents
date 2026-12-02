@@ -54,6 +54,7 @@ def _settings(tmp_path) -> Settings:
         agent_trace_password=SecretStr("agent_trace"),
         registry_writer_password=SecretStr("registry_writer"),
         trace_jsonl_path=tmp_path / "trace.jsonl",
+        trace_db_enabled=False,  # S49: писатель не предмет теста — без строк в append-only
     )
 
 

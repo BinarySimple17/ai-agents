@@ -190,17 +190,17 @@ make infra-up && make infra-migrate && uv run pytest src/tests/integration/test_
 
 ```bash
 git grep -n "query_trace" -- docs/ARCHITECTURE.md | grep -c "не построено"   # 0
-grep -n "закрыт" solution/backlog/BL-021-trace-writer.md                     # ≥ 1
+grep -n "закрыт" solution/backlog/archive/BL-021-trace-writer.md            # ≥ 1
 ```
 
 ## Критерии приёмки
 
-- [ ] Любой терминальный исход прогона CLI даёт ровно одну строку `query_trace`; статус строки совпадает со статусом контракта ответа
-- [ ] `node_timings` — по событию на каждый LLM-вызов с латентностью, токенами и стоимостью; `ttft_ms` измерен для стрим-вызова и `NULL` для буферизованного
-- [ ] Отказ по правам или валидатору даёт строку `agent_audit` (роль `agent_trace`; грант и append-only — миграция задачи 4)
-- [ ] Роль `agent_trace`: только INSERT на `query_trace` и `agent_audit` — подтверждено тестом на живой БД; права агентных ролей не расширены
-- [ ] Fail-open подтверждён тестом; ruling записан в строке ARCH-GATE
-- [ ] Миграция с представлениями `v_metrics_*` применена; ER-модель и пакет синхронны
+- [x] Любой терминальный исход прогона CLI даёт ровно одну строку `query_trace`; статус строки совпадает со статусом контракта ответа (`test_query_trace_writer.py::TestTerminalRun`; done→ok)
+- [x] `node_timings` — по событию на каждый LLM-вызов с латентностью, токенами и стоимостью; `ttft_ms` измерен для стрим-вызова и `NULL` для буферизованного (`test_llm_trace_events.py`, `test_pg_trace_writer.py`)
+- [x] Отказ по правам или валидатору даёт строку `agent_audit` (роль `agent_trace`; грант и append-only — миграция 0013; `TestAuditRow`)
+- [x] Роль `agent_trace`: только INSERT на `query_trace` и `agent_audit` — подтверждено тестом на живой БД; права агентных ролей не расширены (`TestAppendOnly`)
+- [x] Fail-open подтверждён тестом; ruling записан в строке ARCH-GATE (`TestFailOpen`)
+- [x] Миграция с представлениями `v_metrics_*` применена; ER-модель и пакет синхронны (`alembic current` = s49_0013, живая проверка грантов)
 - [ ] `make verify-feature F=feat-026` PASS (state=passing, evidence записан); `make check` EXIT=0
 - [ ] Фичи закрыты или переданы: сессия-«закрывает» — все свои фичи в state=passing с evidence (`make verify-feature F=<id>` для каждой); сессия-«продолжает» — фича остаётся active с allowlist (`bash scripts/clean-state-check.sh . <id>`), продолжение зафиксировано в `progress.md`
 
@@ -223,8 +223,41 @@ grep -n "закрыт" solution/backlog/BL-021-trace-writer.md                  
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - Task 1: `llm.timeout` несёт `timeout_s` (оба пути: backoff и стрим); буферизованный
+    `complete()` — честный `ttft_ms=None`, стрим — измеренный TTFT; ключи payload —
+    константы порта (`PAYLOAD_*`). Коммит `8fd6324`.
+  - Task 2: `PgTraceWriter` (sink `Tracer` + канал PII-полей снимком state) и
+    composition-обёртка `TraceWriterRunner` (внешняя к `GraphSyncRunner` — строка пишется
+    и на fail синка); TeeTracer только в `composition`; Settings `trace_db_enabled`;
+    fail-open с `trace_write_failed` и `connect_timeout=2s`. Коммит `8fd6324`.
+  - Task 3: `agent_audit` на отказ (deny ACL, validator hallucination, identity rejected;
+    дедуп событие+state; `edge_ids`/`graph_version`/`row_count`/`cost_rub`/`model_levels`).
+    Коммит `8fd6324`.
+  - Task 4: миграция `s49_0013_trace_audit_views` — `GRANT INSERT ON agent_audit TO
+    agent_trace` + append-only триггер; views `v_metrics_daily`/`v_metrics_per_node`;
+    новая роль `agent_analytics` (SELECT только на views). Живая проверка: analytics
+    читает views, `query_trace` — permission denied; agent_trace INSERT в audit ок,
+    UPDATE/DELETE — запрещены. Коммит `b202c93`.
+  - Task 5: `test_query_trace_writer.py` — 6 integration (одна строка + status/node_timings;
+    append-only; agent_ro без INSERT; clarify-пауза без строки → resume одна; fail-open
+    JSONL; analytics-only views) — passed на живой инфре. Коммит `8fd6324`.
+  - Task 6: канон — observability §2.1–2.3 (as-is), ARCHITECTURE, security §2.2, RISKS R-P1,
+    quality-document, er-data-model (views/роль), arch-package v1.10; BL-021 закрыт → archive.
+    Коммит `59feba3`. `make check` EXIT=0 — 1009 passed.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - Добавлен `connect_timeout=2s` у соединения писателя: libpq на Windows без лимита ждёт
+    ~130 с на недоступный хост — fail-open иначе задерживал бы ответ пользователю
+    (найдено интеграционным тестом (д): 130 с вместо 2 с).
+  - `agent_audit` пишется той же транзакцией, что `query_trace` (одно соединение на прогон,
+    как в плане): сбой аудита теряет и строку трейса — взято осознанно ради простоты;
+    обе таблицы под одной ролью/одним DSN.
+  - Роль `agent_analytics` — новая (LOGIN, пароль из `.env` по прецеденту 0002): это
+    конкретизация ruling'а «отдельная read-only аналитическая роль».
+  - Интеграционный скриптовый генератор выдаёт SQL без канонизации — строка `sql`
+    сверяется по факту исполненного текста (`LIMIT 1000`, регистр), не по исходному.
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/ (см. backlog/README.md)]
+  - S50 (agent-api): писатель — один экземпляр на активный прогон процесса; для
+    многопоточного HTTP нужен экземпляр/контекст на прогон (зафиксировано docstring;
+    ADR-012 — S50).
+  - S55 (eval-сет): потребитель `query_trace`/`v_metrics_*` разблокирован (BL-021 закрыт);
+    читающая роль для отчёта — по условиям файла S55.

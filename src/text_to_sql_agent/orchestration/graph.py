@@ -17,7 +17,11 @@ from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 
-from text_to_sql_agent.application.ports.tracer import EVENT_GRAPH_NODE, Tracer
+from text_to_sql_agent.application.ports.tracer import (
+    EVENT_GRAPH_NODE,
+    PAYLOAD_NODE,
+    Tracer,
+)
 from text_to_sql_agent.application.services.stub_nodes import STUB_NODES
 from text_to_sql_agent.domain.entities import (
     TERMINAL_OUTCOMES,
@@ -107,7 +111,7 @@ def _content_binder(
 
     def binder(state: State) -> dict[str, Any]:
         if tracer is not None:
-            tracer.record(Trace(event=EVENT_GRAPH_NODE, payload={"node": name}))
+            tracer.record(Trace(event=EVENT_GRAPH_NODE, payload={PAYLOAD_NODE: name}))
         prepared = state
         if name in (state.get("visited_nodes") or []):
             flags = state.get("route_flags") or {}

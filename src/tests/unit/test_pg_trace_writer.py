@@ -219,6 +219,22 @@ class TestAuditRow:
 
 
 class TestFailOpen:
+    def test_mapping_error_is_fail_open_and_resets_buffer(self, monkeypatch) -> None:
+        # Ревью S49 Important-1: построение строки тоже под fail-open; иначе
+        # Decimal/форма state роняют прогон и буфер клеится к следующей строке.
+        fallback = _RecordingTracer()
+        writer = PgTraceWriter(_DSN, fallback_tracer=fallback)
+        _feed_call(writer)
+
+        def _boom(*_args: object, **_kwargs: object) -> None:
+            raise ValueError("unmappable state")
+
+        monkeypatch.setattr(writer, "_build_row", _boom)
+        writer.write_run(_state())  # не бросает
+        assert [trace.event for trace in fallback.events] == [EVENT_TRACE_WRITE_FAILED]
+        assert writer._node_timings == []  # finally: буфер сброшен
+        assert writer._node is None
+
     def test_unavailable_db_emits_event_and_does_not_raise(self, monkeypatch) -> None:
         fallback = _RecordingTracer()
 
@@ -244,14 +260,15 @@ class _FakeWriter:
 
 
 class _FakeRunner:
-    def __init__(self, result: dict) -> None:
+    def __init__(self, result: dict, *, resume_result: dict | None = None) -> None:
         self._result = result
+        self._resume_result = resume_result if resume_result is not None else result
 
     def run(self, state, *, thread_id=None):
         return self._result
 
     def resume(self, answer, *, thread_id, question=None):
-        return self._result
+        return self._resume_result
 
 
 class TestTraceWriterRunner:
@@ -269,3 +286,21 @@ class TestTraceWriterRunner:
         assert len(writer.calls) == 1
         assert writer.calls[0][0]["trace_id"] == _TRACE_ID
         assert isinstance(writer.calls[0][1], int)
+
+    def test_ttl_resume_keeps_trace_id_and_user_id(self) -> None:
+        # Ревью S49 Important-2: TTL-ветка resume синтезирует state без trace_id —
+        # обёртка возвращает identity приостановленного прогона (тот же trace_id).
+        writer = _FakeWriter()
+        paused = {"interrupted": True, "trace_id": _TRACE_ID, "user_id": "u_analyst"}
+        expired = {"outcome": "clarification", "question": "q"}  # чекпоинта нет
+        runner = TraceWriterRunner(
+            _FakeRunner(paused, resume_result=expired),  # type: ignore[arg-type]
+            writer,
+        )
+        runner.run({"question": "q"}, thread_id="thread-1")
+        assert writer.calls == []  # пауза строку не пишет
+        runner.resume("поздний ответ", thread_id="thread-1", question="q")
+        assert len(writer.calls) == 1
+        written = writer.calls[0][0]
+        assert written["trace_id"] == _TRACE_ID  # тот же прогон, не новый uuid
+        assert written["user_id"] == "u_analyst"

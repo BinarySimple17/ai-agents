@@ -71,6 +71,9 @@ _CLASS_IDENTITY_REJECTED = "identity_rejected"
 # пользователю. libpq на Windows без явного лимита ждёт ~130 с на недоступный
 # хост — 2 с покрывают локальный стенд и не превращают сбой трейса в простой.
 _CONNECT_TIMEOUT_S = 2
+# Соединение уже установлено, но сервер завис — statement_timeout не даёт
+# fail-open writer'у держать ответ пользователю дольше пары секунд.
+_STATEMENT_TIMEOUT_MS = 5000
 
 _QUERY_TRACE_INSERT = """
 INSERT INTO query_trace (
@@ -129,7 +132,12 @@ def _optional_int(value: Any) -> int | None:
 
 
 class PgTraceWriter:
-    """Sink `Tracer` + запись `query_trace`/`agent_audit` под ролью `agent_trace`."""
+    """Sink `Tracer` + запись `query_trace`/`agent_audit` под ролью `agent_trace`.
+
+    Один экземпляр — один активный прогон в процессе (CLI/тесты): события `llm.*`
+    не несут trace_id, буфер общий. Многопоточный agent-api (S50) собирает
+    писателя/раннер на прогон (ADR-012) — здесь concurrency не моделируется.
+    """
 
     def __init__(self, dsn: str, *, fallback_tracer: Tracer | None = None) -> None:
         self._dsn = dsn
@@ -210,22 +218,31 @@ class PgTraceWriter:
 
     # --- Канал PII-полей: терминальный state ---------------------------------
     def write_run(self, state: dict[str, Any], *, latency_ms: int | None = None) -> None:
-        """Записать строку прогона (и аудит при отказе); fail-open."""
-        with self._lock:
-            trace_id = _as_uuid(state.get("trace_id"))
-            if latency_ms is not None:
-                self._latency_by_trace[trace_id] = (
-                    self._latency_by_trace.get(trace_id, 0) + latency_ms
-                )
-            total_latency = self._latency_by_trace.get(trace_id)
-            timings = list(self._node_timings)
-            refusals = list(self._refusals)
+        """Записать строку прогона (и аудит при отказе); fail-open.
 
-        row = self._build_row(state, timings, total_latency)
-        audit = self._build_audit(state, timings, refusals)
+        Построение строки — тоже в `try`: исключение маппинга (Decimal/jsonb/форма
+        state) не должно уронить прогон — канон security §2.2. `finally` сбрасывает
+        буфер в любом случае, иначе события прогона приклеились бы к следующему.
+        """
         try:
+            with self._lock:
+                trace_id = _as_uuid(state.get("trace_id"))
+                if latency_ms is not None:
+                    self._latency_by_trace[trace_id] = (
+                        self._latency_by_trace.get(trace_id, 0) + latency_ms
+                    )
+                total_latency = self._latency_by_trace.get(trace_id)
+                timings = list(self._node_timings)
+                refusals = list(self._refusals)
+
+            row = self._build_row(state, timings, total_latency)
+            audit = self._build_audit(state, timings, refusals)
             with (
-                psycopg.connect(self._dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn,
+                psycopg.connect(
+                    self._dsn,
+                    connect_timeout=_CONNECT_TIMEOUT_S,
+                    options=f"-c statement_timeout={_STATEMENT_TIMEOUT_MS}",
+                ) as conn,
                 conn.cursor() as cur,
             ):
                 cur.execute(_QUERY_TRACE_INSERT, row)
