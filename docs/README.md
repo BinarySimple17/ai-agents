@@ -21,6 +21,8 @@
 
 > HTTP-контур `agent-api` (FastAPI/SSE, `/livez`/`/readyz`/`/metrics`) построен
 > S50/feat-027 (BL-047, веха V5), контракт — [api/agent-api-v1.openapi.yaml](api/agent-api-v1.openapi.yaml);
+> страница агента `frontend` (FastAPI + NiceGUI: `/login`, страница вопроса,
+> серверный прокси `/api/*` до S54) построена S52/feat-029 (ADR-012 v1.2);
 > live-стек наблюдаемости (Jaeger/Prometheus/Grafana) построен S18/feat-018 —
 > конфигурация as code в корневом [`infra/observability/`](../infra/observability/),
 > подъём — `make infra-obs-up` (ADR-010 v1.4).

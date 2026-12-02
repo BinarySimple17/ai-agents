@@ -39,7 +39,7 @@ D-020) с Intent-Based роутингом «узел → навык → моде
 
 | Компонент | Ответственность | Технология |
 |---|---|---|
-| `src/apps/` (cli, index_knowledge, sync_graph, plan_joins_demo, bench_retrieval) | точки входа MVP: CLI-прогон (FSM), индексация знаний, синк графа, mini-прогон `plan_joins`, бенч retrieval. Streamlit-демо не строится (D-040: вход и `/metrics` — целевой контур BL-047, веха V5) | Python, argparse |
+| `src/apps/` (cli, agent_api, frontend, index_knowledge, sync_graph, plan_joins_demo, bench_retrieval) | точки входа MVP: CLI-прогон (FSM), HTTP-вход `agent-api` (SSE, `/livez`/`/readyz`/`/metrics`; S50), страница агента `frontend` (FastAPI + NiceGUI, S52), индексация знаний, синк графа, mini-прогон `plan_joins`, бенч retrieval. Streamlit-демо не строится (D-040) | Python, argparse, FastAPI, NiceGUI |
 | `src/text_to_sql_agent/orchestration/` | LangGraph state machine: граф и условные переходы — только рёбра | langgraph |
 | `.../application/services/` | по одному классу на узел (clarify, plan_joins, generate_sql, …) | чистая логика + порты |
 | `.../application/ports/` | Protocol-интерфейсы: LLMProvider (complete с tools/usage, complete_stream — S19, embed), VectorStore, SchemaGraphStore (S35: +ensure_synced — сверка ревизий графа на старте прогона), SQLExecutor, SemanticCache (целевой, S16 — порт не создан), AuthProvider + PermissionStore (S05: identity/права), EdgeProposalStore (S09/D-030: очередь заявок на рёбра), Tracer, BudgetGuard, GraphRunner (S04; run/resume — interrupt-сессии S08), InterruptGate (S08: пауза узла — interrupt + checkpointer), CatalogRevision (S47: ревизия каталога мира — ключ кэша A-lite, R5) | typing.Protocol |

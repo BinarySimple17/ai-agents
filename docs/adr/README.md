@@ -24,7 +24,7 @@
 | [ADR-009](ADR-009-semantic-cache.md) | Кэш вопросов (точное совпадение): scope в ключе, сверка допущений на hit, позиция после clarify | Принято v1.2 |
 | [ADR-010](ADR-010-observability-stack.md) | Live-наблюдаемость: OTel SDK → Jaeger + Prometheus (/metrics — `agent-api`) → Grafana (+Alertmanager); OTLP/HTTP, sink событий, compose-профили | Принято v1.4 |
 | [ADR-011](ADR-011-external-sap-datasource.md) | Внешний источник SAP: OAuth за AuthProvider; QuerySpec → ABAP-ручка строит Open SQL | Принято v1.2 |
-| [ADR-012](ADR-012-topology-entry-sync-api.md) | Топология входа: V5 — синхронный `agent-api` (SSE) как этап; очередь с воркерами — целевая по триггерам роста; local-first | Принято 2026-12-02 |
+| [ADR-012](ADR-012-topology-entry-sync-api.md) | Топология входа: V5 — синхронный `agent-api` (SSE) + frontend (NiceGUI, прокси `/api/*` до S54) как этап; очередь с воркерами — целевая по триггерам роста; local-first | Принято 2026-12-02 (v1.2) |
 | [ADR-013](ADR-013-db-separation.md) | Разделение control plane / data plane: топология двух БД принята (рулинги R1–R11 research S44 — решение владельца 2026-12-01); реализация волнами 0–3 — после заморозки ДЗ-06 (BL-067); до реализации ADR-003 §2/§4 в силе | Принято 2026-12-02 |
 
 Полный порядок чтения и матрица «вопрос → документ» — [arch-package.md](../arch-package.md).

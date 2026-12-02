@@ -1,0 +1,137 @@
+"""Чистые функции рендера контракта ответа для страницы агента (S52/feat-029).
+
+Почему отдельно от `frontend.py`: DOM NiceGUI через `TestClient` не проверить
+(canon-check S52, note). Всё, что решает «какой текст показать», живёт здесь
+чистыми функциями и тестируется напрямую; NiceGUI-слой только раскладывает
+результат по элементам. JS — только транспорт SSE (`fetch` + ReadStream), в нём
+нет рендера данных контракта.
+
+XSS: функции возвращают ПЛОСКИЙ ТЕКСТ. Выводить его можно только текстовыми
+свойствами NiceGUI (`ui.label`, `ui.expansion`), не HTML/Markdown — тест
+`test_frontend.py` статически запрещает `ui.html`/`ui.markdown`/`innerHTML`
+для полей контракта.
+
+Формулировки (S9/security §3, canon-check R4): тексты исходов — из контракта
+(`answer.text`, его формирует interpret_result), фолбэки — фиксированные
+бизнес-фразы без имён таблиц и без подтверждения существования чужих данных.
+Новых формулировок страница не сочиняет.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+# Узлы FSM (state-agent.md, «Содержательные узлы») → бизнес-этап для строки
+# прогресса. Неизвестный узел показываем как есть: выдумывать текст нельзя.
+STAGE_LABELS: dict[str, str] = {
+    "resolve_access": "Проверка прав",
+    "clarify": "Уточнение вопроса",
+    "plan_joins": "Планирование связей",
+    "build_skeleton": "Сборка каркаса запроса",
+    "plan_query": "Планирование запроса",
+    "generate_sql": "Генерация SQL",
+    "generate_step_sql": "Генерация SQL шага",
+    "validate_sql": "Проверка SQL",
+    "check_cost": "Оценка стоимости",
+    "execute_sql": "Выполнение запроса",
+    "merge_results": "Объединение результатов",
+    "compact_result": "Сжатие результата",
+    "diagnose_error": "Диагностика ошибки",
+    "interpret_result": "Формулировка ответа",
+    "degrade": "Подготовка отказа",
+}
+
+# Фолбэки терминальных исходов (state-agent.md v1.9): показываются, только если
+# в контракте нет `answer.text`. Бизнес-язык, без имён таблиц (S9).
+OUTCOME_FALLBACKS: dict[str, str] = {
+    "done": "ответ не сформирован — повторите запрос",
+    "degrade": "доступ к запрошенным данным ограничен — уточните формулировку",
+    "short_circuit": "данных по запросу нет",
+    "overflow": "запрос слишком тяжёлый — уточните период или фильтры",
+    "degraded_out": "запрос слишком тяжёлый — сузьте формулировку",
+    "fail": "прогон прерван — повторите запрос позже",
+    "rejected": "доступ к данным недоступен",
+    "budget_stop": "прогон остановлен по лимиту стоимости — результат неполный",
+    "clarification": "сессия уточнения истекла — задайте вопрос заново",
+}
+
+# Флаги контракта (AnswerPayload) → подпись на странице.
+FLAG_LABELS: tuple[tuple[str, str], ...] = (
+    ("truncated", "результат усечён"),
+    ("approximate", "приближённые данные"),
+    ("incomplete", "результат неполный"),
+)
+
+_BLOCK_SQL = "sql"
+_BLOCK_ASSUMPTIONS = "assumptions"
+_BLOCK_USAGE_NOTES = "usage_notes"
+
+
+@dataclass(frozen=True, slots=True)
+class Block:
+    """Разворачиваемый блок результата: только текст, без разметки."""
+
+    kind: str
+    title: str
+    text: str
+
+
+def stage_text(node: str) -> str:
+    """Событие `status` → бизнес-этап; неизвестный узел — как есть."""
+    return STAGE_LABELS.get(node, node)
+
+
+def outcome_text(outcome: str | None, answer: dict[str, Any] | None) -> str | None:
+    """Текст исхода: `answer.text` из контракта, иначе фиксированный фолбэк."""
+    text = (answer or {}).get("text")
+    if isinstance(text, str) and text.strip():
+        return text
+    if outcome is None:
+        return OUTCOME_FALLBACKS["fail"]
+    return OUTCOME_FALLBACKS.get(outcome, OUTCOME_FALLBACKS["fail"])
+
+
+def answer_blocks(answer: dict[str, Any] | None) -> list[Block]:
+    """Разворачиваемые блоки: SQL, допущения, пояснения рёбер — непустые."""
+    if not answer:
+        return []
+    blocks: list[Block] = []
+    sql = answer.get("sql")
+    if isinstance(sql, str) and sql.strip():
+        blocks.append(Block(kind=_BLOCK_SQL, title="SQL", text=sql))
+    assumptions = _texts(answer.get("assumptions"))
+    if assumptions:
+        blocks.append(
+            Block(kind=_BLOCK_ASSUMPTIONS, title="Допущения", text="\n".join(assumptions))
+        )
+    usage_notes = _texts(answer.get("usage_notes"))
+    if usage_notes:
+        blocks.append(
+            Block(kind=_BLOCK_USAGE_NOTES, title="Смысл связей", text="\n".join(usage_notes))
+        )
+    return blocks
+
+
+def flags_text(answer: dict[str, Any] | None) -> str | None:
+    """Подписи флагов неполноты/приближённости — одной строкой."""
+    if not answer:
+        return None
+    labels = [label for key, label in FLAG_LABELS if answer.get(key)]
+    return ", ".join(labels) if labels else None
+
+
+def cost_text(answer: dict[str, Any] | None) -> str | None:
+    """Стоимость прогона в рублях (контракт `cost_rub`, может быть None)."""
+    if not answer:
+        return None
+    cost = answer.get("cost_rub")
+    if cost is None:
+        return None
+    return f"Стоимость: {float(cost):.4f} ₽"
+
+
+def _texts(values: Any) -> list[str]:
+    if not isinstance(values, list):
+        return []
+    return [str(value) for value in values if str(value).strip()]

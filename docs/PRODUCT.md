@@ -35,9 +35,13 @@
 - Цели v1: работающий контур «вопрос → SQL → безопасное выполнение → объяснение»,
   RBAC как настройки, семантика связей владельцев, декомпозиция тяжёлых запросов,
   каскад моделей с экономикой ≤ 0,7 ₽/запрос, трейс каждого прогона.
-- Точки входа — CLI (MVP) и HTTP `agent-api` v1 (построен S50: SSE `POST /ask`, `/livez`,
-  `/readyz`, `/metrics`; ADR-012, контракт [docs/api/agent-api-v1.openapi.yaml](api/agent-api-v1.openapi.yaml));
-  Streamlit-демо не строится (D-040). Очередь/воркеры — целевой этап по триггерам ADR-012.
+- Точки входа — CLI (MVP), HTTP `agent-api` v1 (построен S50: SSE `POST /ask`, `/livez`,
+  `/readyz`, `/metrics`; ADR-012, контракт [docs/api/agent-api-v1.openapi.yaml](api/agent-api-v1.openapi.yaml))
+  и страница агента `frontend` (построена S52: FastAPI + NiceGUI — `/login` и страница
+  вопроса; серверная cookie-сессия, токен в браузере не хранится; прокси `/api/*` —
+  временный шов до Envoy S54; один worker; своих метрик нет — хозяин `/metrics` —
+  `agent-api`). Streamlit-демо не строится (D-040). Очередь/воркеры — целевой этап
+  по триггерам ADR-012.
 - Расширения владельца: live-наблюдаемость (ADR-010, ДЗ-06), внешний источник SAP
   (ADR-011, после ДЗ-06) — точки роста, не базовый скоуп.
 - Детальный план фич — [feature_list.json](../feature_list.json).

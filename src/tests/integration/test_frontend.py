@@ -1,0 +1,393 @@
+"""Интеграционные тесты страницы агента (S52/feat-029; BL-047 этап 2).
+
+Без инфры: upstream `agent-api` — фейк за швом `composition.FrontendRuntime`
+(canon-check R1: тестовый шов — `from_parts`). Проверяются: вход и cookie
+серверной сессии, серверный прокси SSE байт-в-байт, проброс кодов/заголовков,
+resume того же прогона, бизнес-тексты исходов и статический XSS-запрет на
+рендер данных контракта разметкой.
+
+DOM NiceGUI через TestClient не проверяется (canon-check S52, note): рендер
+контракта живёт в чистых функциях `apps/frontend_view.py` и тестируется здесь;
+JS — только транспорт SSE.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+
+from apps import frontend
+from apps.frontend_view import (
+    OUTCOME_FALLBACKS,
+    answer_blocks,
+    cost_text,
+    flags_text,
+    outcome_text,
+    stage_text,
+)
+from text_to_sql_agent.composition.frontend_runtime import (
+    AgentApiUnavailable,
+    FrontendRuntime,
+    SessionStore,
+    is_loopback_host,
+)
+from text_to_sql_agent.config.settings import Settings
+
+_DEMO_TOKENS = "u_analyst:dev-analyst-token,u_logist:dev-logist-token"
+_ANALYST_TOKEN = "dev-analyst-token"
+_QUESTION = "Сколько сотрудников в отделе продаж?"
+_THREAD_ID = "4f2c9a0b8e7d4c1f9a6b3d2e1f0a9b8c"
+
+# Имена таблиц демо-схемы: тексты фолбэков исходов не должны их упоминать (S9).
+_DEMO_TABLES = (
+    "employees",
+    "bonus",
+    "customers",
+    "order",
+    "products",
+    "campaign",
+)
+
+_SSE_CHUNKS = [
+    b'event: status\ndata: {"type":"status","node":"plan_joins"}\n\n',
+    b": keep-alive\n\n",
+    b'event: result\ndata: {"type":"result","outcome":"done"}',
+    b"\n\n",
+]
+
+
+def _settings(tmp_path: Path, **overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "_env_file": None,
+        "llm_api_key": SecretStr("sk-test"),
+        "model_cheap": "cheap",
+        "model_mid": "mid",
+        "model_strong": "strong",
+        "budget_per_request_rub": 2.0,
+        "model_cheap_price_in": 0.0,
+        "model_cheap_price_out": 0.0,
+        "model_mid_price_in": 0.0,
+        "model_mid_price_out": 0.0,
+        "model_strong_price_in": 0.0,
+        "model_strong_price_out": 0.0,
+        "embedding_model": "embed-1",
+        "postgres_dsn": SecretStr("postgresql://u:p@127.0.0.1:5432/db"),
+        "agent_ro_dsn": SecretStr("postgresql://u:p@127.0.0.1:5432/db"),
+        "agent_trace_dsn": SecretStr("postgresql://u:p@127.0.0.1:5432/db"),
+        "valkey_url": "redis://127.0.0.1:6379/0",
+        "neo4j_uri": "bolt://127.0.0.1:7687",
+        "neo4j_user": "neo4j",
+        "neo4j_password": SecretStr("neo4j-dev-password"),
+        "agent_ro_password": SecretStr("agent_ro"),
+        "agent_planner_password": SecretStr("agent_planner"),
+        "agent_trace_password": SecretStr("agent_trace"),
+        "registry_writer_password": SecretStr("registry_writer"),
+        "agent_dev_tokens": SecretStr(_DEMO_TOKENS),
+        "trace_jsonl_path": tmp_path / "trace-frontend.jsonl",
+        "frontend_session_ttl_s": 600,
+    }
+    values.update(overrides)
+    return Settings(**values)  # type: ignore[arg-type]
+
+
+class StubStream:
+    """Ответ upstream: код/заголовки до тела, тело чанками (R4)."""
+
+    def __init__(
+        self,
+        *,
+        status_code: int = 200,
+        headers: dict[str, str] | None = None,
+        chunks: list[bytes] | None = None,
+    ) -> None:
+        self.status_code = status_code
+        self.headers = headers or {
+            "content-type": "text/event-stream",
+            "cache-control": "no-cache",
+            "x-accel-buffering": "no",
+            "content-length": "999",
+        }
+        self.chunks = list(chunks or [])
+        self.closed = False
+
+    async def aiter_raw(self):
+        for chunk in self.chunks:
+            yield chunk
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class StubAgentApiClient:
+    """Фейк стыка: запоминает вызовы, отдаёт заранее заданный поток."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, ...]] = []
+        self.next = StubStream(chunks=list(_SSE_CHUNKS))
+        self.unavailable = False
+
+    async def open_ask(self, question: str, *, token: str):
+        self.calls.append(("ask", question, token))
+        if self.unavailable:
+            raise AgentApiUnavailable("connect failed")
+        return self.next
+
+    async def open_resume(self, thread_id: str, answer: str, *, token: str):
+        self.calls.append(("resume", thread_id, answer, token))
+        if self.unavailable:
+            raise AgentApiUnavailable("connect failed")
+        return self.next
+
+    async def aclose(self) -> None:
+        return None
+
+
+@pytest.fixture(scope="module")
+def frontend_app(tmp_path_factory):
+    """Одно приложение на процесс: NiceGUI монтируется глобально (R5); см. create_app."""
+    settings = _settings(tmp_path_factory.mktemp("frontend"))
+    stub = StubAgentApiClient()
+    runtime = FrontendRuntime.from_parts(settings, stub)
+    app = frontend.create_app(runtime=runtime)
+    with TestClient(app) as client:
+        yield client, app, runtime, stub
+
+
+@pytest.fixture()
+def api(frontend_app):
+    """Свежая сессия/фейк на тест; cookie-банку чистим."""
+    client, app, runtime, stub = frontend_app
+    runtime.sessions = SessionStore(ttl_s=runtime.settings.frontend_session_ttl_s)
+    stub.calls.clear()
+    stub.next = StubStream(chunks=list(_SSE_CHUNKS))
+    stub.unavailable = False
+    client.cookies.clear()
+    yield client, app, runtime, stub
+    client.cookies.clear()
+
+
+def _login(client: TestClient, user: str = "u_analyst") -> None:
+    response = client.get(f"/auth/dev?user={user}", follow_redirects=False)
+    assert response.status_code == 303
+
+
+# --- вход (Task 2) ---
+
+
+def test_login_required_redirect(api) -> None:
+    client, *_ = api
+    response = client.get("/", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+
+
+def test_login_page_lists_dev_users(api) -> None:
+    client, *_ = api
+    response = client.get("/login")
+    assert response.status_code == 200
+    assert "u_analyst" in response.text
+    assert "u_logist" in response.text
+
+
+def test_login_sets_server_side_httponly_cookie(api) -> None:
+    client, _, runtime, _ = api
+    response = client.get("/auth/dev?user=u_analyst", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+    cookie = response.headers["set-cookie"]
+    assert frontend.COOKIE_SESSION in cookie
+    assert "HttpOnly" in cookie
+    assert "SameSite=lax" in cookie
+    # Токен остался на сервере: в cookie только непрозрачный id.
+    assert _ANALYST_TOKEN not in cookie
+    sid = client.cookies.get(frontend.COOKIE_SESSION)
+    assert runtime.session_user(sid) == "u_analyst"
+    assert runtime.identity_token(session_id=sid, auth_cookie=None) == _ANALYST_TOKEN
+
+
+def test_login_unknown_user_is_refused(api) -> None:
+    client, _, runtime, _ = api
+    response = client.get("/auth/dev?user=ghost", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login?error=user"
+    assert frontend.COOKIE_SESSION not in client.cookies
+
+
+def test_empty_dev_tokens_forbid_login(tmp_path) -> None:
+    settings = _settings(tmp_path, agent_dev_tokens=SecretStr(""))
+    runtime = FrontendRuntime.from_parts(settings, StubAgentApiClient())
+    assert runtime.dev_users == []
+    assert runtime.create_dev_session("u_analyst") is None
+
+
+def test_dev_login_refused_outside_loopback(tmp_path) -> None:
+    settings = _settings(tmp_path, frontend_host="0.0.0.0", frontend_login_mode="dev")
+    with pytest.raises(ValueError, match="loopback"):
+        FrontendRuntime.build(settings)
+    assert is_loopback_host("127.0.0.1")
+    assert not is_loopback_host("0.0.0.0")
+
+
+def test_auth_mode_is_not_fallback_to_dev(tmp_path) -> None:
+    settings = _settings(tmp_path, frontend_login_mode="auth")
+    stub = StubAgentApiClient()
+    runtime = FrontendRuntime.from_parts(settings, stub)
+    assert runtime.login_mode == "auth"
+    # Режим auth: identity — cookie auth_token пасс-тру; dev-сессий нет.
+    assert runtime.identity_token(session_id=None, auth_cookie="jwt") == "jwt"
+    assert runtime.create_dev_session("u_analyst") is None
+
+
+# --- прокси /api/* (Task 3) ---
+
+
+def test_api_ask_requires_session(api) -> None:
+    client, _, _, stub = api
+    response = client.post("/api/ask", json={"question": _QUESTION})
+    assert response.status_code == 401
+    assert response.json()["code"] == "unauthorized"
+    assert stub.calls == []
+
+
+def test_api_ask_proxies_sse_bytes(api) -> None:
+    client, _, _, stub = api
+    _login(client)
+    response = client.post("/api/ask", json={"question": _QUESTION})
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "text/event-stream"
+    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["x-accel-buffering"] == "no"
+    assert "content-length" not in response.headers  # hop-by-hop не пробрасываем
+    assert response.content == b"".join(_SSE_CHUNKS)
+    assert stub.calls == [("ask", _QUESTION, _ANALYST_TOKEN)]
+    assert stub.next.closed
+
+
+def test_api_ask_passes_error_status_with_retry_after(api) -> None:
+    client, _, _, stub = api
+    _login(client)
+    stub.next = StubStream(
+        status_code=429,
+        headers={"content-type": "application/json", "retry-after": "7"},
+        chunks=[b'{"code":"rate_limited","message":"\xe2\x80\x94"}'],
+    )
+    response = client.post("/api/ask", json={"question": _QUESTION})
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "7"
+    assert response.json() == {"code": "rate_limited", "message": "—"}
+
+
+def test_resume_continues_same_thread(api) -> None:
+    client, _, _, stub = api
+    _login(client, "u_logist")
+    response = client.post(
+        f"/api/ask/{_THREAD_ID}/resume",
+        json={"answer": "за последний квартал"},
+    )
+    assert response.status_code == 200
+    assert stub.calls == [("resume", _THREAD_ID, "за последний квартал", "dev-logist-token")]
+
+
+def test_resume_rejects_bad_thread_id(api) -> None:
+    client, _, _, stub = api
+    _login(client)
+    response = client.post("/api/ask/bad!id/resume", json={"answer": "x"})
+    assert response.status_code == 422
+    assert response.json()["message"] == frontend.VALIDATION_MESSAGE
+    assert stub.calls == []
+
+
+def test_invalid_body_encoding_does_not_leak_framework_text(api) -> None:
+    client, _, _, stub = api
+    _login(client)
+    response = client.post(
+        "/api/ask",
+        content=b'{"question": "\xff\xfe"}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 400
+    assert response.json()["message"] == frontend.VALIDATION_MESSAGE
+    assert "error parsing the body" not in response.text
+    assert stub.calls == []
+
+
+def test_upstream_unavailable_is_502_without_details(api) -> None:
+    client, _, _, stub = api
+    _login(client)
+    stub.unavailable = True
+    response = client.post("/api/ask", json={"question": _QUESTION})
+    assert response.status_code == 502
+    body = response.json()
+    assert body["code"] == "upstream_unavailable"
+    assert body["message"] == frontend.UPSTREAM_UNAVAILABLE_MESSAGE
+    assert "connect failed" not in response.text
+
+
+def test_logout_revokes_session(api) -> None:
+    client, _, runtime, _ = api
+    _login(client)
+    sid = client.cookies.get(frontend.COOKIE_SESSION)
+    response = client.get("/auth/logout", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+    assert runtime.session_user(sid) is None
+    assert client.get("/", follow_redirects=False).status_code == 303
+
+
+# --- рендер исходов (Task 3/4: бизнес-язык, без имён таблиц) ---
+
+
+def test_stage_text_known_and_unknown() -> None:
+    assert stage_text("plan_joins") == "Планирование связей"
+    assert stage_text("custom_node") == "custom_node"
+
+
+@pytest.mark.parametrize("outcome", sorted(OUTCOME_FALLBACKS))
+def test_outcome_fallbacks_are_business_language(outcome: str) -> None:
+    text = outcome_text(outcome, None)
+    assert text == OUTCOME_FALLBACKS[outcome]
+    lowered = text.lower()
+    assert not any(table in lowered for table in _DEMO_TABLES)
+    assert "таблиц" not in lowered
+
+
+def test_outcome_uses_contract_text_verbatim() -> None:
+    refuse = "доступ к данным о премиях недоступен — доступен отчёт по отделам"
+    answer = {"text": refuse, "sql": None}
+    assert outcome_text("degrade", answer) == refuse
+
+
+def test_answer_blocks_flags_and_cost() -> None:
+    answer = {
+        "text": "24 сотрудника",
+        "sql": "SELECT count(*) FROM employees",
+        "assumptions": ["период: последний квартал"],
+        "usage_notes": ["employees.department_id → departments"],
+        "row_count": 1,
+        "truncated": True,
+        "approximate": False,
+        "incomplete": True,
+        "cost_rub": 0.0123,
+    }
+    blocks = answer_blocks(answer)
+    assert [block.kind for block in blocks] == ["sql", "assumptions", "usage_notes"]
+    assert blocks[0].text == answer["sql"]
+    assert flags_text(answer) == "результат усечён, результат неполный"
+    assert cost_text(answer) == "Стоимость: 0.0123 ₽"
+    assert outcome_text("done", answer) == "24 сотрудника"
+    assert answer_blocks(None) == []
+    assert flags_text({"truncated": False}) is None
+    assert cost_text({"cost_rub": None}) is None
+
+
+def test_contract_text_is_never_rendered_as_markup() -> None:
+    """XSS-граница: JS только транспорт, данные контракта — только текст NiceGUI."""
+    source = (Path(frontend.__file__)).read_text(encoding="utf-8")
+    for banned in ("ui.html(", "ui.markdown(", ".innerHTML", "v-html"):
+        assert banned not in source
+    # Транспорт обязан быть: события уходят в Python, а не строят DOM.
+    assert "emitEvent('agent_event'" in source
+    assert "fetch(url" in source

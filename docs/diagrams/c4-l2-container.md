@@ -1,6 +1,6 @@
 # C4 Level 2 — Container
 
-- **Статус:** каноническая схема v2.2 (2026-12-02 — S18/feat-018: Observability Plane built в блоке V5 (Jaeger/Prometheus/Grafana, профиль compose, OTLP/HTTP, конфигурация `infra/observability/`); v2.1 — 2026-12-02 — S50: блок «V5 (построено): синхронный `agent-api`» между as-is MVP и целевым N1 (ADR-012, BL-028); v2.0 — 2026-12-02 — S36: два блока «as-is: MVP на compose» / «целевой контур N1 (не построен)», факт-синхронизация: валидатор в `application/services`, очередь arq — не Streams (BL-053), дедлайн прогона — FSM-гвард `deadline_at`, Streamlit-демо не строится (D-040); v1.9 — 2026-11-21, S09: пул agent_planner +INSERT заявок `agent_edge_proposals`, миграция 0009, D-030; v1.8 — 2026-11-18: развёртывание N1 — `agent-api` FastAPI/uvicorn + `agent-worker` arq, k8s, NetworkPolicy, OTel; v1.7 — Neo4j вместо AGE; v1.6 — решения владельца FIX-005; v1.5 — ревизия 02 + SAP)
+- **Статус:** каноническая схема v2.3 (2026-12-02 — S52/feat-029: в блоке V5 появился сервис `frontend` (FastAPI + NiceGUI, один worker) — страницы `/login` и `/`, серверная cookie-сессия, временный прокси `/api/*` до S54; v2.2 — 2026-12-02 — S18/feat-018: Observability Plane built в блоке V5 (Jaeger/Prometheus/Grafana, профиль compose, OTLP/HTTP, конфигурация `infra/observability/`); v2.1 — 2026-12-02 — S50: блок «V5 (построено): синхронный `agent-api`» между as-is MVP и целевым N1 (ADR-012, BL-028); v2.0 — 2026-12-02 — S36: два блока «as-is: MVP на compose» / «целевой контур N1 (не построен)», факт-синхронизация: валидатор в `application/services`, очередь arq — не Streams (BL-053), дедлайн прогона — FSM-гвард `deadline_at`, Streamlit-демо не строится (D-040); v1.9 — 2026-11-21, S09: пул agent_planner +INSERT заявок `agent_edge_proposals`, миграция 0009, D-030; v1.8 — 2026-11-18: развёртывание N1 — `agent-api` FastAPI/uvicorn + `agent-worker` arq, k8s, NetworkPolicy, OTel; v1.7 — Neo4j вместо AGE; v1.6 — решения владельца FIX-005; v1.5 — ревизия 02 + SAP)
 - **Требования prd.md:** FR-1…FR-14 (контур целиком), NFR-1 (p95/TTFT), NFR-7 (смена провайдера конфигом)
 - **Связанные:** ADR-002 (state machine), ADR-003 (хранилища: PG + Neo4j), ADR-005 (RBAC, AuthProvider, рубеж БД), ADR-006 (реестр-SoT, синк снапшота графа), ADR-007 (роутер моделей), ADR-008 (принудительные форматы), ADR-009 (кэш), ADR-010 (Observability Plane), ADR-013 (разделение control/data plane — после ДЗ-06); code-architecture-draft.md (слои и порты); observability.md (сигналы); security.md §5 (сеть)
 
@@ -38,14 +38,15 @@ graph TB
     ADMIN -.->|"JSONL-трейсы, query_trace, аудит"| TRACE
 ```
 
-## V5 (построено): синхронный `agent-api` — этап к целевому N1 (ADR-012)
+## V5 (построено): синхронный `agent-api` + frontend — этап к целевому N1 (ADR-012)
 
 ```mermaid
 graph TB
     U["Пользователь<br/>(identity: проверенный Bearer-токен)"]
     CLI["CLI (apps/cli --fsm --token)<br/>локальный контур ДЗ"]
 
-    subgraph V5 ["agent-api v1 — долгоживущий процесс (Python 3.13, FastAPI/uvicorn)"]
+    subgraph V5 ["контур входа V5 — два процесса (Python 3.13, FastAPI/uvicorn)"]
+        FE["frontend (src/apps/frontend.py)<br/>FastAPI + NiceGUI, один worker<br/>/login · / — страница агента<br/>cookie `frontend_session` — id серверной сессии (HttpOnly)<br/>прокси /api/* → agent-api (временный шов до S54)"]
         API["agent-api (src/apps/agent_api.py)<br/>POST /ask — SSE · POST /ask/{thread_id}/resume — SSE<br/>GET /livez · GET /readyz (PG+Valkey) · GET /metrics<br/>verify identity → прогон; один контейнер; один прогон (503)"]
         FSM["FSM на коде (orchestration + application)<br/>тот же GraphRunner.run/resume (синхронный)<br/>SSE-sink трейсера → события status/clarify/result"]
     end
@@ -65,7 +66,8 @@ graph TB
         GRAF["Grafana — дашборд + datasource'ы"]
     end
 
-    U -->|"Bearer + вопрос"| API
+    U -->|"вход, вопрос"| FE
+    FE -->|"Bearer (серверный прокси, cookie сессии)"| API
     CLI --> FSM
     API --> FSM
     API -->|"readyz: ping"| PG
@@ -82,8 +84,11 @@ graph TB
 ```
 
 > Блок V5 — **построенный этап** (S50, feat-027; ADR-012): синхронный вход,
-> очередь и воркеры **не строятся** — это целевой N1 ниже. Наружу сервис не
-> публикуется (bind `127.0.0.1`); Envoy и JWT — S53/S54. SSE-контракт —
+> очередь и воркеры **не строятся** — это целевой N1 ниже. Оба сервиса наружу
+> не публикуются (bind `127.0.0.1`); Envoy и JWT — S53/S54. `frontend` (S52)
+> — страницы входа и агента; токен в браузере не хранится (cookie — id
+> серверной сессии, токен — в памяти сервиса), `/api/*` — временный серверный
+> прокси до маршрутизации Envoy (S54). SSE-контракт —
 > [docs/api/agent-api-v1.openapi.yaml](../api/agent-api-v1.openapi.yaml).
 > Падение процесса теряет незавершённый прогон; ретрай и HA — триггеры ADR-012 §3.4.
 > Плоскость телеметрии (S18) — отдельные контейнеры профиля `observability`

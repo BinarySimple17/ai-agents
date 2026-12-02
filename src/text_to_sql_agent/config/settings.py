@@ -173,6 +173,23 @@ class Settings(BaseSettings):
     # 5 s — прогон обычно короче десятков секунд; клиенту есть что подождать.
     api_run_retry_after_s: int = Field(default=5, gt=0)
 
+    # --- HTTP-вход frontend (S52/feat-029; BL-047 этап 2, ADR-012 v1.2) ---
+    # Отдельный процесс страниц (FastAPI + NiceGUI), один worker: страницы и
+    # серверные сессии живут в памяти процесса — несколько воркеров сломали бы
+    # WebSocket-сессии NiceGUI (canon-check S52 R5). Наружу не публикуется.
+    frontend_host: str = "127.0.0.1"
+    frontend_port: int = Field(default=8080, gt=0, lt=65536)
+    # Адрес agent-api для серверного прокси `/api/*` (R4). 8000 — дефолт API_PORT;
+    # контейнер/другой порт — через env, не хардкодом в адаптере.
+    agent_api_base_url: str = "http://127.0.0.1:8000"
+    # Режим входа (R3): dev — выбор dev-пользователя из AGENT_DEV_TOKENS
+    # (токен только на сервере); auth — cookie `auth_token` пасс-тру (сервис auth,
+    # S53; в S52 — заглушка-отказ, НЕ откат в dev).
+    frontend_login_mode: Literal["dev", "auth"] = "dev"
+    # TTL серверной сессии страницы: 8 часов — рабочая смена; просрочка — повторный
+    # вход. Cookie — непрозрачный id (не токен), живёт на сервере (R3).
+    frontend_session_ttl_s: int = Field(default=8 * 3600, gt=0)
+
     # --- Guardrails времени выполнения (S51/feat-028; security §3) ---
     # I1: максимум символов вопроса — кодовых точек, не байтов (кириллица —
     # 2 байта/символ). 8000 — канон security §3; считается по тексту ПОСЛЕ
