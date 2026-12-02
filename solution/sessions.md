@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S36 — 2026-12-02: harness-сессия закрыта (см. отчёт в sessions/archive/S36_session.md)
+- Последняя ✅: S48 — 2026-12-02: harness-сессия закрыта (см. отчёт в sessions/archive/S48_session.md)
 ## Владельцы треков
 
 | Трек | Владелец | Зона |
@@ -86,7 +86,7 @@
 | S45 | [sessions/archive/S45_session.md](sessions/archive/S45_session.md) | Read-only в транзакции исполнителя + живой drift-тест (§10.1 п.1) | агент | S44 | — (сессия без фичи, states не меняются) | S | P0 | ✅ 2026-12-02 |
 | S46 | [sessions/archive/S46_session.md](sessions/archive/S46_session.md) | Docs: ADR-013 разделение БД (Принято, отсрочка) + BL-067 + security v2.3 | агент | S44, S45 | — (сессия без фичи, states не меняются) | S | P1 | ✅ 2026-12-02 |
 | S47 | [sessions/archive/S47_session.md](sessions/archive/S47_session.md) | 0.4 CatalogRevision: порт ревизии каталога (R5/A') + рамка S35 | агент | S44, S46 | — (сессия без фичи, states не меняются) | S | P1 | ✅ 2026-12-02 |
-| S48 | [sessions/S48_session.md](sessions/S48_session.md) | Планирование батча ДЗ-06 (веха V5): файлы S49–S57 + S18, фичи feat-026…032, решения D-045 | агент | S36 | — (сессия без фичи, states не меняются) | 1 | P0 | ◐ |
+| S48 | [sessions/S48_session.md](sessions/S48_session.md) | Планирование батча ДЗ-06 (веха V5): файлы S49–S57 + S18, фичи feat-026…032, решения D-045 | агент | S36 | — (сессия без фичи, states не меняются) | 1 | P0 | ✅ 2026-12-02 |
 | S49 | [sessions/S49_session.md](sessions/S49_session.md) | Писатель трейса в БД: `query_trace` + `agent_audit` (BL-021; окно 03–05.12.2026) | агент | S36, S48 | feat-026 — закрывает | 1.5 | P0 | ⬜ |
 | S50 | [sessions/S50_session.md](sessions/S50_session.md) | `agent-api` v1: синхронный HTTP-вход (SSE) + ADR-012 (BL-047, этап 1; окно 05–08.12.2026) | агент | S49 | feat-027 — закрывает | 2 | P0 | ⬜ |
 | S51 | [sessions/S51_session.md](sessions/S51_session.md) | Guardrails времени выполнения: длина, санитайзер, rate limit (BL-001; окно 08–09.12.2026) | агент | S50 | feat-028 — закрывает | 0.5 | P1 | ⬜ |
