@@ -1501,7 +1501,7 @@ requires-dist = [
     { name = "opentelemetry-api", specifier = "==1.45.3" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = "==1.45.3" },
     { name = "opentelemetry-exporter-prometheus", specifier = ">=0.66b3" },
-    { name = "opentelemetry-sdk", specifier = ">=1.45.3" },
+    { name = "opentelemetry-sdk", specifier = "==1.45.3" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
     { name = "pydantic-settings", specifier = ">=2.7" },
     { name = "redis", specifier = ">=6.0" },

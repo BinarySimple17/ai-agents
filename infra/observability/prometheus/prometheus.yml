@@ -7,6 +7,14 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
 
+# Доставка правил alerts.yml в Alertmanager (профиль observability-alerts,
+# ре-ревью S18 I2). Профиль может быть не поднят: Prometheus стартует и только
+# логирует failed delivery — правила при этом видны в UI Prometheus.
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
 rule_files:
   - /etc/prometheus/alerts.yml
 

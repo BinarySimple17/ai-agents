@@ -8,8 +8,9 @@ payload нет, поэтому sink-трейсер берёт id провайд�
 контекста (если есть) или поле отсутствует.
 
 Источник событий — тот же порт `Tracer`, что у JSONL/консоли: третий sink в
-цепочке, а не отдельная система логирования. PII-поля (вопрос, SQL, превью)
-отфильтрованы `privacy.public_payload` — политика §2.2 едина для спанов и логов.
+цепочке, а не отдельная система логирования. PII-поля (вопрос, SQL, превью,
+сырой текст БД в `detail`) отфильтрованы `privacy.log_payload` — политика §2.2
+единая для спанов и логов.
 
 Формат выбирает composition (ruling R3): `auto` → json у долгоживущего
 `agent-api`, console у CLI (CLI-этапы уже рендерит `ConsoleTracer` в stderr;
@@ -33,6 +34,7 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_LLM_REJECT,
     EVENT_LLM_TIMEOUT,
     EVENT_RATE_LIMITED,
+    EVENT_RESOLVE_RIGHTS_UNAVAILABLE,
     EVENT_SESSION_OWNER_REJECTED,
     EVENT_TRACE_WRITE_FAILED,
     Tracer,
@@ -62,6 +64,8 @@ _WARNING_EVENTS = frozenset(
         EVENT_GUARDRAIL_BLOCK,
         EVENT_API_BOUNDARY_FAIL,
         EVENT_SESSION_OWNER_REJECTED,
+        # суффикс `_unavailable` (подчёркивание) — не покрыт эвристикой ниже.
+        EVENT_RESOLVE_RIGHTS_UNAVAILABLE,
     }
 )
 _WARNING_EVENT_SUFFIX = ".unavailable"

@@ -37,6 +37,7 @@ _HTTP_OK = 200
 _SCRAPE_TIMEOUT_S = 45.0
 _POLL_INTERVAL_S = 2.0
 _TELEMETRY_PORTS = {"jaeger": 16686, "prometheus": 9090, "grafana": 3000}
+_ALERTMANAGER_PORT = 9093
 # Fallback пароля Grafana = дефолт docker-compose.yml (R4: .env переопределяет).
 _DEFAULT_GRAFANA_PASSWORD = "local-dev-only-change-me"
 
@@ -193,3 +194,26 @@ def test_grafana_datasource_healthy(settings: Any, urls: dict[str, str]) -> None
     )
     assert response.status_code == _HTTP_OK, response.text
     assert response.json().get("status") == "OK"
+
+
+def test_prometheus_forwards_alerts_to_alertmanager(urls: dict[str, str]) -> None:
+    """Регресс I2 ре-ревью: правила alerts.yml доходят до Alertmanager.
+
+    Профиль `observability-alerts` опционален — без него проверка скипается;
+    с ним Prometheus обязан видеть target `alertmanager:9093` активным.
+    """
+    if not _reachable(_ALERTMANAGER_PORT):
+        pytest.skip("Alertmanager не поднят (профиль observability-alerts)")
+
+    def active_alertmanagers() -> list[str]:
+        response = httpx.get(f"{urls['prometheus']}/api/v1/alertmanagers", timeout=5)
+        if response.status_code != _HTTP_OK:
+            return []
+        data = response.json().get("data") or {}
+        return [
+            item.get("url", "")
+            for item in data.get("activeAlertmanagers") or []
+            if "alertmanager" in item.get("url", "")
+        ]
+
+    assert _poll_until(active_alertmanagers), "Prometheus не доставляет алерты в Alertmanager"

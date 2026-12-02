@@ -192,14 +192,47 @@ def test_synthetic_finalize_does_not_leak_run_state(
     assert _by_name(_spans(telemetry, exporter), "agent.run") is not None
 
 
-def test_paused_run_does_not_finalize(
+def test_paused_run_stays_open_and_not_finalized(
     telemetry: OtelTelemetry, exporter: InMemorySpanExporter
 ) -> None:
+    """Пауза clarify: корень открыт (не финализирован), узел закрыт паузой."""
     _record(telemetry, EVENT_AGENT_START, trace_id=_TRACE_ID, user_id="u")
-    # Пауза clarify — финализатор раннера не зовёт write_run; проверим, что
-    # незавершённый корень остаётся открытым (в экспорт не попал).
+    _record(telemetry, EVENT_GRAPH_NODE, node="clarify")
+    telemetry.pause_run(_TRACE_ID)
+    assert telemetry._runs[_TRACE_ID].paused is True  # noqa: SLF001 — инвариант паузы
+    assert telemetry.current_trace_id() is None
     spans = _spans(telemetry, exporter)
     assert all(span.name != "agent.run" for span in spans)
+    # Узел не «работает 40 минут»: спан clarify закрыт в момент паузы.
+    clarify = [span for span in spans if span.name == "node.clarify"]
+    assert len(clarify) == 1
+
+
+def test_abandoned_paused_run_swept_after_ttl(
+    telemetry: OtelTelemetry, exporter: InMemorySpanExporter
+) -> None:
+    """Регресс I1 ре-ревью: брошенный clarify не копит открытые корни бесконечно."""
+    _record(telemetry, EVENT_AGENT_START, trace_id=_TRACE_ID, user_id="u")
+    _record(telemetry, EVENT_GRAPH_NODE, node="clarify")
+    telemetry.pause_run(_TRACE_ID)
+    # Имитируем истечение TTL чекпоинта: прогон стартовал раньше окна паузы.
+    telemetry._runs[_TRACE_ID].started_monotonic -= (  # noqa: SLF001 — TTL-сценарий
+        telemetry._paused_run_ttl_s + 1  # noqa: SLF001
+    )
+
+    _record(telemetry, EVENT_AGENT_START, trace_id=_OTHER_TRACE_ID, user_id="u")
+    assert _TRACE_ID not in telemetry._runs  # noqa: SLF001 — sweep снял брошенный
+    telemetry.write_run({"trace_id": _OTHER_TRACE_ID, "outcome": "done"}, latency_ms=5)
+
+    spans = _spans(telemetry, exporter)
+    roots = [
+        span
+        for span in spans
+        if span.name == "agent.run" and format(span.context.trace_id, "032x") == _TRACE_ID
+    ]
+    assert len(roots) == 1
+    assert roots[0].attributes["status"] == "clarification"
+    assert roots[0].attributes["outcome"] == "clarification"
 
 
 def test_span_durations_match_latency_ms(

@@ -144,10 +144,16 @@ services:
     image: prom/alertmanager:v0.27.0
     container_name: hw-text2sql-alertmanager
     profiles: ["observability-alerts"]
+    # Alertmanager не раскрывает ${VAR} в конфиге (флага expand-env у него нет,
+    # ре-ревью S18): шаблон + рендер в /tmp на старте, секрет остаётся в .env.
+    entrypoint: ["/bin/sh", "-c"]
     command:
-      - "--config.file=/etc/alertmanager/alertmanager.yml"
-      - "--config.expand-env=true"
-      - "--storage.path=/alertmanager"
+      - |
+        set -e
+        escaped=$$(printf '%s' "$$ALERTMANAGER_WEBHOOK_URL" | sed 's/[&|]/\\&/g')
+        sed "s|__ALERTMANAGER_WEBHOOK_URL__|$$escaped|g" \
+          /etc/alertmanager/alertmanager.yml > /tmp/alertmanager.yml
+        exec /bin/alertmanager --config.file=/tmp/alertmanager.yml --storage.path=/alertmanager
     environment:
       ALERTMANAGER_WEBHOOK_URL: ${ALERTMANAGER_WEBHOOK_URL:-http://127.0.0.1:9099/webhook}
     ports:

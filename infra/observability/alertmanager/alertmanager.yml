@@ -1,7 +1,9 @@
 # Alertmanager (опциональный профиль `observability-alerts`, ADR-010 §5).
-# Webhook-секрет — только .env (R4 S18): compose передаёт ALERTMANAGER_WEBHOOK_URL,
-# `--config.expand-env=true` раскрывает переменную здесь (Alertmanager не читает
-# env сам по себе). Уведомление, не пейджинг: дежурства нет.
+# Webhook-секрет — только .env (R4 S18): compose передаёт ALERTMANAGER_WEBHOOK_URL.
+# Alertmanager 0.27 НЕ раскрывает ${VAR} в конфиге (флага expand-env нет —
+# ре-ревью S18: прежний флаг ронял контейнер): compose рендерит этот шаблон
+# в /tmp на старте, подставляя секрет из окружения.
+# Уведомление, не пейджинг: дежурства нет.
 route:
   receiver: webhook
   group_by: ["alertname", "job"]
@@ -12,6 +14,6 @@ route:
 receivers:
   - name: webhook
     webhook_configs:
-      - url: "${ALERTMANAGER_WEBHOOK_URL}"
+      - url: "__ALERTMANAGER_WEBHOOK_URL__"
         send_resolved: true
         max_alerts: 20

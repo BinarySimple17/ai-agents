@@ -1,8 +1,8 @@
 """Unit-тесты JSON-логов (S18/feat-018, observability §2.2, ruling R3).
 
-Каждая строка — валидный JSON с `ts`/`level`/`event`/`trace_id`; текст вопроса и
-Payload'а PII — не попадает (фильтр `privacy.public_payload`); `user_id` — в теле
-события, не отдельным лейблом.
+Каждая строка — валидный JSON с `ts`/`level`/`event`/`trace_id`; текст вопроса,
+SQL и сырой текст БД (`detail`) — не попадают (фильтр `privacy.log_payload`);
+`user_id` — в теле события, не отдельным лейблом.
 """
 
 from __future__ import annotations

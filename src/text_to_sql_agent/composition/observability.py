@@ -48,6 +48,8 @@ def build_observability(
         service_name=service_name,
         service_version=service_version,
         enabled=settings.otel_enabled,
+        # TTL брошенного clarify-прогона — тот же, что у чекпоинта сессии.
+        paused_run_ttl_s=float(settings.clarify_session_ttl_s),
     )
     sinks: list[Tracer] = [telemetry]
     event_log = event_log_tracer_for(log_format, trace_id_provider=telemetry.current_trace_id)

@@ -102,6 +102,10 @@ _VALIDATOR_REJECT_LABELS = {"hallucination": "hallucination", "denied": "deny"}
 _MS_PER_S = 1000.0
 # Обратный перевод мс → нс для start_time спанов: OTel SDK принимает нс.
 _NS_PER_MS = 1_000_000
+# TTL заброшенного clarify-прогона (ревью S18-рере: без sweep пауза копила
+# открытые корни бесконечно). Дефолт синхронизирован с
+# `Settings.clarify_session_ttl_s` (600 s); composition передаёт фактическое.
+_DEFAULT_PAUSED_RUN_TTL_S = 600.0
 _TRACE_ID_HEX_LEN = 32
 # span_id родителя-заглушки: валидный ненулевой id — Jaeger покажет
 # экспортированный спан корнем трейса (родителя в трейсе нет).
@@ -185,11 +189,13 @@ class OtelTelemetry:
         service_version: str,
         enabled: bool = True,
         span_exporter: SpanExporter | None = None,
+        paused_run_ttl_s: float = _DEFAULT_PAUSED_RUN_TTL_S,
     ) -> None:
         self._lock = threading.Lock()
         self._runs: dict[str, _RunState] = {}
         self._current_trace_id: str | None = None
         self._breaker_open: Callable[[], bool] | None = None
+        self._paused_run_ttl_s = paused_run_ttl_s
 
         resource = Resource.create(
             {"service.name": service_name, "service.version": service_version}
@@ -280,28 +286,51 @@ class OtelTelemetry:
     # --- пауза/возобновление прогона (ревью S18 I6) ---
 
     def pause_run(self, trace_id: str) -> None:
-        """Clarify-пауза: корень остаётся открытым, корреляция событий — на resume."""
+        """Clarify-пауза: корень ждёт resume, узел закрыт (не «работал 40 минут»)."""
         with self._lock:
             run = self._runs.get(trace_id)
             if run is not None:
+                self._close_node(run)
                 run.paused = True
             if self._current_trace_id == trace_id:
                 self._current_trace_id = None
 
     def resume_run(self, trace_id: str) -> None:
-        """Resume: вернуть прогон активным; cross-process — открыть корень сейчас.
+        """Resume: вернуть приостановленный прогон активным (in-process).
 
-        Без этого события resume-сегмента (`graph.node`, `llm.*`, `sql.query`)
-        не к кому привязать: `agent.start` при продолжении не эмитится, а
-        финализатор открыл бы лишь синтетический корень в самом конце.
+        События resume-сегмента (`graph.node`, `llm.*`, `sql.query`) иначе не к
+        кому привязать: `agent.start` при продолжении не эмитится, а финализатор
+        открыл бы лишь синтетический корень в самом конце.
+
+        Ограничение: cross-process resume сюда не доходит — память паузы живёт
+        в `TraceFinalizerRunner` процесса; для такого продолжения остаётся
+        синтетический корень на терминале (S18-отчёт, ре-ревью Minor-3).
         """
         with self._lock:
             run = self._runs.get(trace_id)
             if run is None:
-                run = self._open_run(trace_id)
-                run.root.set_attribute("agent.trace_id", trace_id)
+                return
             run.paused = False
             self._current_trace_id = trace_id
+
+    def _sweep_paused(self) -> None:
+        """Снять заброшенные clarify-прогоны: TTL истёк — корень закрыт (утечка)."""
+        now = time.monotonic()
+        expired = [
+            run
+            for run in self._runs.values()
+            if run.paused and now - run.started_monotonic >= self._paused_run_ttl_s
+        ]
+        for run in expired:
+            self._close_node(run)
+            # Исход — не терминал FSM, но и не «живой» прогон: фиксируем
+            # clarification, чтобы брошенный трейс был различим в Jaeger.
+            run.root.set_attribute("status", "clarification")
+            run.root.set_attribute("outcome", "clarification")
+            run.root.end(end_time=_now_ns())
+            self._runs.pop(run.trace_id, None)
+            if self._current_trace_id == run.trace_id:
+                self._current_trace_id = None
 
     # --- порт Tracer ---
 
@@ -404,6 +433,8 @@ class OtelTelemetry:
 
     def _start_run(self, payload: Mapping[str, Any]) -> None:
         trace_id = str(payload.get("trace_id") or "")
+        # TTL заброшенных пауз: новый вопрос — естественная точка уборки.
+        self._sweep_paused()
         previous = self._current_run()
         if previous is not None and not previous.paused:
             # Защита от незакрытого прогона (дефект протокола): закрываем, чтобы
