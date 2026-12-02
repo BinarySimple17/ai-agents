@@ -61,6 +61,11 @@ class TraceWriterRunner:
             if thread_id and trace_id:
                 self._paused_runs[thread_id] = (trace_id, result.get("user_id") or "")
             return
+        if not result.get("trace_id"):
+            # Терминал без identity прогона (TTL-resume в другом процессе: чекпоинта
+            # уже нет, память паузы пуста). Строка под случайным uuid не связана с
+            # прогоном — честнее не писать (ревью S49 I2: «либо исходный id, либо нет»).
+            return
         self._finalize(result, started)
         if thread_id:
             self._paused_runs.pop(thread_id, None)

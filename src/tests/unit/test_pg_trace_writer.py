@@ -304,3 +304,12 @@ class TestTraceWriterRunner:
         written = writer.calls[0][0]
         assert written["trace_id"] == _TRACE_ID  # тот же прогон, не новый uuid
         assert written["user_id"] == "u_analyst"
+
+    def test_terminal_without_trace_id_is_not_written(self) -> None:
+        # TTL-resume в другом процессе: identity прогона нет — строку не пишем
+        # (случайный uuid хуже отсутствия строки, ревью S49 I2).
+        writer = _FakeWriter()
+        expired = {"outcome": "clarification", "question": "q"}
+        runner = TraceWriterRunner(_FakeRunner(expired), writer)  # type: ignore[arg-type]
+        runner.resume("поздний ответ", thread_id="unknown-thread", question="q")
+        assert writer.calls == []
