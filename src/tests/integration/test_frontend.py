@@ -35,6 +35,7 @@ from apps.frontend_view import (
     outcome_text,
     stage_text,
 )
+from text_to_sql_agent.composition.answer_contract import API_FAIL_CLASS
 from text_to_sql_agent.composition.frontend_runtime import (
     AgentApiUnavailable,
     FrontendRuntime,
@@ -406,11 +407,14 @@ def test_contract_text_is_never_rendered_as_markup() -> None:
 
 
 def test_stream_transport_substitutions_are_js_literals() -> None:
-    """C-new ревью: подстановки — JS-литералы (кавычки), иначе скрипт не парсится."""
+    """C-new ревью: подстановки — JS-литералы (имя/пути/сообщение в кавычках)."""
     script = frontend._stream_script()
     assert f"emitEvent({json.dumps(frontend.EVENT_AGENT)}, {{type: 'error'" in script
     assert f"agentStream({json.dumps(frontend.API_ASK_PATH)}, {{question" in script
     assert f"agentStream({json.dumps(frontend.API_RESUME_PREFIX)} + encodeURIComponent" in script
+    # Сообщение — JSON-строка: проверка работает и там, где node недоступен (M4).
+    unavailable = json.dumps(frontend.UPSTREAM_UNAVAILABLE_MESSAGE, ensure_ascii=False)
+    assert f"payload: {{message: {unavailable}}}" in script
     # Шаблонные плейсхолдеры не должны просочиться ни в одном месте.
     for placeholder in ("__EVENT__", "__UNAVAILABLE__", "__ASK_PATH__", "__RESUME_PREFIX__"):
         assert placeholder not in script
@@ -437,14 +441,18 @@ def test_terminal_guard_in_stream_transport() -> None:
     script = frontend._stream_script()
     assert "let terminal = false" in script
     assert "if (!terminal)" in script
+    # Сброс terminal в catch цикла чтения вернул бы затирание уже показанного result.
+    read_loop = script.split("for (;;) {", 1)[1]
+    catch_block = read_loop.split("} catch (error) {", 1)[1].split("} finally {", 1)[0]
+    assert "terminal = false" not in catch_block
     # M8 ревью: парсер кадров терпит CRLF, а не только LF.
     assert r"/\r?\n\r?\n/" in script
     assert r"split(/\r?\n/)" in script
 
 
 def test_fail_outcome_uses_contract_error_message() -> None:
-    """M9 ревью: безопасное `error.message` контракта (`api_boundary_error`) не выбрасывается."""
-    error = {"class": "api_boundary_error", "message": "прогон прерван на границе API"}
+    """M9 ревью: безопасное `error.message` контракта (`API_FAIL_CLASS`) не выбрасывается."""
+    error = {"class": API_FAIL_CLASS, "message": "прогон прерван на границе API"}
     assert outcome_text("fail", None, error) == error["message"]
     assert outcome_text("fail", {"text": ""}, error) == error["message"]
     assert outcome_text("fail", None, None) == OUTCOME_FALLBACKS["fail"]

@@ -157,8 +157,9 @@ function resumeAgent(threadId, answer) {
 def _stream_script() -> str:
     """Собрать JS-транспорт: доверенные константы, подставляемые как JS-литералы.
 
-    json.dumps для КАЖДОГО значения (C-new ревью): без кавычек `emitEvent(agent_event)`
-    и `agentStream(/api/ask)` — синтаксические ошибки, а не имена/пути.
+    json.dumps для КАЖДОГО значения (C-new ревью): имя события без кавычек —
+    ReferenceError в момент первого события; путь без кавычек (`agentStream(/api/ask)`)
+    — SyntaxError, скрипт не парсится вовсе.
     """
     substitutions = {
         "__EVENT__": json.dumps(EVENT_AGENT),

@@ -22,6 +22,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from text_to_sql_agent.composition.answer_contract import API_FAIL_CLASS
+
 # Узлы FSM (state-agent.md, «Содержательные узлы») → бизнес-этап для строки
 # прогресса. Неизвестный узел показываем как есть: выдумывать текст нельзя.
 STAGE_LABELS: dict[str, str] = {
@@ -84,8 +86,10 @@ def stage_text(node: str) -> str:
 
 # Классы ошибок контракта, чьё `message` — фиксированный пользовательский текст
 # (`build_fail_contract` границы API). Сообщения прочих классов — технические
-# (напр. «шлюз LLM недоступен: SDK-ошибка...»), в браузер не идут (I-new ревью).
-USER_SAFE_ERROR_CLASSES = frozenset({"api_boundary_error"})
+# (напр. «шлюз LLM недоступен: SDK-ошибка...»), в браузер не идут (I-new ревью);
+# корень — продюсеры `error.message` (BL-074). Литерал класса не дублируем:
+# источник — `composition.answer_contract.API_FAIL_CLASS`.
+USER_SAFE_ERROR_CLASSES = frozenset({API_FAIL_CLASS})
 
 
 def outcome_text(
