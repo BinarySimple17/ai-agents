@@ -1,6 +1,6 @@
 # S51 — Guardrails времени выполнения: длина, санитайзер, rate limit (BL-001)
 
-Этап: V5 (ДЗ-06 «Контроль качества») · окно 08–09.12.2026 | Владелец: агент | Зависимости: S50 | Оценка: 0.5 | Статус: ◐ в работе
+Этап: V5 (ДЗ-06 «Контроль качества») · окно 08–09.12.2026 | Владелец: агент | Зависимости: S50 | Оценка: 0.5 | Статус: ✅ 2026-12-02
 Фичи: feat-028 — Guardrails времени выполнения (I1/I2/rate-limit); их dependencies уже в passing
 Роль по фиче: закрывает feat-028 — финальная сессия, через make verify-feature
 
@@ -146,13 +146,24 @@ grep -n "закрыт" solution/backlog/BL-001-guardrails-runtime.md   # ≥ 1
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ needs-decision → rulings R1–R5 и 4 правки плана внесены ДО кода (architect canon-check 2026-12-02, `solution/sessions/S51_session.md`): R1 pydantic `max_length` снят, длина в хендлере после identity+санитайзера, 422 `input_too_long`; R2 бакет в `AppRuntime` (process-level, прецедент `_run_slot`), facade-методы, apps без `infrastructure`, константы событий — ре-экспорт через composition; R3 категории `Cc\{tab,nl,cr}`+`Cf`, U+0301 не трогать, без NFC/NFKC; R4 константы в порт `Tracer` + observability §2.2, payload без текста; R5 OpenAPI 1.1.0 (429, порядок, ValidationError), ADR не нужен.
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ Ready to merge: Yes — `code-reviewer` re-review fix-волны 2026-12-02, 0C/0I; I2 закрыт тестами resume-порядка (422/429 до `session_owner`, санитайз answer), I1 — синк `docs/ARCHITECTURE.md`, M3–M5 закрыты; диапазон `442204b..5dc8897`; остаток `AGENTS.md:150` — владельцу (harness-правило: агент не правит AGENTS.md по запросу сабагента; записано в отчёте).
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - Task 1: `Settings.guard_max_input_chars=8000` и `Settings.rate_limit_user=10` (одна ручка: восполнение 1 токен в `60/лимит` с, ёмкость = минутный лимит — правка плана canon-check); `.env.example` — `GUARD_MAX_INPUT_CHARS`, `RATE_LIMIT_USER`.
+  - Task 2: `infrastructure/guardrails/input_guard.py` — I2 санитайзер категорий `Cc` (кроме `\t` `\n` `\r`) и `Cf` (U+0301 `Mn` не трогается), I1 `InputGuard.within_limit` по кодовым точкам ПОСЛЕ очистки; пусто после очистки → 422 без графа.
+  - Task 3: `rate_limiter.py` — token bucket per user, `Lock`, непрерывное восполнение, `Retry-After` = `ceil` ≥ 1 с; ограничение «одна реплика = один бакет» — docstring и security §3.
+  - Task 4: проводка — `AppRuntime` строит guard/limiter из `Settings` и даёт facade-методы (`sanitize_input`, `input_within_limit`, `rate_limit_retry_after`); порядок identity → санитайзер → [пусто] → длина → бакет → слот (resume: → владелец 404 → слот); `AskRequest`/`ResumeRequest` без `max_length` (R1); события `guardrail_block` (`category=length`, `length`, `limit`, `user_id`) и `rate_limited` (`retry_after_s`) через порт `Tracer`; OpenAPI 1.1.0 (429+Retry-After в оба метода, порядок, ValidationError, описания тел).
+  - Task 5: security §3 as-is (I1/I2/rate-limit, без «v1 — CLI»), observability §2.2 (имя события + payload), quality-document (строка `services/guardrails`), BL-001 закрыт (файл → archive, строка реестра).
+  - Тесты: 10 unit `test_guardrails.py`; 8 новых unit API (5 на `/ask` + 3 на resume-порядок: 422/429 до `session_owner`, санитайз answer); 2 integration (`-k "guard or rate"`, без LLM-вызова, события в JSONL). Полный набор — 1054 passed; `make check` EXIT=0 (дважды: до и после fix-волны).
+  - Layer-3 live (`RATE_LIMIT_USER=1`, `LLM_REQUEST_TIMEOUT_S=1`, живой `agent-api`): вопрос 8001 → 422 `input_too_long`; analyst #1 → 200 (SSE), #2 → 429 `Retry-After: 59`; logist → 200 (бакет per user). OpenAPI валидирован `openapi-spec-validator` 3.1 → 1.1.0.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - Task 1: `rate_limit_user_per_min` + отдельные ёмкость/восполнение → одна ручка `rate_limit_user` (canon-check, правка плана 3): канон `RATE_LIMIT_USER` — один ключ; отдельные поля разъехались бы.
+  - Task 4: «санитайзер и бакет из контейнера» → в `AppRuntime` (process-level, прецедент `_run_slot`; `Container` общий с CLI) — ruling R2 canon-check; apps получает facade-методы, `infrastructure` не импортирует.
+  - Отказ по длине — 422 `input_too_long` под существующим `ValidationError` (R1/R5: 413 не вводится — транспортный код, `maxLength` остаётся границей схемы).
+  - Layer-3 в `feature_list.json` переформулирован на burst (`RATE_LIMIT_USER=1`, два запроса подряд): при прогонах > 6 с бакет успевает восполниться, «11 curl» не воспроизводим.
+  - Minor ревью `maxLength`: оставлен по ruling R1, описание помечено «декларативная граница для клиента; сервер считает лимит после санитайзера».
+  - `AGENTS.md:150` («guardrails — пустая заготовка») устарела: **не правил** — harness-правило запрещает агенту менять AGENTS.md по запросу сабагента; вынесено владельцу. `docs/ARCHITECTURE.md` синхронизирован.
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/ (см. backlog/README.md)]
+  - S18 — метрика `agent_rate_limited_total` и панель (по плану; события уже эмитятся кодом).

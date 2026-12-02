@@ -677,9 +677,9 @@
       "dependencies": [
         "feat-027"
       ],
-      "state": "active",
-      "status": "active",
-      "evidence": "",
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «uv run pytest src/tests/unit/test_guardrails.py src/tests/integration/test_agent_api.py -q» exited 0 at 2026-12-02T20:50:14+03:00 (scripts/verify-feature.sh)",
       "layers": [
         {
           "label": "layer-1-static",
