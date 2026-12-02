@@ -8,15 +8,20 @@ resume того же прогона, бизнес-тексты исходов и
 
 DOM NiceGUI через TestClient не проверяется (canon-check S52, note): рендер
 контракта живёт в чистых функциях `apps/frontend_view.py` и тестируется здесь;
-JS — только транспорт SSE.
+JS — только транспорт SSE. Исключение — регрессия C1 ревью: диспетчеризация
+`agent_event` проверяется через настоящего NiceGUI-клиента (`Client.handle_event`),
+иначе «фантомный script-клиент» снова прошёл бы незамеченным.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+import anyio
 import pytest
 from fastapi.testclient import TestClient
+from nicegui import Client
 from pydantic import SecretStr
 
 from apps import frontend
@@ -118,6 +123,9 @@ class StubStream:
             yield chunk
 
     async def aclose(self) -> None:
+        # Реальное закрытие httpx — await с checkpoint; sleep(0) воспроизводит
+        # отмену anyio на входе (без shield I3-регрессия краснеет).
+        await anyio.sleep(0)
         self.closed = True
 
 
@@ -389,5 +397,122 @@ def test_contract_text_is_never_rendered_as_markup() -> None:
     for banned in ("ui.html(", "ui.markdown(", ".innerHTML", "v-html"):
         assert banned not in source
     # Транспорт обязан быть: события уходят в Python, а не строят DOM.
-    assert "emitEvent('agent_event'" in source
-    assert "fetch(url" in source
+    script = frontend._stream_script()
+    assert f"emitEvent({frontend.EVENT_AGENT}" in script
+    assert "__EVENT__" not in script and "__UNAVAILABLE__" not in script
+    assert "fetch(url" in script
+
+
+def test_terminal_guard_in_stream_transport() -> None:
+    """I2 ревью: обрыв потока без терминального кадра — событие error, не вечное ожидание."""
+    script = frontend._stream_script()
+    assert "let terminal = false" in script
+    assert "if (!terminal)" in script
+    # M8 ревью: парсер кадров терпит CRLF, а не только LF.
+    assert r"/\r?\n\r?\n/" in script
+    assert r"split(/\r?\n/)" in script
+
+
+def test_fail_outcome_uses_contract_error_message() -> None:
+    """M9 ревью: бизнес-текст `error.message` контракта не выбрасывается."""
+    error = {"class": "api_boundary_error", "message": "прогон прерван на границе API"}
+    assert outcome_text("fail", None, error) == error["message"]
+    assert outcome_text("fail", {"text": ""}, error) == error["message"]
+    assert outcome_text("fail", None, None) == OUTCOME_FALLBACKS["fail"]
+
+
+class _FakeClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_session_ttl_expiry() -> None:
+    clock = _FakeClock()
+    store = SessionStore(ttl_s=10, clock=clock)
+    sid = store.create(user_id="u_analyst", token=_ANALYST_TOKEN)
+    assert store.get(sid) is not None
+    clock.now = 11.0
+    assert store.get(sid) is None
+    assert store.get("unknown") is None
+
+
+def test_expired_session_is_401_over_http(api) -> None:
+    client, _, runtime, stub = api
+    clock = _FakeClock()
+    runtime.sessions = SessionStore(ttl_s=10, clock=clock)
+    _login(client)
+    clock.now = 11.0
+    response = client.post("/api/ask", json={"question": _QUESTION})
+    assert response.status_code == 401
+    assert stub.calls == []
+
+
+def test_secure_cookie_outside_loopback(api, tmp_path) -> None:
+    """R3: вне loopback cookie обязана быть Secure (ветка достижима через from_parts)."""
+    client, app, runtime, _ = api
+    public_runtime = FrontendRuntime.from_parts(
+        _settings(tmp_path, frontend_host="0.0.0.0"), StubAgentApiClient()
+    )
+    app.state.runtime = public_runtime
+    try:
+        response = client.get("/auth/dev?user=u_analyst", follow_redirects=False)
+        assert response.status_code == 303
+        assert "Secure" in response.headers["set-cookie"]
+    finally:
+        app.state.runtime = runtime
+
+
+def test_logout_removes_both_cookies(api) -> None:
+    client, *_ = api
+    _login(client)
+    response = client.get("/auth/logout", follow_redirects=False)
+    cookies = response.headers.get_list("set-cookie")
+    assert any("frontend_session=" in value for value in cookies)
+    assert any(f"{frontend.COOKIE_AUTH}=" in value for value in cookies)
+
+
+def test_relay_closes_upstream_on_cancel() -> None:
+    """I3 ревью: отмена streaming-задачи не прерывает закрытие upstream (shield)."""
+    stream = StubStream(chunks=[b"a", b"b"])
+
+    async def scenario() -> None:
+        with anyio.CancelScope() as scope:
+            scope.cancel()
+            async for _ in frontend._relay(stream):
+                pass  # pragma: no cover — отмена до чанков
+
+    anyio.run(scenario)
+    assert stream.closed
+
+
+def test_agent_event_reaches_page_client(api) -> None:
+    """C1 ревью: слушатель — на реальном клиенте страницы, событие доходит до рендера."""
+    client, _, _, _ = api
+    _login(client)
+    before = set(Client.instances)
+    response = client.get("/")
+    assert response.status_code == 200
+    created = [c for cid, c in Client.instances.items() if cid not in before]
+    assert len(created) == 1, [c.request.path for c in Client.instances.values()]
+    page_client = created[0]
+    layout = page_client.layout
+    listeners = [
+        listener
+        for listener in layout._event_listeners.values()  # noqa: SLF001 — внутренний шов NiceGUI: тест диспетчеризации
+        if listener.type == frontend.EVENT_AGENT
+    ]
+    assert listeners, "agent_event должен быть зарегистрирован на клиенте страницы"
+    event = {"type": "result", "outcome": "done", "answer": {"text": "ответ"}}
+    page_client.handle_event(
+        {
+            "id": layout.id,
+            "listener_id": listeners[0].id,
+            "args": [json.dumps(event, ensure_ascii=False)],
+        }
+    )
+    page = frontend._PAGE_UI[page_client.id]
+    assert page.status.text == "Готово"
+    assert page.result.default_slot.children, "результат должен отрендериться"

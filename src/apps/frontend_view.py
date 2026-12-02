@@ -82,11 +82,23 @@ def stage_text(node: str) -> str:
     return STAGE_LABELS.get(node, node)
 
 
-def outcome_text(outcome: str | None, answer: dict[str, Any] | None) -> str | None:
-    """Текст исхода: `answer.text` из контракта, иначе фиксированный фолбэк."""
+def outcome_text(
+    outcome: str | None,
+    answer: dict[str, Any] | None,
+    error: dict[str, Any] | None = None,
+) -> str | None:
+    """Текст исхода: `answer.text` → `error.message` контракта → фиксированный фолбэк.
+
+    `error.message` — тоже бизнес-формулировка (её собирает `build_fail_contract`
+    границы API), поэтому берётся раньше нашего фолбэка (M9 ревью); сырых
+    исключений контракт в этом поле не содержит.
+    """
     text = (answer or {}).get("text")
     if isinstance(text, str) and text.strip():
         return text
+    message = (error or {}).get("message")
+    if isinstance(message, str) and message.strip():
+        return message
     if outcome is None:
         return OUTCOME_FALLBACKS["fail"]
     return OUTCOME_FALLBACKS.get(outcome, OUTCOME_FALLBACKS["fail"])

@@ -42,7 +42,7 @@ graph TB
 
 ```mermaid
 graph TB
-    U["Пользователь<br/>(identity: проверенный Bearer-токен)"]
+    U["Пользователь<br/>(браузер: cookie серверной сессии; Bearer — на сервере)"]
     CLI["CLI (apps/cli --fsm --token)<br/>локальный контур ДЗ"]
 
     subgraph V5 ["контур входа V5 — два процесса (Python 3.13, FastAPI/uvicorn)"]

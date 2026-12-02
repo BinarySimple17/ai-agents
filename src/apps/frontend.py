@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 
+import anyio
 import uvicorn
 from fastapi import FastAPI, Path, Request
 from fastapi.exceptions import RequestValidationError
@@ -67,6 +68,12 @@ UNAUTHORIZED_MESSAGE = "требуется вход"
 VALIDATION_MESSAGE = "тело запроса не соответствует контракту"
 UPSTREAM_UNAVAILABLE_MESSAGE = "сервис агента недоступен — повторите запрос позже"
 INTERNAL_ERROR_MESSAGE = "внутренняя ошибка сервиса"
+NOT_FOUND_MESSAGE = "запрошенный ресурс не найден"
+
+# Имена событий/пути — одни и те же в Python и в JS-транспорте (шаблон ниже).
+EVENT_AGENT = "agent_event"
+API_ASK_PATH = "/api/ask"
+API_RESUME_PREFIX = "/api/ask/"
 
 # Сквозные заголовки upstream (R4): SSE-заголовки + Retry-After отказа;
 # hop-by-hop и content-length не пробрасываются (их ставит сервер фронтенда).
@@ -76,8 +83,9 @@ _PASS_THROUGH_HEADERS = frozenset(
 
 # JS — транспорт SSE (R4). Рендера данных здесь нет: события уходят в Python
 # (`emitEvent` → `ui.on`), элементы строит NiceGUI текстом (XSS-граница).
-# Статическая строка без подстановок — not contract data.
-_STREAM_SCRIPT = """
+# Подставляются только доверенные константы (имя события, фиксированный текст,
+# пути) — данные контракта в шаблон не попадают (json-экранирование значений).
+_STREAM_SCRIPT_TEMPLATE = """
 async function agentStream(url, body) {
   let response;
   try {
@@ -88,45 +96,75 @@ async function agentStream(url, body) {
       body: JSON.stringify(body),
     });
   } catch (error) {
-    emitEvent('agent_event', {type: 'error',
-      payload: {message: 'сервис агента недоступен — повторите запрос позже'}});
+    emitEvent(__EVENT__, {type: 'error', payload: {message: __UNAVAILABLE__}});
     return;
   }
   const contentType = response.headers.get('content-type') || '';
   if (!response.ok || !contentType.includes('text/event-stream')) {
     let data = {};
     try { data = await response.json(); } catch (error) { data = {}; }
-    emitEvent('agent_event', {type: 'error', payload: data});
+    emitEvent(__EVENT__, {type: 'error', payload: data});
     return;
   }
+  // Флаг терминального кадра: обрыв потока без result/clarify/error — это сбой,
+  // а не «конец ответа»; иначе UI навсегда остался бы в «ждём этапы» (I2 ревью).
+  let terminal = false;
+  const emit = (event, data) => {
+    if (event === 'result' || event === 'clarify' || event === 'error') { terminal = true; }
+    emitEvent(__EVENT__, {type: event, payload: data});
+  };
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
-  for (;;) {
-    const {done, value} = await reader.read();
-    if (done) { break; }
-    buffer += decoder.decode(value, {stream: true});
-    let index;
-    while ((index = buffer.indexOf('\\n\\n')) >= 0) {
-      const frame = buffer.slice(0, index);
-      buffer = buffer.slice(index + 2);
-      let event = 'message';
-      let data = null;
-      for (const line of frame.split('\\n')) {
-        if (line.startsWith('event: ')) { event = line.slice(7); }
-        else if (line.startsWith('data: ')) {
-          try { data = JSON.parse(line.slice(6)); } catch (error) { data = null; }
+  try {
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) { break; }
+      buffer += decoder.decode(value, {stream: true});
+      // Кадры SSE разделены пустой строкой; parser tolerates CRLF (M8 ревью).
+      let match;
+      const boundary = /\\r?\\n\\r?\\n/;
+      while ((match = buffer.match(boundary)) !== null) {
+        const frame = buffer.slice(0, match.index);
+        buffer = buffer.slice(match.index + match[0].length);
+        let event = 'message';
+        let data = null;
+        for (const line of frame.split(/\\r?\\n/)) {
+          if (line.startsWith('event: ')) { event = line.slice(7); }
+          else if (line.startsWith('data: ')) {
+            try { data = JSON.parse(line.slice(6)); } catch (error) { data = null; }
+          }
         }
+        if (data) { emit(event, data); }
       }
-      if (data) { emitEvent('agent_event', {type: event, payload: data}); }
+    }
+  } catch (error) {
+    terminal = false;
+  } finally {
+    if (!terminal) {
+      emitEvent(__EVENT__, {type: 'error', payload: {message: __UNAVAILABLE__}});
     }
   }
 }
-function askAgent(question) { agentStream('/api/ask', {question: question}); }
+function askAgent(question) { agentStream(__ASK_PATH__, {question: question}); }
 function resumeAgent(threadId, answer) {
-  agentStream('/api/ask/' + encodeURIComponent(threadId) + '/resume', {answer: answer});
+  agentStream(__RESUME_PREFIX__ + encodeURIComponent(threadId) + '/resume', {answer: answer});
 }
 """
+
+
+def _stream_script() -> str:
+    """Собрать JS-транспорт: только доверенные константы (I5 ревью)."""
+    substitutions = {
+        "__EVENT__": EVENT_AGENT,
+        "__UNAVAILABLE__": json.dumps(UPSTREAM_UNAVAILABLE_MESSAGE, ensure_ascii=False),
+        "__ASK_PATH__": API_ASK_PATH,
+        "__RESUME_PREFIX__": API_RESUME_PREFIX,
+    }
+    script = _STREAM_SCRIPT_TEMPLATE
+    for placeholder, value in substitutions.items():
+        script = script.replace(placeholder, value)
+    return script
 
 
 class AskBody(BaseModel):
@@ -187,6 +225,8 @@ def create_app(*, runtime: FrontendRuntime | None = None) -> FastAPI:
         """
         if exc.status_code == 400:
             message, code = VALIDATION_MESSAGE, "validation_error"
+        elif exc.status_code in {404, 405}:
+            message, code = NOT_FOUND_MESSAGE, "not_found"
         else:
             message, code = INTERNAL_ERROR_MESSAGE, "internal_error"
         return JSONResponse(
@@ -243,11 +283,13 @@ def create_app(*, runtime: FrontendRuntime | None = None) -> FastAPI:
         _runtime(request).revoke_session(request.cookies.get(COOKIE_SESSION))
         response = RedirectResponse("/login", status_code=303)
         response.delete_cookie(COOKIE_SESSION, path=COOKIE_PATH)
+        # Режим auth (S53): cookie токена тоже снимается — иначе «Выйти» не выходит.
+        response.delete_cookie(COOKIE_AUTH, path=COOKIE_PATH)
         return response
 
     # --- серверный прокси `/api/*` → `agent-api` (R4) ---
 
-    @app.post("/api/ask")
+    @app.post(API_ASK_PATH)
     async def api_ask(payload: AskBody, request: Request) -> Response:
         token = _identity_token(request)
         if token is None:
@@ -255,7 +297,7 @@ def create_app(*, runtime: FrontendRuntime | None = None) -> FastAPI:
         upstream = await _runtime(request).open_ask(payload.question, token=token)
         return _proxy_response(upstream)
 
-    @app.post("/api/ask/{thread_id}/resume")
+    @app.post(API_RESUME_PREFIX + "{thread_id}/resume")
     async def api_resume(
         payload: ResumeBody,
         request: Request,
@@ -284,15 +326,11 @@ def _register_pages() -> None:
     if getattr(_register_pages, "_done", False):
         return
     _register_pages._done = True  # type: ignore[attr-defined]
-    # Слушатель — в startup (не в script-контексте импорта): NiceGUI требует
-    # создавать элементы/слушателей в контексте клиента (иначе предупреждение и
-    # потеря слушателя). Событие несёт client id — диспетчеризация в _PAGE_UI.
-    nicegui_app.on_startup(lambda: ui.on("agent_event", _on_agent_event))
 
     @ui.page("/login")
     def login_page(request: Request) -> Any:
-        ui.add_head_html(f"<script>{_STREAM_SCRIPT}</script>")
-        host_runtime = _page_runtime(request)
+        ui.add_head_html(f"<script>{_stream_script()}</script>")
+        host_runtime = _runtime(request)
         if host_runtime.login_mode == LOGIN_MODE_AUTH:
             ui.label("Вход через сервис аутентификации ещё не подключён (S53).")
             return None
@@ -315,8 +353,8 @@ def _register_pages() -> None:
 
     @ui.page("/")
     def agent_page(request: Request) -> Any:
-        ui.add_head_html(f"<script>{_STREAM_SCRIPT}</script>")
-        host_runtime = _page_runtime(request)
+        ui.add_head_html(f"<script>{_stream_script()}</script>")
+        host_runtime = _runtime(request)
         sid = _session_id(request)
         if host_runtime.identity_token(session_id=sid, auth_cookie=_auth_cookie(request)) is None:
             return RedirectResponse("/login", status_code=303)
@@ -338,8 +376,15 @@ def _build_agent_ui(runtime: FrontendRuntime, *, user: str) -> None:
 
     page = _PageUi(status=status, result=result, clarify=clarify, send=send)
     client = ui.context.client
-    _PAGE_UI[id(client)] = page
-    client.on_disconnect(lambda: _PAGE_UI.pop(id(client), None))
+    # Слушатель — на layout ЭТОГО клиента (C1 ревью): `ui.on` вне клиентского
+    # контекста (startup/import) цепляется к фантомному script-клиенту, и события
+    # браузера до Python не доходят. Регистрация в контексте страницы — одна на
+    # клиента; реконнект тот же клиент — слушатель переживает обрыв.
+    ui.on(EVENT_AGENT, _on_agent_event)
+    _PAGE_UI[client.id] = page
+    # on_delete (финальный teardown), не on_disconnect: disconnect срабатывает и
+    # при кратком обрыве с реконнектом — запись исчезла бы, а билдер не повторится.
+    client.on_delete(lambda: _PAGE_UI.pop(client.id, None))
 
     def submit() -> None:
         text = (question.value or "").strip()
@@ -416,8 +461,10 @@ class _PageUi:
         self.result.clear()
         answer = payload.get("answer")
         answer = answer if isinstance(answer, dict) else None
+        error = payload.get("error")
+        error = error if isinstance(error, dict) else None
         with self.result:
-            text = outcome_text(payload.get("outcome"), answer)
+            text = outcome_text(payload.get("outcome"), answer, error)
             if text:
                 ui.label(text).classes("text-lg whitespace-pre-wrap")
             for block in answer_blocks(answer):
@@ -445,7 +492,8 @@ class _PageUi:
 
 def _on_agent_event(event: Any) -> None:
     """Единый обработчик событий браузера: диспетчеризация по client id."""
-    page = _PAGE_UI.get(id(ui.context.client))
+    client = ui.context.client
+    page = _PAGE_UI.get(client.id)
     if page is None:
         return
     args = getattr(event, "args", None)
@@ -455,15 +503,10 @@ def _on_agent_event(event: Any) -> None:
         page.handle(args)
 
 
-_PAGE_UI: dict[int, _PageUi] = {}
+_PAGE_UI: dict[str, _PageUi] = {}
 
 
 def _runtime(request: Request) -> FrontendRuntime:
-    return request.app.state.runtime
-
-
-def _page_runtime(request: Request) -> FrontendRuntime:
-    """Рантайм из app страницы: у смонтированного core.app он свой (см. create_app)."""
     return request.app.state.runtime
 
 
@@ -512,7 +555,10 @@ async def _relay(upstream: Any) -> AsyncIterator[bytes]:
     except Exception:  # upstream оборвался — поток закрывается, прогон не отменяем
         _LOGGER.warning("frontend: поток agent-api прерван")
     finally:
-        await upstream.aclose()
+        # Отмена streaming-задачи anyio (disconnect) иначе прервёт close на входе
+        # в await: shield доводит закрытие upstream до конца (I3 ревью).
+        with anyio.CancelScope(shield=True):
+            await upstream.aclose()
 
 
 def main() -> int:

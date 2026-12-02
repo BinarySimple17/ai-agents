@@ -21,8 +21,8 @@ import ipaddress
 import secrets
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
-from dataclasses import dataclass, field
-from typing import Any, Protocol
+from dataclasses import dataclass
+from typing import Protocol
 
 import httpx
 
@@ -140,7 +140,7 @@ class FrontendRuntime:
 
     settings: Settings
     client: AgentApiClient
-    sessions: SessionStore = field(default_factory=lambda: SessionStore(ttl_s=0))
+    sessions: SessionStore
 
     @classmethod
     def build(cls, settings: Settings | None = None) -> FrontendRuntime:
@@ -216,13 +216,13 @@ class FrontendRuntime:
 
     # --- прокси upstream (R4) ---
 
-    async def open_ask(self, question: str, *, token: str) -> Any:
+    async def open_ask(self, question: str, *, token: str) -> AgentApiStream:
         try:
             return await self.client.open_ask(question, token=token)
         except httpx.HTTPError as exc:
             raise AgentApiUnavailable(type(exc).__name__) from exc
 
-    async def open_resume(self, thread_id: str, answer: str, *, token: str) -> Any:
+    async def open_resume(self, thread_id: str, answer: str, *, token: str) -> AgentApiStream:
         try:
             return await self.client.open_resume(thread_id, answer, token=token)
         except httpx.HTTPError as exc:
