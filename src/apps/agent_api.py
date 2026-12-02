@@ -46,8 +46,8 @@ from text_to_sql_agent.composition.runtime import AppRuntime, AuthenticationErro
 _LOGGER = logging.getLogger(__name__)
 
 # Предел ввода — security §3 (`GUARD_MAX_INPUT_CHARS`, 8000). Enforcement/аудит
-# категории — S51. TODO(S51): читать из Settings (`guard_max_input_chars`) —
-# единый источник с runtime-guardrail, иначе литералы разъедутся.
+# категории — S51. TODO(S51): поле `guard_max_input_chars` вводится в Settings —
+# читать оттуда, единый источник с runtime-guardrail (иначе литералы разъедутся).
 MAX_INPUT_CHARS = 8000
 
 # SSE: имена событий и служебные кадры (контракт yaml, `x-sse-events`)

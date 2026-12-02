@@ -82,8 +82,11 @@
    `POST /ask` (SSE), `POST /ask/{thread_id}/resume` (SSE), `GET /livez`,
    `GET /readyz`, `GET /metrics`. Наружу не публикуется: перед ним Envoy (S54),
    cookie-JWT и повторная проверка подписи — за портом `AuthProvider`.
-2. **Прогон синхронный, в потоке запроса.** `GraphRunner.run/resume` вызывается
-   из sync-генератора Starlette (threadpool), event loop не блокируется.
+2. **Прогон синхронный, в отдельном потоке.** `GraphRunner.run/resume`
+   выполняется в потоке, который хендлер стартует **до** ответа; sync-генератор
+   Starlette только разбирает очередь событий (threadpool), event loop не
+   блокируется. Прогон в генераторе не выполняется: иначе disconnect до
+   первого чанка оставляет слот занятым (C1 ревью S50).
    HTTP-дедлайн прогона — FSM-гвард `deadline_at` (90 s), не `asyncio.timeout`
    границы API.
 3. **События — SSE.** Sink-трейсер прогона → очередь → кадры
