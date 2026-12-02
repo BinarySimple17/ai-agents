@@ -1,6 +1,6 @@
 # C4 Level 2 — Container
 
-- **Статус:** каноническая схема v2.1 (2026-12-02 — S50: блок «V5 (построено): синхронный `agent-api`» между as-is MVP и целевым N1 (ADR-012, BL-028); v2.0 — 2026-12-02 — S36: два блока «as-is: MVP на compose» / «целевой контур N1 (не построен)», факт-синхронизация: валидатор в `application/services`, очередь arq — не Streams (BL-053), дедлайн прогона — FSM-гвард `deadline_at`, Streamlit-демо не строится (D-040); v1.9 — 2026-11-21, S09: пул agent_planner +INSERT заявок `agent_edge_proposals`, миграция 0009, D-030; v1.8 — 2026-11-18: развёртывание N1 — `agent-api` FastAPI/uvicorn + `agent-worker` arq, k8s, NetworkPolicy, OTel; v1.7 — Neo4j вместо AGE; v1.6 — решения владельца FIX-005; v1.5 — ревизия 02 + SAP)
+- **Статус:** каноническая схема v2.2 (2026-12-02 — S18/feat-018: Observability Plane built в блоке V5 (Jaeger/Prometheus/Grafana, профиль compose, OTLP/HTTP, конфигурация `infra/observability/`); v2.1 — 2026-12-02 — S50: блок «V5 (построено): синхронный `agent-api`» между as-is MVP и целевым N1 (ADR-012, BL-028); v2.0 — 2026-12-02 — S36: два блока «as-is: MVP на compose» / «целевой контур N1 (не построен)», факт-синхронизация: валидатор в `application/services`, очередь arq — не Streams (BL-053), дедлайн прогона — FSM-гвард `deadline_at`, Streamlit-демо не строится (D-040); v1.9 — 2026-11-21, S09: пул agent_planner +INSERT заявок `agent_edge_proposals`, миграция 0009, D-030; v1.8 — 2026-11-18: развёртывание N1 — `agent-api` FastAPI/uvicorn + `agent-worker` arq, k8s, NetworkPolicy, OTel; v1.7 — Neo4j вместо AGE; v1.6 — решения владельца FIX-005; v1.5 — ревизия 02 + SAP)
 - **Требования prd.md:** FR-1…FR-14 (контур целиком), NFR-1 (p95/TTFT), NFR-7 (смена провайдера конфигом)
 - **Связанные:** ADR-002 (state machine), ADR-003 (хранилища: PG + Neo4j), ADR-005 (RBAC, AuthProvider, рубеж БД), ADR-006 (реестр-SoT, синк снапшота графа), ADR-007 (роутер моделей), ADR-008 (принудительные форматы), ADR-009 (кэш), ADR-010 (Observability Plane), ADR-013 (разделение control/data plane — после ДЗ-06); code-architecture-draft.md (слои и порты); observability.md (сигналы); security.md §5 (сеть)
 
@@ -58,7 +58,12 @@ graph TB
     end
 
     LLM["LLM-шлюз (OpenAI-совместимый)<br/>локальный LM Studio — дефолт (D-020)"]
-    PROM["Prometheus — скрейп /metrics"]
+
+    subgraph OBSV5 ["Observability Plane (S18/feat-018, ADR-010 v1.4, профиль observability)"]
+        PROM["Prometheus — скрейп /metrics"]
+        JAE["Jaeger all-in-one — OTLP/HTTP (4318)"]
+        GRAF["Grafana — дашборд + datasource'ы"]
+    end
 
     U -->|"Bearer + вопрос"| API
     CLI --> FSM
@@ -70,7 +75,10 @@ graph TB
     FSM --> VK
     FSM --> LLM
     FSM -.->|"события/спаны"| TRACE
+    API -.->|"спаны OTLP/HTTP"| JAE
     PROM -.->|"/metrics"| API
+    GRAF --> PROM
+    GRAF --> JAE
 ```
 
 > Блок V5 — **построенный этап** (S50, feat-027; ADR-012): синхронный вход,
@@ -78,6 +86,9 @@ graph TB
 > публикуется (bind `127.0.0.1`); Envoy и JWT — S53/S54. SSE-контракт —
 > [docs/api/agent-api-v1.openapi.yaml](../api/agent-api-v1.openapi.yaml).
 > Падение процесса теряет незавершённый прогон; ретрай и HA — триггеры ADR-012 §3.4.
+> Плоскость телеметрии (S18) — отдельные контейнеры профиля `observability`
+> в собственной compose-сети, порты только `127.0.0.1`; Alertmanager — опциональный
+> профиль `observability-alerts`.
 
 ## Целевой контур N1 (не построен)
 
@@ -174,9 +185,12 @@ graph TB
   DDL разрешённых таблиц) и запись трейса/аудита. Результаты SQL уходят к LLM только
   через `compact_result` (`row_count`, агрегаты, ≤ 20 строк, флаги); сырые строки —
   никогда. Аудит (S8) — append-only, отдельно от трейсов.
-- **Наблюдаемость:** в MVP — JSONL-трейс + консольные события (TeeTracer);
-  таблица `query_trace` — system of record по канону, писатель — BL-021 (не построен).
-  Live-слой (OTel/Jaeger/Prometheus/Grafana/Alertmanager, ADR-010) — целевой, ДЗ-06/S18.
+- **Наблюдаемость (построено S18/feat-018):** live-слой — OTel-спаны OTLP/HTTP →
+  Jaeger, метрики `/metrics` `agent-api` → Prometheus, JSON-логи с `trace_id`,
+  дашборд и алерты §4 → Grafana (Alertmanager — опциональный профиль); таблица
+  `query_trace` — system of record (писатель S49). Профиль compose
+  `observability`, конфигурация — `infra/observability/`; CLI-прогоны дают спаны,
+  но не скрейбятся (ADR-010 v1.4).
 - **Точки роста за портами** (не меняя схему): `VectorStore` → отдельная векторная БД;
   `SchemaGraphStore` → альтернативное хранилище снапшота (BFS по adjacency — D-015);
   `AuthProvider` → корпоративный SSO; `SQLExecutor` → внешний источник SAP (QuerySpec по

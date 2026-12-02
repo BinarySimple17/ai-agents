@@ -19,8 +19,11 @@
 | [quality-document.md](quality-document.md) | Оценка модулей A/B/C/D по 4 измерениям | В конце сессии (End of Session) |
 | [AGENT-OPERATIONS.md](AGENT-OPERATIONS.md) | Полный операционный объём ритуалов: граф веток вех, чеклист End of Session, скрипты `make new-session`/`close-session` | При ветвлении вех и закрытии сессий |
 
-> HTTP-поверхности с контрактом у проекта нет: интерфейс MVP — CLI; HTTP-контур `agent-api`
-> (FastAPI, BL-047, веха V5) и `/metrics` — целевые, не построены (D-005, D-040).
+> HTTP-контур `agent-api` (FastAPI/SSE, `/livez`/`/readyz`/`/metrics`) построен
+> S50/feat-027 (BL-047, веха V5), контракт — [api/agent-api-v1.openapi.yaml](api/agent-api-v1.openapi.yaml);
+> live-стек наблюдаемости (Jaeger/Prometheus/Grafana) построен S18/feat-018 —
+> конфигурация as code в корневом [`infra/observability/`](../infra/observability/),
+> подъём — `make infra-obs-up` (ADR-010 v1.4).
 
 ## Приоритет источников при конфликте
 

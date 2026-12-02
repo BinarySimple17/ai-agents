@@ -1,6 +1,6 @@
 # ADR-010 — Live-наблюдаемость: OTel → Prometheus/Jaeger → Grafana
 
-- **Статус:** Принято (v1.3, 2026-12-02 — источник `/metrics`: долгоживущий `agent-api` (D-040/D-045, ADR-012), Streamlit-демо не строится; v1.2, 2026-11-15 — источник `/metrics`: долгоживущий Streamlit-демо; CLI-прогоны — OTLP-спаны + query_trace; решение владельца, FIX-005. v1.1, 2026-11-14 — Jaeger вместо Tempo; без коллектора: Prometheus скрейбит `/metrics` напрямую)
+- **Статус:** Принято (v1.4, 2026-12-02 — S18/feat-018: стек построен; OTLP/**HTTP**-экспортёр `opentelemetry-exporter-otlp-proto-http` 1.45.3 (в ногу с SDK), эндпоинт — env и протоколоспецифичен (полный URL `/v1/traces`; gRPC — `host:4317`); compose-профили `observability` (jaeger/prometheus/grafana) и `observability-alerts` (Alertmanager опционален); механизм спанов — sink событий порта `Tracer` (+ обёртка `SQLExecutor`), авто-инструментация psycopg/httpx/fastapi не включается (PII); trace_id — приложение → OTel с fallback. v1.3, 2026-12-02 — источник `/metrics`: долгоживущий `agent-api` (D-040/D-045, ADR-012), Streamlit-демо не строится; v1.2, 2026-11-15 — источник `/metrics`: долгоживущий Streamlit-демо; CLI-прогоны — OTLP-спаны + query_trace; решение владельца, FIX-005. v1.1, 2026-11-14 — Jaeger вместо Tempo; без коллектора: Prometheus скрейбит `/metrics` напрямую)
 - **Требования prd.md:** FR-11 (наблюдаемость), NFR-1/2/6/8 (пороги — они же SLO)
 - **Связанные документы:** observability.md (операционный уровень: сигналы, пороги,
   корреляция), er-data-model.md (`query_trace` — system of record), c4-l2-container.md
@@ -62,10 +62,21 @@ observability.md v1.0 закрепил отчётный минимум: трей
    **долгоживущий процесс — `agent-api`** (v1.3, D-040/D-045, ADR-012): CLI-прогон живёт секунды и
    скрейбиться не может; его телеметрия — OTLP-спаны (async-batch, отправка при
    завершении) и `query_trace`.
+   **v1.4 (S18):** транспорт — OTLP/HTTP (`opentelemetry-exporter-otlp-proto-http`
+   1.45.3): без нативного grpcio, Jaeger принимает 4318, отладка curl'ом; эндпоинт —
+   env `OTEL_TRACES_ENDPOINT` и **протоколоспецифичен** (полный URL `/v1/traces`).
+   Механизм спанов — sink событий порта `Tracer` (терминального события нет:
+   корень открывается на `agent.start`, закрывается финализатором composition);
+   SQL-спан — событие обёртки `SQLExecutor`, **авто-инструментация psycopg/httpx/
+   fastapi не включается**: `db.statement`/payload понесли бы текст вопроса/SQL.
+   Направление `trace_id` — приложение → OTel; не-hex id → новый OTel id
+   (исходный — атрибутом `agent.trace_id`).
 2. **Jaeger all-in-one** — хранилище трейсов: OTLP-native (4317/4318), Badger на
    локальном volume (переживает рестарт), встроенный UI; Grafana подключает его
    как data source. OTLP-эндпоинт — переменная окружения: Jaeger, Tempo или другой
-   OTLP-бэкенд меняются env-ом, не кодом.
+   OTLP-бэкенд меняются env-ом, не кодом. **v1.4 (S18):** compose-профиль
+   `observability`; публикация только `127.0.0.1`, отдельная сеть плоскости
+   телеметрии; Alertmanager — отдельный профиль `observability-alerts`.
 3. **Prometheus** — метрики: скрейп `/metrics` напрямую (без коллектора); источник —
    `agent-api` (v1.3; из compose — `host.docker.internal:<port>`); CLI-прогоны в
    live-сериях не участвуют — их вклад виден аналитическим слоем `query_trace`
@@ -121,4 +132,4 @@ observability.md v1.0 закрепил отчётный минимум: трей
 
 ## Трассировка
 
-Ревизии: v1.3 (источник `/metrics` — `agent-api`, D-040/D-045, ADR-012; v1.2 — Streamlit-демо, FIX-005; v1.1 — Jaeger вместо Tempo, без коллектора; S36 — редакционная правка футера) · Требования: prd FR-11, NFR-1/2/6/8 · Операционный уровень: observability.md · Хранилище бизнес-трейса: er-data-model.md (`query_trace`)
+Ревизии: v1.4 (S18/feat-018 — стек построен: OTLP/HTTP, sink событий, compose-профили; v1.3 — источник `/metrics` — `agent-api`, D-040/D-045, ADR-012; v1.2 — Streamlit-демо, FIX-005; v1.1 — Jaeger вместо Tempo, без коллектора; S36 — редакционная правка футера) · Требования: prd FR-11, NFR-1/2/6/8 · Операционный уровень: observability.md · Хранилище бизнес-трейса: er-data-model.md (`query_trace`)

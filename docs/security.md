@@ -232,12 +232,16 @@ GRANT INSERT ON query_trace TO agent_trace;
   функций; per-user изоляция на уровне БД сознательно не держится (ADR-005, трейд
   за «права как данные») — компенсация: обязательные adversarial-тесты валидатора
   в CI (UNION с чужой таблицей, подзапросы, EXISTS, CTE, `t.*`, каталоги, `dblink`).
-- **Плоскость телеметрии (ADR-010):** jaeger/prometheus/grafana/alertmanager —
-  во внутренней сети compose, порты наружу не публикуются (Grafana — только профиль
-  `debug`, как и БД); пароль администратора Grafana — `.env`, анонимный доступ
-  выключен; чувствительный payload (текст вопроса, результаты SQL) не идёт в
-  span-атрибуты и логи — только идентификаторы, счётчики, латентности
-  (observability.md §2.2).
+- **Плоскость телеметрии (ADR-010 v1.4, S18):** jaeger/prometheus/grafana/alertmanager
+  публикуют порты **только на `127.0.0.1`** (loopback-биндинг, не «наружу») и живут
+  в **отдельной compose-сети** `hw-text2sql-telemetry` — не делят bridge с
+  postgres/neo4j/valkey; пароль администратора Grafana — `.env`
+  (`GRAFANA_ADMIN_PASSWORD`), анонимный доступ и регистрация выключены; секреты
+  webhook Alertmanager — только `.env` (`ALERTMANAGER_WEBHOOK_URL`, профиль
+  `observability-alerts` опционален); чувствительный payload (текст вопроса,
+  результаты SQL) не идёт в span-атрибуты, метрики и логи — только идентификаторы,
+  счётчики, латентности (observability.md §2.2); авто-инструментация psycopg
+  запрещена (`db.statement` = текст SQL).
 
 ## 6. Реагирование на инциденты (мини-playbook)
 

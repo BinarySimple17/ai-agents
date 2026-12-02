@@ -1,6 +1,12 @@
 # Observability — наблюдаемость Text-to-SQL Agent
 
-- **Статус:** Принято v1.9 (2026-12-02 — S36: источник `/metrics` — целевой `agent-api` (BL-047, веха V5); Streamlit-демо не строится (D-040); до BL-047 в силе запись ADR-010 v1.2. v1.8 — S35, E3b: +`graph.sync` — сверка ревизий графа на старте прогона (action: synced|fresh|unavailable, user_id/trace_id; composition-обёртка GraphSyncRunner, ADR-006 §4.3 v1.11); реестр событий дополнен. v1.7 (2026-11-28 — S33, аудит A3/A4/A7: `diagnose.verdict` — три контура разбора (futile/semantics — код без LLM, enum тула без futile-классов, retry_futile — решение только кода); `validate_sql.unavailable` — +дефект стыка «каталог колонок не покрывает '*'-таблицу» (R1); stdout-политика A7 — сырой текст БД уходит в внутренний канал `error["detail"]` → diagnose, CLI печатает фиксированный `message` и только при отсутствии текста ответа). v1.6 (2026-11-22 — S15/feat-015: события финального контура `interpret.*`/`degrade.*` (R7 ARCH-GATE S15) + константы `EVENT_LLM_*` в порту Tracer (BL-005). v1.5 — 2026-11-19: консольные этапы CLI: события `agent.*` через порт Tracer, ConsoleTracer/TeeTracer, stderr/stdout-политика — S21/BL-004, D-022. v1.4 — 2026-11-18: синхронизация с ревью-03: OTel-instrumentation fastapi/psycopg/httpx (развёртывание N1 — c4-l2 v1.8); аудит S8 — отдельная append-only таблица `agent_audit`, отдельно от трейсов; PII-редакция. v1.3 — источник `/metrics`: Streamlit-демо; v1.2 — live-стек (ADR-010): Jaeger вместо Tempo, без коллектора)
+- **Статус:** Принято v1.10 (2026-12-02 — S18/feat-018: live-стек построен —
+  OTel-спаны OTLP/HTTP → Jaeger, метрики §2.3 на `/metrics` `agent-api`, JSON-логи,
+  compose-профиль `observability` + дашборд/алерты по §4; механизм спанов — sink
+  событий + обёртки, авто-инструментация psycopg/httpx/fastapi выключена; R2:
+  validator только hallucination/deny, cache заведён без эмиссии, breaker —
+  observable-gauge; trace_id = OTel id корневого спана). **История ревизий:**
+  История ревизий (продолжение): v1.9 (2026-12-02 — S36: источник `/metrics` — целевой `agent-api` (BL-047, веха V5); Streamlit-демо не строится (D-040); до BL-047 в силе запись ADR-010 v1.2. v1.8 — S35, E3b: +`graph.sync` — сверка ревизий графа на старте прогона (action: synced|fresh|unavailable, user_id/trace_id; composition-обёртка GraphSyncRunner, ADR-006 §4.3 v1.11); реестр событий дополнен. v1.7 (2026-11-28 — S33, аудит A3/A4/A7: `diagnose.verdict` — три контура разбора (futile/semantics — код без LLM, enum тула без futile-классов, retry_futile — решение только кода); `validate_sql.unavailable` — +дефект стыка «каталог колонок не покрывает '*'-таблицу» (R1); stdout-политика A7 — сырой текст БД уходит в внутренний канал `error["detail"]` → diagnose, CLI печатает фиксированный `message` и только при отсутствии текста ответа). v1.6 (2026-11-22 — S15/feat-015: события финального контура `interpret.*`/`degrade.*` (R7 ARCH-GATE S15) + константы `EVENT_LLM_*` в порту Tracer (BL-005). v1.5 — 2026-11-19: консольные этапы CLI: события `agent.*` через порт Tracer, ConsoleTracer/TeeTracer, stderr/stdout-политика — S21/BL-004, D-022. v1.4 — 2026-11-18: синхронизация с ревью-03: OTel-instrumentation fastapi/psycopg/httpx (развёртывание N1 — c4-l2 v1.8); аудит S8 — отдельная append-only таблица `agent_audit`, отдельно от трейсов; PII-редакция. v1.3 — источник `/metrics`: Streamlit-демо; v1.2 — live-стек (ADR-010): Jaeger вместо Tempo, без коллектора)
 - **Назначение:** операционный уровень поверх prd FR-11 и NFR-1/2/6/8: что собираем,
   где хранится, что считаем, на какие пороги смотрим. Состав стека и его альтернативы —
   ADR-010; здесь — контракты сигналов и реакции. PII-политика телеметрии согласована
@@ -19,8 +25,9 @@
 системы; пороги зафиксированы в prd §5 и продублированы в таблице §4.
 
 Контур двухслойный (ADR-010): **live-слой** — спаны OTLP в Jaeger (из любого
-процесса, включая CLI) и метрики на `/metrics` долгоживущего процесса (целевое — `agent-api`, BL-047; до него — Streamlit-демо по ADR-010 v1.2) под
-скрейпом Prometheus (v1.3), дашборды и поиск трейсов в Grafana,
+процесса, включая CLI) и метрики на `/metrics` долгоживущего процесса — `agent-api`
+(построен S50/feat-027, BL-047) под скрейпом Prometheus (стек построен S18),
+дашборды и поиск трейсов в Grafana,
 уведомления Alertmanager (webhook: email/Telegram — уведомление, не пейджинг:
 дежурства нет); **аналитический слой** — `query_trace` (навсегда): eval-сет,
 отчёты, экономика по горизонту.
@@ -57,11 +64,17 @@
   `llm.*` восстанавливает писатель по `graph.node`; `ttft_ms` — из стрима, `NULL` у
   буферизованного вызова. Fail-open: недоступная БД трейса не ломает прогон —
   событие `trace_write_failed`, ответ пользователю не теряется.
-- **OTel-спаны — операционный слой:** корневой спан на прогон, по спану на узел FSM,
-  LLM-вызов (атрибуты: node, role, model, attempt, tokens, cost_rub, timeout) и
-  выполнение SQL (datasource, row_count). Instrumentation — готовые модули
-  **fastapi** (хендлеры agent-api), **psycopg** (SQL), **httpx** (LLM-вызовы к
-  шлюзу) — c4-l2 v1.8. Живой waterfall в Grafana (data source
+- **OTel-спаны — операционный слой (построено S18/feat-018):** корневой спан
+  прогона (`agent.run`, trace_id = OTel trace id), по спану на узел FSM
+  (`node.<имя>`), LLM-вызов (node, role, model, tokens, cost_rub, ttft_ms,
+  latency — числа) и выполнение SQL (datasource, row_count, truncated). Механизм —
+  **sink события порта `Tracer`**: обёртки адаптеров только эмитят события
+  (`sql.query` — обёртка `SQLExecutor` в composition), спаны строит один
+  `OtelTelemetry`; авто-инструментация psycopg/httpx/fastapi **не включается** —
+  `db.statement` и HTTP-payload понесли бы текст вопроса/SQL (PII §2.2). В порту
+  нет терминального события: корневой спан открывается на `agent.start`,
+  закрывается финализатором composition снимком терминального state (ruling R1
+  ARCH-GATE S18). Живой waterfall в Grafana (data source
   Jaeger) — ответ «где зависло / где деньги» без ручного разбора (R-C2/R-C4).
   Retention Jaeger (Badger, локальный volume) ~14д — поэтому бизнес-истина в
   `query_trace`, не в спанах.
@@ -74,7 +87,12 @@
 ### 2.2. Логи — структурные события в stdout
 
 JSON-строка на событие (не free-text), docker logs / journald + ротация. Loki
-сознательно не ставится (§6) — логи не идут в стор:
+сознательно не ставится (§6) — логи не идут в стор. **Построено (S18/feat-018):**
+`JsonFormatter` stdlib `logging` (`infrastructure/observability/json_logging.py`),
+sink `JsonLogTracer` — тот же порт `Tracer`, третий приёмник цепочки; формат
+выбирает composition (R3: `LOG_FORMAT=auto` → json у `agent-api`, console у CLI);
+логи uvicorn идут тем же `dictConfig` (без смешанного stdout); `trace_id` —
+OTel trace id текущего прогона (у `llm.*`/`graph.node` его в payload нет):
 
 ```json
 {"ts": "2026-11-14T12:00:03.120Z", "level": "WARN", "event": "llm_timeout",
@@ -87,7 +105,9 @@ JSON-строка на событие (не free-text), docker logs / journald +
   `guardrail_block`, `budget_stop`, `overflow`, `short_circuit`,
   `retry_exhausted`, `rate_limited`), `llm_call` / `llm_timeout` / `breaker_open`,
   запись трейса — все с `trace_id`; `trace_write_failed` (S49) — сбой записи строки
-  `query_trace`/`agent_audit` (fail-open, деталь оператору).
+  `query_trace`/`agent_audit` (fail-open, деталь оператору). Событие `sql.query`
+  (S18) — факт исполнения SQL от обёртки `SQLExecutor`: `datasource`, `outcome`,
+  `latency_ms`, `row_count`, `truncated` [, `error_class`]; текста SQL нет.
 - **Guardrails (S51/feat-028):** имя события — `guardrail_block` без суффикса
   (S18 маппит «событие Tracer → инструмент» по имени); запись
   `guardrail_block(injection)` в security §3 — это **категория** payload'а, не имя.
@@ -110,13 +130,25 @@ JSON-строка на событие (не free-text), docker logs / journald +
 
 ### 2.3. Метрики — live в Prometheus (скрейп `/metrics`; источник — `agent-api`, BL-047)
 
-Долгоживущий процесс — `agent-api` (построен S50/feat-027, ADR-012; до него канон
-предусматривал Streamlit-демо, v1.2) — держит `/metrics` (prometheus-экспортёр OTel
+Долгоживущий процесс — `agent-api` (построен S50/feat-027, ADR-012) — держит
+`/metrics` (prometheus-экспортёр OTel
 SDK — тот же крошечный HTTP-сервер, что `/livez`/`/readyz`); Prometheus скрейбит
 напрямую, без коллектора (из compose — `host.docker.internal`). CLI-прогон живёт
 секунды и не скрейбится: его телеметрия — OTLP-спаны (async-batch) и `query_trace`;
 вклад CLI-прогонов в счётчики — аналитическим слоем (`v_metrics_*`), не live-сериями
 (ADR-010 v1.2).
+**Построено (S18/feat-018):** инструменты таблицы ниже заводятся одним
+`OtelTelemetry` (MeterProvider + собственный `CollectorRegistry`), маппинг —
+«событие `Tracer` → инструмент» (rulings R1/R2):
+`agent_runs_total{status}` — на терминале из снимка state;
+`agent_llm_*` — из `llm.complete`; `agent_rate_limited_total` — из события
+`rate_limited` (до прогона); `agent_validator_rejects_total` — **только**
+`hallucination`/`deny` (серии `join`/`step` заведены в контракте, но не эмитятся —
+эмитента нет); `agent_cache_hits_total` — инструмент заведён, эмиссия — с
+семантическим кэшем (feat-016); `agent_breaker_open` — **observable-gauge**:
+колбэк `LLMProvider.breaker_open()` регистрирует composition (события «breaker
+закрыт» в потоке нет). Бакеты гистограмм покрывают пороги §4 (латентность до
+60 s при пороге 20 s, TTFT до 10 s при пороге 3 s).
 Лейблы — только низкой кардинальности (`node`, `role`, `model`, `status`,
 `class`): никакого `user_id`/вопроса в лейблах — иначе взрыв серий.
 
@@ -201,13 +233,19 @@ v1.6 (BL-048/D-041): события `agent.*` и поле `contour` событи
 
 ## 3. Корреляция: один запрос — один trace_id
 
-`trace_id` прогона = **OTel trace_id** корневого спана — единый ключ всех слоёв:
+`trace_id` прогона = **OTel trace_id** корневого спана — единый ключ всех слоёв.
+**Построено (S18/feat-018):** направление — приложение → OTel: раннер генерирует
+hex-id прогона (32 символа, `RunContext.trace_id`), sink открывает корневой спан
+с этим id; не-hex id (демо-план/внешний источник) → новый OTel id, исходный —
+атрибутом `agent.trace_id` (связь трейсов, R1 — прецедент `pg_trace_writer._as_uuid`).
+Логи берут `trace_id` из OTel-контекста прогона (провайдер composition), у
+`llm.*`/`graph.node` в payload его нет.
 
 | Место | Как |
 |---|---|
 | `query_trace` | PK `trace_id` (= OTel trace_id) |
 | OTel | корневой спан + дочерние (узлы, LLM-вызовы, SQL) — Jaeger находит waterfall |
-| лог-события | поле `trace_id` (logging filter из текущего спана) |
+| лог-события | поле `trace_id` (провайдер из текущего прогона/спана) |
 | лог PostgreSQL | `SET LOCAL app.trace_id` (видно в `pg_stat_activity`) + комментарий `/* trace_id:… */` в SQL — в логах и `pg_stat_statements` |
 
 Сценарий разбора жалобы: `trace_id` → Jaeger (waterfall: где висело) → Grafana
