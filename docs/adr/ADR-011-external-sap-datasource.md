@@ -146,4 +146,4 @@
 
 ## Трассировка
 
-Ревизии: v1.2 (RunContext +`user_id` → `SET LOCAL app.user_id` — ruling ARCH-GATE S13; v1.1 — QuerySpec вместо SQL-текста, решение владельца) · Требования: prd §8 (прод-сцена SAP), FR-6, FR-12 · Реализация: после ДЗ-06 (hw-plan §7) · Канон: hw-01/README.md
+Ревизии: v1.2 (RunContext +`user_id` → `SET LOCAL app.user_id` — ruling ARCH-GATE S13; v1.1 — QuerySpec вместо SQL-текста, решение владельца; S36 — редакционная правка объёма изменения ядра, §2/§5) · Требования: prd §8 (прод-сцена SAP), FR-6, FR-12 · Реализация: после ДЗ-06 (hw-plan §7) · Канон: hw-01/README.md

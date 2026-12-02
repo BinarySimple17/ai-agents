@@ -141,4 +141,4 @@ Valkey Streams); sqlglot — AST-валидатор, pydantic — контрак
 
 ## Трассировка
 
-Ревизии: v1.4 · Связанные ADR: ADR-005, ADR-006, ADR-007, ADR-008 · Канон: hw-01/README.md §4, §6, §7
+Ревизии: v1.5 (S26: baseline retrieval — hit@5 14/14) · v1.4 · Связанные ADR: ADR-005, ADR-006, ADR-007, ADR-008 · Канон: hw-01/README.md §4, §6, §7

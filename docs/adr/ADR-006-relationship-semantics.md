@@ -308,4 +308,4 @@ security.md). `mandatory_predicates` (MANDT, tenant, deleted=false) — част
 ## Трассировка
 
 <!-- для агентов -->
-Ревизии: v1.10 (feat-023: §4.6 реализован — _check_fanout, правило v1′, конвенция one_side из cardinality; BL-058 — сид-ребро e_campaigns_orders против конвенции) · v1.9 (BL-048/D-041: FSM — единственный контур; BL-051(a): вложенные тела — ACL + «таблицы ⊆ план»; BL-050(c): join_operator='=' — контракт v1) · Связанные ADR: ADR-002, ADR-003, ADR-004, ADR-005 · Канон: hw-01/README.md §3.3, §3.5
+Ревизии: v1.11 (S35: ensure_synced на старте прогона) · v1.10 (feat-023: §4.6 реализован — _check_fanout, правило v1′, конвенция one_side из cardinality; BL-058 — сид-ребро e_campaigns_orders против конвенции) · v1.9 (BL-048/D-041: FSM — единственный контур; BL-051(a): вложенные тела — ACL + «таблицы ⊆ план»; BL-050(c): join_operator='=' — контракт v1) · Связанные ADR: ADR-002, ADR-003, ADR-004, ADR-005 · Канон: hw-01/README.md §3.3, §3.5

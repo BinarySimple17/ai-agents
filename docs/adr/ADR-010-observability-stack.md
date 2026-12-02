@@ -121,4 +121,4 @@ observability.md v1.0 закрепил отчётный минимум: трей
 
 ## Трассировка
 
-Ревизии: v1.2 (источник `/metrics` — Streamlit-демо, FIX-005; v1.1 — Jaeger вместо Tempo, без коллектора) · Требования: prd FR-11, NFR-1/2/6/8 · Операционный уровень: observability.md · Хранилище бизнес-трейса: er-data-model.md (`query_trace`)
+Ревизии: v1.2 (источник `/metrics` — Streamlit-демо, FIX-005; v1.1 — Jaeger вместо Tempo, без коллектора; S36 — редакционная правка футера) · Требования: prd FR-11, NFR-1/2/6/8 · Операционный уровень: observability.md · Хранилище бизнес-трейса: er-data-model.md (`query_trace`)

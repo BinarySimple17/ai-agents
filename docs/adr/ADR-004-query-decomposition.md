@@ -155,4 +155,4 @@ Retry упавшего шага уходит в `diagnose_error` с контек
 ## Трассировка
 
 <!-- для агентов -->
-Ревизии: v1.4 (feat-023: fan-out guard реализован — validate_sql, правило v1′) · v1.3 (T2-исходы: approximate/matview через interpret_result; ретрай шага явен) · Связанные ADR: ADR-002, ADR-003, ADR-006, ADR-007, ADR-008 · Канон: hw-01/README.md §3.4
+Ревизии: v1.4 (feat-023: fan-out guard реализован — validate_sql, правило v1′; S36 — редакционная правка §4: порог T1 достижим на стенде, plan_query — заглушка; решение не менялось) · v1.3 (T2-исходы: approximate/matview через interpret_result; ретрай шага явен) · Связанные ADR: ADR-002, ADR-003, ADR-006, ADR-007, ADR-008 · Канон: hw-01/README.md §3.4

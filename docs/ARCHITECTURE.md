@@ -13,7 +13,7 @@ READ ONLY — D-011; `hw-01/README.md` — решение ДЗ-1, ужатый �
 удалён (BL-048/D-041, коммит 1533749 на `inter/hw05-hw06`); SQL проходит AST-валидатор
 sqlglot (`application/services/validate_sql_service.py`) и исполняется под read-only ролью
 `agent_ro`; инфраструктура — compose из трёх сервисов (PostgreSQL 17 + pgvector, Neo4j,
-Valkey); наблюдаемость — JSONL-трейсер (`query_trace`) и консольные события.
+Valkey); наблюдаемость — JSONL-трейсер и консольные события (запись таблицы `query_trace` — BL-021, не построено).
 
 **Целевое (не построено):** HTTP-контур N1 (целевая зона вехи V5) — FastAPI `agent-api` (`POST /ask → 202 + job_id`,
 SSE) + arq-воркеры `agent-worker` с очередью в Valkey (развёртывание — [c4-l2](diagrams/c4-l2-container.md);
@@ -38,9 +38,9 @@ D-020) с Intent-Based роутингом «узел → навык → моде
 | `src/apps/` (cli, index_knowledge, sync_graph, plan_joins_demo, bench_retrieval) | точки входа MVP: CLI-прогон (FSM), индексация знаний, синк графа, mini-прогон `plan_joins`, бенч retrieval. Streamlit-демо не строится (D-040: вход и `/metrics` — целевой контур BL-047, веха V5) | Python, argparse |
 | `src/text_to_sql_agent/orchestration/` | LangGraph state machine: граф и условные переходы — только рёбра | langgraph |
 | `.../application/services/` | по одному классу на узел (clarify, plan_joins, generate_sql, …) | чистая логика + порты |
-| `.../application/ports/` | Protocol-интерфейсы: LLMProvider (complete с tools/usage, complete_stream — S19, embed), VectorStore, SchemaGraphStore (S35: +ensure_synced — сверка ревизий графа на старте прогона), SQLExecutor, SemanticCache, AuthProvider + PermissionStore (S05: identity/права), EdgeProposalStore (S09/D-030: очередь заявок на рёбра), Tracer, BudgetGuard, GraphRunner (S04; run/resume — interrupt-сессии S08), InterruptGate (S08: пауза узла — interrupt + checkpointer), CatalogRevision (S47: ревизия каталога мира — ключ кэша A-lite, R5) | typing.Protocol |
+| `.../application/ports/` | Protocol-интерфейсы: LLMProvider (complete с tools/usage, complete_stream — S19, embed), VectorStore, SchemaGraphStore (S35: +ensure_synced — сверка ревизий графа на старте прогона), SQLExecutor, SemanticCache (целевой, S16 — порт не создан), AuthProvider + PermissionStore (S05: identity/права), EdgeProposalStore (S09/D-030: очередь заявок на рёбра), Tracer, BudgetGuard, GraphRunner (S04; run/resume — interrupt-сессии S08), InterruptGate (S08: пауза узла — interrupt + checkpointer), CatalogRevision (S47: ревизия каталога мира — ключ кэша A-lite, R5) | typing.Protocol |
 | `.../domain/` | сущности (AgentState, JoinPlan), value objects, ошибки — без внешних зависимостей | Python + pydantic |
-| `.../infrastructure/` | адаптеры портов: openai_provider, pgvector_store, neo4j_graph_store, postgres_executor, valkey_cache, jsonl_tracer (подпакеты llm/memory/graph/persistence/cache/observability). Пакет `guardrails/` — пустая заготовка: фактическое место валидатора — `application/services/validate_sql_service.py` (AST-валидатор — чистая логика поверх sqlglot, но с обращением к каталогу мира) | psycopg, openai SDK, neo4j, redis-py, sqlglot |
+| `.../infrastructure/` | адаптеры портов: openai_provider, pgvector_store, neo4j_graph_store, postgres_executor, jsonl_tracer (подпакеты llm/memory/graph/persistence/cache/observability). Пакет `guardrails/` — пустая заготовка: фактическое место валидатора — `application/services/validate_sql_service.py` (AST-валидатор — чистая логика поверх sqlglot, но с обращением к каталогу мира) | psycopg, openai SDK, neo4j, redis-py, sqlglot |
 | `.../config/` | pydantic-settings: единственная точка чтения env | pydantic-settings |
 | `.../composition/` | единственное место сборки зависимостей (container) | — |
 | `src/migrations/` | инициализация и эволюция схемы БД — только миграции Alembic (`make infra-migrate`) | alembic + sqlalchemy |

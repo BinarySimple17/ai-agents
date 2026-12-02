@@ -20,11 +20,11 @@ graph TB
     subgraph DATA ["Data Plane (docker compose, localhost)"]
         PG[("PostgreSQL 17 + pgvector<br/>7 бизнес-таблиц · agent_permissions · agent_user_roles ·<br/>agent_relationships (реестр-SoT) · agent_edge_proposals · agent_data_sources ·<br/>settings_version · query_trace · agent_audit<br/>роли: agent_planner · agent_ro (read-only, RLS) · agent_trace · registry_writer<br/>миграции — Alembic (D-009)")]
         NEO[("Neo4j — граф связей (ADR-003)<br/>производный снапшот active-рёбер;<br/>ensure_synced по ревизии реестра (S35); graph_version — пин на прогон")]
-        VK[("Valkey — кэш вопросов (точное совпадение)<br/>ключ rights_hash + graph_version + assumptions<br/>сессии clarify — checkpointer, TTL 10 мин")]
+        VK[("Valkey — чекпоинтер сессий clarify<br/>TTL 10 мин (кэш вопросов и очередь — целевое,<br/>не построены)")]
     end
 
     LLM["LLM-шлюз (OpenAI-совместимый)<br/>локальный LM Studio — дефолт (127.0.0.1:1234, D-020)<br/>или облако routerai.ru · роли cheap/mid/strong (ADR-007)"]
-    TRACE["Трейс: JSONL-файл + консольные события<br/>(CompositeTracer: ConsoleTracer + JsonlTracer);<br/>писатель таблицы query_trace — BL-021 (не построен)"]
+    TRACE["Трейс: JSONL-файл + консольные события<br/>(TeeTracer: ConsoleTracer + JsonlTracer);<br/>писатель таблицы query_trace — BL-021 (не построен)"]
 
     U -->|"вопрос + токен"| CLI
     CLI --> FSM
@@ -114,7 +114,7 @@ graph TB
   графа LangGraph) и `infrastructure` (адаптеры: провайдер LLM, pgvector, neo4j, sqlglot,
   Valkey, DevToken/OIDC; единственный вместе с composition читает `config`) — обе внутрь:
   `application` (сервисы узлов + порты `LLMProvider`, `VectorStore`, `SchemaGraphStore`,
-  `SQLExecutor`, `SemanticCache`, `AuthProvider`, `PermissionStore`, `EdgeProposalStore`,
+  `SQLExecutor`, `SemanticCache` (целевой, S16 — порт не создан), `AuthProvider`, `PermissionStore`, `EdgeProposalStore`,
   `Tracer`, `BudgetGuard`, `GraphRunner`, `InterruptGate`, `CatalogRevision`)
   → `domain` (AgentState, JoinPlan, JoinEdge, QueryPlan, QueryStep, ResultCompact).
   Точки входа `apps` — над `composition`; `apps → {infrastructure, orchestration, config}`
@@ -127,7 +127,7 @@ graph TB
   DDL разрешённых таблиц) и запись трейса/аудита. Результаты SQL уходят к LLM только
   через `compact_result` (`row_count`, агрегаты, ≤ 20 строк, флаги); сырые строки —
   никогда. Аудит (S8) — append-only, отдельно от трейсов.
-- **Наблюдаемость:** в MVP — JSONL-трейс + консольные события (CompositeTracer);
+- **Наблюдаемость:** в MVP — JSONL-трейс + консольные события (TeeTracer);
   таблица `query_trace` — system of record по канону, писатель — BL-021 (не построен).
   Live-слой (OTel/Jaeger/Prometheus/Grafana/Alertmanager, ADR-010) — целевой, ДЗ-06/S18.
 - **Точки роста за портами** (не меняя схему): `VectorStore` → отдельная векторная БД;

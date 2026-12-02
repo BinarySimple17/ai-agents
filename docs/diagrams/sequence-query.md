@@ -98,8 +98,8 @@ sequenceDiagram
 - **Схема — целевой тяжёлый путь.** As-is: лёгкий путь (без декомпозиции:
   `plan_joins → build_skeleton → generate_sql → validate_sql → check_cost → execute_sql →
   compact_result`) + заглушка `plan_query` («не декомпозировать»); декомпозиция и реплей
-  шагов из кэша — целевое (feat-017; кэш-адаптер — S16, порт `SemanticCache` есть,
-  адаптер не собран).
+  шагов из кэша — целевое (feat-017; кэш не построен — S16: ни порт `SemanticCache`,
+  ни адаптер).
 - **Номера шагов и LLM-вызовы:** вход и права (рубеж 1 — фильтрация мира начинается
   с `resolve_access`), clarify, кэш-lookup, план декомпозиции, цикл шагов, merge →
   `compact_result` → объяснение и `put`. Сообщения к LLM — только через узлы clarify,

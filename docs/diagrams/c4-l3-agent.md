@@ -151,4 +151,4 @@ graph TB
 
 ## Трассировка
 
-Ревизии: v1.7 (BL-048/D-041: без run_sql/тул-контура) · v1.6 (T2: approximate/matview через interpret_result, ретрай шага явен) · Связанные ADR: ADR-002, ADR-004, ADR-005, ADR-006, ADR-007, ADR-008, ADR-009 · Канон: hw-01/README.md §2–3
+Ревизии: v1.8 (S34: перепланирование; S36 — редакционная правка degrade) · v1.7 (BL-048/D-041: без run_sql/тул-контура) · v1.6 (T2: approximate/matview через interpret_result, ретрай шага явен) · Связанные ADR: ADR-002, ADR-004, ADR-005, ADR-006, ADR-007, ADR-008, ADR-009 · Канон: hw-01/README.md §2–3
