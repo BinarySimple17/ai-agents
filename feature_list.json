@@ -773,9 +773,9 @@
         "feat-029",
         "feat-030"
       ],
-      "state": "active",
-      "status": "active",
-      "evidence": "",
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «make infra-up && make infra-gateway-up && uv run pytest src/tests/integration/test_gateway.py -q» exited 0 at 2026-12-03T23:33:16+03:00 (scripts/verify-feature.sh)",
       "layers": [
         {
           "label": "layer-1-static",

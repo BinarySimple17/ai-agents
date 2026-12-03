@@ -1,6 +1,6 @@
 # S54 — Envoy: дверь прод-контура (BL-047, этап 4)
 
-Этап: V5 (ДЗ-06 «Контроль качества») · окно 18–22.12.2026 | Владелец: агент | Зависимости: S51, S52, S53 | Оценка: 1 | Статус: ◐ в работе (старт 2026-12-03)
+Этап: V5 (ДЗ-06 «Контроль качества») · окно 18–22.12.2026 | Владелец: агент | Зависимости: S51, S52, S53 | Оценка: 1 | Статус: ✅ 2026-12-03
 Фичи: feat-031 — Envoy: дверь прод-контура; их dependencies уже в passing
 Роль по фиче: закрывает feat-031 — финальная сессия, через make verify-feature
 
@@ -163,15 +163,15 @@ grep -n -i "envoy" docs/security.md docs/diagrams/c4-l2-container.md | wc -l   #
 
 ## Критерии приёмки
 
-- [ ] Через дверь доступны только `/`, `/login`, `/auth/login`, `/auth/logout`, `/auth/dev`, `/_nicegui/…`, `/_nicegui_ws/…`, `/api/*`; `/metrics`, `/livez`, `/readyz`, `/auth/jwks.json`, `/auth/livez` и прочее снаружи → 404
-- [ ] `/api/ask` без cookie, с чужим токеном или Bearer-only → 401 от гейтвея, до `agent-api` (в трейсе агента запроса нет)
-- [ ] С действующим cookie вопрос через дверь даёт SSE-ответ; clarify и resume работают через дверь (Layer 3)
-- [ ] Подставленный клиентом identity-заголовок не влияет на identity (без cookie — 401; с cookie — identity = `sub` токена); подмена `X-Forwarded-For` не меняет IP-бакет auth
-- [ ] SSE и WebSocket не обрываются на длине прогона (≥ 90 s): route timeout 120 s, WS 0 s, `stream_idle_timeout` 300 s; живой прогон — Layer 3
-- [ ] Порты `frontend`, `auth`, `agent-api` и admin Envoy с хоста недоступны
-- [ ] Пункты BL-047 вопрос 3 закрыты ссылками на документацию `v1.39.6`
-- [ ] `make verify-feature F=feat-031` PASS (state=passing, evidence записан); `make check` EXIT=0
-- [ ] Фичи закрыты или переданы: сессия-«закрывает» — все свои фичи в state=passing с evidence (`make verify-feature F=<id>` для каждой); сессия-«продолжает» — фича остаётся active с allowlist (`bash scripts/clean-state-check.sh . <id>`), продолжение зафиксировано в `progress.md`
+- [x] Через дверь доступны только `/`, `/login`, `/auth/login`, `/auth/logout`, `/auth/dev`, `/_nicegui/…`, `/_nicegui_ws/…`, `/api/*`; `/metrics`, `/livez`, `/readyz`, `/auth/jwks.json`, `/auth/livez` и прочее снаружи → 404 (unit-матрица + live)
+- [x] `/api/ask` без cookie, с чужим токеном или Bearer-only → 401 от гейтвея, до `agent-api` (live: 3 теста, `server: text-to-sql-gateway`)
+- [x] С действующим cookie вопрос через дверь даёт SSE-ответ; clarify и resume работают через дверь (Layer 3: result done 10 узлов; clarify → resume 200, FSM продолжил и задал уточнение повторно — поведение локальной модели, не двери)
+- [x] Подставленный клиентом identity-заголовок не влияет на identity (live: с cookie — 422 guardrails, без cookie — 401; `x-user-id`/`x-authenticated-user` игнорируются); подмена `X-Forwarded-For` не меняет IP-бакет auth (21 вход → 429)
+- [x] SSE и WebSocket не обрываются на длине прогона (≥ 90 s): route timeout 120 s, WS 0 s, `stream_idle_timeout` 300 s; live: SSE 18.8 s result done, WS 16 s + ping
+- [x] Порты `frontend`, `auth`, `agent-api` и admin Envoy с хоста недоступны (compose-тест: только `127.0.0.1:${GATEWAY_PORT}`)
+- [x] Пункты BL-047 вопрос 3 закрыты ссылками на документацию `v1.39.6` (запись BL-047 + ADR-012 v1.3)
+- [x] `make verify-feature F=feat-031` PASS (state=passing, evidence записан); `make check` EXIT=0
+- [x] Фичи закрыты или переданы: feat-031 → passing (`make verify-feature`); других фич сессия не трогает
 
 ## Ловушки
 
@@ -194,13 +194,60 @@ grep -n -i "envoy" docs/security.md docs/diagrams/c4-l2-container.md | wc -l   #
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ needs-decision — рулинги R1–R10 записаны в план, blocker'ы B1–B5 закрыты правками плана до кода (canon-check architect 2026-12-03; остаток «Cannot verify» — проверяется по докам v1.39.6 при реализации)
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ Ready to merge: Yes — ревью 1 `d75a8d7..23dba4f` (2C/5I/5M) → фикс `18b40b3`; re-review-2 (1C/2I/6M) → фикс-2 `bfda6fa`; re-review-3 Yes 0C/0I/4M → фикс-3 `4f94d45`; итоговый диапазон `d75a8d7..4f94d45`, `make check` 1182 passed, live gateway 12 passed
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - **Task 1:** `infra/gateway/Dockerfile` (uv-образ 0.11.24-python3.13, `uv sync --frozen --no-dev`, один образ на три сервиса),
+    `.dockerignore` в корне (без `.env`/`.secrets`/`.git`), compose-профиль `gateway`: `envoy` 1.39.6 + `frontend`/`auth`/`agent-api`;
+    сети `edge`/`internal` (10.42.0.0/24, Envoy 10.42.0.10)/default/telemetry; только `127.0.0.1:${GATEWAY_PORT}:8088`;
+    `SERVICE_BIND_PRIVATE_NET`; `FORWARDED_ALLOW_IPS`; healthchecks; `make infra-gateway-up/down` (+ `--profile gateway` в `infra-down`).
+  - **Task 2:** `infra/gateway/envoy.yaml` — allow-list маршрутов (R9), `jwt_authn` (cookie `auth_token`, `remote_jwks`,
+    `issuer`/`audiences` из Settings, default-deny), strip-list R4, timeout 120 s / WS 0 s / idle 300 s, JSON access-log
+    без query/cookie/auth; `envoy --mode validate` в healthcheck и live-тесте.
+  - **Task 3:** изоляция и bind-флаг; `Settings.service_bind_private_net`; `auth_runtime` пускает 0.0.0.0 только с флагом;
+    Prometheus target `agent-api:8000`.
+  - **Task 4:** `agent-api` читает cookie (приоритет над Bearer), identity-заголовки не читает; прокси frontend снят
+    (адаптер `infrastructure/agent_api/`, `AGENT_API_BASE_URL`, пасс-тру-тесты удалены), форма входа нативная; OpenAPI 1.2.0.
+  - **Task 5:** канон — ADR-012 v1.3, ADR-005 v1.9, ADR-010 v1.5, security §2/§5, c4-l2 v2.5, observability v1.11,
+    prd/PRODUCT/ARCHITECTURE, AGENTS.md:150, BL-047 закрыт (вопрос 3), BL-076/077/078.
+  - **Коммиты:** `04213a9` (дверь/compose), `89eeea2` (cookie/прокси/тесты/контракт), `23dba4f` (канон/беклог).
+  - **Проверки:** `make check` EXIT=0 — 1182 passed, 4 skipped (после двух фикс-волн ревью);
+    `uv run pytest src/tests/integration/test_gateway.py -q` — 12 passed; статический контракт — 15 тестов.
+  - **Ревью-волна (BASE `d75a8d7`..HEAD `23dba4f`, «With fixes» 2C/5I/5M):** C1 access log писал query
+    (`%REQ(:PATH)%`) → `%PATH(NQ)%` + тест; C2 `prefix /api/` + rewrite `/` был общим прокси
+    (`/api/metrics` → `/metrics`, `/api/readyz` → `/readyz`) → `path_separated_prefix /api/ask`
+    (+ rewrite `/ask`, то же в правиле jwt_authn) + live 404; I3 issuer/audience/cookie были
+    захардкожены → entrypoint рендерит шаблон из AUTH_* compose, тест сверки с Settings;
+    I4 канон про bind-guard приведён к факту; I5 OpenAPI `cookieAuth` объявлен; I6 AGENTS.md —
+    снят прокси; I7 dummy `from_headers` убран (from_cookies сам гасит дефолты), live валидный
+    Bearer/`?access_token=` без cookie → 401; Minors 8–11 закрыты, non-root → BL-078.
+    Фикс-коммит `18b40b3`; повторный `make check` 1180 passed, live 12 passed.
+  - **Re-review-2 (BASE `18b40b3`..HEAD):** новый Critical — entrypoint запускался напрямую,
+    bind-mount на Linux сохраняет 100644 (Docker Desktop маскирует права) → `["/bin/sh",
+    "…/gateway-entrypoint.sh"]` + тест формы entrypoint; Important — канон всё ещё говорил
+    «`jwt_authn` на `/api/*`» → `/api/ask` (и `/api/ask/*`) в security/ADR-005/012, c4-l2,
+    ARCHITECTURE, PRODUCT; тест исполняет реальный скрипт через `sh` (валидные значения,
+    `evil|value`/`x&y`/пусто → exit 1 без эха). Minors: env-резолвинг в тесте, плейсхолдер
+    audience, значения access-log, имя cookie из env в live, openapi-формулировка cookie,
+    401→`/login` покрыт тестом. Фикс-коммит `bfda6fa`; `make check` 1182 passed, live 12 passed.
+  - **Layer 3 (живой прогон через дверь):** login 303 → cookie; `POST /api/ask` SSE → 10 status + `result done`
+    (SQL COUNT+JOIN, ответ «В базе всего 1000 заказов»), 18.8 s; clarify-поток → `clarify` с thread_id → resume 200
+    (FSM продолжил, повторное уточнение — поведение локальной модели); WebSocket `/_nicegui_ws/` 16 s с pong; с хоста
+    SSE стримится сразу (проверено `http.client`-трассой), 33 кадра.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - `api/ask` через `httpx` с хоста в первом ручном прогоне дал `ReadError` на 15 s — воспроизведено только клиентом
+    (`http.client` и curl-трасса показывают немедленный стрим; Envoy `duration` 14.7 s, `DC` — закрыл клиент);
+    это артефакт клиента/окружения, не конфигурации; в отчёт — как наблюдение, хвост BL-077 (живой echo-тест).
+  - Форма входа: вместо HTML-строки — NiceGUI-элементы (`ui.element("form")`/`input`/`button`), чтобы тест мог обойти
+    дерево клиента (SSR не содержит DOM страницы).
+  - `identity_token` в auth-режиме падал на `None` без cookie (500 вместо 303) — исправлено до live-прогона, покрыто тестом страницы.
+  - Маршрут к agent-api сужен до `/api/ask` (R9 называл `/api/`): ревью показало, что `prefix /api/`
+    с rewrite `/` открывал `/api/metrics`, `/api/livez`, `/api/readyz` — принят `path_separated_prefix`;
+    контракт (`/api/ask`, `/api/ask/{id}/resume`) не изменился.
+  - `issuer`/`audience`/имя cookie в `envoy.yaml` — плейсхолдеры, рендерит entrypoint контейнера
+    (`infra/gateway/docker-entrypoint.sh`), чтобы не было дрейфа с AUTH_* auth/agent-api.
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/ (см. backlog/README.md)]
+  - BL-076 — multi-key JWKS и процедура ротации; BL-077 — живой SSE-echo overlay, метрики Envoy, x-request-id↔trace_id,
+    тело 401 двери; BL-078 — Secure-cookie за TLS, bind-guard agent-api, dev-вход в compose. Сводный синк канона — S56.
