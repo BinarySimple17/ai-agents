@@ -1,44 +1,36 @@
 """Сервис frontend: страница входа и страница агента (S52/feat-029; BL-047 этап 2).
 
-Презентационный слой (ADR-012 v1.2): FastAPI + NiceGUI, один процесс/один worker.
-Страницы — NiceGUI (`@ui.page`), API-прокси — обычные маршруты FastAPI того же
-приложения. Вся сборка — `composition.frontend_runtime.FrontendRuntime`
+Презентационный слой (ADR-012 v1.3): FastAPI + NiceGUI, один процесс/один worker.
+Страницы — NiceGUI (`@ui.page`), сборка — `composition.frontend_runtime.FrontendRuntime`
 (граница apps → composition); `infrastructure` приложение не импортирует.
 
-Почему прокси (`/api/*`) серверный, а не браузерный:
-- токен в браузере не хранится: cookie — непрозрачный id серверной сессии (R3);
-- `EventSource` не умеет POST, а `/ask` и resume — POST; браузер ходит `fetch` +
-  ReadStream через тот же origin, прокси отдаёт поток байт-в-байт (R4).
-Прокси — временный шов «до S54» (ADDR-012 v1.2): после Envoy `/api/*`
-маршрутизируется гейтвеем, фронтенд-прокси снимается.
+С S54 (feat-031) серверный прокси `/api/*` снят (ADR-012 §3.6): браузер ходит
+`fetch` + ReadStream по тому же origin, `/api/*` маршрутизирует Envoy на agent-api;
+identity — cookie `auth_token`, которую выставляет сервис auth и проверяют Envoy
+и agent-api. Токен в браузер не попадает как data-поле: это HttpOnly-cookie.
 
 XSS: поля контракта рендерятся только текстовыми свойствами NiceGUI
 (`ui.label`, `ui.expansion`); HTML/Markdown для данных не используются (тест
-статически запрещает `ui.html`/`ui.markdown`/`innerHTML`). JS — только транспорт
-SSE (`fetch` + ReadStream): он не строит DOM из данных.
+статически запрещает `ui.html`/`ui.markdown`/`innerHTML` для полей контракта).
+JS — только транспорт SSE (`fetch` + ReadStream): он не строит DOM из данных.
 
-Запуск: `python -m apps.frontend` (bind `FRONTEND_HOST`/`FRONTEND_PORT`,
-upstream — `AGENT_API_BASE_URL`).
+Запуск: `python -m apps.frontend` (bind `FRONTEND_HOST`/`FRONTEND_PORT`).
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 
-import anyio
 import uvicorn
-from fastapi import FastAPI, Path, Request
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from nicegui import app as nicegui_app
 from nicegui import ui
-from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from apps.frontend_view import (
@@ -51,7 +43,6 @@ from apps.frontend_view import (
 from text_to_sql_agent.composition.frontend_runtime import (
     LOGIN_MODE_AUTH,
     LOGIN_MODE_DEV,
-    AgentApiUnavailable,
     FrontendRuntime,
     is_loopback_host,
 )
@@ -64,22 +55,16 @@ COOKIE_SESSION = "frontend_session"
 COOKIE_PATH = "/"
 
 # Фиксированные пользовательские тексты (S9/security §3: без деталей инфраструктуры).
-UNAUTHORIZED_MESSAGE = "требуется вход"
 VALIDATION_MESSAGE = "тело запроса не соответствует контракту"
 UPSTREAM_UNAVAILABLE_MESSAGE = "сервис агента недоступен — повторите запрос позже"
 INTERNAL_ERROR_MESSAGE = "внутренняя ошибка сервиса"
 NOT_FOUND_MESSAGE = "запрошенный ресурс не найден"
 
 # Имена событий/пути — одни и те же в Python и в JS-транспорте (шаблон ниже).
+# Пути same-origin: за дверью их маршрутизирует Envoy на agent-api (S54).
 EVENT_AGENT = "agent_event"
 API_ASK_PATH = "/api/ask"
 API_RESUME_PREFIX = "/api/ask/"
-
-# Сквозные заголовки upstream (R4): SSE-заголовки + Retry-After отказа;
-# hop-by-hop и content-length не пробрасываются (их ставит сервер фронтенда).
-_PASS_THROUGH_HEADERS = frozenset(
-    {"content-type", "cache-control", "x-accel-buffering", "retry-after"}
-)
 
 # JS — транспорт SSE (R4). Рендера данных здесь нет: события уходят в Python
 # (`emitEvent` → `ui.on`), элементы строит NiceGUI текстом (XSS-граница).
@@ -173,22 +158,6 @@ def _stream_script() -> str:
     return script
 
 
-class AskBody(BaseModel):
-    """Тело `/api/ask`: форма контракта `agent-api` (длину решает его guardrail)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    question: str = Field(min_length=1)
-
-
-class ResumeBody(BaseModel):
-    """Тело `/api/ask/{thread_id}/resume`."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    answer: str = Field(min_length=1)
-
-
 def create_app(*, runtime: FrontendRuntime | None = None) -> FastAPI:
     """Собрать приложение; `runtime=None` — production-сборка из Settings.
 
@@ -197,16 +166,8 @@ def create_app(*, runtime: FrontendRuntime | None = None) -> FastAPI:
     """
     active = runtime or FrontendRuntime.build()
 
-    @asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        try:
-            yield
-        finally:
-            await app.state.runtime.aclose()
-
     app = FastAPI(
         title="Text-to-SQL Agent Frontend",
-        lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -224,7 +185,7 @@ def create_app(*, runtime: FrontendRuntime | None = None) -> FastAPI:
 
     @app.exception_handler(StarletteHTTPException)
     async def _on_http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
-        """Граница прокси: тела отказов — фиксированные, без англ. detail FastAPI.
+        """Тела отказов — фиксированные, без англ. detail FastAPI.
 
         Битый UTF-8 в теле FastAPI превращает в `HTTPException(400)` с английским
         текстом («There was an error parsing the body») — наружу он не идёт.
@@ -239,14 +200,6 @@ def create_app(*, runtime: FrontendRuntime | None = None) -> FastAPI:
             status_code=exc.status_code,
             content={"code": code, "message": message},
             headers=exc.headers,
-        )
-
-    @app.exception_handler(AgentApiUnavailable)
-    async def _on_upstream_unavailable(request: Request, exc: AgentApiUnavailable) -> JSONResponse:
-        _LOGGER.warning("frontend: agent-api недоступен на %s", request.url.path)
-        return JSONResponse(
-            status_code=502,
-            content={"code": "upstream_unavailable", "message": UPSTREAM_UNAVAILABLE_MESSAGE},
         )
 
     @app.exception_handler(Exception)
@@ -294,28 +247,6 @@ def create_app(*, runtime: FrontendRuntime | None = None) -> FastAPI:
         response.delete_cookie(runtime.settings.auth_cookie_name, path=COOKIE_PATH)
         return response
 
-    # --- серверный прокси `/api/*` → `agent-api` (R4) ---
-
-    @app.post(API_ASK_PATH)
-    async def api_ask(payload: AskBody, request: Request) -> Response:
-        token = _identity_token(request)
-        if token is None:
-            return _unauthorized()
-        upstream = await _runtime(request).open_ask(payload.question, token=token)
-        return _proxy_response(upstream)
-
-    @app.post(API_RESUME_PREFIX + "{thread_id}/resume")
-    async def api_resume(
-        payload: ResumeBody,
-        request: Request,
-        thread_id: str = Path(..., pattern=r"^[A-Za-z0-9_-]{1,128}$"),
-    ) -> Response:
-        token = _identity_token(request)
-        if token is None:
-            return _unauthorized()
-        upstream = await _runtime(request).open_resume(thread_id, payload.answer, token=token)
-        return _proxy_response(upstream)
-
     # --- страницы NiceGUI (после маршрутов: mount "/" не должен их проглотить) ---
 
     _register_pages()
@@ -339,7 +270,23 @@ def _register_pages() -> None:
         ui.add_head_html(f"<script>{_stream_script()}</script>")
         host_runtime = _runtime(request)
         if host_runtime.login_mode == LOGIN_MODE_AUTH:
-            ui.label("Вход через сервис аутентификации ещё не подключён (S53).")
+            # Форма входа сервиса auth (S54): нативный POST form-encoded через
+            # дверь (Envoy → /auth/login); auth ставит cookie auth_token и
+            # редиректит на `/`. Разметка — элементами NiceGUI (XSS-граница:
+            # никаких ui.html/динамической разметки для данных контракта).
+            with ui.card().classes("mx-auto mt-24"):
+                ui.label("Вход").classes("text-2xl")
+                if request.query_params.get("error") == "invalid":
+                    ui.label("Неверный логин или пароль").classes("text-negative")
+                with ui.element("form").props("method=post action=/auth/login"):
+                    ui.element("input").props(
+                        "name=username type=text placeholder=Логин autocomplete=username required"
+                    ).classes("w-full p-2 border rounded")
+                    ui.element("input").props(
+                        "name=password type=password placeholder=Пароль "
+                        "autocomplete=current-password required"
+                    ).classes("w-full p-2 border rounded mt-2")
+                    ui.button("Войти").props("type=submit").classes("mt-4")
             return None
         if host_runtime.session_user(_session_id(request)) is not None:
             return RedirectResponse("/", status_code=303)
@@ -524,49 +471,6 @@ def _session_id(request: Request) -> str | None:
 def _auth_cookie(request: Request) -> str | None:
     # Имя — из Settings (AUTH_COOKIE_NAME): та же настройка, что у сервиса auth.
     return request.cookies.get(_runtime(request).settings.auth_cookie_name)
-
-
-def _identity_token(request: Request) -> str | None:
-    runtime = _runtime(request)
-    return runtime.identity_token(
-        session_id=_session_id(request),
-        auth_cookie=_auth_cookie(request),
-    )
-
-
-def _unauthorized() -> JSONResponse:
-    return JSONResponse(
-        status_code=401,
-        content={"code": "unauthorized", "message": UNAUTHORIZED_MESSAGE},
-    )
-
-
-def _proxy_response(upstream: Any) -> StreamingResponse:
-    """Проброс upstream байт-в-байт: код, тело и заголовки не пересобираются (R4)."""
-    headers = {
-        name: value
-        for name, value in upstream.headers.items()
-        if name.lower() in _PASS_THROUGH_HEADERS
-    }
-    return StreamingResponse(
-        _relay(upstream),
-        status_code=upstream.status_code,
-        headers=headers,
-    )
-
-
-async def _relay(upstream: Any) -> AsyncIterator[bytes]:
-    """Тело upstream как есть; disconnect клиента закрывает upstream (R4)."""
-    try:
-        async for chunk in upstream.aiter_raw():
-            yield chunk
-    except Exception:  # upstream оборвался — поток закрывается, прогон не отменяем
-        _LOGGER.warning("frontend: поток agent-api прерван")
-    finally:
-        # Отмена streaming-задачи anyio (disconnect) иначе прервёт close на входе
-        # в await: shield доводит закрытие upstream до конца (I3 ревью).
-        with anyio.CancelScope(shield=True):
-            await upstream.aclose()
 
 
 def main() -> int:

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Text-to-SQL Agent API
-  version: 1.1.0
+  version: 1.2.0
   summary: Синхронный HTTP-вход агента (этап V5) — SSE-прогон FSM и служебные маршруты
   description: |
     Контракт `agent-api` v1 (feat-027, S50; BL-047 этап 1, D-045/ADR-012).
@@ -25,8 +25,11 @@ info:
 
     ## Аутентификация
 
-    `Authorization: Bearer <token>` → порт `AuthProvider.verify(token)` →
-    проверенный `user_id`. Проверка выполняется **до** запуска графа: без
+    `Authorization: Bearer <token>` **или** cookie `auth_token` (S54, за Envoy) →
+    порт `AuthProvider.verify(token)` → проверенный `user_id`. Cookie приоритетнее
+    Bearer: дверь (Envoy `jwt_authn`) проверяет cookie и не превращает её в
+    Authorization, поэтому агент проверяет её сам — вторая линия защиты (ADR-005,
+    ADR-012 v1.3 §3.1 п.6). Проверка выполняется **до** запуска графа: без
     валидной identity — `401` и ни одного LLM-вызова. «Голый» `user_id` из
     заголовка/тела не принимается (BL-047 п. 7).
 
@@ -67,12 +70,15 @@ info:
     игнорировать неизвестные поля).
 servers:
   - url: http://127.0.0.1:{api_port}
-    description: Локальный процесс (bind 127.0.0.1); порт — `API_PORT` из Settings
+    description: |
+      Локальный процесс/контейнер (bind 127.0.0.1 на хосте; в compose — 0.0.0.0
+      только внутри internal-сети). Наружу — только Envoy (S54); порт — `API_PORT`.
     variables:
       api_port:
         default: "8000"
 security:
   - bearerAuth: []
+  - cookieAuth: []
 tags:
   - name: run
     description: Прогон бизнес-вопроса

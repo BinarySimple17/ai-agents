@@ -232,6 +232,58 @@ def test_ask_without_token_is_401_and_never_runs(tmp_path: Path) -> None:
     assert container.answer_question.calls == []
 
 
+def test_ask_accepts_auth_cookie_same_as_bearer(tmp_path: Path) -> None:
+    """S54: за дверью токен приходит cookie — agent-api проверяет его сам (R2)."""
+    runtime, container = _runtime(tmp_path, [_result("done")])
+    cookie_name = runtime.settings.auth_cookie_name
+    with TestClient(create_app(runtime=runtime)) as client:
+        client.cookies.set(cookie_name, _TOKEN)
+        response = client.post("/ask", json={"question": "вопрос"})
+    assert response.status_code == 200
+    assert container.answer_question.calls[0][2] == _USER
+
+
+def test_ask_cookie_precedes_client_bearer(tmp_path: Path) -> None:
+    """Подставленный клиентом Bearer чужой identity не перебивает cookie двери."""
+    runtime, container = _runtime(tmp_path, [_result("done")])
+    cookie_name = runtime.settings.auth_cookie_name
+    with TestClient(create_app(runtime=runtime)) as client:
+        client.cookies.set(cookie_name, _TOKEN)
+        response = client.post(
+            "/ask",
+            json={"question": "вопрос"},
+            headers={"Authorization": "Bearer foreign-token"},
+        )
+    assert response.status_code == 200
+    assert container.answer_question.calls[0][2] == _USER
+
+
+def test_identity_headers_are_ignored_without_token(tmp_path: Path) -> None:
+    """R10: identity-заголовки не читаются — без токена они не дают доступ."""
+    runtime, container = _runtime(tmp_path, [_result("done")])
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post(
+            "/ask",
+            json={"question": "вопрос"},
+            headers={"x-user-id": _USER, "x-authenticated-user": _USER},
+        )
+    assert response.status_code == 401
+    assert container.answer_question.calls == []
+
+
+def test_identity_headers_do_not_override_token(tmp_path: Path) -> None:
+    """R10: identity — только из проверенного токена, не из заголовка."""
+    runtime, container = _runtime(tmp_path, [_result("done")])
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post(
+            "/ask",
+            json={"question": "вопрос"},
+            headers={**_auth(), "x-user-id": "u_hr"},
+        )
+    assert response.status_code == 200
+    assert container.answer_question.calls[0][2] == _USER
+
+
 def test_ask_streams_status_and_result_contract(tmp_path: Path) -> None:
     result = _result(
         "done",

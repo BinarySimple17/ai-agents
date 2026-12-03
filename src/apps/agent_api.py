@@ -223,11 +223,22 @@ def _runtime(request: Request) -> AppRuntime:
 
 
 def _verified_user(runtime: AppRuntime, request: Request) -> str:
-    """Bearer → verified user_id; отсутствие/подделка — `AuthenticationError` (401)."""
+    """Cookie `auth_token` (дверь) → verified user_id; fallback — Bearer (CLI/тесты).
+
+    За Envoy токен приходит cookie: `jwt_authn` проверяет его, но `forward` для
+    cookie в Authorization не превращает (proto: «has no effect … from_cookies»),
+    поэтому агент проверяет cookie сам — вторая линия защиты (ADR-012 v1.3 §3.1 п.6,
+    ADR-005). Cookie приоритетнее Bearer: подставленный клиентом Bearer чужой
+    identity не должен перебивать проверенную дверью cookie (fail-closed).
+    Отсутствие/подделка — `AuthenticationError` (401).
+    """
+    cookie_token = request.cookies.get(runtime.settings.auth_cookie_name, "").strip()
+    if cookie_token:
+        return runtime.verify(cookie_token)
     header = request.headers.get("authorization", "")
     scheme, _, token = header.partition(" ")
     if scheme.lower() != "bearer" or not token.strip():
-        raise AuthenticationError("требуется Bearer-токен — запрос отклонён (fail-closed)")
+        raise AuthenticationError("требуется токен входа — запрос отклонён (fail-closed)")
     return runtime.verify(token.strip())
 
 

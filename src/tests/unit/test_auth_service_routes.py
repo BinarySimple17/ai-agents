@@ -163,6 +163,30 @@ def test_non_loopback_bind_is_refused(tmp_path) -> None:
         AuthRuntime.build(runtime.settings)
 
 
+def test_non_loopback_bind_allowed_only_with_private_net_flag(tmp_path) -> None:
+    """S54/R1a: 0.0.0.0 разрешён только явным флагом (compose internal, без публикации)."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key_path = tmp_path / "auth-jwt.pem"
+    key_path.write_bytes(
+        key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+    )
+    settings = _settings(
+        tmp_path,
+        auth_host="0.0.0.0",
+        service_bind_private_net=True,
+        auth_jwt_private_key_path=key_path,
+    )
+    runtime = AuthRuntime.build(settings)
+    assert runtime.settings.auth_host == "0.0.0.0"
+
+
 def test_login_handler_runs_off_the_event_loop(tmp_path) -> None:
     """I-2 ревью: argon2/psycopg не блокируют loop — handler синхронный (threadpool)."""
     app = create_app(runtime=_runtime(tmp_path))

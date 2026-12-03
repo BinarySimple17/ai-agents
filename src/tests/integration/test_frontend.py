@@ -1,10 +1,9 @@
-"""Интеграционные тесты страницы агента (S52/feat-029; BL-047 этап 2).
+"""Интеграционные тесты страницы агента (S52/feat-029; BL-047 этап 2; S54).
 
-Без инфры: upstream `agent-api` — фейк за швом `composition.FrontendRuntime`
-(canon-check R1: тестовый шов — `from_parts`). Проверяются: вход и cookie
-серверной сессии, серверный прокси SSE байт-в-байт, проброс кодов/заголовков,
-resume того же прогона, бизнес-тексты исходов и статический XSS-запрет на
-рендер данных контракта разметкой.
+Без инфры: серверного прокси к agent-api больше нет (S54, ADR-012 v1.3 §3.6) —
+`/api/*` маршрутизирует Envoy (проверка — `test_gateway.py` live). Здесь:
+вход и cookie серверной сессии dev-режима, форма входа auth-режима, бизнес-тексты
+исходов и статический XSS-запрет на рендер данных контракта разметкой.
 
 DOM NiceGUI через TestClient не проверяется (canon-check S52, note): рендер
 контракта живёт в чистых функциях `apps/frontend_view.py` и тестируется здесь;
@@ -20,10 +19,10 @@ import shutil
 import subprocess
 from pathlib import Path
 
-import anyio
 import pytest
 from fastapi.testclient import TestClient
 from nicegui import Client
+from nicegui import app as nicegui_app
 from pydantic import SecretStr
 
 from apps import frontend
@@ -37,7 +36,6 @@ from apps.frontend_view import (
 )
 from text_to_sql_agent.composition.answer_contract import API_FAIL_CLASS
 from text_to_sql_agent.composition.frontend_runtime import (
-    AgentApiUnavailable,
     FrontendRuntime,
     SessionStore,
     is_loopback_host,
@@ -58,13 +56,6 @@ _DEMO_TABLES = (
     "products",
     "campaign",
 )
-
-_SSE_CHUNKS = [
-    b'event: status\ndata: {"type":"status","node":"plan_joins"}\n\n',
-    b": keep-alive\n\n",
-    b'event: result\ndata: {"type":"result","outcome":"done"}',
-    b"\n\n",
-]
 
 
 def _settings(tmp_path: Path, **overrides: object) -> Settings:
@@ -101,82 +92,23 @@ def _settings(tmp_path: Path, **overrides: object) -> Settings:
     return Settings(**values)  # type: ignore[arg-type]
 
 
-class StubStream:
-    """Ответ upstream: код/заголовки до тела, тело чанками (R4)."""
-
-    def __init__(
-        self,
-        *,
-        status_code: int = 200,
-        headers: dict[str, str] | None = None,
-        chunks: list[bytes] | None = None,
-    ) -> None:
-        self.status_code = status_code
-        self.headers = headers or {
-            "content-type": "text/event-stream",
-            "cache-control": "no-cache",
-            "x-accel-buffering": "no",
-            "content-length": "999",
-        }
-        self.chunks = list(chunks or [])
-        self.closed = False
-
-    async def aiter_raw(self):
-        for chunk in self.chunks:
-            yield chunk
-
-    async def aclose(self) -> None:
-        # Реальное закрытие httpx — await с checkpoint; sleep(0) воспроизводит
-        # отмену anyio на входе (без shield I3-регрессия краснеет).
-        await anyio.sleep(0)
-        self.closed = True
-
-
-class StubAgentApiClient:
-    """Фейк стыка: запоминает вызовы, отдаёт заранее заданный поток."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, ...]] = []
-        self.next = StubStream(chunks=list(_SSE_CHUNKS))
-        self.unavailable = False
-
-    async def open_ask(self, question: str, *, token: str):
-        self.calls.append(("ask", question, token))
-        if self.unavailable:
-            raise AgentApiUnavailable("connect failed")
-        return self.next
-
-    async def open_resume(self, thread_id: str, answer: str, *, token: str):
-        self.calls.append(("resume", thread_id, answer, token))
-        if self.unavailable:
-            raise AgentApiUnavailable("connect failed")
-        return self.next
-
-    async def aclose(self) -> None:
-        return None
-
-
 @pytest.fixture(scope="module")
 def frontend_app(tmp_path_factory):
     """Одно приложение на процесс: NiceGUI монтируется глобально (R5); см. create_app."""
     settings = _settings(tmp_path_factory.mktemp("frontend"))
-    stub = StubAgentApiClient()
-    runtime = FrontendRuntime.from_parts(settings, stub)
+    runtime = FrontendRuntime.from_parts(settings)
     app = frontend.create_app(runtime=runtime)
     with TestClient(app) as client:
-        yield client, app, runtime, stub
+        yield client, app, runtime
 
 
 @pytest.fixture()
 def api(frontend_app):
-    """Свежая сессия/фейк на тест; cookie-банку чистим."""
-    client, app, runtime, stub = frontend_app
+    """Свежая серверная сессия на тест; cookie-банку чистим."""
+    client, app, runtime = frontend_app
     runtime.sessions = SessionStore(ttl_s=runtime.settings.frontend_session_ttl_s)
-    stub.calls.clear()
-    stub.next = StubStream(chunks=list(_SSE_CHUNKS))
-    stub.unavailable = False
     client.cookies.clear()
-    yield client, app, runtime, stub
+    yield client, app, runtime
     client.cookies.clear()
 
 
@@ -203,8 +135,51 @@ def test_login_page_lists_dev_users(api) -> None:
     assert "u_logist" in response.text
 
 
+def test_login_page_auth_mode_has_password_form(api, tmp_path) -> None:
+    """S54: в auth-режиме страница входа — нативная form-encoded POST на /auth/login.
+
+    NiceGUI отдаёт DOM по websocket, поэтому SSR-HTML форму не содержит: проверяем
+    дерево элементов страницы (тот же приём, что C1-регрессия диспетчеризации).
+    """
+    client, app, runtime = api
+    auth_runtime = FrontendRuntime.from_parts(
+        _settings(tmp_path, frontend_login_mode="auth", auth_provider="jwt")
+    )
+    app.state.runtime = auth_runtime
+    nicegui_runtime = nicegui_app.state.runtime
+    # Страницы NiceGUI читают рантайм из core.app, а не из FastAPI-приложения
+    # (create_app связывает их одной ссылкой) — подменяем обе.
+    nicegui_app.state.runtime = auth_runtime
+    try:
+        before = set(Client.instances)
+        response = client.get("/login")
+        assert response.status_code == 200
+        page_client = next(c for cid, c in Client.instances.items() if cid not in before)
+        elements: list[object] = []
+
+        def walk(element: object) -> None:
+            elements.append(element)
+            for child in element.default_slot.children:  # type: ignore[attr-defined]
+                walk(child)
+
+        walk(page_client.layout)
+        forms = [el for el in elements if getattr(el, "tag", "") == "form"]
+        assert forms, "форма входа должна быть на странице"
+        assert forms[0].props.get("action") == "/auth/login"  # type: ignore[attr-defined]
+        assert forms[0].props.get("method") == "post"  # type: ignore[attr-defined]
+        names = {
+            el.props.get("name")  # type: ignore[attr-defined]
+            for el in elements
+            if getattr(el, "tag", "") == "input"
+        }
+        assert {"username", "password"} <= names
+    finally:
+        app.state.runtime = runtime
+        nicegui_app.state.runtime = nicegui_runtime
+
+
 def test_login_sets_server_side_httponly_cookie(api) -> None:
-    client, _, runtime, _ = api
+    client, _, runtime = api
     response = client.get("/auth/dev?user=u_analyst", follow_redirects=False)
     assert response.status_code == 303
     assert response.headers["location"] == "/"
@@ -220,7 +195,7 @@ def test_login_sets_server_side_httponly_cookie(api) -> None:
 
 
 def test_login_unknown_user_is_refused(api) -> None:
-    client, _, runtime, _ = api
+    client, _, runtime = api
     response = client.get("/auth/dev?user=ghost", follow_redirects=False)
     assert response.status_code == 303
     assert response.headers["location"] == "/login?error=user"
@@ -229,7 +204,7 @@ def test_login_unknown_user_is_refused(api) -> None:
 
 def test_empty_dev_tokens_forbid_login(tmp_path) -> None:
     settings = _settings(tmp_path, agent_dev_tokens=SecretStr(""))
-    runtime = FrontendRuntime.from_parts(settings, StubAgentApiClient())
+    runtime = FrontendRuntime.from_parts(settings)
     assert runtime.dev_users == []
     assert runtime.create_dev_session("u_analyst") is None
 
@@ -244,8 +219,7 @@ def test_dev_login_refused_outside_loopback(tmp_path) -> None:
 
 def test_auth_mode_is_not_fallback_to_dev(tmp_path) -> None:
     settings = _settings(tmp_path, frontend_login_mode="auth")
-    stub = StubAgentApiClient()
-    runtime = FrontendRuntime.from_parts(settings, stub)
+    runtime = FrontendRuntime.from_parts(settings)
     assert runtime.login_mode == "auth"
     # Режим auth: identity — cookie auth_token пасс-тру; dev-сессий нет.
     assert runtime.identity_token(session_id=None, auth_cookie="jwt") == "jwt"
@@ -271,7 +245,7 @@ def test_auth_cookie_name_comes_from_settings(tmp_path) -> None:
         auth_provider="jwt",
         auth_cookie_name="custom_jwt",
     )
-    runtime = FrontendRuntime.from_parts(settings, StubAgentApiClient())
+    runtime = FrontendRuntime.from_parts(settings)
     scope = {
         "type": "http",
         "method": "GET",
@@ -282,93 +256,8 @@ def test_auth_cookie_name_comes_from_settings(tmp_path) -> None:
     assert frontend._auth_cookie(Request(scope)) == "abc"
 
 
-# --- прокси /api/* (Task 3) ---
-
-
-def test_api_ask_requires_session(api) -> None:
-    client, _, _, stub = api
-    response = client.post("/api/ask", json={"question": _QUESTION})
-    assert response.status_code == 401
-    assert response.json()["code"] == "unauthorized"
-    assert stub.calls == []
-
-
-def test_api_ask_proxies_sse_bytes(api) -> None:
-    client, _, _, stub = api
-    _login(client)
-    response = client.post("/api/ask", json={"question": _QUESTION})
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "text/event-stream"
-    assert response.headers["cache-control"] == "no-cache"
-    assert response.headers["x-accel-buffering"] == "no"
-    assert "content-length" not in response.headers  # hop-by-hop не пробрасываем
-    assert response.content == b"".join(_SSE_CHUNKS)
-    assert stub.calls == [("ask", _QUESTION, _ANALYST_TOKEN)]
-    assert stub.next.closed
-
-
-def test_api_ask_passes_error_status_with_retry_after(api) -> None:
-    client, _, _, stub = api
-    _login(client)
-    stub.next = StubStream(
-        status_code=429,
-        headers={"content-type": "application/json", "retry-after": "7"},
-        chunks=[b'{"code":"rate_limited","message":"\xe2\x80\x94"}'],
-    )
-    response = client.post("/api/ask", json={"question": _QUESTION})
-    assert response.status_code == 429
-    assert response.headers["retry-after"] == "7"
-    assert response.json() == {"code": "rate_limited", "message": "—"}
-
-
-def test_resume_continues_same_thread(api) -> None:
-    client, _, _, stub = api
-    _login(client, "u_logist")
-    response = client.post(
-        f"/api/ask/{_THREAD_ID}/resume",
-        json={"answer": "за последний квартал"},
-    )
-    assert response.status_code == 200
-    assert stub.calls == [("resume", _THREAD_ID, "за последний квартал", "dev-logist-token")]
-
-
-def test_resume_rejects_bad_thread_id(api) -> None:
-    client, _, _, stub = api
-    _login(client)
-    response = client.post("/api/ask/bad!id/resume", json={"answer": "x"})
-    assert response.status_code == 422
-    assert response.json()["message"] == frontend.VALIDATION_MESSAGE
-    assert stub.calls == []
-
-
-def test_invalid_body_encoding_does_not_leak_framework_text(api) -> None:
-    client, _, _, stub = api
-    _login(client)
-    response = client.post(
-        "/api/ask",
-        content=b'{"question": "\xff\xfe"}',
-        headers={"Content-Type": "application/json"},
-    )
-    assert response.status_code == 400
-    assert response.json()["message"] == frontend.VALIDATION_MESSAGE
-    assert "error parsing the body" not in response.text
-    assert stub.calls == []
-
-
-def test_upstream_unavailable_is_502_without_details(api) -> None:
-    client, _, _, stub = api
-    _login(client)
-    stub.unavailable = True
-    response = client.post("/api/ask", json={"question": _QUESTION})
-    assert response.status_code == 502
-    body = response.json()
-    assert body["code"] == "upstream_unavailable"
-    assert body["message"] == frontend.UPSTREAM_UNAVAILABLE_MESSAGE
-    assert "connect failed" not in response.text
-
-
 def test_logout_revokes_session(api) -> None:
-    client, _, runtime, _ = api
+    client, _, runtime = api
     _login(client)
     sid = client.cookies.get(frontend.COOKIE_SESSION)
     response = client.get("/auth/logout", follow_redirects=False)
@@ -516,23 +405,22 @@ def test_session_ttl_expiry() -> None:
     assert store.get("unknown") is None
 
 
-def test_expired_session_is_401_over_http(api) -> None:
-    client, _, runtime, stub = api
+def test_expired_session_redirects_to_login(api) -> None:
+    """Просроченная серверная сессия dev-режима — снова страница входа (S54: прокси нет)."""
+    client, _, runtime = api
     clock = _FakeClock()
     runtime.sessions = SessionStore(ttl_s=10, clock=clock)
     _login(client)
     clock.now = 11.0
-    response = client.post("/api/ask", json={"question": _QUESTION})
-    assert response.status_code == 401
-    assert stub.calls == []
+    response = client.get("/", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
 
 
 def test_secure_cookie_outside_loopback(api, tmp_path) -> None:
     """R3: вне loopback cookie обязана быть Secure (ветка достижима через from_parts)."""
-    client, app, runtime, _ = api
-    public_runtime = FrontendRuntime.from_parts(
-        _settings(tmp_path, frontend_host="0.0.0.0"), StubAgentApiClient()
-    )
+    client, app, runtime = api
+    public_runtime = FrontendRuntime.from_parts(_settings(tmp_path, frontend_host="0.0.0.0"))
     app.state.runtime = public_runtime
     try:
         response = client.get("/auth/dev?user=u_analyst", follow_redirects=False)
@@ -543,7 +431,7 @@ def test_secure_cookie_outside_loopback(api, tmp_path) -> None:
 
 
 def test_logout_removes_both_cookies(api) -> None:
-    client, _, runtime, _ = api
+    client, _, runtime = api
     _login(client)
     response = client.get("/auth/logout", follow_redirects=False)
     cookies = response.headers.get_list("set-cookie")
@@ -552,23 +440,9 @@ def test_logout_removes_both_cookies(api) -> None:
     assert any(f"{runtime.settings.auth_cookie_name}=" in value for value in cookies)
 
 
-def test_relay_closes_upstream_on_cancel() -> None:
-    """I3 ревью: отмена streaming-задачи не прерывает закрытие upstream (shield)."""
-    stream = StubStream(chunks=[b"a", b"b"])
-
-    async def scenario() -> None:
-        with anyio.CancelScope() as scope:
-            scope.cancel()
-            async for _ in frontend._relay(stream):
-                pass  # pragma: no cover — отмена до чанков
-
-    anyio.run(scenario)
-    assert stream.closed
-
-
 def test_agent_event_reaches_page_client(api) -> None:
     """C1 ревью: слушатель — на реальном клиенте страницы, событие доходит до рендера."""
-    client, _, _, _ = api
+    client, _, _ = api
     _login(client)
     before = set(Client.instances)
     response = client.get("/")
@@ -598,7 +472,7 @@ def test_agent_event_reaches_page_client(api) -> None:
 
 def test_page_state_survives_reconnect_and_clears_on_delete(api) -> None:
     """I1 ревью: реконнект (disconnect) не теряет состояние; удаление клиента — чистит."""
-    client, _, _, _ = api
+    client, _, _ = api
     _login(client)
     before = set(Client.instances)
     client.get("/")

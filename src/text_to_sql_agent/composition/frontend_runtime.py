@@ -1,14 +1,13 @@
-"""Сборка сервиса frontend (S52/feat-029; canon-check R1/R3/R5).
+"""Сборка сервиса frontend (S52/feat-029; canon-check R1/R3/R5; S54 — прокси снят).
 
 Composition — единственное место сборки (AGENTS.md Boundaries): presentation
-(`apps/frontend.py`) видит только этот объект и сторонние библиотеки; HTTP-клиент
-upstream — адаптер в `infrastructure/agent_api/`. Protocol стыка живёт здесь (R1):
-у `application/` нет потребителя этого шва, а тестовый шов — `from_parts` с фейком
-(прецедент `AppRuntime.from_parts`, S50).
+(`apps/frontend.py`) видит только этот объект и сторонние библиотеки. С S54
+(ADR-012 v1.3 §3.6) серверного HTTP-клиента к agent-api нет: `/api/*` маршрутизирует
+Envoy, identity — cookie `auth_token`, которую проверяет agent-api.
 
-Сессия страницы (R3): cookie — непрозрачный случайный id, токен — только в
-серверном хранилище в памяти с TTL. Подписи cookie не нужно: угадать id нельзя,
-а украденный id живёт не дольше TTL. В браузере токена нет вовсе.
+Сессия страницы dev-режима (R3): cookie — непрозрачный случайный id, токен — только
+в серверном хранилище в памяти с TTL. В режиме `auth` (S53) серверной сессии нет:
+identity — cookie auth_token (HttpOnly), в браузере она же — единственный носитель.
 
 Fail-closed (R3): режим `dev` на не-loopback-хосте — отказ сборки; пустой
 `AGENT_DEV_TOKENS` — вход невозможен, пользователя по умолчанию нет; режим
@@ -20,14 +19,10 @@ from __future__ import annotations
 import ipaddress
 import secrets
 import time
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol
-
-import httpx
 
 from text_to_sql_agent.config.settings import Settings, load_settings
-from text_to_sql_agent.infrastructure.agent_api.client import HttpAgentApiClient
 
 LOGIN_MODE_DEV = "dev"
 LOGIN_MODE_AUTH = "auth"
@@ -44,35 +39,6 @@ def is_loopback_host(host: str) -> bool:
         return ipaddress.ip_address(normalized).is_loopback
     except ValueError:
         return False
-
-
-class AgentApiStream(Protocol):
-    """Открытый поток upstream: код/заголовки известны до чтения тела (R4)."""
-
-    status_code: int
-    headers: Mapping[str, str]
-
-    def aiter_raw(self) -> AsyncIterator[bytes]: ...
-
-    async def aclose(self) -> None: ...
-
-
-class AgentApiClient(Protocol):
-    """Стык frontend → agent-api (реализация — адаптер `infrastructure/`)."""
-
-    async def open_ask(self, question: str, *, token: str) -> AgentApiStream: ...
-
-    async def open_resume(self, thread_id: str, answer: str, *, token: str) -> AgentApiStream: ...
-
-    async def aclose(self) -> None: ...
-
-
-class AgentApiUnavailable(RuntimeError):
-    """Upstream не открылся (connect/timeout): прокси отдаёт 502 без деталей.
-
-    Обрыв уже открытого потока — другая ситуация: он обрабатывается в релее
-    (`apps/frontend.py`), статус ответа к этому моменту уже отправлен.
-    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,10 +102,9 @@ class SessionStore:
 
 @dataclass(slots=True)
 class FrontendRuntime:
-    """Собранный процесс frontend: настройки, клиент upstream, серверные сессии."""
+    """Собранный процесс frontend: настройки и серверные сессии dev-режима."""
 
     settings: Settings
-    client: AgentApiClient
     sessions: SessionStore
 
     @classmethod
@@ -161,10 +126,6 @@ class FrontendRuntime:
             )
         return cls(
             settings=settings,
-            client=HttpAgentApiClient(
-                settings.agent_api_base_url,
-                heartbeat_s=settings.api_sse_heartbeat_s,
-            ),
             sessions=SessionStore(ttl_s=settings.frontend_session_ttl_s),
         )
 
@@ -172,14 +133,12 @@ class FrontendRuntime:
     def from_parts(
         cls,
         settings: Settings,
-        client: AgentApiClient,
         *,
         sessions: SessionStore | None = None,
     ) -> FrontendRuntime:
-        """Тестовая сборка: фейк upstream и часы без инфры (прецедент S50)."""
+        """Тестовая сборка: сессии с часами без инфры (прецедент S50)."""
         return cls(
             settings=settings,
-            client=client,
             sessions=sessions or SessionStore(ttl_s=settings.frontend_session_ttl_s),
         )
 
@@ -210,6 +169,8 @@ class FrontendRuntime:
         (подпись проверит agent-api; S53).
         """
         if self.login_mode == LOGIN_MODE_AUTH:
+            if auth_cookie is None:
+                return None
             return auth_cookie.strip() or None
         session = self.sessions.get(session_id)
         return session.token if session is not None else None
@@ -220,20 +181,3 @@ class FrontendRuntime:
 
     def revoke_session(self, session_id: str | None) -> None:
         self.sessions.revoke(session_id)
-
-    # --- прокси upstream (R4) ---
-
-    async def open_ask(self, question: str, *, token: str) -> AgentApiStream:
-        try:
-            return await self.client.open_ask(question, token=token)
-        except httpx.HTTPError as exc:
-            raise AgentApiUnavailable(type(exc).__name__) from exc
-
-    async def open_resume(self, thread_id: str, answer: str, *, token: str) -> AgentApiStream:
-        try:
-            return await self.client.open_resume(thread_id, answer, token=token)
-        except httpx.HTTPError as exc:
-            raise AgentApiUnavailable(type(exc).__name__) from exc
-
-    async def aclose(self) -> None:
-        await self.client.aclose()
