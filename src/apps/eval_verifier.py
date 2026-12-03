@@ -112,15 +112,27 @@ def _rows_match(left: tuple[Any, ...], right: tuple[Any, ...]) -> bool:
     )
 
 
+def _sort_token(value: Any) -> tuple[str, str]:
+    """Ключ порядка значения: все числа — одна категория (Decimal/float/int).
+
+    Категория по имени типа разводила `Decimal` и `float` в разные позиции
+    строки — при смешанных числовых типах (gold `numeric`, кандидат `float`)
+    сравнение давало ложный fail (находка Minor-1 re-review S55).
+    """
+    if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
+        return ("num", repr(float(value)))
+    return (type(value).__name__, repr(value))
+
+
 def _sort_rows(rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
     """Стабильный порядок мультимножества: значения строки сортируются внутри
     строки (порядок колонок не семантичен для сравнения — см. докстринг)."""
 
     def sort_key(row: tuple[Any, ...]) -> tuple[tuple[str, str], ...]:
-        return tuple((type(value).__name__, repr(value)) for value in row)
+        return tuple(_sort_token(value) for value in row)
 
     return sorted(
-        (tuple(sorted(row, key=lambda value: (type(value).__name__, repr(value)))) for row in rows),
+        (tuple(sorted(row, key=_sort_token)) for row in rows),
         key=sort_key,
     )
 

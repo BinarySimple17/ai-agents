@@ -77,6 +77,19 @@ def test_multi_column_rows_pass_regardless_of_column_order() -> None:
     assert verify_results(gold, agent).status == "pass"
 
 
+def test_multi_column_mixed_numeric_types_pass() -> None:
+    """Minor-1 re-review: Decimal и float — одна категория порядка строки."""
+    gold = _result(
+        ["label", "value"],
+        [{"label": None, "value": Decimal("100.00")}],
+    )
+    agent = _result(
+        ["label", "value"],
+        [{"label": None, "value": 100.0}],
+    )
+    assert verify_results(gold, agent).status == "pass"
+
+
 def test_multi_column_different_values_fail() -> None:
     gold = _result(["channel", "amount"], [{"channel": "ads", "amount": 100}])
     agent = _result(["amount", "channel"], [{"amount": 100, "channel": "email"}])

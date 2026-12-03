@@ -127,3 +127,8 @@ def test_min_questions_enforced() -> None:
     dataset = load_dataset_from_payload(payload)
     with pytest.raises(DatasetError, match="< 20"):
         validate_dataset(dataset, require_coverage=False)
+
+
+def test_unknown_scene_rejected() -> None:
+    with pytest.raises(ValueError, match="неизвестная сцена"):
+        EvalQuestion.model_validate(_question(scene="scene3"))

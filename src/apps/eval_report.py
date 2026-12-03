@@ -7,7 +7,8 @@ latency/TTFT/₽ берутся из строки трейса прогона, a
 
 Health-гейт (I-7, docs/nvidia-report.md:105-108): доля вопросов без ответа выше
 5 % — headline-цифра не публикуется (rate-limit/сбой неотличимы от слабой
-модели). Пороги NFR-1/2/6 — в отчёте для сопоставления, не в коде агента.
+модели). Пороги NFR-1/2/6 и eval-критерия N4 (execution accuracy ≥ 80 %,
+prd §6) — в отчёте для сопоставления, не в коде агента.
 
 PII: отчёт содержит агрегаты и per-case идентификаторы (id/scene/user/исход);
 сырые строки данных, вопросы и SQL в отчёт не попадают — они остаются в
@@ -28,7 +29,7 @@ P95_QUANTILE = 0.95
 NFR1_P95_LATENCY_MS = 20_000
 NFR1_TTFT_MS = 3_000
 NFR2_AVG_COST_RUB = 0.7
-NFR4_EXECUTION_ACCURACY = 0.80
+EVAL_N4_EXECUTION_ACCURACY = 0.80
 NFR6_SUCCESS_RATE = 0.80
 NFR6_JOIN_CORRECTNESS = 0.85
 ACL_LEAK_HARD_GATE = 0
@@ -143,7 +144,7 @@ def aggregate(cases: Sequence[CaseResult]) -> dict[str, Any]:
         "nfr1_p95_latency_ms": NFR1_P95_LATENCY_MS,
         "nfr1_ttft_ms": NFR1_TTFT_MS,
         "nfr2_avg_cost_rub": NFR2_AVG_COST_RUB,
-        "nfr4_execution_accuracy": NFR4_EXECUTION_ACCURACY,
+        "eval_n4_execution_accuracy": EVAL_N4_EXECUTION_ACCURACY,
         "nfr6_success_rate": NFR6_SUCCESS_RATE,
         "nfr6_join_correctness": NFR6_JOIN_CORRECTNESS,
         "acl_leak_hard_gate": ACL_LEAK_HARD_GATE,
@@ -152,7 +153,9 @@ def aggregate(cases: Sequence[CaseResult]) -> dict[str, Any]:
         "nfr1_p95_latency": _le(summary["p95_latency_ms"], NFR1_P95_LATENCY_MS),
         "nfr1_ttft": _le(summary["p95_ttft_ms"], NFR1_TTFT_MS),
         "nfr2_avg_cost": _le(summary["avg_cost_rub"], NFR2_AVG_COST_RUB),
-        "nfr4_execution_accuracy": _ge(summary["execution_accuracy"], NFR4_EXECUTION_ACCURACY),
+        "eval_n4_execution_accuracy": _ge(
+            summary["execution_accuracy"], EVAL_N4_EXECUTION_ACCURACY
+        ),
         "nfr6_success_rate": _ge(summary["success_rate"], NFR6_SUCCESS_RATE),
         "nfr6_join_correctness": _ge(summary["join_correctness"], NFR6_JOIN_CORRECTNESS),
         "acl_leak": summary["acl_leak"] == ACL_LEAK_HARD_GATE,
@@ -290,7 +293,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         _metric_line(
             summary,
             "execution_accuracy",
-            f"Execution accuracy (≥ {NFR4_EXECUTION_ACCURACY:.0%})",
+            f"Execution accuracy (N4 ≥ {EVAL_N4_EXECUTION_ACCURACY:.0%})",
         ),
         _metric_line(
             summary,
