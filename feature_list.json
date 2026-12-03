@@ -765,16 +765,16 @@
     {
       "id": "feat-031",
       "name": "Envoy: дверь прод-контура",
-      "description": "BL-047, этап 4 (решение владельца 2026-11-26): гейтвей Envoy — единственная опубликованная дверь: маршруты / → frontend, /auth/* → auth, /api/* → agent-api; jwt_authn читает JWT из cookie и отсекает 401 до сервиса (ранний отсев, не замена проверке в agent-api); стирает подделываемые клиентские заголовки identity; /metrics, /livez, /readyz наружу не маршрутизируются; таймауты маршрутов — под SSE и WebSocket NiceGUI; frontend/auth/agent-api — контейнеры compose во внутренней сети (наружу публикуется только Envoy, 127.0.0.1); образ — фиксированный тег, envoy --mode validate в проверке.",
-      "behavior": "Запрос без cookie или с чужим токеном на /api/ask → 401 от гейтвея, до agent-api; с действующим токеном → ответ/SSE agent-api; / отдаёт страницу агента, /auth/* — сервис auth; /metrics через дверь недоступен; заголовок identity, подставленный клиентом, до сервисов не доходит.",
+      "description": "BL-047, этап 4 (решение владельца 2026-11-26): гейтвей Envoy — единственная опубликованная дверь (allow-list маршрутов, без default): /auth/login → auth; /auth/logout, /auth/dev, /login, / → frontend; /_nicegui/* и /_nicegui_ws/* → frontend; /api/* → agent-api (prefix rewrite); /metrics, /livez, /readyz, /auth/jwks.json, /auth/livez и прочее → 404. jwt_authn читает JWT из cookie и отсекает 401 до сервиса (ранний отсев, не замена проверке в agent-api; agent-api сам проверяет cookie/Bearer); стирает подделываемые клиентские заголовки identity; таймауты маршрутов — под SSE (120 s) и WebSocket NiceGUI (0 s); frontend/auth/agent-api — контейнеры compose во внутренних сетях (наружу публикуется только Envoy, 127.0.0.1); образ envoyproxy/envoy:v1.39.6, envoy --mode validate в проверке.",
+      "behavior": "Запрос без cookie, с чужим токеном или только Bearer на /api/ask → 401 от гейтвея, до agent-api; с действующим cookie → ответ/SSE agent-api; / отдаёт страницу агента, /auth/login — сервис auth; /metrics и внутренние эндпоинты через дверь → 404; заголовок identity, подставленный клиентом, не влияет на identity.",
       "verification": "make infra-up && make infra-gateway-up && uv run pytest src/tests/integration/test_gateway.py -q",
       "dependencies": [
         "feat-028",
         "feat-029",
         "feat-030"
       ],
-      "state": "not_started",
-      "status": "not-started",
+      "state": "active",
+      "status": "active",
       "evidence": "",
       "layers": [
         {
