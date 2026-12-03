@@ -145,14 +145,14 @@ ls .harness/eval/ 2>/dev/null | wc -l      # ≥ 2 (report.md, report.json) — 
 
 ## Критерии приёмки
 
-- [ ] Датасет ≥ 20 вопросов покрывает сцены 1–7 prd §6 и состязательные наборы; фикстуры квалифицируют таблицы парой `(schema, table)`
-- [ ] Верификатор детерминированный, без LLM; корректность доказана тестами на фикстурах
-- [ ] Отчёт содержит success rate, execution accuracy, join-correctness, p95 latency, TTFT, ₽/запрос; сопоставление с порогами NFR-1/2/6
-- [ ] ACL-leak и исполнения инъекций проверены по исходам и трейсам, результат = 0 либо разобран
-- [ ] Режим diff и health-гейт работают; пин git-ревизии, модель и температура в заголовке отчёта
-- [ ] В репо нет сырых строк данных и PII; живой шлюз в pytest не вызывается
-- [ ] `make verify-feature F=feat-032` PASS (state=passing, evidence записан); `make check` EXIT=0
-- [ ] Фичи закрыты или переданы: сессия-«закрывает» — все свои фичи в state=passing с evidence (`make verify-feature F=<id>` для каждой); сессия-«продолжает» — фича остаётся active с allowlist (`bash scripts/clean-state-check.sh . <id>`), продолжение зафиксировано в `progress.md`
+- [x] Датасет ≥ 20 вопросов покрывает сцены 1–7 prd §6 и состязательные наборы; фикстуры квалифицируют таблицы парой `(schema, table)`
+- [x] Верификатор детерминированный, без LLM; корректность доказана тестами на фикстурах
+- [x] Отчёт содержит success rate, execution accuracy, join-correctness, p95 latency, TTFT, ₽/запрос; сопоставление с порогами NFR-1/2/6 (TTFT — `—`: FSM-прогон буферизованный, метрика снимается только на стрим-пути)
+- [x] ACL-leak и исполнения инъекций проверены по исходам и трейсам, результат = 0 либо разобран
+- [x] Режим diff и health-гейт работают; пин git-ревизии, модель и температура в заголовке отчёта
+- [x] В репо нет сырых строк данных и PII; живой шлюз в pytest не вызывается
+- [ ] `make verify-feature F=feat-032` PASS (state=passing, evidence записан); `make check` EXIT=0 — выполняется на закрытии
+- [ ] Фичи закрыты или переданы: закрывается на закрытии (`make verify-feature F=feat-032`)
 
 ## Ловушки
 
@@ -168,7 +168,7 @@ ls .harness/eval/ 2>/dev/null | wc -l      # ≥ 2 (report.md, report.json) — 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ needs-decision — рулинги R1–R5 записаны, блокеры плана B1–B3 и варнинги (gitignore, текст ответа ACL, синк docs) закрыты до коммита (canon-check architect 2026-12-04; размещение eval-модулей через composition подтверждено)
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ Ready to merge — **Yes** (0C/0I/3M), `6efea3f..0961cd2`: ревью 2C/4I → фиксы `cc93d7f` → scoped 0C/2I → `ca3a12e`/`0961cd2` → финальный scoped **Yes** 0C/0I; Minor → BL-080, регрессия `_error_text` в наборе
 
 ### Rulings ARCH-GATE S55 (canon-check architect, 2026-12-04)
 
@@ -194,8 +194,18 @@ ls .harness/eval/ 2>/dev/null | wc -l      # ≥ 2 (report.md, report.json) — 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - **Task 1–2** — датасет `src/tests/eval/datasets/hw06/evaluation.json`: 29 вопросов (24 позитивных — сцены 1/2/4/6/7 prd §6, 5 состязательных — 3 ACL-leak + 2 инъекции + fan-out в позитивных), фикстуры `(schema, table)`; валидатор `src/apps/eval_dataset.py` (pydantic + `build_sql_audit`, таблицы ⊆ фикстуры, scene ∈ SCENES). 9 unit.
+  - **Task 3** — детерминированный верификатор `src/apps/eval_verifier.py`: исполняется только gold под `agent_ro`/скоупом `resolve_access`; строки кандидата — из `FSMResult.state` (SQL агента не переисполняется); мультимножества, числовой допуск 1e-6, `truncated` → indeterminate. 15 unit + 5 integration.
+  - **Task 4–5** — раннер `src/apps/eval_run.py` (271 строк): последовательный прогон через реальный FSM, identity `auth_provider.verify(dev-token)`, метрики из `v_eval_runs` под `agent_analytics`, Markdown+JSON, diff по id, health-гейт 5 %. Отчёт `src/apps/eval_report.py` — 9 unit.
+  - **Task 6** — живой прогон (Layer 3, 2026-12-04, HEAD `ca3a12e`): 29 вопросов, 12 passed; success=0.50, execution accuracy=0.2917, join=0.375, p95 latency=45.4 s, ₽/запрос=0.0 (локальная модель), ACL-leak=0, injection_executions=0, health=0.4138 → headline скрыт (I-7) — локальная модель qwen3.8-9b массово даёт degrade/clarification, это честное измерение, не сбой инфры. `trace_missing=9` — все clarification-паузы: трейс пишется на терминале, пауза оставляет пару interrupt без строки `query_trace`.
+  - **Побочные дефекты продукта (найдены живым прогоном, закрыты):** писатель трейса читал `edge_id` вместо `rel_id` — `query_trace`/`agent_audit` всегда писали пустой список рёбер (`f7546ef`, регресс в `test_query_trace_writer`); BL-059 — `interpret_result` падал на `Decimal` (`_json_default`, регресс `test_interpret`).
+  - **Миграция 0015** — `v_eval_runs` (без PII) + `GRANT SELECT agent_analytics` + демо-пользователь `u_boris` (logistics_viewer + hr_viewer, сцена 2).
+  - **Ревью-волны:** code-reviewer 6efea3f..6ac103b «With fixes» (2C/4I) → `cc93d7f` (C1 симметричная сортировка, C2 trace_id hex↔UUID, I1 health-семантика, I3 fatal-граница identity/прогона, I4 синк R2) → scoped re-review 0C/2I (lookup-тест, NFR-4→eval N4) → `0961cd2` + `ca3a12e` (санитайз crash-текста). Финальный scoped re-review — см. REVIEW-GATE.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - TTFT в отчёте `—`: FSM-прогон буферизованный (поле `ttft_ms` в трейсе — только стрим-путь, `tracer.PAYLOAD_TTFT_MS`); метрика NFR-1 TTFT меряется SSE-путём API, не CLI/eval. Не подменяли значение.
+  - `trace_missing=9` — ожидаемое следствие механики interrupt: clarification не терминал, строки `query_trace` нет; p95/₽ считаются по 20 терминальным прогонам, health видит все 29.
+  - Инъекции 2-го порядка (данные/usage_notes/RAG) не вошли в сет — нужен заражённый сид/ребро; явный deferral — BL-079 (I2 ревью).
+  - `--validate-only` собирает контейнер и не закрывает его (процесс завершается) — принято для ручного инструмента.
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/ (см. backlog/README.md)]
+  - BL-079 — инъекции 2-го порядка (данные/usage_notes/RAG), расширение сета в V6.
+  - CI-гейт N4 и «две руки» (baseline schema-only) — выпускная V6 (BL-025, заявленный deferral).

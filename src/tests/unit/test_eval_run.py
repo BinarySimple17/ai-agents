@@ -8,7 +8,7 @@ FSM кладёт `uuid4().hex` (без дефисов), читатель отд�
 import pytest
 
 from apps.eval_dataset import EvalQuestion
-from apps.eval_run import _run_question, _trace_key, _trace_metrics
+from apps.eval_run import _error_text, _run_question, _trace_key, _trace_metrics
 from text_to_sql_agent.application.ports.eval_metrics import TraceMetricsRecord
 
 _HEX = "60786e66a1654b6dba492ed65d44a7bc"
@@ -92,3 +92,11 @@ def test_identity_verification_crash_is_fatal_case() -> None:
     assert run.fatal is True
     assert run.user_id == "u_logist"
     assert "ValueError" in run.error
+
+
+def test_error_text_keeps_first_line_and_limit() -> None:
+    """Заявленная гарантия «отчёт без PII»: без хвоста SQL и с усечением."""
+    text = _error_text(ValueError("первая строка\nSELECT * FROM orders"))
+    assert "SELECT" not in text
+    assert text.startswith("ValueError: первая строка")
+    assert len(_error_text(ValueError("x" * 500))) == 200
