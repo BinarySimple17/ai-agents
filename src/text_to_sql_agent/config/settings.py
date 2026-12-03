@@ -292,6 +292,10 @@ class Settings(BaseSettings):
     agent_planner_password: SecretStr
     agent_trace_password: SecretStr
     registry_writer_password: SecretStr
+    # Аналитическая роль представлений (S49/0013, S55/0015): пароль уже в .env;
+    # DSN собирается свойством (один источник с AGENT_ANALYTICS_PASSWORD).
+    # Пусто — eval-раннер не собирает DB-канал отчёта (метрики трейса недоступны).
+    agent_analytics_password: SecretStr = SecretStr("")
 
     # --- Dev-аутентификация (S05, ruling R4 ARCH-GATE; ADR-005:114-117) ---
     # Токены демо-пользователей "user_id:token,user_id:token" (сидированные
@@ -337,6 +341,24 @@ class Settings(BaseSettings):
     # нужен интеграционному тесту datasource-health. Пусто — тест берёт
     # документированный локальный fallback compose.
     grafana_admin_password: SecretStr = SecretStr("")
+
+    @property
+    def agent_analytics_dsn(self) -> str:
+        """DSN аналитического слоя (S55/feat-032): учётка POSTGRES_DSN →
+        agent_analytics/AGENT_ANALYTICS_PASSWORD.
+
+        Роль читает только представления `v_metrics_*`/`v_eval_runs` (миграции
+        0013/0015); базовая `query_trace` ей не выдана (security §2.2). Пустой
+        пароль → пустая строка (канал отчёта не собран). Возвращает str с
+        паролем — не логировать/repr-ить (правило секретов модуля).
+        """
+        password = self.agent_analytics_password.get_secret_value().strip()
+        if not password:
+            return ""
+        parts = urlsplit(self.postgres_dsn.get_secret_value())
+        password = quote(password, safe="")
+        netloc = f"agent_analytics:{password}@{parts.netloc.rpartition('@')[2]}"
+        return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
     @property
     def agent_planner_dsn(self) -> str:

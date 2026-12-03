@@ -38,8 +38,10 @@ dist/
 *.orig
 *.rej
 
-# Рантайм-артефакты наблюдаемости (не исходники): JSONL-трейс FR-11
+# Рантайм-артефакты наблюдаемости (не исходники): JSONL-трейс FR-11,
+# отчёт eval-сета ДЗ-06 (S55): Markdown + JSON вне git
 .harness/traces/
+.harness/eval/
 
 # Локальные настройки агентов
 .claude/settings.local.json

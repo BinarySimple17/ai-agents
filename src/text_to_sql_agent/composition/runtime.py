@@ -26,7 +26,13 @@ from text_to_sql_agent.infrastructure.observability.json_logging import (
 from text_to_sql_agent.infrastructure.observability.otel import OtelTelemetry
 from text_to_sql_agent.infrastructure.observability.sse_sink_tracer import SseSinkTracer
 
-__all__ = ["AppRuntime", "AuthenticationError", "package_version"]
+__all__ = [
+    "AppRuntime",
+    "AuthenticationError",
+    "EvalEnvironment",
+    "build_eval_process",
+    "package_version",
+]
 
 _PACKAGE_NAME = "text-to-sql-agent"
 _FALLBACK_VERSION = "0.1.0-dev"
@@ -63,6 +69,37 @@ def build_cli_process(*, console_trace: bool) -> tuple[Container, OtelTelemetry]
     )
     watch_breaker(observability.telemetry, container.llm)
     return container, observability.telemetry
+
+
+@dataclass(frozen=True, slots=True)
+class EvalEnvironment:
+    """Сборка eval-раннера (S55/feat-032): контейнер + поля настроек для отчёта.
+
+    `apps` не читает `config` напрямую (граница слоёв, import-linter): раннер
+    получает dev-токены, модели и признак аналитического канала из composition.
+    """
+
+    container: Container
+    dev_tokens: dict[str, str]
+    model_cheap: str
+    model_mid: str
+    model_strong: str
+    llm_base_url: str
+    analytics_configured: bool
+
+
+def build_eval_process() -> EvalEnvironment:
+    """Собрать контейнер и поля отчёта для `apps/eval_run.py` (без OTel)."""
+    settings = load_settings()
+    return EvalEnvironment(
+        container=build_container(settings),
+        dev_tokens=settings.dev_token_map,
+        model_cheap=settings.model_cheap,
+        model_mid=settings.model_mid,
+        model_strong=settings.model_strong,
+        llm_base_url=settings.llm_base_url,
+        analytics_configured=bool(settings.agent_analytics_dsn),
+    )
 
 
 @dataclass(slots=True)

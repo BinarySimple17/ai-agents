@@ -20,6 +20,8 @@ report_diagnosis S14). Ретраи M1 ≤ 3 (D-16): вершина каскад
 """
 
 import json
+from datetime import date, datetime
+from decimal import Decimal
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -34,6 +36,22 @@ from text_to_sql_agent.application.ports.llm_provider import (
 from text_to_sql_agent.application.services.m1_policy import MAX_ATTEMPTS
 
 # --- Тул structured output (ADR-008 слой 2) ---
+
+
+def _json_default(value: object) -> object:
+    """JSON-сериализация компакта: Decimal/даты из результата SQL (BL-059).
+
+    Компакт строится из строк результата (`Decimal` для numeric, `date`/`datetime`
+    для типов PG) — `json.dumps` без default падал TypeError на первом же агрегате
+    (SUM/AVG), блокируя `done` в живом прогоне (находка eval-сета S55). Числа —
+    float (в промпт объяснения, не в расчёты), даты — ISO.
+    """
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    return str(value)
+
 
 _ANSWER_TOOL_NAME = "report_answer"
 _ANSWER_TOOL_SPEC: dict[str, object] = {
@@ -245,7 +263,7 @@ class InterpretService:
             f"Вопрос пользователя: {question}",
             f"Исполненный SQL: {sql or '(не сохранён)'}",
             "Компактный вид результата (сырые строки недоступны): "
-            + json.dumps(compact, ensure_ascii=False),
+            + json.dumps(compact, ensure_ascii=False, default=_json_default),
             f"Допущения уточнения: {known}",
             f"Замечания связей (usage_notes): {notes}",
             f"Флаги: усечение={truncated}, approximate={approximate}, incomplete={incomplete}",

@@ -159,6 +159,12 @@ GRANT INSERT ON query_trace TO agent_trace;
   `GRANT SELECT` только на views, SELECT на `query_trace` не выдан (views исполняются
   с правами владельца — PII базовой таблицы закрыта). Права `agent_ro`/`agent_planner`
   не расширены.
+- **Факт S55/feat-032 (миграция 0015):** eval-отчёт получает метрики трейса через
+  представление `v_eval_runs` (`trace_id`, `status`, `latency_ms`, `ttft_ms`,
+  `cost_rub`, `truncated`) — PII-поля вопроса/SQL/допущений в представление не
+  входят; `GRANT SELECT` — только `agent_analytics`, грант на базовую таблицу не
+  выдаётся. Пароль роли — `AGENT_ANALYTICS_PASSWORD`; DSN — свойство `Settings.agent_analytics_dsn`
+  (строкой соединения от `POSTGRES_DSN`; нового env-ключа нет; чтение — только отчёт, не runtime).
 
 ## 3. Guardrails: пороги, реакции, аудит
 

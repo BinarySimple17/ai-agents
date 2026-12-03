@@ -187,6 +187,9 @@ live-метрик с бизнес-истиной. Operational сигнал — P
 дням) и `v_metrics_per_node` (calls/p95 latency и TTFT/tokens/cost/timeouts по узлам);
 читает отдельная роль `agent_analytics` — SELECT только на views, базовая таблица
 `query_trace` не читается.
+**S55/feat-032 (миграция 0015):** `v_eval_runs` (`trace_id`, `status`, `latency_ms`,
+`ttft_ms`, `cost_rub`, `truncated`) — не-PII подмножество для eval-отчёта; вопрос/SQL/
+допущения остаются в базовой таблице (PII закрыт). Читает тот же `agent_analytics`.
 
 ### 2.4. Консольные этапы CLI — события `agent.*` (порт Tracer; S21/BL-004, D-022)
 
