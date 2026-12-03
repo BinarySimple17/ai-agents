@@ -10,8 +10,6 @@ infrastructure/config напрямую (import-linter).
 Envoy (S54), bind 127.0.0.1.
 """
 
-import logging
-
 import uvicorn
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -24,7 +22,6 @@ from text_to_sql_agent.composition.auth_runtime import (
 
 # Пользовательские тексты отказов: фиксированные, без деталей инфраструктуры.
 RATE_LIMITED_MESSAGE = "слишком много попыток входа — повторите позже"
-INVALID_CREDENTIALS_MESSAGE = "неверный логин или пароль"
 
 _LOGIN_PATH = "/auth/login"
 _JWKS_PATH = "/auth/jwks.json"
@@ -95,5 +92,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    logging.getLogger(__name__).debug("auth service entrypoint")
     raise SystemExit(main())
