@@ -151,7 +151,7 @@ ls .harness/eval/ 2>/dev/null | wc -l      # ≥ 2 (report.md, report.json) — 
 - [x] ACL-leak и исполнения инъекций проверены по исходам и трейсам, результат = 0 либо разобран
 - [x] Режим diff и health-гейт работают; пин git-ревизии, модель и температура в заголовке отчёта
 - [x] В репо нет сырых строк данных и PII; живой шлюз в pytest не вызывается
-- [ ] `make verify-feature F=feat-032` PASS (state=passing, evidence записан); `make check` EXIT=0 — выполняется на закрытии
+- [ ] `make verify-feature F=feat-032` PASS (state=passing, evidence записан); `make check` EXIT=0 — 1233 passed, 4 skipped
 - [ ] Фичи закрыты или переданы: закрывается на закрытии (`make verify-feature F=feat-032`)
 
 ## Ловушки
