@@ -58,9 +58,9 @@ from text_to_sql_agent.composition.frontend_runtime import (
 
 _LOGGER = logging.getLogger(__name__)
 
-# Cookie: id серверной сессии (не токен!) и будущая cookie сервиса auth (S53).
+# Cookie: id серверной сессии (не токен!); cookie токена сервиса auth — имя из
+# Settings (AUTH_COOKIE_NAME), одна настройка для auth и frontend (I-6 ревью S53).
 COOKIE_SESSION = "frontend_session"
-COOKIE_AUTH = "auth_token"
 COOKIE_PATH = "/"
 
 # Фиксированные пользовательские тексты (S9/security §3: без деталей инфраструктуры).
@@ -286,11 +286,12 @@ def create_app(*, runtime: FrontendRuntime | None = None) -> FastAPI:
 
     @app.get("/auth/logout")
     async def logout(request: Request) -> Response:
-        _runtime(request).revoke_session(request.cookies.get(COOKIE_SESSION))
+        runtime = _runtime(request)
+        runtime.revoke_session(request.cookies.get(COOKIE_SESSION))
         response = RedirectResponse("/login", status_code=303)
         response.delete_cookie(COOKIE_SESSION, path=COOKIE_PATH)
         # Режим auth (S53): cookie токена тоже снимается — иначе «Выйти» не выходит.
-        response.delete_cookie(COOKIE_AUTH, path=COOKIE_PATH)
+        response.delete_cookie(runtime.settings.auth_cookie_name, path=COOKIE_PATH)
         return response
 
     # --- серверный прокси `/api/*` → `agent-api` (R4) ---
@@ -521,7 +522,8 @@ def _session_id(request: Request) -> str | None:
 
 
 def _auth_cookie(request: Request) -> str | None:
-    return request.cookies.get(COOKIE_AUTH)
+    # Имя — из Settings (AUTH_COOKIE_NAME): та же настройка, что у сервиса auth.
+    return request.cookies.get(_runtime(request).settings.auth_cookie_name)
 
 
 def _identity_token(request: Request) -> str | None:

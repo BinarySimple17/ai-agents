@@ -27,6 +27,9 @@ from jwt.algorithms import RSAAlgorithm
 EVENT_LOGIN_FAILED = "login_failed"
 
 _TABLE = "auth.auth_users"
+# Bounded connect: зависшая БД не держит threadpool запроса ~130 s (прецедент
+# trace-писателя S49); вход честно откажет раньше.
+_CONNECT_TIMEOUT_S = 2
 # Тот же путь argon2 для несуществующего логина: время ответа не выдаёт наличие
 # пользователя (ловушка 3 плана S53). Это фиксированная строка, не пароль.
 _TIMING_EQUALIZER_SECRET = "timing-equalizer-not-a-password"
@@ -90,7 +93,10 @@ class AuthService:
         if not passwords:
             return
         try:
-            with psycopg.connect(self._dsn) as conn, conn.cursor() as cur:
+            with (
+                psycopg.connect(self._dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn,
+                conn.cursor() as cur,
+            ):
                 cur.execute(f"SELECT user_id FROM {_TABLE}")
                 existing = {str(row[0]) for row in cur.fetchall()}
                 for user_id, password in passwords.items():
@@ -107,7 +113,10 @@ class AuthService:
     # --- внутреннее ---
 
     def _load(self, user_id: str) -> tuple[str, bool] | None:
-        with psycopg.connect(self._dsn) as conn, conn.cursor() as cur:
+        with (
+            psycopg.connect(self._dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn,
+            conn.cursor() as cur,
+        ):
             cur.execute(
                 f"SELECT password_hash, is_active FROM {_TABLE} WHERE user_id = %s",
                 (user_id,),

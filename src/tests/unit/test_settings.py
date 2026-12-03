@@ -42,6 +42,23 @@ ENV_NAMES = (
     "AGENT_TRACE_PASSWORD",
     "REGISTRY_WRITER_PASSWORD",
     "TRACE_JSONL_PATH",
+    # S53: auth — секреты и операционные настройки (иначе .env разработчика
+    # протекает в load_settings-тесты)
+    "AUTH_OWNER_PASSWORD",
+    "AUTH_HOST",
+    "AUTH_PORT",
+    "AUTH_PROVIDER",
+    "AUTH_JWT_PRIVATE_KEY_PATH",
+    "AUTH_JWT_PUBLIC_KEY_PATH",
+    "AUTH_JWT_KID",
+    "AUTH_JWT_ISSUER",
+    "AUTH_JWT_AUDIENCE",
+    "AUTH_TOKEN_TTL_S",
+    "AUTH_COOKIE_NAME",
+    "AUTH_COOKIE_SECURE",
+    "AUTH_LOGIN_RATE_PER_MIN_IP",
+    "AUTH_LOGIN_RATE_PER_MIN_LOGIN",
+    "AUTH_DEMO_USERS",
 )
 
 REQUIRED_ENV = {
@@ -127,6 +144,19 @@ def test_dev_tokens_never_leak_into_repr(clean_env):
     assert "super-secret-token" not in str(settings)
     # Функциональность сохранена: парсер читает через get_secret_value()
     assert settings.dev_token_map == {"u_analyst": "super-secret-token"}
+
+
+def test_auth_secrets_never_leak_into_repr(clean_env):
+    """S53: демо-пароли и пароль роли auth_owner — SecretStr (как пароли БД)."""
+    _set_required(
+        clean_env,
+        AUTH_OWNER_PASSWORD="auth-owner-secret-pw",
+        AUTH_DEMO_USERS="u_analyst:demo-secret-pw",
+    )
+    settings = load_settings()
+    assert "auth-owner-secret-pw" not in repr(settings)
+    assert "demo-secret-pw" not in str(settings)
+    assert settings.auth_demo_map == {"u_analyst": "demo-secret-pw"}
 
 
 def test_compose_only_vars_ignored(clean_env):

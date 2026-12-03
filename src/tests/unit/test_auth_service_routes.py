@@ -3,16 +3,18 @@
 Проверяются снаружи: cookie с верной парой получает атрибуты HttpOnly/
 SameSite=Lax/Max-Age; неверная пара и неизвестное имя дают ОДИН И ТОТ ЖЕ отказ
 (BL-047 п.3); перебор — 429 + Retry-After (R4: отдельные бакеты по адресу и по
-логину). Сервис входа подменён стабом: БД и хэши — интеграционный тест.
+логину). Сервис входа подменён стабом: БД и хэши — unit теста логики и
+интеграционный тест.
 """
 
+import inspect
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from apps.auth_service import create_app
+from apps.auth_service import MAX_USERNAME_CHARS, create_app
 from text_to_sql_agent.composition.auth_runtime import AuthRuntime
 from text_to_sql_agent.config.settings import Settings
 from text_to_sql_agent.infrastructure.guardrails.rate_limiter import UserRateLimiter
@@ -77,9 +79,10 @@ def _runtime(
     *,
     ip_per_minute: int = 20,
     login_per_minute: int = 5,
+    **settings_overrides: object,
 ) -> AuthRuntime:
     return AuthRuntime(
-        settings=_settings(tmp_path),
+        settings=_settings(tmp_path, **settings_overrides),
         service=_StubAuthService(),  # type: ignore[arg-type]
         ip_limiter=UserRateLimiter(per_minute=ip_per_minute),
         login_limiter=UserRateLimiter(per_minute=login_per_minute),
@@ -158,3 +161,29 @@ def test_non_loopback_bind_is_refused(tmp_path) -> None:
     )
     with pytest.raises(ValueError, match="loopback"):
         AuthRuntime.build(runtime.settings)
+
+
+def test_login_handler_runs_off_the_event_loop(tmp_path) -> None:
+    """I-2 ревью: argon2/psycopg не блокируют loop — handler синхронный (threadpool)."""
+    app = create_app(runtime=_runtime(tmp_path))
+    route = next(route for route in app.routes if getattr(route, "path", "") == _LOGIN)
+    assert not inspect.iscoroutinefunction(route.endpoint)
+
+
+def test_oversized_username_is_rejected(tmp_path) -> None:
+    """I-3 ревью: длина логина ограничена до попадания в бакет/БД."""
+    with TestClient(create_app(runtime=_runtime(tmp_path))) as client:
+        response = client.post(
+            _LOGIN,
+            data={"username": "u" * (MAX_USERNAME_CHARS + 1), "password": "pw"},
+            follow_redirects=False,
+        )
+    assert response.status_code == 422
+
+
+def test_secure_cookie_is_configurable(tmp_path) -> None:
+    """Прод/стенд за TLS (S54): Secure — настройка, не литерал."""
+    runtime = _runtime(tmp_path, auth_cookie_secure=True)
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = _login(client)
+    assert "Secure" in response.headers["set-cookie"]

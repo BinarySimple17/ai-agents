@@ -92,7 +92,7 @@ infra-migrate:
 
 # Пара ключей JWT для сервиса auth (S53): .secrets/ вне git, без перезаписи.
 auth-keys:
-	uv run python scripts/generate-auth-keys.py
+	uv run python -m apps.generate_auth_keys
 
 # --- Harness ---
 

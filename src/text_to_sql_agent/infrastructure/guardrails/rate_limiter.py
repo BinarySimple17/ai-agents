@@ -27,15 +27,25 @@ class _Bucket:
 class UserRateLimiter:
     """Порт не нужен: хранилище фиксировано (память процесса) — ruling R2."""
 
-    def __init__(self, *, per_minute: int, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        *,
+        per_minute: int,
+        clock: Callable[[], float] = time.monotonic,
+        max_buckets: int | None = None,
+    ) -> None:
         if per_minute <= 0:
             raise ValueError("per_minute должен быть > 0")
+        if max_buckets is not None and max_buckets <= 0:
+            raise ValueError("max_buckets должен быть > 0 или None")
         self._capacity = float(per_minute)
         self._rate_per_s = per_minute / _SECONDS_PER_MINUTE
         self._clock = clock
         self._lock = threading.Lock()
-        # user_id → бакет; пользователи конечны (dev-токены/JWT за портом
-        # AuthProvider), отдельная эвикция в v1 не нужна.
+        # Ключи бакетов: у /ask — user_id из проверенного токена (конечны), у
+        # входа — имя из формы (недоверенно): для него задаётся max_buckets и
+        # вытеснение старейшего (FIFO) — память ограничена (I-3 ревью S53).
+        self._max_buckets = max_buckets
         self._buckets: dict[str, _Bucket] = {}
 
     def acquire(self, user_id: str) -> int | None:
@@ -44,6 +54,10 @@ class UserRateLimiter:
         with self._lock:
             bucket = self._buckets.get(user_id)
             if bucket is None:
+                if self._max_buckets is not None and len(self._buckets) >= self._max_buckets:
+                    # FIFO: переборщик вытесняет прежде всего собственные записи;
+                    # цель — ограничить память, а не точность лимита (I-3 ревью).
+                    self._buckets.pop(next(iter(self._buckets)))
                 bucket = _Bucket(tokens=self._capacity, updated=now)
                 self._buckets[user_id] = bucket
             elapsed_s = max(0.0, now - bucket.updated)

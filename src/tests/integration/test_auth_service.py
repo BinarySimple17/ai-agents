@@ -225,15 +225,12 @@ def _login(auth_client: TestClient, password: str):
     )
 
 
-def _demo_password() -> str:
-    # Тот же формат, что у Settings.auth_demo_map (парсер живёт в Settings).
-    raw = os.getenv("AUTH_DEMO_USERS", "")
-    for entry in raw.split(","):
-        user, _, password = entry.strip().partition(":")
-        if user == _DEMO_USER:
-            return password
-    pytest.skip("AUTH_DEMO_USERS: нет u_analyst — скопируйте .env.example в .env")
-    return ""
+def _demo_password(settings: Settings) -> str:
+    # Тот же парсер, что у сервиса: одно место (settings.auth_demo_map).
+    password = settings.auth_demo_map.get(_DEMO_USER)
+    if password is None:
+        pytest.skip("AUTH_DEMO_USERS: нет u_analyst — скопируйте .env.example в .env")
+    return password
 
 
 def _token_from_cookie(response) -> str:
@@ -243,9 +240,9 @@ def _token_from_cookie(response) -> str:
     return cookie[start:].split(";", 1)[0]
 
 
-def test_login_cookie_grants_access_to_agent_api(auth_client, agent_api) -> None:
+def test_login_cookie_grants_access_to_agent_api(settings, auth_client, agent_api) -> None:
     client, _ = agent_api
-    response = _login(auth_client, _demo_password())
+    response = _login(auth_client, _demo_password(settings))
     assert response.status_code == 303
     token = _token_from_cookie(response)
     assert token.count(".") == 2  # структура JWT: header.payload.signature
@@ -260,9 +257,9 @@ def test_login_cookie_grants_access_to_agent_api(auth_client, agent_api) -> None
     assert "unauthorized" not in ask.text
 
 
-def test_forged_token_is_401_without_llm_call(auth_client, agent_api) -> None:
+def test_forged_token_is_401_without_llm_call(settings, auth_client, agent_api) -> None:
     client, scripted = agent_api
-    response = _login(auth_client, _demo_password())
+    response = _login(auth_client, _demo_password(settings))
     token = _token_from_cookie(response)
     forged = token[:-4] + "AAAA"
 

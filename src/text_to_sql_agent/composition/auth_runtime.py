@@ -26,6 +26,10 @@ from text_to_sql_agent.infrastructure.observability.json_logging import (
 
 LOGIN_SUCCESS_REDIRECT = "/"
 LOGIN_FAILED_REDIRECT = "/login?error=invalid"
+# Потолок бакетов по логину: имя приходит из недоверенной формы, поэтому словарь
+# ограничен и вытесняет старейшие ключи (I-3 ревью S53). 10 000 — с запасом выше
+# реального числа демо/пользователей и ниже заметной по памяти величины.
+LOGIN_BUCKET_CAPACITY = 10_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +88,10 @@ class AuthRuntime:
             settings=settings,
             service=service,
             ip_limiter=UserRateLimiter(per_minute=settings.auth_login_rate_per_min_ip),
-            login_limiter=UserRateLimiter(per_minute=settings.auth_login_rate_per_min_login),
+            login_limiter=UserRateLimiter(
+                per_minute=settings.auth_login_rate_per_min_login,
+                max_buckets=LOGIN_BUCKET_CAPACITY,
+            ),
         )
         service.seed_demo_users(settings.auth_demo_map)
         return runtime

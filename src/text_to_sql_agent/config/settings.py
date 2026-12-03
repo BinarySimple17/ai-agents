@@ -297,8 +297,7 @@ class Settings(BaseSettings):
     # SecretStr (ревью S05 Important-2): как пароли — иначе token попадает в
     # repr(Settings) мимо гварда test_secret_never_leaks_into_repr.
     # Production — JwtAuthProvider (AUTH_PROVIDER=jwt, S53) за тем же портом.
-    # Пусто —
-    # DevTokenAuth отклоняет любой токен (fail-closed); CLI --fsm требует
+    # Пусто — DevTokenAuth отклоняет любой токен (fail-closed); CLI --fsm требует
     # --token (сырой --user verify не проходит).
     agent_dev_tokens: SecretStr = SecretStr("")
 

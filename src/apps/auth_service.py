@@ -23,6 +23,13 @@ from text_to_sql_agent.composition.auth_runtime import (
 # Пользовательские тексты отказов: фиксированные, без деталей инфраструктуры.
 RATE_LIMITED_MESSAGE = "слишком много попыток входа — повторите позже"
 
+# Верхние границы полей формы (I-3 ревью): недоверенный логин не должен
+# становиться ключом бакета/запросом без ограничения длины. 320 — максимум
+# email по RFC 5321; 1024 — запас для парольных фраз (argon2 от длины не зависит
+# линейно, но многомегабайтные поля не принимаем).
+MAX_USERNAME_CHARS = 320
+MAX_PASSWORD_CHARS = 1024
+
 _LOGIN_PATH = "/auth/login"
 _JWKS_PATH = "/auth/jwks.json"
 _LIVEZ_PATH = "/auth/livez"
@@ -47,11 +54,13 @@ def create_app(runtime: AuthRuntime) -> FastAPI:
         return JSONResponse(runtime.jwks())
 
     @app.post(_LOGIN_PATH, response_model=None)
-    async def login(
+    def login(
         request: Request,
-        username: str = Form(...),
-        password: str = Form(...),
+        username: str = Form(..., max_length=MAX_USERNAME_CHARS),
+        password: str = Form(..., max_length=MAX_PASSWORD_CHARS),
     ) -> JSONResponse | RedirectResponse:
+        # Синхронный handler: Starlette выполняет его в threadpool — argon2 и
+        # psycopg не блокируют event loop (livez/jwks остаются живы; I-2 ревью).
         client_ip = request.client.host if request.client is not None else ""
         result = runtime.login(user_id=username, password=password, client_ip=client_ip)
         if result.retry_after_s is not None:

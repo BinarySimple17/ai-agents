@@ -238,8 +238,10 @@ def test_auth_schema_closed_to_agent_roles(admin_conn, agent_ro_conn):
     """
     roles = ("agent_ro", "agent_planner", "agent_trace", "registry_writer", "agent_analytics")
     with admin_conn.cursor() as cur:
-        cur.execute("SELECT count(*) FROM auth.auth_users")
-        assert cur.fetchone()[0] >= 0  # владелец читает схему
+        # Положительный контроль владельца схемы (иначе «нет прав» могло бы
+        # означать «схемы нет»): привилегия SELECT на таблицу паролей есть.
+        cur.execute("SELECT has_table_privilege('auth_owner', 'auth.auth_users', 'SELECT')")
+        assert cur.fetchone()[0] is True
         cur.execute(
             "SELECT rolname, has_schema_privilege(rolname, 'auth', 'USAGE') "
             "FROM pg_roles WHERE rolname = ANY(%s)",

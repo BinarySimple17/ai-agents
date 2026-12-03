@@ -7,7 +7,7 @@
 Пути по умолчанию — `.secrets/` (в `.gitignore`, правило «секреты вне git»).
 Прод — Vault/секрет-стор (security.md §2.2); здесь — только локальный стенд.
 
-Использование: `uv run python scripts/generate-auth-keys.py [каталог]`
+Использование: `uv run python -m apps.generate_auth_keys [каталог]`
 """
 
 import sys
@@ -43,6 +43,8 @@ def main(argv: list[str]) -> int:
             encryption_algorithm=serialization.NoEncryption(),
         )
     )
+    # Права только владельцу (Unix); на Windows chmod — no-op.
+    private_path.chmod(0o600)
     public_path.write_bytes(
         key.public_key().public_bytes(
             encoding=serialization.Encoding.PEM,

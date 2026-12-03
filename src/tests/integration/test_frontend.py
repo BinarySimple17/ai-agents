@@ -252,6 +252,36 @@ def test_auth_mode_is_not_fallback_to_dev(tmp_path) -> None:
     assert runtime.create_dev_session("u_analyst") is None
 
 
+def test_auth_mode_requires_jwt_provider(tmp_path) -> None:
+    """I-5 ревью S53: auth-режим с dev-провайдером — отказ сборки (иначе 401 всем)."""
+    settings = _settings(tmp_path, frontend_login_mode="auth")  # auth_provider по умолчанию dev
+    with pytest.raises(ValueError, match="auth_provider=jwt"):
+        FrontendRuntime.build(settings)
+
+
+def test_auth_cookie_name_comes_from_settings(tmp_path) -> None:
+    """I-6 ревью S53: имя cookie — одна настройка для auth и frontend."""
+    from types import SimpleNamespace
+
+    from starlette.requests import Request
+
+    settings = _settings(
+        tmp_path,
+        frontend_login_mode="auth",
+        auth_provider="jwt",
+        auth_cookie_name="custom_jwt",
+    )
+    runtime = FrontendRuntime.from_parts(settings, StubAgentApiClient())
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/",
+        "headers": [(b"cookie", b"custom_jwt=abc")],
+        "app": SimpleNamespace(state=SimpleNamespace(runtime=runtime)),
+    }
+    assert frontend._auth_cookie(Request(scope)) == "abc"
+
+
 # --- прокси /api/* (Task 3) ---
 
 
@@ -513,12 +543,13 @@ def test_secure_cookie_outside_loopback(api, tmp_path) -> None:
 
 
 def test_logout_removes_both_cookies(api) -> None:
-    client, *_ = api
+    client, _, runtime, _ = api
     _login(client)
     response = client.get("/auth/logout", follow_redirects=False)
     cookies = response.headers.get_list("set-cookie")
     assert any("frontend_session=" in value for value in cookies)
-    assert any(f"{frontend.COOKIE_AUTH}=" in value for value in cookies)
+    # Имя cookie токена — из Settings (S53, I-6 ревью), не литерал.
+    assert any(f"{runtime.settings.auth_cookie_name}=" in value for value in cookies)
 
 
 def test_relay_closes_upstream_on_cancel() -> None:

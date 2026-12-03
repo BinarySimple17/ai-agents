@@ -477,3 +477,14 @@ def test_budget_stop_guard_sets_incomplete_in_state(tmp_path) -> None:
     result = container.fsm_runner.run(state)
     assert result["outcome"] == "budget_stop"
     assert result["incomplete"] is True
+
+
+def test_jwt_provider_without_public_key_is_a_build_error(tmp_path) -> None:
+    """I-5 ревью S53: jwt без публичного ключа — отказ, без тихого отката в dev."""
+    from text_to_sql_agent.composition.container import _build_auth_provider
+
+    settings = _settings(tmp_path).model_copy(
+        update={"auth_provider": "jwt", "auth_jwt_public_key_path": None}
+    )
+    with pytest.raises(ValueError, match="AUTH_JWT_PUBLIC_KEY_PATH"):
+        _build_auth_provider(settings)

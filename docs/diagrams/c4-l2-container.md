@@ -178,7 +178,7 @@ graph TB
 - **Слои и порты** (code-architecture-draft, AGENTS «Architecture Boundaries»):
   `composition` (DI-сборка) над двумя НЕЗАВИСИМЫМИ ногами — `orchestration` (только рёбра
   графа LangGraph) и `infrastructure` (адаптеры: провайдер LLM, pgvector, neo4j, sqlglot,
-  Valkey, DevToken/OIDC; единственный вместе с composition читает `config`) — обе внутрь:
+  Valkey, DevToken/JWT; единственный вместе с composition читает `config`) — обе внутрь:
   `application` (сервисы узлов + порты `LLMProvider`, `VectorStore`, `SchemaGraphStore`,
   `SQLExecutor`, `SemanticCache` (целевой, S16 — порт не создан), `AuthProvider`, `PermissionStore`, `EdgeProposalStore`,
   `Tracer`, `BudgetGuard`, `GraphRunner`, `InterruptGate`, `CatalogRevision`)

@@ -4,6 +4,8 @@ I1/I2 — чистая логика `infrastructure/guardrails`; rate limit — 
 часах, без сна и инфры (S00 правило 7).
 """
 
+import pytest
+
 from text_to_sql_agent.infrastructure.guardrails.input_guard import InputGuard, sanitize_text
 from text_to_sql_agent.infrastructure.guardrails.rate_limiter import UserRateLimiter
 
@@ -97,3 +99,19 @@ def test_retry_after_is_at_least_one_second() -> None:
     for _ in range(600):
         assert limiter.acquire("u_analyst") is None
     assert limiter.acquire("u_analyst") == 1
+
+
+def test_max_buckets_bounds_untrusted_keys() -> None:
+    """I-3 ревью S53: ключи из недоверенной формы не копятся без границы (FIFO)."""
+    clock = _Clock()
+    limiter = UserRateLimiter(per_minute=10, clock=clock, max_buckets=2)
+    for name in ("u_one", "u_two", "u_three", "u_four"):
+        assert limiter.acquire(name) is None
+    assert len(limiter._buckets) == 2  # noqa: SLF001 — инвариант памяти и есть предмет
+    # Старейший вытеснен: его счётчик начат заново (свежий бакет — полная ёмкость)
+    assert limiter.acquire("u_three") is None
+
+
+def test_max_buckets_validation() -> None:
+    with pytest.raises(ValueError, match="max_buckets"):
+        UserRateLimiter(per_minute=1, max_buckets=0)
