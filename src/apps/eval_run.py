@@ -155,8 +155,18 @@ def _fatal_run(question: EvalQuestion, *, user_id: str, exc: Exception) -> _Run:
         rows=(),
         truncated=False,
         fatal=True,
-        error=f"{type(exc).__name__}: {exc}",
+        error=_error_text(exc),
     )
+
+
+def _error_text(exc: Exception, *, limit: int = 200) -> str:
+    """Текст crash-кейса для отчёта: тип + первая строка, усечённо.
+
+    Отчёт объявлен без PII (вопрос/SQL): сообщение исключения может содержать
+    фрагменты запроса или детали драйвера — в отчёт идёт короткая диагностика.
+    """
+    message = str(exc).splitlines()[0] if str(exc) else ""
+    return f"{type(exc).__name__}: {message}"[:limit]
 
 
 def _run_once(container: Container, question: EvalQuestion, user_id: str) -> _Run:
