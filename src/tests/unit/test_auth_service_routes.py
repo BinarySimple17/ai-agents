@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from apps.auth_service import MAX_USERNAME_CHARS, create_app
+from apps.auth_service import MAX_PASSWORD_CHARS, MAX_USERNAME_CHARS, create_app
 from text_to_sql_agent.composition.auth_runtime import AuthRuntime
 from text_to_sql_agent.config.settings import Settings
 from text_to_sql_agent.infrastructure.guardrails.rate_limiter import UserRateLimiter
@@ -181,9 +181,49 @@ def test_oversized_username_is_rejected(tmp_path) -> None:
     assert response.status_code == 422
 
 
+def test_oversized_password_is_not_echoed(tmp_path) -> None:
+    """422 без эха credential: pydantic `input` не должен вернуть пароль."""
+    secret = "S3cr3t-" + "x" * MAX_PASSWORD_CHARS
+    with TestClient(create_app(runtime=_runtime(tmp_path))) as client:
+        response = client.post(
+            _LOGIN,
+            data={"username": _USER, "password": secret},
+            follow_redirects=False,
+        )
+    assert response.status_code == 422
+    assert secret not in response.text
+    assert "input" not in response.json()
+
+
 def test_secure_cookie_is_configurable(tmp_path) -> None:
     """Прод/стенд за TLS (S54): Secure — настройка, не литерал."""
     runtime = _runtime(tmp_path, auth_cookie_secure=True)
     with TestClient(create_app(runtime=runtime)) as client:
         response = _login(client)
     assert "Secure" in response.headers["set-cookie"]
+
+
+def test_build_wires_bounded_login_buckets(tmp_path) -> None:
+    """I-3 ревью: проводка max_buckets в build — security-инвариант памяти."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from text_to_sql_agent.composition.auth_runtime import LOGIN_BUCKET_CAPACITY
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    private_path = tmp_path / "auth-jwt.pem"
+    private_path.write_bytes(
+        key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+    )
+    settings = _settings(
+        tmp_path,
+        auth_jwt_private_key_path=private_path,
+        auth_owner_password=SecretStr("owner-pw"),
+        auth_demo_users=SecretStr(""),  # без демо-паролей — БД не нужна
+    )
+    runtime = AuthRuntime.build(settings)
+    assert runtime.login_limiter._max_buckets == LOGIN_BUCKET_CAPACITY  # noqa: SLF001

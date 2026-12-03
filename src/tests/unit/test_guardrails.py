@@ -104,12 +104,14 @@ def test_retry_after_is_at_least_one_second() -> None:
 def test_max_buckets_bounds_untrusted_keys() -> None:
     """I-3 ревью S53: ключи из недоверенной формы не копятся без границы (FIFO)."""
     clock = _Clock()
-    limiter = UserRateLimiter(per_minute=10, clock=clock, max_buckets=2)
-    for name in ("u_one", "u_two", "u_three", "u_four"):
-        assert limiter.acquire(name) is None
+    limiter = UserRateLimiter(per_minute=1, clock=clock, max_buckets=2)
+    assert limiter.acquire("u_one") is None  # бакет u_one исчерпан (per_minute=1)
+    assert limiter.acquire("u_two") is None
+    assert limiter.acquire("u_three") is None  # вытесняет старейший — u_one
     assert len(limiter._buckets) == 2  # noqa: SLF001 — инвариант памяти и есть предмет
-    # Старейший вытеснен: его счётчик начат заново (свежий бакет — полная ёмкость)
-    assert limiter.acquire("u_three") is None
+    # u_one вытеснен: повтор — свежий бакет (полная ёмкость) → None; без
+    # вытеснения он вернул бы Retry-After (бакет исчерпан).
+    assert limiter.acquire("u_one") is None
 
 
 def test_max_buckets_validation() -> None:

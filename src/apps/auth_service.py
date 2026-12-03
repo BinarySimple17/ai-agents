@@ -12,6 +12,7 @@ Envoy (S54), bind 127.0.0.1.
 
 import uvicorn
 from fastapi import FastAPI, Form, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from text_to_sql_agent.composition.auth_runtime import (
@@ -22,6 +23,9 @@ from text_to_sql_agent.composition.auth_runtime import (
 
 # Пользовательские тексты отказов: фиксированные, без деталей инфраструктуры.
 RATE_LIMITED_MESSAGE = "слишком много попыток входа — повторите позже"
+# 422 без эха ввода: pydantic по умолчанию кладёт `input` в тело, а для пароля
+# это утечка credential в ответ/логи прокси (I-важное re-review S53).
+INVALID_REQUEST_MESSAGE = "запрос не соответствует контракту входа"
 
 # Верхние границы полей формы (I-3 ревью): недоверенный логин не должен
 # становиться ключом бакета/запросом без ограничения длины. 320 — максимум
@@ -44,6 +48,14 @@ def create_app(runtime: AuthRuntime) -> FastAPI:
         redoc_url=None,
         openapi_url=None,
     )
+
+    @app.exception_handler(RequestValidationError)
+    async def _on_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        # Без эха присланного ввода: пароль не должен попасть в тело 422.
+        return JSONResponse(
+            status_code=422,
+            content={"code": "validation_error", "message": INVALID_REQUEST_MESSAGE},
+        )
 
     @app.get(_LIVEZ_PATH)
     async def livez() -> dict[str, str]:
