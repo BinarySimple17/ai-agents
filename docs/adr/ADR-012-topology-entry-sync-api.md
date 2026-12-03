@@ -83,8 +83,9 @@
    `GET /readyz`, `GET /metrics`. Наружу не публикуется: перед ним Envoy (S54),
    который проверяет cookie-JWT и маршрутизирует `/api/*`; `agent-api`
    повторно проверяет подпись за портом `AuthProvider` (§3.1 п.6). В compose
-   процесс слушает `0.0.0.0` **только внутри internal-сети** (флаг
-   `SERVICE_BIND_PRIVATE_NET=true`, R1a); на хосте/CLI — loopback.
+   контейнер слушает `0.0.0.0` **только внутри internal-сети** (порт не
+   публикуется); bind-guard не-loopback реализован у `auth` (`SERVICE_BIND_PRIVATE_NET`),
+   у `agent-api` — BL-078; на хосте/CLI — loopback.
 2. **Прогон синхронный, в отдельном потоке.** `GraphRunner.run/resume`
    выполняется в потоке, который хендлер стартует **до** ответа; sync-генератор
    Starlette только разбирает очередь событий (threadpool), event loop не

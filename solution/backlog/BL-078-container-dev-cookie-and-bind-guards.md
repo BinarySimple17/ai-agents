@@ -21,6 +21,9 @@
    `auth_runtime` запрещает `login_mode=auth` + `auth_provider=dev`, а обратной
    комбинации (dev-страница + jwt) нет — для демо без сервиса auth нужен
    отдельный профиль/флаг.
+4. Образ приложения (`infra/gateway/Dockerfile`) работает root и пишет
+   host-mounted `.harness/traces` от root (Minor ревью S54): non-root `USER`
+   требует прав на mount и отдельного решения по логам/трейсам.
 
 ## Что делать
 

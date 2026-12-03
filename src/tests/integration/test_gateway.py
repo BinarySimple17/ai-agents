@@ -20,8 +20,10 @@ import pytest
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ASK = "/api/ask"
 _LOGIN = "/auth/login"
-# > GUARD_MAX_INPUT_CHARS (8000) — отказ guardrails до запуска графа (без LLM).
-_TOO_LONG_QUESTION = "в" * 8001
+# > GUARD_MAX_INPUT_CHARS (по умолчанию 8000) — отказ guardrails до запуска графа
+# (без LLM). Порог берём из окружения, чтобы тест не запускал реальный прогон,
+# если стенд поднят с другим лимитом.
+_TOO_LONG_QUESTION = "в" * (int(os.getenv("GUARD_MAX_INPUT_CHARS", "8000")) + 1)
 
 
 def _reachable(host: str, port: int) -> bool:
@@ -56,6 +58,16 @@ def gateway(gateway_url: str) -> httpx.Client:
         yield client
 
 
+@pytest.fixture(scope="session")
+def auth_token(gateway_url: str) -> str:
+    """Один вход на сессию тестов: cookie-лимит auth не тратится каждым тестом."""
+    with httpx.Client(base_url=gateway_url, follow_redirects=False, timeout=30.0) as client:
+        _login(client)
+        token = client.cookies.get("auth_token")
+    assert token
+    return token
+
+
 def _demo_credentials() -> tuple[str, str]:
     raw = os.getenv("AUTH_DEMO_USERS", "")
     for pair in raw.split(","):
@@ -85,9 +97,7 @@ def _compose(*args: str, timeout: int = 60) -> subprocess.CompletedProcess[str]:
 
 
 def test_envoy_config_validates(gateway_url: str) -> None:
-    result = _compose(
-        "exec", "-T", "envoy", "envoy", "--mode", "validate", "-c", "/etc/envoy/envoy.yaml"
-    )
+    result = _compose("exec", "-T", "envoy", "envoy", "--mode", "validate", "-c", "/tmp/envoy.yaml")
     assert result.returncode == 0, (result.stderr or result.stdout)[-1500:]
     assert "OK" in (result.stdout + result.stderr)
 
@@ -105,12 +115,22 @@ def test_api_with_foreign_cookie_is_rejected(gateway: httpx.Client) -> None:
     assert response.headers.get("server") == "text-to-sql-gateway"
 
 
-def test_bearer_only_does_not_bypass_cookie_requirement(gateway: httpx.Client) -> None:
-    """R2: дефолтные источники JWT выключены — Bearer мимо cookie не проходит."""
+def test_bearer_only_does_not_bypass_cookie_requirement(
+    gateway: httpx.Client, auth_token: str
+) -> None:
+    """R2: дефолтные источники JWT выключены — валидный Bearer мимо cookie не проходит."""
+    # Тот же валидный токен, что дверь приняла бы из cookie, но без cookie.
     response = gateway.post(
         _ASK,
         json={"question": "Сколько заказов?"},
-        headers={"Authorization": "Bearer eyJhbGciOiJSUzI1NiJ9.e30.invalid"},
+        headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    assert response.status_code == 401
+    assert response.headers.get("server") == "text-to-sql-gateway"
+    response = gateway.post(
+        _ASK,
+        json={"question": "Сколько заказов?"},
+        params={"access_token": auth_token},
     )
     assert response.status_code == 401
     assert response.headers.get("server") == "text-to-sql-gateway"
@@ -118,6 +138,17 @@ def test_bearer_only_does_not_bypass_cookie_requirement(gateway: httpx.Client) -
 
 def test_internal_endpoints_are_not_exposed(gateway: httpx.Client) -> None:
     for path in ("/metrics", "/livez", "/readyz", "/auth/jwks.json", "/auth/livez"):
+        response = gateway.get(path)
+        assert response.status_code == 404, path
+        assert response.headers.get("server") == "text-to-sql-gateway"
+
+
+def test_api_prefix_does_not_proxy_internal_endpoints(
+    gateway: httpx.Client, auth_token: str
+) -> None:
+    """R6/C2: /api/* — не общий прокси; /api/metrics и др. — 404 даже с cookie."""
+    gateway.cookies.set("auth_token", auth_token)
+    for path in ("/api/metrics", "/api/livez", "/api/readyz"):
         response = gateway.get(path)
         assert response.status_code == 404, path
         assert response.headers.get("server") == "text-to-sql-gateway"
@@ -139,17 +170,17 @@ def test_page_requires_login_and_is_served_with_cookie(gateway: httpx.Client) ->
     assert page.status_code == 200
 
 
-def test_identity_passes_gate_with_valid_cookie(gateway: httpx.Client) -> None:
+def test_identity_passes_gate_with_valid_cookie(gateway: httpx.Client, auth_token: str) -> None:
     """Cookie, проверенная дверью, доходит до agent-api: отказ guardrails 422 (без LLM)."""
-    _login(gateway)
+    gateway.cookies.set("auth_token", auth_token)
     response = gateway.post(_ASK, json={"question": _TOO_LONG_QUESTION})
     assert response.status_code == 422, response.text
     assert response.json()["code"] == "input_too_long"
 
 
-def test_spoofed_input_does_not_affect_identity(gateway: httpx.Client) -> None:
+def test_spoofed_input_does_not_affect_identity(gateway: httpx.Client, auth_token: str) -> None:
     """R10: подставленные identity-заголовки не меняют исход проверки cookie."""
-    _login(gateway)
+    gateway.cookies.set("auth_token", auth_token)
     response = gateway.post(
         _ASK,
         json={"question": _TOO_LONG_QUESTION},
@@ -159,20 +190,17 @@ def test_spoofed_input_does_not_affect_identity(gateway: httpx.Client) -> None:
     assert response.json()["code"] == "input_too_long"
 
 
-def test_websocket_upgrade_survives_default_route_timeout(gateway_url: str) -> None:
+def test_websocket_upgrade_survives_default_route_timeout(
+    gateway_url: str, auth_token: str
+) -> None:
     """WS через дверь жив дольше дефолтного route timeout (15 s): timeout=0s (R5).
 
     Socket.IO шлёт engine.io-ping каждые ~4 s — без pong сервер закроет сокет сам,
     раньше проверки таймаута. Отвечаем pong 16 s, затем свой ping — соединение живо.
     """
     ws_client = pytest.importorskip("websockets.sync.client")
-    with httpx.Client(base_url=gateway_url, follow_redirects=False, timeout=30.0) as http:
-        _login(http)
-        auth_cookie = http.cookies.get("auth_token")
-    assert auth_cookie
-    host, port = _gateway_address()
-    url = f"ws://{host}:{port}/_nicegui_ws/socket.io/?EIO=4&transport=websocket"
-    headers = {"Cookie": f"auth_token={auth_cookie}"}
+    url = f"{gateway_url.replace('http://', 'ws://')}/_nicegui_ws/socket.io/?EIO=4&transport=websocket"
+    headers = {"Cookie": f"auth_token={auth_token}"}
     with ws_client.connect(url, open_timeout=10, additional_headers=headers) as ws:
         assert ws.recv(timeout=5).startswith("0"), "нет engine.io open-пакета"
         ws.send("40")
@@ -200,11 +228,12 @@ def test_spoofed_xff_does_not_split_auth_ip_bucket(gateway_url: str) -> None:
     try:
         with httpx.Client(base_url=gateway_url, follow_redirects=False, timeout=30.0) as client:
             statuses = []
-            for index in range(21):
+            limit = int(os.getenv("AUTH_LOGIN_RATE_PER_MIN_IP", "20"))
+            for index in range(limit + 1):
                 response = client.post(
                     _LOGIN,
                     data={"username": f"ghost_{index}", "password": "wrong"},
-                    headers={"X-Forwarded-For": f"203.0.113.{index}"},
+                    headers={"X-Forwarded-For": f"203.0.113.{index % 250}"},
                 )
                 statuses.append(response.status_code)
             assert statuses[-1] == 429, statuses

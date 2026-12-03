@@ -319,9 +319,17 @@ services:
     profiles: ["gateway"]
     image: envoyproxy/envoy:v1.39.6
     container_name: hw-text2sql-envoy
-    command: ["envoy", "-c", "/etc/envoy/envoy.yaml", "--log-level", "info"]
+    # Entrypoint рендерит issuer/audience/cookie из AUTH_* (один источник с auth
+    # и agent-api) и запускает envoy; healthcheck валидирует отрендеренный файл.
+    entrypoint: ["/usr/local/bin/gateway-entrypoint.sh"]
+    command: ["--log-level", "info"]
+    environment:
+      AUTH_JWT_ISSUER: ${AUTH_JWT_ISSUER:-text-to-sql-auth}
+      AUTH_JWT_AUDIENCE: ${AUTH_JWT_AUDIENCE:-agent-api}
+      AUTH_COOKIE_NAME: ${AUTH_COOKIE_NAME:-auth_token}
     volumes:
       - ./infra/gateway/envoy.yaml:/etc/envoy/envoy.yaml:ro
+      - ./infra/gateway/docker-entrypoint.sh:/usr/local/bin/gateway-entrypoint.sh:ro
     ports:
       # Единственная опубликованная точка входа (security §5). Admin 9901 не публикуется.
       - "127.0.0.1:${GATEWAY_PORT:-8088}:8088"
@@ -339,7 +347,7 @@ services:
     healthcheck:
       # Образ Envoy дистрибутивно минимальный (без curl/wget/python): проверяем
       # сам конфиг собранным бинарём (validate); зависимости — depends_on.
-      test: ["CMD", "envoy", "--mode", "validate", "-c", "/etc/envoy/envoy.yaml"]
+      test: ["CMD", "envoy", "--mode", "validate", "-c", "/tmp/envoy.yaml"]
       interval: 30s
       timeout: 10s
       retries: 3

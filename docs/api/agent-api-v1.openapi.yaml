@@ -276,9 +276,22 @@ components:
         Dev-токен (`AGENT_DEV_TOKENS`, `DevTokenAuth`) до S53; JWT, проверяемый
         тем же портом `AuthProvider`, — после S53/S54. Пустой/неизвестный
         токен — 401 (fail-closed).
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: auth_token
+      description: |
+        JWT сервиса `auth` в cookie `auth_token` (HttpOnly, SameSite=Lax) —
+        так его видит браузер после входа (S53). Приоритетнее `bearerAuth`:
+        cookie проверяется до заголовка, пустой/битый cookie — 401 без
+        fallback на Bearer. Имя cookie — настройка `AUTH_COOKIE_NAME`
+        (S54/ADR-012 v1.3).
   responses:
     Unauthorized:
-      description: Нет или невалиден Bearer-токен (identity не подтверждена)
+      description: |
+        Нет или невалиден токен (identity не подтверждена): cookie `auth_token`
+        или `Authorization: Bearer`. За дверью Envoy тот же отказ может прийти
+        от `jwt_authn` (401 до сервиса).
       content:
         application/json:
           schema:

@@ -84,6 +84,12 @@ async function agentStream(url, body) {
     emitEvent(__EVENT__, {type: 'error', payload: {message: __UNAVAILABLE__}});
     return;
   }
+  // 401 двери (jwt_authn) приходит plain-text без {code,message} — сессия
+  // истекла; показывать «недоступно» неверно, нужен повторный вход (BL-077 п.4).
+  if (response.status === 401) {
+    window.location.assign('/login');
+    return;
+  }
   const contentType = response.headers.get('content-type') || '';
   if (!response.ok || !contentType.includes('text/event-stream')) {
     let data = {};

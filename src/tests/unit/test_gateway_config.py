@@ -19,6 +19,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ENVOY_YAML = _REPO_ROOT / "infra" / "gateway" / "envoy.yaml"
 _DOCKERFILE = _REPO_ROOT / "infra" / "gateway" / "Dockerfile"
 _COMPOSE_YAML = _REPO_ROOT / "docker-compose.yml"
+_OPENAPI = _REPO_ROOT / "docs" / "api" / "agent-api-v1.openapi.yaml"
 
 # Allow-list маршрутизации (R9): всё остальное — 404.
 _EXPECTED_ROUTES = {
@@ -29,7 +30,7 @@ _EXPECTED_ROUTES = {
     ("path", "/"),
     ("prefix", "/_nicegui_ws/"),
     ("prefix", "/_nicegui/"),
-    ("prefix", "/api/"),
+    ("path_separated_prefix", "/api/ask"),
     ("path", "/metrics"),
     ("path", "/livez"),
     ("path", "/readyz"),
@@ -42,6 +43,17 @@ _NOT_EXPOSED = {
     ("path", "/readyz"),
     ("path", "/auth/jwks.json"),
     ("path", "/auth/livez"),
+}
+# Маршрут → кластер (перепутанный upstream тест матрицы обязан ловить).
+_EXPECTED_CLUSTERS = {
+    ("path", "/auth/login"): "auth",
+    ("path", "/auth/logout"): "frontend",
+    ("path", "/auth/dev"): "frontend",
+    ("path", "/login"): "frontend",
+    ("path", "/"): "frontend",
+    ("prefix", "/_nicegui_ws/"): "frontend",
+    ("prefix", "/_nicegui/"): "frontend",
+    ("path_separated_prefix", "/api/ask"): "agent_api",
 }
 # R4: стираемые identity-заголовки и служебные, которые трогать нельзя.
 _STRIPPED = {
@@ -76,25 +88,47 @@ def _envoy() -> dict:
     return yaml.safe_load(_ENVOY_YAML.read_text(encoding="utf-8"))
 
 
-def _hcm() -> dict:
-    envoy = _envoy()
+def _compose() -> dict:
+    return yaml.safe_load(_COMPOSE_YAML.read_text(encoding="utf-8"))
+
+
+def _env_default(raw: str) -> str:
+    """`${VAR:-default}` из compose (интерполяцию делает docker compose, не YAML)."""
+    match = re.fullmatch(r"\$\{[A-Z_]+:-(.*)\}", raw)
+    return match.group(1) if match else raw
+
+
+def _render_envoy() -> dict:
+    """Шаблон + окружение envoy из compose — то, что увидит Envoy после entrypoint."""
+    text = _ENVOY_YAML.read_text(encoding="utf-8")
+    env = _compose()["services"]["envoy"]["environment"]
+    for key in ("AUTH_JWT_ISSUER", "AUTH_JWT_AUDIENCE", "AUTH_COOKIE_NAME"):
+        text = text.replace("${" + key + "}", _env_default(env[key]))
+    assert "${" not in text, "в envoy.yaml остались неразрешённые плейсхолдеры"
+    return yaml.safe_load(text)
+
+
+def _hcm(envoy: dict | None = None) -> dict:
+    envoy = envoy or _envoy()
     return envoy["static_resources"]["listeners"][0]["filter_chains"][0]["filters"][0][
         "typed_config"
     ]
 
 
-def _routes() -> dict[tuple[str, str], dict]:
-    routes = _hcm()["route_config"]["virtual_hosts"][0]["routes"]
+def _routes(envoy: dict | None = None) -> dict[tuple[str, str], dict]:
+    routes = _hcm(envoy)["route_config"]["virtual_hosts"][0]["routes"]
     result: dict[tuple[str, str], dict] = {}
     for route in routes:
         match = route["match"]
-        key = ("path", match["path"]) if "path" in match else ("prefix", match["prefix"])
-        result[key] = route
+        for field in ("path", "prefix", "path_separated_prefix"):
+            if field in match:
+                result[(field, match[field])] = route
+                break
     return result
 
 
-def _jwt_provider() -> dict:
-    hcm = _hcm()
+def _jwt_provider(envoy: dict | None = None) -> dict:
+    hcm = _hcm(envoy)
     jwt_filter = next(
         item for item in hcm["http_filters"] if item["name"] == "envoy.filters.http.jwt_authn"
     )
@@ -133,6 +167,23 @@ def _settings(tmp_path: Path) -> Settings:
 
 def test_route_matrix_is_allow_list() -> None:
     assert set(_routes()) == _EXPECTED_ROUTES
+    for key, cluster in _EXPECTED_CLUSTERS.items():
+        assert _routes()[key]["route"]["cluster"] == cluster, key
+
+
+def test_no_catch_all_api_route_exposes_internal_endpoints() -> None:
+    """R6: `/api/*` не общий прокси — иначе /api/metrics дошёл бы до /metrics."""
+    assert ("prefix", "/api/") not in _routes()
+    route = _routes()[("path_separated_prefix", "/api/ask")]["route"]
+    assert route["prefix_rewrite"] == "/ask"
+
+
+def test_access_log_path_has_no_query_string() -> None:
+    """R5: в query может быть access_token — log только query-free путь."""
+    json_format = _hcm()["access_log"][0]["typed_config"]["log_format"]["json_format"]
+    assert json_format["path"] == "%PATH(NQ)%"
+    assert "%REQ(:PATH)%" not in str(json_format)
+    assert "cookie" not in json_format and "authorization" not in json_format
 
 
 def test_non_exposed_paths_return_404_without_upstream() -> None:
@@ -145,9 +196,9 @@ def test_non_exposed_paths_return_404_without_upstream() -> None:
 
 
 def test_api_route_rewrites_prefix_and_has_long_timeout() -> None:
-    route = _routes()[("prefix", "/api/")]["route"]
+    route = _routes()[("path_separated_prefix", "/api/ask")]["route"]
     assert route["cluster"] == "agent_api"
-    assert route["prefix_rewrite"] == "/"
+    assert route["prefix_rewrite"] == "/ask"
     assert route["timeout"] == f"{_API_ROUTE_TIMEOUT_S}s"
     hcm = _hcm()
     assert hcm["stream_idle_timeout"] == f"{_STREAM_IDLE_TIMEOUT_S}s"
@@ -162,26 +213,52 @@ def test_websocket_route_has_no_route_timeout() -> None:
 
 def test_jwt_is_required_for_api_and_only_from_cookie(tmp_path) -> None:
     settings = _settings(tmp_path)
-    provider = _jwt_provider()
+    rendered = _render_envoy()
+    provider = _jwt_provider(rendered)
+    # Entrypoint рендерит значения из того же окружения, что auth/agent-api:
+    # после рендера они обязаны совпасть с Settings (источник истины).
+    assert provider["issuer"] == settings.auth_jwt_issuer
+    assert provider["audiences"] == [settings.auth_jwt_audience]
     assert provider["from_cookies"] == [settings.auth_cookie_name]
-    # Пустышка в from_headers выключает дефолтные источники Bearer/?access_token.
-    assert provider["from_headers"], "from_headers пуст — дефолтные источники активны"
+    # Дефолтные источники Envoy добавляет только при пустых ВСЕХ трёх полях
+    # (extractor.cc v1.39.6): заданный cookie-источник их уже выключает.
+    assert "from_headers" not in provider
+    assert "from_params" not in provider
     assert "local_jwks" not in provider
     assert "fail_open" not in provider["remote_jwks"]
     assert provider["remote_jwks"]["http_uri"]["cluster"] == "auth"
     assert provider["remote_jwks"]["http_uri"]["uri"].endswith("/auth/jwks.json")
     assert provider["remote_jwks"]["cache_duration"] == "300s"
-    assert provider["issuer"] == settings.auth_jwt_issuer
-    assert provider["audiences"] == [settings.auth_jwt_audience]
 
-    hcm = _hcm()
+    hcm = _hcm(rendered)
     jwt_filter = next(
         item for item in hcm["http_filters"] if item["name"] == "envoy.filters.http.jwt_authn"
     )
     rules = jwt_filter["typed_config"]["rules"]
-    assert rules == [{"match": {"prefix": "/api/"}, "requires": {"provider_name": "auth_service"}}]
+    assert rules == [
+        {
+            "match": {"path_separated_prefix": "/api/ask"},
+            "requires": {"provider_name": "auth_service"},
+        }
+    ]
     # Default-deny: единственный маршрут к agent-api покрыт правилом.
-    assert _routes()[("prefix", "/api/")]["match"] == {"prefix": "/api/"}
+    assert _routes()[("path_separated_prefix", "/api/ask")]["match"] == {
+        "path_separated_prefix": "/api/ask"
+    }
+
+
+def test_compose_env_values_render_into_gateway() -> None:
+    """Один источник истины: compose передаёт AUTH_* — entrypoint рендерит шаблон."""
+    envoy_service = _compose()["services"]["envoy"]
+    assert envoy_service["entrypoint"] == ["/usr/local/bin/gateway-entrypoint.sh"]
+    assert "/tmp/envoy.yaml" in " ".join(envoy_service["healthcheck"]["test"])
+    assert set(envoy_service["environment"]) == {
+        "AUTH_JWT_ISSUER",
+        "AUTH_JWT_AUDIENCE",
+        "AUTH_COOKIE_NAME",
+    }
+    assert "${AUTH_JWT_ISSUER}" in _ENVOY_YAML.read_text(encoding="utf-8")
+    assert "${AUTH_COOKIE_NAME}" in _ENVOY_YAML.read_text(encoding="utf-8")
 
 
 def test_identity_headers_are_stripped_and_service_headers_untouched() -> None:
@@ -254,3 +331,18 @@ def test_apps_never_read_identity_headers() -> None:
 
     agent_api = (apps_dir / "agent_api.py").read_text(encoding="utf-8").lower()
     assert 'request.headers.get("authorization"' in agent_api
+
+
+def test_openapi_security_schemes_are_defined() -> None:
+    """cookieAuth из security обязан быть объявлен в securitySchemes."""
+    spec = yaml.safe_load(_OPENAPI.read_text(encoding="utf-8"))
+    schemes = spec["components"]["securitySchemes"]
+    for requirement in spec["security"]:
+        for name in requirement:
+            assert name in schemes, f"схема {name} не объявлена"
+    assert schemes["cookieAuth"] == {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "auth_token",
+        "description": schemes["cookieAuth"]["description"],
+    }

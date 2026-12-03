@@ -8,6 +8,9 @@
 # Правило маршрутов — allow-list без default-маршрута (R9): всё, что не перечислено,
 # гейтвей отдаёт 404. `/auth/*` целиком на auth НЕ маршрутизируется: `/auth/logout`
 # и `/auth/dev` — страницы frontend.
+# Значения `${AUTH_JWT_ISSUER}`, `${AUTH_JWT_AUDIENCE}`, `${AUTH_COOKIE_NAME}` рендерит
+# entrypoint контейнера (infra/gateway/docker-entrypoint.sh) из окружения compose —
+# один источник истины с auth/agent-api; менять их здесь не нужно.
 
 admin:
   # Admin — только внутри контейнера: порт не публикуется (security §5).
@@ -46,7 +49,8 @@ static_resources:
                           time: "%START_TIME%"
                           method: "%REQ(:METHOD)%"
                           # Без query: там может оказаться access_token (observability §2.2).
-                          path: "%REQ(:PATH)%"
+                          # %PATH(NQ)% — путь без query; %REQ(:PATH)% содержит query.
+                          path: "%PATH(NQ)%"
                           status: "%RESPONSE_CODE%"
                           duration_ms: "%DURATION%"
                           upstream: "%UPSTREAM_CLUSTER%"
@@ -58,21 +62,22 @@ static_resources:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
                       providers:
                         auth_service:
-                          # issuer/audiences — те же, что у agent-api (Settings):
-                          # без audiences проверка aud отключается (документация 1.39.6).
-                          issuer: text-to-sql-auth
-                          audiences: ["agent-api"]
+                          # issuer/audiences — из того же окружения, что у auth/agent-api
+                          # (Settings): без audiences проверка aud отключается
+                          # (документация 1.39.6).
+                          issuer: "${AUTH_JWT_ISSUER}"
+                          audiences: ["${AUTH_JWT_AUDIENCE}"]
                           require_expiration: true
-                          # Токен — только из cookie auth_token (имя = AUTH_COOKIE_NAME).
+                          # Токен — только из cookie (имя = AUTH_COOKIE_NAME).
                           # forward для cookie не работает (proto: «has no effect …
                           # from_cookies»), поэтому cookie остаётся в запросе и
                           # agent-api проверяет его сам (ADR-012 v1.3 §3.1 п.6).
-                          from_cookies: ["auth_token"]
+                          from_cookies: ["${AUTH_COOKIE_NAME}"]
                           # Дефолтные источники (Authorization Bearer, ?access_token=)
-                          # активны только при пустых from_headers/from_params; пустышка
-                          # выключает их — Bearer-only через дверь не проходит (R2).
-                          from_headers:
-                            - name: x-envoy-jwt-source-disabled
+                          # добавляются Envoy только когда пусты ВСЕ три поля
+                          # from_headers/from_params/from_cookies (extractor.cc v1.39.6):
+                          # заданный from_cookies уже выключает их — Bearer-only и
+                          # ?access_token= через дверь не проходят (R2).
                           # Ключи — JWKS издателя (auth), кэш 300 s: смена ключа
                           # подхватывается без рестарта Envoy (ротация v1 — один ключ).
                           remote_jwks:
@@ -83,7 +88,7 @@ static_resources:
                             cache_duration: 300s
                       # Default-deny (R2): у маршрута к agent-api обязателен requires.
                       rules:
-                        - match: { prefix: "/api/" }
+                        - match: { path_separated_prefix: "/api/ask" }
                           requires: { provider_name: auth_service }
                   - name: envoy.filters.http.router
                     typed_config:
@@ -129,11 +134,14 @@ static_resources:
                         - match: { prefix: "/_nicegui/" }
                           route: { cluster: frontend }
 
-                        # --- agent-api: SSE; таймаут = fsm_deadline_s (90) + запас ---
-                        - match: { prefix: "/api/" }
+                        # --- agent-api: только SSE /ask и /ask/{id}/resume ---
+                        # path_separated_prefix, не prefix "/api/": иначе /api/metrics,
+                        # /api/livez, /api/readyz после prefix_rewrite дошли бы до
+                        # внутренних endpoint'ов (обход 404-списка R6).
+                        - match: { path_separated_prefix: "/api/ask" }
                           route:
                             cluster: agent_api
-                            prefix_rewrite: "/"
+                            prefix_rewrite: "/ask"
                             # Дефолт 15 s оборвал бы прогон (route_components.proto 1.39.6).
                             timeout: 120s
 
