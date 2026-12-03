@@ -42,7 +42,7 @@
   (миграция 0014): USAGE на схему нет ни у `agent_ro`, ни у `agent_planner`,
   `agent_trace`, `registry_writer`, `agent_analytics` (тест на живой БД);
   схема — в deny-list валидатора. **Дверь (S54/feat-031):** наружу публикуется
-  только Envoy — `/api/*` требует cookie `auth_token` (`jwt_authn`,
+  только Envoy — `/api/ask` (и `/api/ask/*`) требует cookie `auth_token` (`jwt_authn`,
   default-deny), невалидный/чужой токен — 401 на двери; `agent-api` повторно
   проверяет тот же cookie (приоритет над Bearer; cookie→Bearer Envoy не
   конвертирует), подставленные identity-заголовки стираются на двери и кодом не

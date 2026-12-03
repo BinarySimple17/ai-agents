@@ -15,7 +15,7 @@ V5 `agent-api` (`src/apps/agent_api.py`: `POST /ask` SSE, `POST /ask/{thread_id}
 1533749 на `inter/hw05-hw06`); SQL проходит AST-валидатор sqlglot
 (`application/services/validate_sql_service.py`) и исполняется под read-only ролью `agent_ro`;
 веб-вход (S52–S54) — `frontend` (NiceGUI) и `auth` (JWT) за дверью `Envoy`: наружу
-публикуется только `127.0.0.1:${GATEWAY_PORT}`, `/api/*` защищён cookie-JWT, сервисы не
+публикуется только `127.0.0.1:${GATEWAY_PORT}`, `/api/ask` (и `/api/ask/*`) защищён cookie-JWT, сервисы не
 имеют published-портов (ADR-012 v1.3);
 инфраструктура — compose из трёх сервисов данных (PostgreSQL 17 + pgvector, Neo4j, Valkey);
 наблюдаемость — JSONL-трейсер и консольные события + писатель `query_trace`/`agent_audit`

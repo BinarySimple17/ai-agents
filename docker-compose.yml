@@ -321,7 +321,9 @@ services:
     container_name: hw-text2sql-envoy
     # Entrypoint рендерит issuer/audience/cookie из AUTH_* (один источник с auth
     # и agent-api) и запускает envoy; healthcheck валидирует отрендеренный файл.
-    entrypoint: ["/usr/local/bin/gateway-entrypoint.sh"]
+    # Запуск через sh: bind-mount на Linux сохраняет режим файла из git (100644),
+    # прямой exec скрипта без exec-бита невозможен.
+    entrypoint: ["/bin/sh", "/usr/local/bin/gateway-entrypoint.sh"]
     command: ["--log-level", "info"]
     environment:
       AUTH_JWT_ISSUER: ${AUTH_JWT_ISSUER:-text-to-sql-auth}

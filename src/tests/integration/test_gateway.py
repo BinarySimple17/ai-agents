@@ -20,6 +20,7 @@ import pytest
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ASK = "/api/ask"
 _LOGIN = "/auth/login"
+_COOKIE_NAME = os.getenv("AUTH_COOKIE_NAME", "auth_token")
 # > GUARD_MAX_INPUT_CHARS (по умолчанию 8000) — отказ guardrails до запуска графа
 # (без LLM). Порог берём из окружения, чтобы тест не запускал реальный прогон,
 # если стенд поднят с другим лимитом.
@@ -63,7 +64,7 @@ def auth_token(gateway_url: str) -> str:
     """Один вход на сессию тестов: cookie-лимит auth не тратится каждым тестом."""
     with httpx.Client(base_url=gateway_url, follow_redirects=False, timeout=30.0) as client:
         _login(client)
-        token = client.cookies.get("auth_token")
+        token = client.cookies.get(_COOKIE_NAME)
     assert token
     return token
 
@@ -81,7 +82,7 @@ def _login(client: httpx.Client) -> str:
     user, password = _demo_credentials()
     response = client.post(_LOGIN, data={"username": user, "password": password})
     assert response.status_code == 303, response.text
-    assert "auth_token=" in response.headers.get("set-cookie", "")
+    assert f"{_COOKIE_NAME}=" in response.headers.get("set-cookie", "")
     return user
 
 
@@ -109,7 +110,7 @@ def test_api_without_cookie_is_rejected_by_gateway(gateway: httpx.Client) -> Non
 
 
 def test_api_with_foreign_cookie_is_rejected(gateway: httpx.Client) -> None:
-    gateway.cookies.set("auth_token", "not-a-valid-jwt")
+    gateway.cookies.set(_COOKIE_NAME, "not-a-valid-jwt")
     response = gateway.post(_ASK, json={"question": "Сколько заказов?"})
     assert response.status_code == 401
     assert response.headers.get("server") == "text-to-sql-gateway"
@@ -147,7 +148,7 @@ def test_api_prefix_does_not_proxy_internal_endpoints(
     gateway: httpx.Client, auth_token: str
 ) -> None:
     """R6/C2: /api/* — не общий прокси; /api/metrics и др. — 404 даже с cookie."""
-    gateway.cookies.set("auth_token", auth_token)
+    gateway.cookies.set(_COOKIE_NAME, auth_token)
     for path in ("/api/metrics", "/api/livez", "/api/readyz"):
         response = gateway.get(path)
         assert response.status_code == 404, path
@@ -172,7 +173,7 @@ def test_page_requires_login_and_is_served_with_cookie(gateway: httpx.Client) ->
 
 def test_identity_passes_gate_with_valid_cookie(gateway: httpx.Client, auth_token: str) -> None:
     """Cookie, проверенная дверью, доходит до agent-api: отказ guardrails 422 (без LLM)."""
-    gateway.cookies.set("auth_token", auth_token)
+    gateway.cookies.set(_COOKIE_NAME, auth_token)
     response = gateway.post(_ASK, json={"question": _TOO_LONG_QUESTION})
     assert response.status_code == 422, response.text
     assert response.json()["code"] == "input_too_long"
@@ -180,7 +181,7 @@ def test_identity_passes_gate_with_valid_cookie(gateway: httpx.Client, auth_toke
 
 def test_spoofed_input_does_not_affect_identity(gateway: httpx.Client, auth_token: str) -> None:
     """R10: подставленные identity-заголовки не меняют исход проверки cookie."""
-    gateway.cookies.set("auth_token", auth_token)
+    gateway.cookies.set(_COOKIE_NAME, auth_token)
     response = gateway.post(
         _ASK,
         json={"question": _TOO_LONG_QUESTION},

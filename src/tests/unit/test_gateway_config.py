@@ -7,9 +7,13 @@
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 from pydantic import SecretStr
 
@@ -92,10 +96,12 @@ def _compose() -> dict:
     return yaml.safe_load(_COMPOSE_YAML.read_text(encoding="utf-8"))
 
 
-def _env_default(raw: str) -> str:
-    """`${VAR:-default}` из compose (интерполяцию делает docker compose, не YAML)."""
-    match = re.fullmatch(r"\$\{[A-Z_]+:-(.*)\}", raw)
-    return match.group(1) if match else raw
+def _env_resolved(raw: str) -> str:
+    """`${VAR:-default}` так, как его разрешает docker compose: env важнее дефолта."""
+    match = re.fullmatch(r"\$\{([A-Z_]+):-(.*)\}", raw)
+    if match is None:
+        return raw
+    return os.getenv(match.group(1), match.group(2))
 
 
 def _render_envoy() -> dict:
@@ -103,7 +109,7 @@ def _render_envoy() -> dict:
     text = _ENVOY_YAML.read_text(encoding="utf-8")
     env = _compose()["services"]["envoy"]["environment"]
     for key in ("AUTH_JWT_ISSUER", "AUTH_JWT_AUDIENCE", "AUTH_COOKIE_NAME"):
-        text = text.replace("${" + key + "}", _env_default(env[key]))
+        text = text.replace("${" + key + "}", _env_resolved(env[key]))
     assert "${" not in text, "в envoy.yaml остались неразрешённые плейсхолдеры"
     return yaml.safe_load(text)
 
@@ -182,8 +188,10 @@ def test_access_log_path_has_no_query_string() -> None:
     """R5: в query может быть access_token — log только query-free путь."""
     json_format = _hcm()["access_log"][0]["typed_config"]["log_format"]["json_format"]
     assert json_format["path"] == "%PATH(NQ)%"
-    assert "%REQ(:PATH)%" not in str(json_format)
-    assert "cookie" not in json_format and "authorization" not in json_format
+    # Проверяем значения целиком: %REQ(COOKIE)%/%REQ(AUTHORIZATION)% тоже утёк бы.
+    rendered = str(json_format).lower()
+    assert "%req(:path)%" not in rendered
+    assert "cookie" not in rendered and "authorization" not in rendered
 
 
 def test_non_exposed_paths_return_404_without_upstream() -> None:
@@ -250,15 +258,65 @@ def test_jwt_is_required_for_api_and_only_from_cookie(tmp_path) -> None:
 def test_compose_env_values_render_into_gateway() -> None:
     """Один источник истины: compose передаёт AUTH_* — entrypoint рендерит шаблон."""
     envoy_service = _compose()["services"]["envoy"]
-    assert envoy_service["entrypoint"] == ["/usr/local/bin/gateway-entrypoint.sh"]
+    # sh-префикс: bind-mount сохраняет 100644, прямой exec скрипта на Linux невозможен.
+    assert envoy_service["entrypoint"][0] in {"/bin/sh", "sh"}
+    assert envoy_service["entrypoint"][-1].endswith("gateway-entrypoint.sh")
     assert "/tmp/envoy.yaml" in " ".join(envoy_service["healthcheck"]["test"])
     assert set(envoy_service["environment"]) == {
         "AUTH_JWT_ISSUER",
         "AUTH_JWT_AUDIENCE",
         "AUTH_COOKIE_NAME",
     }
-    assert "${AUTH_JWT_ISSUER}" in _ENVOY_YAML.read_text(encoding="utf-8")
-    assert "${AUTH_COOKIE_NAME}" in _ENVOY_YAML.read_text(encoding="utf-8")
+    template = _ENVOY_YAML.read_text(encoding="utf-8")
+    for name in envoy_service["environment"]:
+        assert "${" + name + "}" in template, f"{name} не рендерится из окружения"
+
+
+def test_gateway_entrypoint_renders_and_rejects_unsafe_values(tmp_path: Path) -> None:
+    """Реальный скрипт: подстановка значений и защита sed от инъекции (не только YAML)."""
+    sh = shutil.which("sh")
+    if sh is None:
+        pytest.skip("POSIX sh недоступен на этой платформе")
+    script = _REPO_ROOT / "infra" / "gateway" / "docker-entrypoint.sh"
+    template = tmp_path / "envoy.yaml"
+    template.write_text(
+        'issuer: "${AUTH_JWT_ISSUER}"\n'
+        'audiences: ["${AUTH_JWT_AUDIENCE}"]\n'
+        'from_cookies: ["${AUTH_COOKIE_NAME}"]\n',
+        encoding="utf-8",
+    )
+    rendered = tmp_path / "rendered.yaml"
+    base_env = {
+        **os.environ,
+        "AUTH_JWT_ISSUER": "custom-issuer",
+        "AUTH_JWT_AUDIENCE": "custom-aud",
+        "AUTH_COOKIE_NAME": "custom_cookie",
+        "ENVOY_TEMPLATE_PATH": str(template),
+        "ENVOY_RENDERED_PATH": str(rendered),
+        "ENVOY_RENDER_ONLY": "1",
+    }
+    result = subprocess.run(
+        [sh, str(script)], env=base_env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    text = rendered.read_text(encoding="utf-8")
+    assert "custom-issuer" in text
+    assert "custom-aud" in text
+    assert "custom_cookie" in text
+    assert "${" not in text
+
+    for unsafe in ("evil|value", "x&y", ""):
+        result = subprocess.run(
+            [sh, str(script)],
+            env={**base_env, "AUTH_JWT_ISSUER": unsafe},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 1
+        assert "AUTH_JWT_ISSUER" in result.stderr
+        if unsafe:
+            assert unsafe not in result.stderr  # значение не эхоится в лог
 
 
 def test_identity_headers_are_stripped_and_service_headers_untouched() -> None:

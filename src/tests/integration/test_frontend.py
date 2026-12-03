@@ -339,6 +339,13 @@ def test_stream_transport_substitutions_are_js_literals() -> None:
         assert placeholder not in script
 
 
+def test_stream_transport_redirects_on_gateway_401() -> None:
+    """401 двери (plain-text) — редирект на /login до разбора тела/общей ошибки."""
+    script = frontend._stream_script()
+    assert "window.location.assign('/login')" in script
+    assert script.index("response.status === 401") < script.index("!response.ok")
+
+
 def test_stream_transport_is_valid_javascript(tmp_path) -> None:
     """Скрипт транспорта — синтаксически валидный JS (node --check, если есть node)."""
     node = shutil.which("node")

@@ -283,9 +283,9 @@ components:
       description: |
         JWT сервиса `auth` в cookie `auth_token` (HttpOnly, SameSite=Lax) —
         так его видит браузер после входа (S53). Приоритетнее `bearerAuth`:
-        cookie проверяется до заголовка, пустой/битый cookie — 401 без
-        fallback на Bearer. Имя cookie — настройка `AUTH_COOKIE_NAME`
-        (S54/ADR-012 v1.3).
+        невалидный cookie — 401 без fallback на Bearer; cookie отсутствует —
+        используется `Authorization: Bearer` (CLI/интеграции). Имя cookie —
+        настройка `AUTH_COOKIE_NAME` (S54/ADR-012 v1.3).
   responses:
     Unauthorized:
       description: |

@@ -81,7 +81,7 @@
 1. **`agent-api` — FastAPI + uvicorn, один процесс.** Вход:
    `POST /ask` (SSE), `POST /ask/{thread_id}/resume` (SSE), `GET /livez`,
    `GET /readyz`, `GET /metrics`. Наружу не публикуется: перед ним Envoy (S54),
-   который проверяет cookie-JWT и маршрутизирует `/api/*`; `agent-api`
+   который проверяет cookie-JWT и маршрутизирует `/api/ask` (и `/api/ask/*`); `agent-api`
    повторно проверяет подпись за портом `AuthProvider` (§3.1 п.6). В compose
    контейнер слушает `0.0.0.0` **только внутри internal-сети** (порт не
    публикуется); bind-guard не-loopback реализован у `auth` (`SERVICE_BIND_PRIVATE_NET`),
@@ -197,7 +197,7 @@
   4.1.0, bind `FRONTEND_HOST`/`FRONTEND_PORT` (loopback; в compose — 0.0.0.0
   только внутри internal-сети), страницы `/login` и `/` (страница агента).
   Наружу не публикуется; за Envoy (S54).
-- **Прокси `/api/*` снят в S54 (R3):** Envoy маршрутизирует `/api/*` в
+- **Прокси `/api/*` снят в S54 (R3):** Envoy маршрутизирует `/api/ask` (и `/api/ask/*`) в
   `agent-api` по allow-list, ответы (SSE, коды, тела `{code,message}`,
   `Retry-After`, heartbeat) идут байт-в-байт без промежуточного кода. Своих
   проверок ввода, ретраев и авто-реконнекта фронтенд не добавляет: `/ask` не
