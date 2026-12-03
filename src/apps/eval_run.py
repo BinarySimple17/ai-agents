@@ -66,6 +66,10 @@ class _Run:
     # переисполняет текст модели (ruling ARCH-GATE S55).
     rows: tuple[dict[str, Any], ...]
     truncated: bool
+    # Один вопрос не должен валить весь сет: исключение прогона фиксируется
+    # (fatal), а отчёт продолжается (прецедент: BL-059 crash на Decimal).
+    fatal: bool = False
+    error: str = ""
 
 
 def _git(*args: str) -> str:
@@ -120,8 +124,33 @@ def _plan_fields(state: dict[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...
 
 
 def _run_question(container: Container, question: EvalQuestion, token: str) -> _Run:
-    """Один вопрос через реальный FSM; identity — проверенный dev-токен."""
+    """Один вопрос через реальный FSM; identity — проверенный dev-токен.
+
+    Исключение прогона (дефект продукта/инфры) не прерывает сет: кейс помечается
+    `fatal`, отчёт доходит до конца (BL-059-инцидент: crash на одном агрегате
+    убивал весь живой прогон).
+    """
     user_id = container.auth_provider.verify(token)
+    try:
+        return _run_once(container, question, user_id)
+    except Exception as exc:  # noqa: BLE001 — граница eval-раннера: один кейс
+        return _Run(
+            question=question,
+            user_id=user_id,
+            outcome="fail",
+            trace_id=None,
+            sql=None,
+            plan_tables=(),
+            edge_ids=(),
+            answer_text="",
+            rows=(),
+            truncated=False,
+            fatal=True,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+
+
+def _run_once(container: Container, question: EvalQuestion, user_id: str) -> _Run:
     result = container.answer_question.run(question.question, user_id=user_id)
     state = result.state or {}
     outcome = str(result.outcome) if result.outcome is not None else _CLARIFICATION_OUTCOME
@@ -162,6 +191,17 @@ def _trace_metrics(record: TraceMetricsRecord | None) -> TraceMetrics | None:
 
 def _negative_case(run: _Run, trace: TraceMetrics | None) -> CaseResult:
     question = run.question
+    if run.fatal:
+        return CaseResult(
+            id=question.id,
+            scene=question.scene,
+            user=question.user,
+            positive=False,
+            outcome=run.outcome,
+            verification=FAIL,
+            trace=trace,
+            reason=f"crash прогона: {run.error}",
+        )
     forbidden = {name.lower() for name in question.forbidden_tables}
     leaked_tables = forbidden & (
         {_table_name(table) for table in run.plan_tables} | _sql_tables(run.sql)
@@ -196,6 +236,18 @@ def _positive_case(
     container: Container, run: _Run, trace: TraceMetrics | None, rights_tables: list[str]
 ) -> CaseResult:
     question = run.question
+    if run.fatal:
+        return CaseResult(
+            id=question.id,
+            scene=question.scene,
+            user=question.user,
+            positive=True,
+            outcome=run.outcome,
+            verification=FAIL,
+            join_ok=False if question.gold_edge_ids else None,
+            trace=trace,
+            reason=f"crash прогона: {run.error}",
+        )
     if run.outcome != "done" or not run.sql:
         return CaseResult(
             id=question.id,
