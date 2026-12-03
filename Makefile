@@ -3,7 +3,7 @@
 
 SHELL := /bin/bash
 
-.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate index-knowledge sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
+.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate auth-keys index-knowledge sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
 
 # Полная установка + верификация с чистого состояния
 # (в Makefile — через `bash init.sh`: на Windows make гоняет рецепты через
@@ -89,6 +89,10 @@ infra-obs-down:
 # секреты — только из .env (S00 правило 4), не из кода.
 infra-migrate:
 	uv run --env-file .env alembic upgrade head
+
+# Пара ключей JWT для сервиса auth (S53): .secrets/ вне git, без перезаписи.
+auth-keys:
+	uv run python scripts/generate-auth-keys.py
 
 # --- Harness ---
 

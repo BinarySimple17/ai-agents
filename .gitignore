@@ -10,6 +10,8 @@
 
 # Секреты: ключи LLM-шлюза — только в .env (см. AGENTS.md: Constraints)
 .env
+# Ключи JWT сервиса auth (S53): пара генерируется `make auth-keys` вне git
+.secrets/
 
 # Python / uv
 .venv/

@@ -1,6 +1,6 @@
 # C4 Level 2 — Container
 
-- **Статус:** каноническая схема v2.3 (2026-12-02 — S52/feat-029: в блоке V5 появился сервис `frontend` (FastAPI + NiceGUI, один worker) — страницы `/login` и `/`, серверная cookie-сессия, временный прокси `/api/*` до S54; v2.2 — 2026-12-02 — S18/feat-018: Observability Plane built в блоке V5 (Jaeger/Prometheus/Grafana, профиль compose, OTLP/HTTP, конфигурация `infra/observability/`); v2.1 — 2026-12-02 — S50: блок «V5 (построено): синхронный `agent-api`» между as-is MVP и целевым N1 (ADR-012, BL-028); v2.0 — 2026-12-02 — S36: два блока «as-is: MVP на compose» / «целевой контур N1 (не построен)», факт-синхронизация: валидатор в `application/services`, очередь arq — не Streams (BL-053), дедлайн прогона — FSM-гвард `deadline_at`, Streamlit-демо не строится (D-040); v1.9 — 2026-11-21, S09: пул agent_planner +INSERT заявок `agent_edge_proposals`, миграция 0009, D-030; v1.8 — 2026-11-18: развёртывание N1 — `agent-api` FastAPI/uvicorn + `agent-worker` arq, k8s, NetworkPolicy, OTel; v1.7 — Neo4j вместо AGE; v1.6 — решения владельца FIX-005; v1.5 — ревизия 02 + SAP)
+- **Статус:** каноническая схема v2.4 (2026-12-03 — S53/feat-030: в блоке V5 сервис `auth` — `/auth/login`, `/auth/jwks.json`, JWT RS256; `agent-api` проверяет подпись `JwtAuthProvider`; пароли — схема `auth` в БД агента. v2.3 (2026-12-02 — S52/feat-029: в блоке V5 появился сервис `frontend` (FastAPI + NiceGUI, один worker) — страницы `/login` и `/`, серверная cookie-сессия, временный прокси `/api/*` до S54; v2.2 — 2026-12-02 — S18/feat-018: Observability Plane built в блоке V5 (Jaeger/Prometheus/Grafana, профиль compose, OTLP/HTTP, конфигурация `infra/observability/`); v2.1 — 2026-12-02 — S50: блок «V5 (построено): синхронный `agent-api`» между as-is MVP и целевым N1 (ADR-012, BL-028); v2.0 — 2026-12-02 — S36: два блока «as-is: MVP на compose» / «целевой контур N1 (не построен)», факт-синхронизация: валидатор в `application/services`, очередь arq — не Streams (BL-053), дедлайн прогона — FSM-гвард `deadline_at`, Streamlit-демо не строится (D-040); v1.9 — 2026-11-21, S09: пул agent_planner +INSERT заявок `agent_edge_proposals`, миграция 0009, D-030; v1.8 — 2026-11-18: развёртывание N1 — `agent-api` FastAPI/uvicorn + `agent-worker` arq, k8s, NetworkPolicy, OTel; v1.7 — Neo4j вместо AGE; v1.6 — решения владельца FIX-005; v1.5 — ревизия 02 + SAP)
 - **Требования prd.md:** FR-1…FR-14 (контур целиком), NFR-1 (p95/TTFT), NFR-7 (смена провайдера конфигом)
 - **Связанные:** ADR-002 (state machine), ADR-003 (хранилища: PG + Neo4j), ADR-005 (RBAC, AuthProvider, рубеж БД), ADR-006 (реестр-SoT, синк снапшота графа), ADR-007 (роутер моделей), ADR-008 (принудительные форматы), ADR-009 (кэш), ADR-010 (Observability Plane), ADR-013 (разделение control/data plane — после ДЗ-06); code-architecture-draft.md (слои и порты); observability.md (сигналы); security.md §5 (сеть)
 
@@ -45,9 +45,10 @@ graph TB
     U["Пользователь<br/>(браузер: cookie серверной сессии; Bearer — на сервере)"]
     CLI["CLI (apps/cli --fsm --token)<br/>локальный контур ДЗ"]
 
-    subgraph V5 ["контур входа V5 — два процесса (Python 3.13, FastAPI/uvicorn)"]
+    subgraph V5 ["контур входа V5 — три процесса (Python 3.13, FastAPI/uvicorn)"]
         FE["frontend (src/apps/frontend.py)<br/>FastAPI + NiceGUI, один worker<br/>/login · / — страница агента<br/>cookie `frontend_session` — id серверной сессии (HttpOnly)<br/>прокси /api/* → agent-api (временный шов до S54)"]
-        API["agent-api (src/apps/agent_api.py)<br/>POST /ask — SSE · POST /ask/{thread_id}/resume — SSE<br/>GET /livez · GET /readyz (PG+Valkey) · GET /metrics<br/>verify identity → прогон; один контейнер; один прогон (503)"]
+        AUTH["auth (src/apps/auth_service.py)<br/>POST /auth/login — пароль → RS256-JWT в cookie auth_token<br/>GET /auth/jwks.json · GET /auth/livez<br/>схема auth (auth_owner): пароли вне агентных ролей"]
+        API["agent-api (src/apps/agent_api.py)<br/>POST /ask — SSE · POST /ask/{thread_id}/resume — SSE<br/>GET /livez · GET /readyz (PG+Valkey) · GET /metrics<br/>verify identity (JWT) → прогон; один контейнер; один прогон (503)"]
         FSM["FSM на коде (orchestration + application)<br/>тот же GraphRunner.run/resume (синхронный)<br/>SSE-sink трейсера → события status/clarify/result"]
     end
 
@@ -68,6 +69,8 @@ graph TB
 
     U -->|"вход, вопрос"| FE
     FE -->|"Bearer (серверный прокси, cookie сессии)"| API
+    FE -.->|"POST /auth/login (S54: через Envoy)"| AUTH
+    AUTH -->|"пароли (схема auth)"| PG
     CLI --> FSM
     API --> FSM
     API -->|"readyz: ping"| PG
@@ -84,8 +87,8 @@ graph TB
 ```
 
 > Блок V5 — **построенный этап** (S50, feat-027; ADR-012): синхронный вход,
-> очередь и воркеры **не строятся** — это целевой N1 ниже. Оба сервиса наружу
-> не публикуются (bind `127.0.0.1`); Envoy и JWT — S53/S54. `frontend` (S52)
+> очередь и воркеры **не строятся** — это целевой N1 ниже. Три сервиса наружу
+> не публикуются (bind `127.0.0.1`); Envoy — S54, JWT уже построен (S53). `frontend` (S52)
 > — страницы входа и агента; токен в браузере не хранится (cookie — id
 > серверной сессии, токен — в памяти сервиса), `/api/*` — временный серверный
 > прокси до маршрутизации Envoy (S54). SSE-контракт —

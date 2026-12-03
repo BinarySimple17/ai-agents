@@ -25,6 +25,26 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 LOCAL_LLM_BASE_URL = "http://127.0.0.1:1234/v1"
 
 
+def _parse_secret_pairs(raw: SecretStr, env_name: str) -> dict[str, str]:
+    """``"ключ:значение,…"`` → dict; мусор и дубликаты — ValueError (fail-fast).
+
+    Общий парсер dev-токенов и демо-паролей auth: опечатка в конфигурации
+    аутентификации не должна молча превращаться в fail-closed-отказ в рантайме.
+    """
+    pairs: dict[str, str] = {}
+    value = raw.get_secret_value().strip()
+    if not value:
+        return {}
+    for entry in value.split(","):
+        key, sep, secret = entry.strip().partition(":")
+        if not sep or not key or not secret:
+            raise ValueError(f"{env_name}: ожидается 'ключ:значение' — обе части непусты")
+        if key in pairs:
+            raise ValueError(f"{env_name}: дубликат ключа '{key}'")
+        pairs[key] = secret
+    return pairs
+
+
 class Settings(BaseSettings):
     """Все параметры приложения; валидация обязательных — при первом создании.
 
@@ -190,6 +210,45 @@ class Settings(BaseSettings):
     # вход. Cookie — непрозрачный id (не токен), живёт на сервере (R3).
     frontend_session_ttl_s: int = Field(default=8 * 3600, gt=0)
 
+    # --- Сервис auth (S53/feat-030; BL-047 этап 3, ADR-005) ---
+    # Bind 127.0.0.1: наружу — только Envoy (S54), как у agent-api/frontend.
+    auth_host: str = "127.0.0.1"
+    auth_port: int = Field(default=8001, gt=0, lt=65536)
+    # Режим проверки токена агентом: dev — AGENT_DEV_TOKENS (CLI/ДЗ), jwt —
+    # подпись публичным ключом сервиса auth (production-контур, BL-047).
+    auth_provider: Literal["dev", "jwt"] = "dev"
+    # JWT: алгоритм фиксирован конфигом и НЕ берётся из токена (BL-047 п.4;
+    # RS256 — асимметричная подпись: токены выпускает только auth).
+    auth_jwt_algorithm: Literal["RS256"] = "RS256"
+    # Пути ключей задаются явно (.env): пусто — jwt-контур не стартует
+    # (fail-fast, без автогенерации и дефолтных путей к секретам — R5 S53).
+    auth_jwt_private_key_path: Path | None = None
+    auth_jwt_public_key_path: Path | None = None
+    # kid — идентификатор ключа в JWKS: потребители выбирают ключ по нему
+    # (ротации в v1 нет — один ключ).
+    auth_jwt_kid: str = "auth-1"
+    # iss/aud — обязательные claims (BL-047 п.4: проверяются оба).
+    auth_jwt_issuer: str = "text-to-sql-auth"
+    auth_jwt_audience: str = "agent-api"
+    # Срок жизни токена: 8 ч — рабочая смена; refresh-токенов в v1 нет
+    # (BL-047 п.6: отзыв — снятием роли в таблицах прав, со следующего запроса).
+    auth_token_ttl_s: int = Field(default=8 * 3600, gt=0)
+    # Cookie токена: HttpOnly + SameSite=Lax; Secure включается за TLS (Envoy):
+    # на локальном http браузер Secure-cookie не отправит (ловушка 5 плана S53).
+    auth_cookie_name: str = "auth_token"
+    auth_cookie_secure: bool = False
+    # Лимит попыток входа (security §3, BL-047 п.3): два независимых бакета —
+    # по адресу (отсекает перебор по многим именам) и по логину (точечно).
+    # 20/мин и 5/мин — порядок величины RATE_LIMIT_USER=10 у /ask (решение S53 R4).
+    auth_login_rate_per_min_ip: int = Field(default=20, gt=0)
+    auth_login_rate_per_min_login: int = Field(default=5, gt=0)
+    # Демо-пароли "user_id:password,..." для идемпотентного сида при старте auth
+    # (в git не попадают; пусто — сидов нет; существующий хэш не перезаписывается).
+    auth_demo_users: SecretStr = SecretStr("")
+    # Пароль роли auth_owner (создаёт миграция 0014). Пусто — auth не стартует
+    # (fail-fast в AuthRuntime.build; SecretStr без дефолта-секрета — S00 правило 4).
+    auth_owner_password: SecretStr = SecretStr("")
+
     # --- Guardrails времени выполнения (S51/feat-028; security §3) ---
     # I1: максимум символов вопроса — кодовых точек, не байтов (кириллица —
     # 2 байта/символ). 8000 — канон security §3; считается по тексту ПОСЛЕ
@@ -237,7 +296,8 @@ class Settings(BaseSettings):
     # u_analyst/u_logist/u_hr — миграция 0003); секрет — в .env, не в коде.
     # SecretStr (ревью S05 Important-2): как пароли — иначе token попадает в
     # repr(Settings) мимо гварда test_secret_never_leaks_into_repr.
-    # Production — OIDCAuth за тем же портом (вне скоупа MVP). Пусто —
+    # Production — JwtAuthProvider (AUTH_PROVIDER=jwt, S53) за тем же портом.
+    # Пусто —
     # DevTokenAuth отклоняет любой токен (fail-closed); CLI --fsm требует
     # --token (сырой --user verify не проходит).
     agent_dev_tokens: SecretStr = SecretStr("")
@@ -294,6 +354,19 @@ class Settings(BaseSettings):
         return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
     @property
+    def auth_owner_dsn(self) -> str:
+        """DSN сервиса auth: учётка POSTGRES_DSN → auth_owner/AUTH_OWNER_PASSWORD.
+
+        Отдельная роль-владелец схемы `auth` (ADR-005: агент не прикасается к
+        паролям; миграция 0014). Пароль — SecretStr, в DSN только подстановка;
+        спецсимволы URL-экранируются. Возвращает str с паролем — не логировать.
+        """
+        parts = urlsplit(self.postgres_dsn.get_secret_value())
+        password = quote(self.auth_owner_password.get_secret_value(), safe="")
+        netloc = f"auth_owner:{password}@{parts.netloc.rpartition('@')[2]}"
+        return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
+    @property
     def dev_token_map(self) -> dict[str, str]:
         """``AGENT_DEV_TOKENS`` "user_id:token,…" → {user_id: token} (fail-fast на мусоре).
 
@@ -302,18 +375,16 @@ class Settings(BaseSettings):
         означала бы fail-closed-отказ в рантайме там, где нужна демонстрация
         (fail-fast на старте процесса).
         """
-        tokens: dict[str, str] = {}
-        raw = self.agent_dev_tokens.get_secret_value().strip()
-        if not raw:
-            return {}
-        for entry in raw.split(","):
-            user_id, sep, token = entry.strip().partition(":")
-            if not sep or not user_id or not token:
-                raise ValueError("AGENT_DEV_TOKENS: ожидается 'user_id:token' — обе части непусты")
-            if user_id in tokens:
-                raise ValueError(f"AGENT_DEV_TOKENS: дубликат user_id '{user_id}'")
-            tokens[user_id] = token
-        return tokens
+        return _parse_secret_pairs(self.agent_dev_tokens, "AGENT_DEV_TOKENS")
+
+    @property
+    def auth_demo_map(self) -> dict[str, str]:
+        """``AUTH_DEMO_USERS`` "user_id:password,…" → {user_id: password}.
+
+        Демо-пароли локального стенда (в git не попадают): идемпотентный сид при
+        старте сервиса auth; пусто — сидов нет (прод заводит пользователей вручную).
+        """
+        return _parse_secret_pairs(self.auth_demo_users, "AUTH_DEMO_USERS")
 
 
 def load_settings() -> Settings:

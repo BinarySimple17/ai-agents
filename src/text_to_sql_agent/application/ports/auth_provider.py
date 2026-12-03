@@ -7,7 +7,8 @@
 resolve_access fail-closed, если verified identity в state не пришла.
 
 MVP — DevTokenAuth (dev-токены демо-пользователей из ``Settings``), production —
-OIDCAuth (JWKS-верификация JWT, вне скоупа MVP; S00:88).
+JwtAuthProvider (S53: RS256, проверка подписи/срока/``iss``/``aud``; алгоритм из
+Settings, S00:88).
 
 Fail-closed (S00 правило 8): пустой/неизвестный токен — типизированный отказ
 `AuthenticationError`, дефолтного пользователя нет.

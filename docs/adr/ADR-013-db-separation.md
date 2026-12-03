@@ -65,7 +65,7 @@ GRANT — поправка владельца к R5), молчаливое ос�
 
 1. **Топология** (по DSN-карте отчёта §3): control plane — БД агента (`agent_*`,
    `settings_version`, `query_trace`, `agent_audit`, `agent_knowledge`/pgvector,
-   права-реестр `agent_permissions`); data plane — бизнес-источник (7 таблиц стенда,
+   права-реестр `agent_permissions`, с S53 — схема `auth` с паролями входа); data plane — бизнес-источник (7 таблиц стенда,
    в перспективе — внешние БД по ADR-011).
 2. **Две независимые истории Alembic** (R8): применённые миграции не правятся (D-028);
    при split — новые истории, RLS DDL переезжает в бизнес-историю (re-homing, не

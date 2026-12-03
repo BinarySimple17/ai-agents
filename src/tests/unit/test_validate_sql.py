@@ -566,6 +566,7 @@ class TestSchemaDenyList:
             "SELECT table_name FROM information_schema.tables",
             "SELECT role FROM agent_permissions",
             "SELECT trace_id FROM agent_query_trace",  # agent_*-префикс
+            "SELECT password_hash FROM auth.auth_users",  # схема сервиса auth (0014)
         ],
     )
     def test_service_schemas_denied(self, sql: str):

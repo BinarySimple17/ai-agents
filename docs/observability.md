@@ -107,7 +107,8 @@ OTel trace id текущего прогона (у `llm.*`/`graph.node` его в
 ```
 
 - **События:** старт/терминал FSM (статусы — er-data-model), аудит-события
-  security §2 (`identity_rejected`, `degrade`, `validator_reject`,
+  security §2 (`identity_rejected`, `login_failed` — S53/feat-030: JSON-строка
+  сервиса auth в stdout с именем пользователя, без пароля и хэша; `degrade`, `validator_reject`,
   `guardrail_block`, `budget_stop`, `overflow`, `short_circuit`,
   `retry_exhausted`, `rate_limited`), `llm_call` / `llm_timeout` / `breaker_open`,
   запись трейса — все с `trace_id`; `trace_write_failed` (S49) — сбой записи строки

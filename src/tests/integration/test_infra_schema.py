@@ -230,6 +230,31 @@ def test_agent_ro_reads_business_only(agent_ro_conn):
             _expect_denied(agent_ro_conn, cur, f"SELECT * FROM {denied} LIMIT 1")
 
 
+def test_auth_schema_closed_to_agent_roles(admin_conn, agent_ro_conn):
+    """S53/0014 (ADR-005): схема `auth` с паролями закрыта для всех агентных ролей.
+
+    Положительный контроль под владельцем — иначе 42501 мог бы означать «схемы
+    нет»; `has_schema_privilege` подтверждает отсутствие USAGE у остальных ролей.
+    """
+    roles = ("agent_ro", "agent_planner", "agent_trace", "registry_writer", "agent_analytics")
+    with admin_conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM auth.auth_users")
+        assert cur.fetchone()[0] >= 0  # владелец читает схему
+        cur.execute(
+            "SELECT rolname, has_schema_privilege(rolname, 'auth', 'USAGE') "
+            "FROM pg_roles WHERE rolname = ANY(%s)",
+            (list(roles),),
+        )
+        assert dict(cur.fetchall()) == dict.fromkeys(roles, False)
+
+    with agent_ro_conn.cursor() as cur:
+        _expect_denied(agent_ro_conn, cur, "SELECT password_hash FROM auth.auth_users")
+    # Второй агентный канал прав — planner: тот же отказ (SET LOCAL ROLE в транзакции)
+    with admin_conn.cursor() as cur:
+        cur.execute("SET LOCAL ROLE agent_planner")
+        _expect_denied(admin_conn, cur, "SELECT password_hash FROM auth.auth_users")
+
+
 def test_business_tables_rls_single_allowed_tables_policy(admin_conn):
     """0011 (S35, аудит E2): 7 бизнес-таблиц под RLS, ровно одна политика agent_ro
     `agent_ro_allowed_tables`; политики 0004 `agent_ro_requires_user_id` больше нет

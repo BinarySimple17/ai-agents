@@ -152,6 +152,13 @@ class FrontendRuntime:
                 "frontend_login_mode=dev допустим только на loopback-хосте "
                 f"(получено {settings.frontend_host!r}): dev-вход не публикуется наружу (R3)"
             )
+        if settings.frontend_login_mode == LOGIN_MODE_AUTH and settings.auth_provider == "dev":
+            # Иначе каждый запрос получил бы 401 на agent-api: пользователь вошёл
+            # через auth, а проверка осталась на dev-токенах (S53, контракт R3).
+            raise ValueError(
+                "frontend_login_mode=auth требует auth_provider=jwt: "
+                "cookie сервиса auth проверяется подписью, не dev-токенами"
+            )
         return cls(
             settings=settings,
             client=HttpAgentApiClient(

@@ -7,6 +7,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from text_to_sql_agent.application.ports.auth_provider import AuthProvider
@@ -41,6 +42,7 @@ from text_to_sql_agent.composition.trace_finalizer_runner import (
     TraceFinalizerRunner,
 )
 from text_to_sql_agent.config.settings import Settings, load_settings
+from text_to_sql_agent.infrastructure.auth.jwt_auth import JwtAuthProvider
 from text_to_sql_agent.infrastructure.cache.valkey_checkpointer import ValkeyCheckpointer
 from text_to_sql_agent.infrastructure.graph.neo4j_graph_store import Neo4jGraphStore
 from text_to_sql_agent.infrastructure.llm.openai_provider import OpenAIProvider
@@ -108,6 +110,29 @@ class Container:
                     close()
                 except Exception:
                     continue
+
+
+def _build_auth_provider(settings: Settings) -> AuthProvider:
+    """Адаптер identity: `dev` (dev-токены) или `jwt` (подпись сервиса auth).
+
+    S53/feat-030, рулинг R3 ARCH-GATE: агент — resource server, проверка до
+    запуска графа. `jwt` без публичного ключа — отказ сборки: контур входа не
+    должен тихо ослабнуть до dev.
+    """
+    if settings.auth_provider == "dev":
+        return DevTokenAuth(settings.dev_token_map)
+    public_key_path = settings.auth_jwt_public_key_path
+    if public_key_path is None:
+        raise ValueError(
+            "AUTH_PROVIDER=jwt без AUTH_JWT_PUBLIC_KEY_PATH — отказ сборки "
+            "(ключи создаются `make auth-keys`, R5 ARCH-GATE S53)"
+        )
+    return JwtAuthProvider.from_public_key_file(
+        Path(public_key_path),
+        algorithm=settings.auth_jwt_algorithm,
+        issuer=settings.auth_jwt_issuer,
+        audience=settings.auth_jwt_audience,
+    )
 
 
 def build_container(
@@ -248,7 +273,9 @@ def build_container(
     # (ruling R4: verify в точке входа, сырой user_id не проходит).
     permission_store = permission_store or PgPermissionStore(settings.agent_planner_dsn)
     resolve_access_service = ResolveAccessService(permission_store)
-    auth_provider: AuthProvider = DevTokenAuth(settings.dev_token_map)
+    # Identity (S05 + S53): адаптер выбирается настройкой AUTH_PROVIDER; jwt без
+    # публичного ключа — отказ сборки, тихого отката в dev нет (R3/R5 S53).
+    auth_provider = _build_auth_provider(settings)
     # Рубеж безопасности (S11/feat-011): валидация детерминированная (БЕЗ LLM);
     # каталог мира — тот же PermissionStore (data_catalog, SoT agent_data_sources
     # — BL-009) на каждый запрос, инъекция фейка — юнит-тесты wiring

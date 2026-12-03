@@ -52,7 +52,7 @@
 
 - **История диалога / мульти-turn** — одиночный «вопрос → ответ» (v1).
 - **DDL/DML** — только `SELECT`; read-only роль — единственный канал исполнения.
-- **Реальный SSO** — MVP `DevTokenAuth`; OIDC — production-конфигурация порта AuthProvider (ADR-005).
+- **Реальный SSO** — MVP `DevTokenAuth`; production — свой сервис `auth` (S53: JWT RS256, проверка подписи публичным ключом в `agent-api` — ADR-005). OIDC — не production-дефолт.
 - **Per-user гранты в PostgreSQL** — права как данные + AST-валидатор (ADR-005); одна сервисная read-only роль.
 - **Очередь и воркеры** — v1 синхронный `agent-api`; очередь `agent-worker` (arq/Valkey) —
   целевой этап по триггерам роста (ADR-012 §3.4), ретрай/идемпотентность — BL-053.
