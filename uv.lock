@@ -2376,6 +2376,7 @@ dependencies = [
 dev = [
     { name = "import-linter" },
     { name = "pytest" },
+    { name = "pyyaml" },
     { name = "ruff" },
 ]
 
@@ -2408,6 +2409,7 @@ requires-dist = [
 dev = [
     { name = "import-linter", specifier = ">=2.17" },
     { name = "pytest", specifier = ">=8.3" },
+    { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "ruff", specifier = ">=0.9" },
 ]
 

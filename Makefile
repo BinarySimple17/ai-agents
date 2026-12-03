@@ -3,7 +3,7 @@
 
 SHELL := /bin/bash
 
-.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate auth-keys index-knowledge sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
+.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-gateway-up infra-gateway-down auth-keys index-knowledge sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
 
 # Полная установка + верификация с чистого состояния
 # (в Makefile — через `bash init.sh`: на Windows make гоняет рецепты через
@@ -65,9 +65,10 @@ infra-up:
 	docker compose exec -T postgres pg_isready -U postgres -d agent
 
 # Оба профиля (D-023/S18 R4): базовая инфра + плоскость телеметрии, если поднята.
-# Данные телеметрии и томов не удаляются (`down` без `-v`).
+# Профиль gateway (S54) гасится тоже — иначе `make infra-down` оставлял бы дверь
+# висеть. Данные телеметрии и томов не удаляются (`down` без `-v`).
 infra-down:
-	docker compose --profile observability --profile observability-alerts down
+	docker compose --profile gateway --profile observability --profile observability-alerts down
 
 # Observability Plane (S18/feat-018, ADR-010 §4): jaeger + prometheus + grafana.
 # --wait ждёт healthchecks (старт Grafana после healthy Prometheus).
@@ -93,6 +94,22 @@ infra-migrate:
 # Пара ключей JWT для сервиса auth (S53): .secrets/ вне git, без перезаписи.
 auth-keys:
 	uv run python -m apps.generate_auth_keys
+
+# Дверь прод-контура (S54/feat-031): Envoy + контейнеры frontend/auth/agent-api.
+# Миграции — до старта (схема auth и сид демо-пользователей обязательны), затем
+# `--wait` ждёт healthchecks; наружу публикуется только 127.0.0.1:${GATEWAY_PORT}.
+infra-gateway-up: infra-up
+	@test -f .secrets/auth-jwt.pem -a -f .secrets/auth-jwt.pub.pem || \
+		{ echo "Нет ключей JWT — выполните: make auth-keys (S53)"; exit 2; }
+	# Миграции — до старта сервисов (не через $(MAKE): на Windows путь make с
+	# пробелами/скобками ломает sh-обёртку рецепта).
+	uv run --env-file .env alembic upgrade head
+	docker compose --profile gateway up -d --build --wait
+	@echo "Gateway: http://127.0.0.1:$${GATEWAY_PORT:-8088}/"
+
+# Только сервисы двери (как infra-obs-down): базовая инфра остаётся поднятой.
+infra-gateway-down:
+	docker compose --profile gateway rm -sf envoy frontend auth agent-api
 
 # --- Harness ---
 

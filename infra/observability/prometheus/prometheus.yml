@@ -1,7 +1,9 @@
 # Prometheus — локальный стенд Observability Plane (S18/feat-018, ADR-010 §4).
-# Скрейп без коллектора: агент сам отдаёт /metrics (v1: процесс на хосте —
-# host.docker.internal; ADR-010 v1.4). API_PORT по умолчанию 8000: если в .env
-# другой порт — поправьте target ниже (Prometheus не раскрывает env в конфиге).
+# Скрейп без коллектора: агент сам отдаёт /metrics. v2 (S54/ADR-010 v1.5):
+# agent-api — контейнер профиля gateway, цель — `agent-api:8000` по сети
+# telemetry (порт наружу не публикуется). Если профиль gateway не поднят,
+# target down — это ожидаемо (alerts.yml TelemetryTargetDown для app-таргета
+# не заведён, проверяются бэкенды плоскости).
 
 global:
   scrape_interval: 15s
@@ -22,7 +24,7 @@ scrape_configs:
   - job_name: agent-api
     metrics_path: /metrics
     static_configs:
-      - targets: ["host.docker.internal:8000"]
+      - targets: ["agent-api:8000"]
 
   # «Watch the watcher» (observability §1): сами бэкенды плоскости телеметрии.
   - job_name: prometheus

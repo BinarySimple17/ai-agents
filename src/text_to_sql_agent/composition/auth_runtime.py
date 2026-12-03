@@ -52,10 +52,12 @@ class AuthRuntime:
     @classmethod
     def build(cls, settings: Settings | None = None) -> AuthRuntime:
         settings = settings or load_settings()
-        if not is_loopback_host(settings.auth_host):
+        if not is_loopback_host(settings.auth_host) and not settings.service_bind_private_net:
             raise ValueError(
                 "сервис auth слушает только loopback "
-                f"(получено {settings.auth_host!r}): наружу — только Envoy (S54)"
+                f"(получено {settings.auth_host!r}): наружу — только Envoy (S54); "
+                "не-loopback допустим лишь флагом SERVICE_BIND_PRIVATE_NET=true "
+                "внутри internal-сети compose (порт не публикуется)"
             )
         if not settings.auth_owner_password.get_secret_value():
             raise ValueError(

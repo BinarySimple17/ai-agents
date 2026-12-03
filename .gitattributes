@@ -5,3 +5,8 @@
 Makefile text eol=lf
 *.md text
 *.json text
+# Gateway (S54): Envoy читает bind-mount конфиг; CRLF ломает разбор YAML,
+# Dockerfile с CRLF ломается на SHELL-строках. LF — до первого запуска.
+infra/** text eol=lf
+Dockerfile text eol=lf
+.dockerignore text eol=lf

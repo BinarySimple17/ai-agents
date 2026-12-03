@@ -199,9 +199,6 @@ class Settings(BaseSettings):
     # WebSocket-сессии NiceGUI (canon-check S52 R5). Наружу не публикуется.
     frontend_host: str = "127.0.0.1"
     frontend_port: int = Field(default=8080, gt=0, lt=65536)
-    # Адрес agent-api для серверного прокси `/api/*` (R4). 8000 — дефолт API_PORT;
-    # контейнер/другой порт — через env, не хардкодом в адаптере.
-    agent_api_base_url: str = "http://127.0.0.1:8000"
     # Режим входа (R3): dev — выбор dev-пользователя из AGENT_DEV_TOKENS
     # (токен только на сервере); auth — cookie `auth_token` пасс-тру (сервис auth,
     # S53; в S52 — заглушка-отказ, НЕ откат в dev).
@@ -214,6 +211,11 @@ class Settings(BaseSettings):
     # Bind 127.0.0.1: наружу — только Envoy (S54), как у agent-api/frontend.
     auth_host: str = "127.0.0.1"
     auth_port: int = Field(default=8001, gt=0, lt=65536)
+    # Bind не-loopback допустим только явным флагом (S54, R1a): это compose-профиль
+    # gateway — сервис слушает 0.0.0.0 ВНУТРИ internal-сети, порт наружу не
+    # опубликован, ingress — только Envoy. На хосте с true сервис был бы доступен
+    # из LAN: настройку включать только для контейнеров (fail-closed по умолчанию).
+    service_bind_private_net: bool = False
     # Режим проверки токена агентом: dev — AGENT_DEV_TOKENS (CLI/ДЗ), jwt —
     # подпись публичным ключом сервиса auth (production-контур, BL-047).
     auth_provider: Literal["dev", "jwt"] = "dev"

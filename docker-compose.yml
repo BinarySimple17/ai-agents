@@ -4,6 +4,73 @@
 # Порты проброшены только на localhost — наружу не публикуются (security §5).
 # Образы официальные и запинены (правило 10 S00): postgres+pgvector, Neo4j (ADR-003 v2.0), Valkey.
 
+# --- Общее окружение сервисов контура входа (S54/feat-031, профиль gateway) ---
+# Только `${VAR}` из .env — значения секретов в файле не хранятся (R7).
+# Адреса — по именам сервисов compose: DSN/URL из .env хоста (127.0.0.1) из
+# контейнера не работают. LLM-шлюз с хоста — `host.docker.internal` (D-020):
+# локальный LM Studio должен слушать сеть (не только loopback) либо облачный URL
+# в GATEWAY_LLM_BASE_URL.
+x-app-env: &app-env
+  LLM_BASE_URL: ${GATEWAY_LLM_BASE_URL:-http://host.docker.internal:1234/v1}
+  LLM_API_KEY: ${LLM_API_KEY:?LLM_API_KEY не задан в .env}
+  LLM_REQUEST_TIMEOUT_S: ${LLM_REQUEST_TIMEOUT_S:-60}
+  LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-}
+  MODEL_CHEAP: ${MODEL_CHEAP:?MODEL_CHEAP не задан в .env}
+  MODEL_MID: ${MODEL_MID:?MODEL_MID не задан в .env}
+  MODEL_STRONG: ${MODEL_STRONG:?MODEL_STRONG не задан в .env}
+  MODEL_CHEAP_PRICE_IN: ${MODEL_CHEAP_PRICE_IN:-0}
+  MODEL_CHEAP_PRICE_OUT: ${MODEL_CHEAP_PRICE_OUT:-0}
+  MODEL_MID_PRICE_IN: ${MODEL_MID_PRICE_IN:-0}
+  MODEL_MID_PRICE_OUT: ${MODEL_MID_PRICE_OUT:-0}
+  MODEL_STRONG_PRICE_IN: ${MODEL_STRONG_PRICE_IN:-0}
+  MODEL_STRONG_PRICE_OUT: ${MODEL_STRONG_PRICE_OUT:-0}
+  BUDGET_PER_REQUEST_RUB: ${BUDGET_PER_REQUEST_RUB:-2}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:?EMBEDDING_MODEL не задан в .env}
+  EMBEDDING_BASE_URL: ${GATEWAY_LLM_BASE_URL:-http://host.docker.internal:1234/v1}
+  POSTGRES_DSN: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
+  AGENT_RO_DSN: postgresql://agent_ro:${AGENT_RO_PASSWORD:?AGENT_RO_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
+  AGENT_TRACE_DSN: postgresql://agent_trace:${AGENT_TRACE_PASSWORD:?AGENT_TRACE_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
+  VALKEY_URL: redis://valkey:6379/0
+  NEO4J_URI: bolt://neo4j:7687
+  NEO4J_USER: ${NEO4J_USER:-neo4j}
+  NEO4J_PASSWORD: ${NEO4J_PASSWORD:?NEO4J_PASSWORD не задан}
+  AGENT_RO_PASSWORD: ${AGENT_RO_PASSWORD:?AGENT_RO_PASSWORD не задан}
+  AGENT_PLANNER_PASSWORD: ${AGENT_PLANNER_PASSWORD:?AGENT_PLANNER_PASSWORD не задан}
+  AGENT_TRACE_PASSWORD: ${AGENT_TRACE_PASSWORD:?AGENT_TRACE_PASSWORD не задан}
+  REGISTRY_WRITER_PASSWORD: ${REGISTRY_WRITER_PASSWORD:?REGISTRY_WRITER_PASSWORD не задан}
+  AUTH_OWNER_PASSWORD: ${AUTH_OWNER_PASSWORD:?AUTH_OWNER_PASSWORD не задан}
+  # Проверка токена — подписью (ADR-005); cookie — настройкой стенда.
+  AUTH_PROVIDER: jwt
+  AUTH_JWT_ALGORITHM: RS256
+  AUTH_JWT_KID: ${AUTH_JWT_KID:-auth-1}
+  AUTH_JWT_ISSUER: ${AUTH_JWT_ISSUER:-text-to-sql-auth}
+  AUTH_JWT_AUDIENCE: ${AUTH_JWT_AUDIENCE:-agent-api}
+  AUTH_JWT_PRIVATE_KEY_PATH: /app/.secrets/auth-jwt.pem
+  AUTH_JWT_PUBLIC_KEY_PATH: /app/.secrets/auth-jwt.pub.pem
+  AUTH_TOKEN_TTL_S: ${AUTH_TOKEN_TTL_S:-28800}
+  AUTH_COOKIE_NAME: ${AUTH_COOKIE_NAME:-auth_token}
+  AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
+  AUTH_LOGIN_RATE_PER_MIN_IP: ${AUTH_LOGIN_RATE_PER_MIN_IP:-20}
+  AUTH_LOGIN_RATE_PER_MIN_LOGIN: ${AUTH_LOGIN_RATE_PER_MIN_LOGIN:-5}
+  AUTH_DEMO_USERS: ${AUTH_DEMO_USERS:-}
+  # HTTP-входы: bind 0.0.0.0 внутри internal-сети; порты не публикуются (R1).
+  API_HOST: 0.0.0.0
+  API_PORT: ${API_PORT:-8000}
+  API_SSE_HEARTBEAT_S: ${API_SSE_HEARTBEAT_S:-15}
+  API_RUN_RETRY_AFTER_S: ${API_RUN_RETRY_AFTER_S:-5}
+  FRONTEND_HOST: 0.0.0.0
+  FRONTEND_PORT: ${FRONTEND_PORT:-8080}
+  FRONTEND_LOGIN_MODE: auth
+  FRONTEND_SESSION_TTL_S: ${FRONTEND_SESSION_TTL_S:-28800}
+  AUTH_HOST: 0.0.0.0
+  AUTH_PORT: ${AUTH_PORT:-8001}
+  # Наблюдаемость (ADR-010 v1.5, S54): спаны и скрейп — по сети telemetry.
+  OTEL_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+  OTEL_ENABLED: ${OTEL_ENABLED:-true}
+  LOG_FORMAT: auto
+  TRACE_DB_ENABLED: ${TRACE_DB_ENABLED:-true}
+  TRACE_JSONL_PATH: /app/.harness/traces/trace.jsonl
+
 services:
   postgres:
     image: pgvector/pgvector:0.8.0-pg17
@@ -95,10 +162,8 @@ services:
     volumes:
       - ./infra/observability/prometheus:/etc/prometheus:ro
       - prometheusdata:/prometheus
-    # v1: agent-api — процесс на хосте (ADR-010 v1.4); Linux Engine требует
-    # host-gateway, Docker Desktop понимает host.docker.internal из коробки.
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    # v2 (S54/ADR-010 v1.5): agent-api — контейнер профиля gateway в сети
+    # telemetry; цель скрейпа — `agent-api:8000` (не host.docker.internal).
     networks:
       - telemetry
     depends_on:
@@ -169,6 +234,117 @@ services:
       timeout: 3s
       retries: 30
 
+  # --- Gateway profile (S54/feat-031; BL-047 этап 4, ADR-012 v1.3) ---
+  # Наружу публикуется ТОЛЬКО Envoy (127.0.0.1). frontend/auth/agent-api портов
+  # не имеют: ingress к ним — только из internal-сети, куда подключён Envoy (R1).
+  frontend:
+    profiles: ["gateway"]
+    image: hw-text2sql-app:local
+    build:
+      context: .
+      dockerfile: infra/gateway/Dockerfile
+    container_name: hw-text2sql-frontend
+    command: ["python", "-m", "apps.frontend"]
+    environment:
+      <<: *app-env
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/login').read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  auth:
+    profiles: ["gateway"]
+    image: hw-text2sql-app:local
+    build:
+      context: .
+      dockerfile: infra/gateway/Dockerfile
+    container_name: hw-text2sql-auth
+    command: ["python", "-m", "apps.auth_service"]
+    environment:
+      <<: *app-env
+      # Bind 0.0.0.0 внутри internal-сети допустим только этим флагом (R1a);
+      # порт не опубликован, ingress — Envoy.
+      SERVICE_BIND_PRIVATE_NET: "true"
+      # uvicorn доверяет XFF только адресу Envoy в internal (R10): Envoy дописывает
+      # реальный адрес вправо, uvicorn берёт правый неподделанный. "*" запрещён.
+      FORWARDED_ALLOW_IPS: "10.42.0.10"
+    volumes:
+      - ./.secrets/auth-jwt.pem:/app/.secrets/auth-jwt.pem:ro
+    networks:
+      internal: {}
+      # Схема auth в PostgreSQL — сеть данных (default).
+      default: {}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/auth/livez').read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  agent-api:
+    profiles: ["gateway"]
+    image: hw-text2sql-app:local
+    build:
+      context: .
+      dockerfile: infra/gateway/Dockerfile
+    container_name: hw-text2sql-agent-api
+    command: ["python", "-m", "apps.agent_api"]
+    environment:
+      <<: *app-env
+    volumes:
+      # Публичный ключ — только проверка подписи (приватный остаётся в auth).
+      - ./.secrets/auth-jwt.pub.pem:/app/.secrets/auth-jwt.pub.pem:ro
+      # JSONL-трейсы — на хост (Layer 3 и live-тест identity).
+      - ./.harness/traces:/app/.harness/traces
+    extra_hosts:
+      # LLM-шлюз на хосте (D-020): Docker Desktop понимает host.docker.internal,
+      # Linux Engine требует host-gateway.
+      - "host.docker.internal:host-gateway"
+    networks:
+      - internal
+      - default
+      - telemetry
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/livez').read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  envoy:
+    profiles: ["gateway"]
+    image: envoyproxy/envoy:v1.39.6
+    container_name: hw-text2sql-envoy
+    command: ["envoy", "-c", "/etc/envoy/envoy.yaml", "--log-level", "info"]
+    volumes:
+      - ./infra/gateway/envoy.yaml:/etc/envoy/envoy.yaml:ro
+    ports:
+      # Единственная опубликованная точка входа (security §5). Admin 9901 не публикуется.
+      - "127.0.0.1:${GATEWAY_PORT:-8088}:8088"
+    networks:
+      internal:
+        ipv4_address: 10.42.0.10
+      edge: {}
+    depends_on:
+      frontend:
+        condition: service_healthy
+      auth:
+        condition: service_healthy
+      agent-api:
+        condition: service_healthy
+    healthcheck:
+      # Образ Envoy дистрибутивно минимальный (без curl/wget/python): проверяем
+      # сам конфиг собранным бинарём (validate); зависимости — depends_on.
+      test: ["CMD", "envoy", "--mode", "validate", "-c", "/etc/envoy/envoy.yaml"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
 volumes:
   pgdata:
   neo4jdata:
@@ -182,3 +358,17 @@ networks:
   # видят друг друга, но не делят bridge с postgres/neo4j/valkey.
   telemetry:
     name: hw-text2sql-telemetry
+  # Дверь прод-контура (S54): edge — только Envoy (публикуемая точка входа).
+  edge:
+    name: hw-text2sql-edge
+    ipam:
+      config:
+        - subnet: 10.43.0.0/24
+  # Внутренняя сеть сервисов: фиксированная подсеть и IP Envoy нужны для
+  # XFF-trust в auth (FORWARDED_ALLOW_IPS=10.42.0.10, R10). Направление egress
+  # внутри bridge не контролируется — это не NetworkPolicy (security §5).
+  internal:
+    name: hw-text2sql-internal
+    ipam:
+      config:
+        - subnet: 10.42.0.0/24

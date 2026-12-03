@@ -1,0 +1,24 @@
+# Контекст сборки образа сервисов gateway (S54/feat-031, infra/gateway/Dockerfile).
+# Секреты и данные стенда в образ не попадают: .env и .secrets/ — только
+# runtime (env/mount) по ADR-012 v1.3 и security §5.
+.git
+.github
+.githooks
+.venv
+.env
+.env.*
+!.env.example
+.secrets
+.harness
+.docs
+docs
+solution
+hw-*
+templates
+infra/observability
+__pycache__
+**/__pycache__
+*.pyc
+*.log
+.pytest_cache
+.ruff_cache

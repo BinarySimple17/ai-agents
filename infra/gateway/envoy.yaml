@@ -1,0 +1,182 @@
+# Envoy — единственная опубликованная дверь прод-контура (S54/feat-031; BL-047 этап 4).
+# Версия зафиксирована тегом образа `envoyproxy/envoy:v1.39.6`; конфиг сверен по
+# документации этой версии:
+#   jwt_authn        — https://www.envoyproxy.io/docs/envoy/v1.39.6/configuration/http/http_filters/jwt_authn_filter
+#   route/таймауты   — https://www.envoyproxy.io/docs/envoy/v1.39.6/api-v3/config/route/v3/route_components.proto
+#   XFF/заголовки    — https://www.envoyproxy.io/docs/envoy/v1.39.6/configuration/http/http_conn_man/headers
+#   upgrades         — https://www.envoyproxy.io/docs/envoy/v1.39.6/intro/arch_overview/http/upgrades
+# Правило маршрутов — allow-list без default-маршрута (R9): всё, что не перечислено,
+# гейтвей отдаёт 404. `/auth/*` целиком на auth НЕ маршрутизируется: `/auth/logout`
+# и `/auth/dev` — страницы frontend.
+
+admin:
+  # Admin — только внутри контейнера: порт не публикуется (security §5).
+  address:
+    socket_address: { address: 127.0.0.1, port_value: 9901 }
+
+static_resources:
+  listeners:
+    - name: edge
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 8088 }
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: edge
+                # Отличимый Server-заголовок: 401 гейтвея ≠ 401 agent-api (тест двери).
+                server_name: text-to-sql-gateway
+                # Edge-узел: доверять адресу соединения, а не клиентскому XFF.
+                # Envoy дописывает реальный адрес вправо в XFF (документация 1.39.6,
+                # «x-forwarded-for») — правый неподделанный адрес читает uvicorn auth
+                # (FORWARDED_ALLOW_IPS = статический IP Envoy в internal, R10).
+                use_remote_address: true
+                xff_num_trusted_hops: 0
+                # Долгие соединения: SSE шлёт heartbeat каждые 15 s (API_SSE_HEARTBEAT_S),
+                # 300 s — потолок простоя (>= 2x heartbeat; WS NiceGUI переподключается
+                # после обрыва; fsm_deadline_s = 90 < 300).
+                stream_idle_timeout: 300s
+                access_log:
+                  - name: envoy.access_loggers.stdout
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                      log_format:
+                        json_format:
+                          time: "%START_TIME%"
+                          method: "%REQ(:METHOD)%"
+                          # Без query: там может оказаться access_token (observability §2.2).
+                          path: "%REQ(:PATH)%"
+                          status: "%RESPONSE_CODE%"
+                          duration_ms: "%DURATION%"
+                          upstream: "%UPSTREAM_CLUSTER%"
+                          peer: "%DOWNSTREAM_REMOTE_ADDRESS_WITHOUT_PORT%"
+                          flags: "%RESPONSE_FLAGS%"
+                http_filters:
+                  - name: envoy.filters.http.jwt_authn
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
+                      providers:
+                        auth_service:
+                          # issuer/audiences — те же, что у agent-api (Settings):
+                          # без audiences проверка aud отключается (документация 1.39.6).
+                          issuer: text-to-sql-auth
+                          audiences: ["agent-api"]
+                          require_expiration: true
+                          # Токен — только из cookie auth_token (имя = AUTH_COOKIE_NAME).
+                          # forward для cookie не работает (proto: «has no effect …
+                          # from_cookies»), поэтому cookie остаётся в запросе и
+                          # agent-api проверяет его сам (ADR-012 v1.3 §3.1 п.6).
+                          from_cookies: ["auth_token"]
+                          # Дефолтные источники (Authorization Bearer, ?access_token=)
+                          # активны только при пустых from_headers/from_params; пустышка
+                          # выключает их — Bearer-only через дверь не проходит (R2).
+                          from_headers:
+                            - name: x-envoy-jwt-source-disabled
+                          # Ключи — JWKS издателя (auth), кэш 300 s: смена ключа
+                          # подхватывается без рестарта Envoy (ротация v1 — один ключ).
+                          remote_jwks:
+                            http_uri:
+                              uri: http://auth:8001/auth/jwks.json
+                              cluster: auth
+                              timeout: 5s
+                            cache_duration: 300s
+                      # Default-deny (R2): у маршрута к agent-api обязателен requires.
+                      rules:
+                        - match: { prefix: "/api/" }
+                          requires: { provider_name: auth_service }
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+                route_config:
+                  name: edge
+                  # Стирание подделываемых identity-заголовков (R4). Точные имена;
+                  # служебные WS/SSE, cookie, authorization и x-forwarded-for НЕ трогаем.
+                  request_headers_to_remove:
+                    - x-user-id
+                    - x-authenticated-user
+                    - x-auth-request-user
+                    - x-remote-user
+                    - x-forwarded-user
+                    - x-auth-user
+                    - remote-user
+                    - x-original-url
+                    - x-rewrite-url
+                  virtual_hosts:
+                    - name: edge
+                      domains: ["*"]
+                      routes:
+                        # --- auth: только форма входа; jwks/livez — внутренние ---
+                        - match: { path: "/auth/login" }
+                          route: { cluster: auth }
+                        - match: { path: "/auth/logout" }
+                          route: { cluster: frontend }
+                        - match: { path: "/auth/dev" }
+                          route: { cluster: frontend }
+
+                        # --- frontend: страницы и статика/WS NiceGUI ---
+                        - match: { path: "/login" }
+                          route: { cluster: frontend }
+                        - match: { path: "/" }
+                          route: { cluster: frontend }
+                        - match: { prefix: "/_nicegui_ws/" }
+                          route:
+                            cluster: frontend
+                            # WS — без route timeout: соединение живёт дольше fsm_deadline.
+                            timeout: 0s
+                            upgrade_configs:
+                              - upgrade_type: websocket
+                        - match: { prefix: "/_nicegui/" }
+                          route: { cluster: frontend }
+
+                        # --- agent-api: SSE; таймаут = fsm_deadline_s (90) + запас ---
+                        - match: { prefix: "/api/" }
+                          route:
+                            cluster: agent_api
+                            prefix_rewrite: "/"
+                            # Дефолт 15 s оборвал бы прогон (route_components.proto 1.39.6).
+                            timeout: 120s
+
+                        # --- не публикуется через дверь: 404 (R6) ---
+                        - match: { path: "/metrics" }
+                          direct_response: { status: 404 }
+                        - match: { path: "/livez" }
+                          direct_response: { status: 404 }
+                        - match: { path: "/readyz" }
+                          direct_response: { status: 404 }
+                        - match: { path: "/auth/jwks.json" }
+                          direct_response: { status: 404 }
+                        - match: { path: "/auth/livez" }
+                          direct_response: { status: 404 }
+
+  clusters:
+    - name: frontend
+      type: STRICT_DNS
+      connect_timeout: 1s
+      load_assignment:
+        cluster_name: frontend
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: frontend, port_value: 8080 }
+    - name: auth
+      type: STRICT_DNS
+      connect_timeout: 1s
+      load_assignment:
+        cluster_name: auth
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: auth, port_value: 8001 }
+    - name: agent_api
+      type: STRICT_DNS
+      connect_timeout: 1s
+      load_assignment:
+        cluster_name: agent_api
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: agent-api, port_value: 8000 }
