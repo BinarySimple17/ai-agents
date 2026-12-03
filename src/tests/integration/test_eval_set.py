@@ -146,6 +146,13 @@ def test_analytics_role_reads_view_only(postgres_available) -> None:
         # view требует гранта, которого нет (ruling ARCH-GATE S55).
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             conn.execute("UPDATE v_eval_runs SET status = status")
+    with psycopg.connect(analytics_dsn) as conn:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute("DELETE FROM v_eval_runs")
+    with psycopg.connect(analytics_dsn) as conn:
+        # PII-поля вопроса/SQL в представление не входят (security §2.2).
+        with pytest.raises(psycopg.errors.UndefinedColumn):
+            conn.execute("SELECT question, sql FROM v_eval_runs LIMIT 1")
 
 
 def test_boris_has_both_demo_roles(postgres_available) -> None:

@@ -139,8 +139,10 @@ def verify_results(gold: QueryResult, agent: QueryResult) -> VerificationResult:
             f"разное число колонок: gold={len(gold.columns)}, agent={len(agent.columns)}",
         )
     remaining = _sort_rows([_row_values(row, agent.columns) for row in agent.rows])
-    for gold_row in gold.rows:
-        gold_values = _row_values(gold_row, gold.columns)
+    # Обе стороны нормализуются одинаково: порядок колонок не семантичен, поэтому
+    # значения сортируются внутри строки и в gold — иначе многоколоночный ответ
+    # всегда давал ложный fail (находка ревью S55, C1).
+    for gold_values in _sort_rows([_row_values(row, gold.columns) for row in gold.rows]):
         for index, agent_row in enumerate(remaining):
             if _rows_match(gold_values, agent_row):
                 remaining.pop(index)

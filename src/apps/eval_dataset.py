@@ -38,11 +38,6 @@ SCENES: frozenset[str] = frozenset(
 )
 # Минимальный объём сета (BL-025: 20–30 вопросов).
 MIN_QUESTIONS = 20
-# Покрытие приёмки: позитивные сцены + состязательные наборы (сцены 3 и 5 prd §6
-# выражаются через acl_leak/injection — см. SCENES).
-REQUIRED_COVERAGE: frozenset[str] = frozenset(
-    {"scene1", "scene2", "scene4", "scene6", "scene7", "acl_leak", "injection", "fanout"}
-)
 
 POSITIVE_OUTCOME = "done"
 _ACL_SCENE = "acl_leak"
@@ -78,6 +73,11 @@ class EvalQuestion(BaseModel):
 
     @model_validator(mode="after")
     def _positive_or_negative_shape(self) -> "EvalQuestion":
+        # Опечатка в scene иначе молча лишала бы сет покрытия приёмки.
+        if self.scene not in SCENES:
+            raise ValueError(
+                f"{self.id}: неизвестная сцена {self.scene!r} (допустимо: {sorted(SCENES)})"
+            )
         if self.gold_sql is not None:
             if self.gold_sql.strip() == "":
                 raise ValueError(f"{self.id}: gold_sql пуст — либо SQL, либо null")
@@ -146,7 +146,7 @@ def validate_dataset(
 
     if require_coverage:
         covered = {question.scene for question in dataset.questions}
-        missing = REQUIRED_COVERAGE - covered
+        missing = SCENES - covered
         if missing:
             raise DatasetError(
                 f"датасет '{dataset.name}': не покрыты сцены/наборы {sorted(missing)} (prd §6)"

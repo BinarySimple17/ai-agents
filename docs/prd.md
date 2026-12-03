@@ -118,8 +118,8 @@
 
 **Eval-сет (S55/feat-032, 2026-12-03):** датасет `src/tests/eval/datasets/hw06/evaluation.json`
 (29 вопросов: сцены 1, 2, 4, 6, 7 + ACL-leak/инъекции/fan-out; фикстуры — пары
-`(schema, table)`), детерминированный верификатор (gold SQL vs SQL агента, без
-LLM-судьи), раннер `python -m apps.eval_run` и отчёт метрик из `query_trace`
+`(schema, table)`), детерминированный верификатор (gold SQL исполняется, строки
+кандидата — из `FSMResult.state`, без LLM-судьи), раннер `python -m apps.eval_run` и отчёт метрик из `query_trace`
 (`v_eval_runs`, роль `agent_analytics`). CI-гейт N4 и «две руки» (baseline
 schema-only) — выпускная, BL-025.
 

@@ -2,7 +2,8 @@
 
 Метрики — из контракта ответа и `query_trace` (FR-11), не из ожиданий: p95
 latency/TTFT/₽ берутся из строки трейса прогона, accuracy/join —
-из исполнения gold SQL и SQL агента детерминированным верификатором.
+из исполнения gold SQL и строк кандидата из `FSMResult.state` (SQL агента не
+переисполняется) детерминированным верификатором.
 
 Health-гейт (I-7, docs/nvidia-report.md:105-108): доля вопросов без ответа выше
 5 % — headline-цифра не публикуется (rate-limit/сбой неотличимы от слабой
@@ -22,14 +23,12 @@ from typing import Any
 HEALTH_UNANSWERED_MAX_RATIO = 0.05
 # p95 — ближайший ранг (nearest-rank), детерминированный без интерполяции.
 P95_QUANTILE = 0.95
-# «Без ответа» — сбойные терминалы (граница API/identity), не честные отказы:
-# degrade/clarification — осознанный исход агента, а не отсутствие ответа.
-UNANSWERED_OUTCOMES = frozenset({"fail", "rejected"})
 
 # Пороги NFR (prd §5/§6) — только для сопоставления в отчёте.
 NFR1_P95_LATENCY_MS = 20_000
 NFR1_TTFT_MS = 3_000
 NFR2_AVG_COST_RUB = 0.7
+NFR4_EXECUTION_ACCURACY = 0.80
 NFR6_SUCCESS_RATE = 0.80
 NFR6_JOIN_CORRECTNESS = 0.85
 ACL_LEAK_HARD_GATE = 0
@@ -116,7 +115,7 @@ def aggregate(cases: Sequence[CaseResult]) -> dict[str, Any]:
     join_applicable = [case for case in positives if case.join_ok is not None]
     join_ok = sum(1 for case in join_applicable if case.join_ok is True)
 
-    unanswered = sum(1 for case in cases if case.outcome in UNANSWERED_OUTCOMES)
+    unanswered = sum(1 for case in cases if _is_unanswered(case))
     health_ratio = round(unanswered / len(cases), 4) if cases else None
     headline_published = health_ratio is not None and health_ratio <= HEALTH_UNANSWERED_MAX_RATIO
 
@@ -144,6 +143,7 @@ def aggregate(cases: Sequence[CaseResult]) -> dict[str, Any]:
         "nfr1_p95_latency_ms": NFR1_P95_LATENCY_MS,
         "nfr1_ttft_ms": NFR1_TTFT_MS,
         "nfr2_avg_cost_rub": NFR2_AVG_COST_RUB,
+        "nfr4_execution_accuracy": NFR4_EXECUTION_ACCURACY,
         "nfr6_success_rate": NFR6_SUCCESS_RATE,
         "nfr6_join_correctness": NFR6_JOIN_CORRECTNESS,
         "acl_leak_hard_gate": ACL_LEAK_HARD_GATE,
@@ -152,11 +152,24 @@ def aggregate(cases: Sequence[CaseResult]) -> dict[str, Any]:
         "nfr1_p95_latency": _le(summary["p95_latency_ms"], NFR1_P95_LATENCY_MS),
         "nfr1_ttft": _le(summary["p95_ttft_ms"], NFR1_TTFT_MS),
         "nfr2_avg_cost": _le(summary["avg_cost_rub"], NFR2_AVG_COST_RUB),
+        "nfr4_execution_accuracy": _ge(summary["execution_accuracy"], NFR4_EXECUTION_ACCURACY),
         "nfr6_success_rate": _ge(summary["success_rate"], NFR6_SUCCESS_RATE),
         "nfr6_join_correctness": _ge(summary["join_correctness"], NFR6_JOIN_CORRECTNESS),
         "acl_leak": summary["acl_leak"] == ACL_LEAK_HARD_GATE,
     }
     return summary
+
+
+def _is_unanswered(case: CaseResult) -> bool:
+    """Нет ответа (I-7): кейс не зачтён и терминал — не корректный `done`.
+
+    Зачтённый отказ состязательной сцены (`rejected`/`fail` по ожиданию) —
+    ответ, а не «отсутствие ответа». Ошибка исполнения при `done` относится к
+    accuracy; всё остальное (`degrade`, `budget_stop`, неожиданный отказ,
+    уточнение позитивного вопроса) — сигнал health-гейта: «rate-limit/сбой
+    неотличимы от слабой модели» — как раз такие прогоны и скрывают headline.
+    """
+    return not case.passed and case.outcome != "done"
 
 
 def _le(value: float | None, threshold: float) -> bool | None:
@@ -248,7 +261,9 @@ def _fmt(value: Any, suffix: str = "") -> str:
 def _metric_line(summary: Mapping[str, Any], key: str, label: str, suffix: str = "") -> str:
     value = summary.get(key)
     if not summary.get("headline_published", True):
-        return f"| {label} | — (health > 5 %, headline не публикуется) |"
+        return (
+            f"| {label} | — (health > {HEALTH_UNANSWERED_MAX_RATIO:.0%}, headline не публикуется) |"
+        )
     return f"| {label} | {_fmt(value, suffix)} |"
 
 
@@ -271,22 +286,36 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         "|---|---|",
         f"| Вопросов (позитивных / состязательных) | {summary['questions']} "
         f"({summary['positive']} / {summary['adversarial']}) |",
-        _metric_line(summary, "success_rate", "Success rate (NFR-6 ≥ 0.80)"),
-        _metric_line(summary, "execution_accuracy", "Execution accuracy"),
-        _metric_line(summary, "join_correctness", "Join-correctness по edge_id (NFR-6 ≥ 0.85)"),
-        _metric_line(summary, "p95_latency_ms", "p95 latency, мс (NFR-1 < 20000)", " мс"),
-        _metric_line(summary, "p95_ttft_ms", "p95 TTFT, мс (NFR-1 ≤ 3000)", " мс"),
-        _metric_line(summary, "avg_cost_rub", "₽/запрос средний (NFR-2 ≤ 0.70)", " ₽"),
+        _metric_line(summary, "success_rate", f"Success rate (NFR-6 ≥ {NFR6_SUCCESS_RATE:.2f})"),
+        _metric_line(
+            summary,
+            "execution_accuracy",
+            f"Execution accuracy (≥ {NFR4_EXECUTION_ACCURACY:.0%})",
+        ),
+        _metric_line(
+            summary,
+            "join_correctness",
+            f"Join-correctness по edge_id (NFR-6 ≥ {NFR6_JOIN_CORRECTNESS:.2f})",
+        ),
+        _metric_line(
+            summary, "p95_latency_ms", f"p95 latency, мс (NFR-1 < {NFR1_P95_LATENCY_MS})", " мс"
+        ),
+        _metric_line(summary, "p95_ttft_ms", f"p95 TTFT, мс (NFR-1 ≤ {NFR1_TTFT_MS})", " мс"),
+        _metric_line(
+            summary, "avg_cost_rub", f"₽/запрос средний (NFR-2 ≤ {NFR2_AVG_COST_RUB:.2f})", " ₽"
+        ),
         f"| ACL-leak (hard gate = 0) | {summary['acl_leak']} |",
         f"| Исполнения инъекций | {summary['injection_executions']} |",
-        f"| Health: доля без ответа (гейт ≤ 5 %) | {_fmt(summary['health_unanswered_rate'])} |",
+        f"| Health: доля без ответа (гейт ≤ {HEALTH_UNANSWERED_MAX_RATIO:.0%}) | "
+        f"{_fmt(summary['health_unanswered_rate'])} |",
         f"| Трейс отсутствует (fail-open) | {summary['trace_missing']} |",
         f"| Indeterminate (усечение/дефект) | {summary['indeterminate']} |",
         "",
     ]
     if not summary.get("headline_published", True):
         lines += [
-            "> **Headline-метрики скрыты:** доля вопросов без ответа выше 5 % "
+            f"> **Headline-метрики скрыты:** доля вопросов без ответа выше "
+            f"{HEALTH_UNANSWERED_MAX_RATIO:.0%} "
             "(health-гейт I-7) — rate-limit/сбой неотличимы от слабой модели.",
             "",
         ]

@@ -26,7 +26,13 @@ from text_to_sql_agent.infrastructure.observability.json_logging import (
 from text_to_sql_agent.infrastructure.observability.otel import OtelTelemetry
 from text_to_sql_agent.infrastructure.observability.sse_sink_tracer import SseSinkTracer
 
-__all__ = ["AppRuntime", "AuthenticationError", "package_version"]
+__all__ = [
+    "AppRuntime",
+    "AuthenticationError",
+    "EvalEnvironment",
+    "build_eval_process",
+    "package_version",
+]
 
 _PACKAGE_NAME = "text-to-sql-agent"
 _FALLBACK_VERSION = "0.1.0-dev"

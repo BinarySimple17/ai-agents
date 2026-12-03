@@ -64,6 +64,25 @@ def test_column_count_mismatch_fails() -> None:
     assert verify_results(gold, agent).status == "fail"
 
 
+def test_multi_column_rows_pass_regardless_of_column_order() -> None:
+    """Регрессия C1 ревью S55: раньше gold-строка сравнивалась неотсортированной."""
+    gold = _result(
+        ["channel", "amount"],
+        [{"channel": "ads", "amount": Decimal("100.00")}],
+    )
+    agent = _result(
+        ["amount", "channel"],
+        [{"amount": 100.0, "channel": "ads"}],
+    )
+    assert verify_results(gold, agent).status == "pass"
+
+
+def test_multi_column_different_values_fail() -> None:
+    gold = _result(["channel", "amount"], [{"channel": "ads", "amount": 100}])
+    agent = _result(["amount", "channel"], [{"amount": 100, "channel": "email"}])
+    assert verify_results(gold, agent).status == "fail"
+
+
 def test_extra_row_fails() -> None:
     gold = _result(["a"], [{"a": 1}])
     agent = _result(["a"], [{"a": 1}, {"a": 2}])

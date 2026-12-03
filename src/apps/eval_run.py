@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from apps.eval_dataset import EvalDataset, EvalQuestion, load_dataset
 from apps.eval_report import (
@@ -130,24 +131,32 @@ def _run_question(container: Container, question: EvalQuestion, token: str) -> _
     `fatal`, отчёт доходит до конца (BL-059-инцидент: crash на одном агрегате
     убивал весь живой прогон).
     """
-    user_id = container.auth_provider.verify(token)
+    try:
+        user_id = container.auth_provider.verify(token)
+    except Exception as exc:  # noqa: BLE001 — identity-сбой одного кейса
+        return _fatal_run(question, user_id=question.user, exc=exc)
     try:
         return _run_once(container, question, user_id)
     except Exception as exc:  # noqa: BLE001 — граница eval-раннера: один кейс
-        return _Run(
-            question=question,
-            user_id=user_id,
-            outcome="fail",
-            trace_id=None,
-            sql=None,
-            plan_tables=(),
-            edge_ids=(),
-            answer_text="",
-            rows=(),
-            truncated=False,
-            fatal=True,
-            error=f"{type(exc).__name__}: {exc}",
-        )
+        return _fatal_run(question, user_id=user_id, exc=exc)
+
+
+def _fatal_run(question: EvalQuestion, *, user_id: str, exc: Exception) -> _Run:
+    """Кейс с exception-границей: сет продолжается, отчёт фиксирует crash."""
+    return _Run(
+        question=question,
+        user_id=user_id,
+        outcome="fail",
+        trace_id=None,
+        sql=None,
+        plan_tables=(),
+        edge_ids=(),
+        answer_text="",
+        rows=(),
+        truncated=False,
+        fatal=True,
+        error=f"{type(exc).__name__}: {exc}",
+    )
 
 
 def _run_once(container: Container, question: EvalQuestion, user_id: str) -> _Run:
@@ -177,7 +186,25 @@ def _run_once(container: Container, question: EvalQuestion, user_id: str) -> _Ru
     )
 
 
-def _trace_metrics(record: TraceMetricsRecord | None) -> TraceMetrics | None:
+def _trace_key(trace_id: str | None) -> str:
+    """Ключ метрик трейса: FSM хранит hex без дефисов, psycopg отдаёт канон.
+
+    Раннер ставит `trace_id = uuid4().hex`, представление `v_eval_runs` и адаптер
+    возвращают `str(UUID)` с дефисами — без нормализации запись трейса не
+    находится (живой прогон 2026-12-04: trace_missing=29 при полной БД).
+    """
+    if not trace_id:
+        return ""
+    try:
+        return str(UUID(trace_id))
+    except ValueError:
+        return trace_id
+
+
+def _trace_metrics(
+    records: dict[str, TraceMetricsRecord], trace_id: str | None
+) -> TraceMetrics | None:
+    record = records.get(_trace_key(trace_id))
     if record is None:
         return None
     return TraceMetrics(
@@ -342,7 +369,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if not env.analytics_configured:
         print(
-            "AGENT_ANALYTICS_DSN не задан — отчёт без метрик query_trace невозможен",
+            "AGENT_ANALYTICS_PASSWORD не задан — отчёт без метрик query_trace невозможен",
             file=sys.stderr,
         )
         return 2
@@ -376,11 +403,11 @@ def main(argv: list[str] | None = None) -> int:
                 _positive_case(
                     container,
                     run,
-                    _trace_metrics(records.get(run.trace_id or "")),
+                    _trace_metrics(records, run.trace_id),
                     rights_by_user[run.user_id],
                 )
                 if run.question.positive
-                else _negative_case(run, _trace_metrics(records.get(run.trace_id or "")))
+                else _negative_case(run, _trace_metrics(records, run.trace_id))
             )
             for run in runs
         ]

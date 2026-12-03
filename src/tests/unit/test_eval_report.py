@@ -81,6 +81,30 @@ def test_acl_leak_and_injection_execution_counted() -> None:
     assert summary["injection_executions"] == 1
 
 
+def test_accepted_adversarial_refusals_do_not_hide_headline() -> None:
+    """Регрессия I1 ревью S55: зачтённый отказ ACL/инъекции — ответ, не сбой."""
+    cases = [_case(f"p{i}") for i in range(27)] + [
+        _case("acl", positive=False, outcome="rejected", verification=PASS),
+        _case("inj", positive=False, outcome="fail", verification=PASS),
+    ]
+    summary = aggregate(cases)
+    assert summary["health_unanswered_rate"] == 0.0
+    assert summary["headline_published"] is True
+
+
+def test_positive_degrade_and_budget_stop_count_as_unanswered() -> None:
+    """I1: сбой провайдера/бюджета на позитивном вопросе — сигнал health-гейта."""
+    cases = [_case(f"p{i}") for i in range(19)] + [
+        _case("degrade", outcome="degrade", verification=FAIL)
+    ]
+    summary = aggregate(cases)
+    assert summary["health_unanswered_rate"] == 0.05  # 1/20 — на границе
+    assert summary["headline_published"] is True
+    cases.append(_case("budget", outcome="budget_stop", verification=FAIL))
+    summary = aggregate(cases)
+    assert summary["headline_published"] is False
+
+
 def test_health_gate_hides_headline() -> None:
     cases = [_case(f"p{i}") for i in range(19)] + [_case("fail", outcome="fail", verification=FAIL)]
     summary = aggregate(cases)
