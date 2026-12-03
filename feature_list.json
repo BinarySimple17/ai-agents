@@ -805,9 +805,9 @@
         "feat-023",
         "feat-026"
       ],
-      "state": "active",
-      "status": "in-progress",
-      "evidence": "",
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «make infra-up && make infra-migrate && uv run pytest src/tests/integration/test_eval_set.py -q» exited 0 at 2026-12-04T00:48:42+03:00 (scripts/verify-feature.sh)",
       "layers": [
         {
           "label": "layer-1-static",
