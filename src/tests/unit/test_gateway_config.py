@@ -260,7 +260,7 @@ def test_compose_env_values_render_into_gateway() -> None:
     envoy_service = _compose()["services"]["envoy"]
     # sh-префикс: bind-mount сохраняет 100644, прямой exec скрипта на Linux невозможен.
     assert envoy_service["entrypoint"][0] in {"/bin/sh", "sh"}
-    assert envoy_service["entrypoint"][-1].endswith("gateway-entrypoint.sh")
+    assert envoy_service["entrypoint"][-1] == "/usr/local/bin/gateway-entrypoint.sh"
     assert "/tmp/envoy.yaml" in " ".join(envoy_service["healthcheck"]["test"])
     assert set(envoy_service["environment"]) == {
         "AUTH_JWT_ISSUER",

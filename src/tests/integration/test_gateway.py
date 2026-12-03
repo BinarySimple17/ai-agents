@@ -201,7 +201,7 @@ def test_websocket_upgrade_survives_default_route_timeout(
     """
     ws_client = pytest.importorskip("websockets.sync.client")
     url = f"{gateway_url.replace('http://', 'ws://')}/_nicegui_ws/socket.io/?EIO=4&transport=websocket"
-    headers = {"Cookie": f"auth_token={auth_token}"}
+    headers = {"Cookie": f"{_COOKIE_NAME}={auth_token}"}
     with ws_client.connect(url, open_timeout=10, additional_headers=headers) as ws:
         assert ws.recv(timeout=5).startswith("0"), "нет engine.io open-пакета"
         ws.send("40")
