@@ -167,7 +167,7 @@ erDiagram
     }
 ```
 
-### Представления аналитического слоя (миграция 0013, S49/feat-026)
+### Представления аналитического слоя (миграции 0013/0015, S49/S55)
 
 Над `query_trace` — SQL-представления (observability §2.3, eval-слой ДЗ-06):
 
@@ -175,6 +175,9 @@ erDiagram
   `total_cost_rub`, `avg_cost_rub`.
 - **`v_metrics_per_node`** — из `node_timings` по узлам: `calls`, `p95_latency_ms`,
   `p95_ttft_ms`, `tokens_in/out`, `cost_rub`, `timeouts`.
+- **`v_eval_runs`** (S55/feat-032) — не-PII подмножество для eval-отчёта:
+  `trace_id`, `status`, `latency_ms`, `ttft_ms`, `cost_rub`, `truncated`
+  (вопрос/SQL/допущения в представление не входят).
 
 Читает только отдельная read-only роль **`agent_analytics`**: `GRANT SELECT` на views
 (базовая `query_trace` не читается — views исполняются с правами владельца).

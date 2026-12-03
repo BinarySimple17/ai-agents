@@ -205,7 +205,7 @@ def _fetch_trace(trace_id: str) -> list[tuple]:
     with psycopg.connect(_dsn("POSTGRES_DSN")) as conn:
         return conn.execute(
             "SELECT status, node_timings, cost_rub, question, sql, latency_ms, ttft_ms, "
-            "graph_version, retry_count FROM query_trace WHERE trace_id = %s",
+            "graph_version, retry_count, join_plan FROM query_trace WHERE trace_id = %s",
             (uuid.UUID(hex=trace_id),),
         ).fetchall()
 
@@ -225,7 +225,9 @@ class TestTerminalRun:
             ck.checkpointer.close()
 
         assert len(rows) == 1  # одна строка на прогон (append-only)
-        status, node_timings, cost, question, sql, latency, ttft, graph_version, retries = rows[0]
+        status, node_timings, cost, question, sql, latency, ttft, graph_version, retries, plan = (
+            rows[0]
+        )
         assert status == "ok"  # контракт done → ok
         assert question == _QUESTION
         # Валидатор перезаписывает SQL исполненным текстом (канонизация + LIMIT 1000,
@@ -237,6 +239,12 @@ class TestTerminalRun:
         assert ttft is None  # буферизованные вызовы: честный NULL
         assert graph_version == "0"  # скриптовый план не обновляет state-пин (как S10-тест)
         assert retries == 0
+        # FR-11: edge_id плана обязан доехать до трейса (S55-регрессия: писатель
+        # читал несуществующий ключ edge_id вместо каноничного rel_id — список
+        # всегда был пуст)
+        if isinstance(plan, str):
+            plan = json.loads(plan)
+        assert plan["edge_ids"] == ["e_orders_items"]
         timings = json.loads(node_timings) if isinstance(node_timings, str) else node_timings
         assert len(timings) == 3  # clarify + plan_joins + generate_sql — по событию на вызов
         assert [timing["node"] for timing in timings] == ["clarify", "plan_joins", "generate_sql"]
@@ -295,7 +303,7 @@ class TestAuditRun:
                 "user_id": "u_analyst",
                 "question": question,
                 "sql": "SELECT * FROM bonuses",
-                "join_plan": {"edges": [{"edge_id": "e_employees_bonuses"}]},
+                "join_plan": {"edges": [{"rel_id": "e_employees_bonuses"}]},
                 "graph_version": 2,
                 "row_count": 0,
                 "budget_used": {"rub": 0.1},

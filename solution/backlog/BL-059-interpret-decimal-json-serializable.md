@@ -1,6 +1,6 @@
 # BL-059 — interpret_result падает на Decimal (numeric из PostgreSQL) — json.dumps без default
 
-- **Статус:** открыт <!-- открыт | закрыт (...) — легенда; archive.sh срезает комментарий до проверки -->
+- **Статус:** закрыт (S55/feat-032, 2026-12-04 — вариант 2: `_json_default` в interpret_result_service)
 - **Дата:** 2026-11-27
 - **Сессия-источник:** S32 (живой прогон Task 5, layer-3 — два прогона подряд ушли в crash на interpret_result)
 - **Приоритет:** P1 (блокирует живой контур до `done` для ЛЮБОГО вопроса с numeric-колонками в результате — класс sum/avg/total; demo-поверхность ДЗ-06)
@@ -37,3 +37,12 @@ TypeError: Object of type Decimal is not JSON serializable
 Связанное: compact_result_node агрегаты (sum/avg) по числовым колонкам — тот же Decimal-риск
 в payload агрегатов; контракт `ResultCompact` (S15) описывает sample ≤ 20 — типы значений не
 фиксированы; при фиксе — синк quality-document/observability в том же коммите.
+
+## Закрытие (S55/feat-032, 2026-12-04)
+
+Выбран вариант 2: `interpret_result_service._messages` → `json.dumps(..., default=_json_default)`;
+`_json_default`: `Decimal` → float, `date`/`datetime` → ISO, прочее → `str`. Компакт-формат не
+менялся (вариант 1 требует ревизии контракта `ResultCompact` — отдельная сессия). Регрессия —
+`test_interpret.py::test_decimal_compact_is_json_serializable` (падает на до-фиксовом коде:
+TypeError на Decimal). Найдено живым eval-прогоном S55 (агрегаты sum/avg датасета): crash на
+`interpret_result` блокировал `done`.

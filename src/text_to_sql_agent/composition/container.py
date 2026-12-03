@@ -12,6 +12,7 @@ from typing import Any
 
 from text_to_sql_agent.application.ports.auth_provider import AuthProvider
 from text_to_sql_agent.application.ports.budget_guard import BudgetGuard
+from text_to_sql_agent.application.ports.eval_metrics import EvalMetricsReader
 from text_to_sql_agent.application.ports.llm_provider import LLMProvider
 from text_to_sql_agent.application.ports.permission_store import PermissionStore
 from text_to_sql_agent.application.ports.sql_executor import SQLExecutor
@@ -51,6 +52,9 @@ from text_to_sql_agent.infrastructure.observability.composite_tracer import TeeT
 from text_to_sql_agent.infrastructure.observability.console_tracer import ConsoleTracer
 from text_to_sql_agent.infrastructure.observability.executor import InstrumentedSQLExecutor
 from text_to_sql_agent.infrastructure.observability.jsonl_tracer import JsonlTracer
+from text_to_sql_agent.infrastructure.observability.pg_eval_metrics_reader import (
+    PgEvalMetricsReader,
+)
 from text_to_sql_agent.infrastructure.observability.pg_trace_writer import PgTraceWriter
 from text_to_sql_agent.infrastructure.persistence.dev_token_auth import DevTokenAuth
 from text_to_sql_agent.infrastructure.persistence.edge_proposal_store import PgEdgeProposalStore
@@ -94,6 +98,9 @@ class Container:
     checkpointer: Any
     fsm_runner: LangGraphRunner
     answer_question: AnswerQuestion
+    # Читатель метрик eval-отчёта (S55/feat-032): None — DSN agent_analytics не
+    # задан; раннер eval-сета требует его наличие (отчёт без трейса неполон).
+    eval_metrics_reader: EvalMetricsReader | None = None
 
     def close(self) -> None:
         """Закрыть долгоживущие ресурсы (S50: lifespan `agent-api`; CLI — руками).
@@ -179,6 +186,13 @@ def build_container(
     base_tracer: Tracer = JsonlTracer(settings.trace_jsonl_path)
     if console_trace:
         base_tracer = TeeTracer(base_tracer, ConsoleTracer())
+    # Читатель метрик eval-отчёта (S55/feat-032, миграция 0015): отдельная
+    # read-only роль аналитического слоя; пустой DSN — канал выключен (отчёт
+    # без трейса собирается, раннер eval-сета явно требует читателя).
+    analytics_dsn = settings.agent_analytics_dsn.strip()
+    eval_metrics_reader: EvalMetricsReader | None = (
+        PgEvalMetricsReader(analytics_dsn) if analytics_dsn else None
+    )
     # Писатель query_trace/agent_audit (S49/feat-026): второй sink порта Tracer
     # рядом с JSONL-персистентностью (BL-021). События — через TeeTracer, PII-поля
     # строки — снимком терминального state через composition-обёртку раннера;
@@ -398,4 +412,5 @@ def build_container(
         fsm_runner=fsm_runner,
         trace_writer=trace_writer,
         answer_question=answer_question,
+        eval_metrics_reader=eval_metrics_reader,
     )

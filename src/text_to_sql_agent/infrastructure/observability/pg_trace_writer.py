@@ -117,6 +117,24 @@ def _optional_int(value: Any) -> int | None:
         return None
 
 
+def _plan_edge_ids(plan: Any) -> list[str]:
+    """`edge_id` рёбер плана из снимка state (FR-11).
+
+    `join_plan` в state — `JoinPlan.model_dump()`, ключ ребра — `rel_id`
+    (каноничное имя доменной сущности `JoinPlanEdge`); `edge_id` — исторический
+    ключ ранних фикстур, оставлен fallback'ом. До S55 писатель читал только
+    `edge_id`, и в `query_trace`/`agent_audit` реальные прогоны писали пустой
+    список (найдено eval-сетом; регрессия — test_query_trace_writer).
+    """
+    if not isinstance(plan, dict):
+        return []
+    return [
+        str(edge.get("rel_id") or edge.get("edge_id"))
+        for edge in (plan.get("edges") or [])
+        if isinstance(edge, dict) and (edge.get("rel_id") or edge.get("edge_id"))
+    ]
+
+
 class PgTraceWriter:
     """Sink `Tracer` + запись `query_trace`/`agent_audit` под ролью `agent_trace`.
 
@@ -268,11 +286,7 @@ class PgTraceWriter:
     ) -> tuple[Any, ...]:
         """Снимок state → параметры INSERT (юнит-тесты проверяют маппинг)."""
         plan = state.get("join_plan") or {}
-        edge_ids = [
-            edge.get("edge_id")
-            for edge in (plan.get("edges") or [])
-            if isinstance(edge, dict) and edge.get("edge_id")
-        ]
+        edge_ids = _plan_edge_ids(plan)
         join_plan = (
             {"edge_ids": edge_ids, "tables": list(plan.get("tables") or [])} if plan else None
         )
@@ -335,11 +349,7 @@ class PgTraceWriter:
         for item in unique:
             item["outcome"] = outcome
         plan = state.get("join_plan") or {}
-        edge_ids = [
-            edge.get("edge_id")
-            for edge in (plan.get("edges") or [])
-            if isinstance(edge, dict) and edge.get("edge_id")
-        ]
+        edge_ids = _plan_edge_ids(plan)
         budget = state.get("budget_used") or {}
         cost = budget.get("rub")
         model_levels = [

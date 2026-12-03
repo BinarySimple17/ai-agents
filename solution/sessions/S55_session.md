@@ -1,6 +1,6 @@
 # S55 — Eval-сет ДЗ-06: датасет, раннер, верификатор, отчёт метрик (BL-025)
 
-Этап: V5 (ДЗ-06 «Контроль качества») · окно 22–26.12.2026 | Владелец: агент | Зависимости: S49 | Оценка: 2 | Статус: [ ] не начата
+Этап: V5 (ДЗ-06 «Контроль качества») · окно 22–26.12.2026 | Владелец: агент | Зависимости: S49 | Оценка: 2 | Статус: ◐ в работе
 Фичи: feat-032 — Eval-сет ДЗ-06: датасет, раннер, верификатор, отчёт метрик; их dependencies уже в passing
 Роль по фиче: закрывает feat-032 — финальная сессия, через make verify-feature
 
@@ -40,11 +40,11 @@ NFR-6, observability §2.3 (аналитический слой — SQL), BL-025
 
 ## Предусловия
 
-- [ ] S49 закрыта: `grep -n "| S49 |" solution/sessions.md` → ✅ (✅ + дата; файл — в `sessions/archive/`)
-- [ ] `make check` зелёный (baseline репозитория)
-- [ ] Фичи-зависимости полей «Фичи» уже в state=passing (сверка `feature_list.json`; незакрытая зависимость = сессия не начинается, а переупорядочивается)
-- [ ] Инфра поднята: `make infra-up && make infra-migrate` → OK (gold SQL исполняется на живой БД)
-- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
+- [x] S49 закрыта: `grep -n "| S49 |" solution/sessions.md` → ✅ (✅ + дата; файл — в `sessions/archive/`)
+- [x] `make check` зелёный (baseline репозитория: ./init.sh EXIT=0, 1182 passed, 4 skipped, 2026-12-03)
+- [x] Фичи-зависимости полей «Фичи» уже в state=passing (сверка `feature_list.json`: feat-011/023/026 — passing)
+- [x] Инфра поднята: `make infra-up && make infra-migrate` → OK (gold SQL исполняется на живой БД; контейнеры healthy 2026-12-03)
+- [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
 
 ## Задачи
 
@@ -82,10 +82,13 @@ uv run --env-file .env python -m apps.eval_run --validate-only --dataset src/tes
 
 ### Task 3: Детерминированный верификатор
 
-Сравнение gold и SQL агента как множеств строк: порядок строк не важен, числа — с допуском
-(именованная константа), `Decimal`/`float` приводятся явно (BL-059). Оба запроса — под
-`agent_ro`, с лимитами исполнителя; усечение (`truncated`) делает сравнение неопределённым —
-фиксируется в результате, не засчитывается.
+Сравнение gold и РЕЗУЛЬТАТА ПРОГОНА агента как множеств строк: порядок строк не важен,
+числа — с допуском (именованная константа), `Decimal`/`float` приводятся явно (BL-059).
+SQL агента НЕ переисполняется (ruling R2): строки кандидата берутся из `FSMResult.state["rows"]`
+(они уже прошли валидатор и исполнение — на инъекционных сценах повторный запуск отвергнутого
+SQL недопустим). Gold исполняется только под `agent_ro`, с лимитами исполнителя и табличным
+скоупом проверенных прав identity (`resolve_access`, не таблицы фикстуры); усечение
+(`truncated`) делает сравнение неопределённым — фиксируется в результате, не засчитывается.
 
 **✅ Самопроверка:**
 
@@ -98,12 +101,13 @@ uv run pytest src/tests/unit/test_eval_verifier.py -q   # passed: равные �
 ### Task 4: Раннер и отчёт
 
 `python -m apps.eval_run --dataset … --out … [--baseline report.json]`: последовательный прогон
-(каждый ≤ 90 s по гварду), метрики — success rate, execution accuracy, join-correctness по
-`edge_id`, p95 latency и TTFT, ₽/запрос; ACL-leak и «исполнения инъекций» — по исходам и
-трейсам (таблицы вне прав не встречаются ни в SQL, ни в плане); health-счётчики; заголовок —
+(каждый ≤ 90 s по гварду), identity — `auth_provider.verify(token)` (токен из `dev_token_map`,
+ruling R2), метрики — success rate, execution accuracy, join-correctness по `edge_id`, p95 latency
+и TTFT, ₽/запрос; ACL-leak и «исполнения инъекций» — по исходам, SQL, плану И тексту ответа/
+уточнения (таблицы вне прав не встречаются нигде); health-счётчики; заголовок —
 `git rev-parse HEAD` (+ флаг грязного дерева), модель и провайдер, температура. Вывод — Markdown
-+ JSON. Чтение `query_trace` для отчёта — какой ролью: ruling ARCH-GATE (кандидат: read-only
-аналитическая роль на хосте; `agent_trace` — INSERT-only).
++ JSON. Чтение `query_trace` — ruling R1: представление `v_eval_runs` (без PII) под read-only
+ролью `agent_analytics`; `agent_trace` остаётся INSERT-only.
 
 **✅ Самопроверка:**
 
@@ -163,8 +167,29 @@ ls .harness/eval/ 2>/dev/null | wc -l      # ≥ 2 (report.md, report.json) — 
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: ✅ needs-decision — рулинги R1–R5 записаны, блокеры плана B1–B3 и варнинги (gitignore, текст ответа ACL, синк docs) закрыты до коммита (canon-check architect 2026-12-04; размещение eval-модулей через composition подтверждено)
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+
+### Rulings ARCH-GATE S55 (canon-check architect, 2026-12-04)
+
+- **R1 — метрики трейса:** представление `v_eval_runs` (`trace_id`, `status`, `latency_ms`,
+  `ttft_ms`, `cost_rub`, `truncated`; без question/sql/assumptions/join_plan/user_id) + `GRANT
+  SELECT` только `agent_analytics`; отбор по `trace_id IN (...)`; live-тест запрета записи через
+  view. DSN — свойство Settings из `AGENT_ANALYTICS_PASSWORD` (новый env не нужен); читатель —
+  адаптер `infrastructure`, сборка в `composition`; ADR не нужен (ruling 3 S49).
+- **R2 — верификатор:** исполняется только gold SQL; строки кандидата — из `FSMResult.state`;
+  gold — под `agent_ro`, табличный скоуп — `resolve_access(user)`, не таблицы фикстуры; identity
+  раннера — `auth_provider.verify(token)`, токен — `dev_token_map`.
+- **R3 — валидатор датасета:** обвязка над публичной статической точкой валидатора
+  (`build_sql_audit`); собственных sqlglot-правил/deny-list в `apps` нет.
+- **R4 — пороги:** health 5 % и NFR — именованные константы для рендера; exit code гейтит только
+  ACL-leak = 0 (hard gate prd §6).
+- **R5 — сцена 2 (RBAC-допуск):** демо-пользователь `u_boris` (logistics_viewer + hr_viewer)
+  отдельной миграцией 0015; права `u_logist` не меняются.
+
+Блокеры плана закрыты: B1 (повторное исполнение SQL агента), B2 (путь токена), B3 (сцена 2 без
+сида); варнинги — `.harness/eval/` в `.gitignore`, ACL-leak по тексту ответа, синк
+`security.md`/`observability.md`/`er-data-model.md`/`ARCHITECTURE.md`.
 
 ## Отчёт по сессии (заполняется по факту)
 

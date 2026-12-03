@@ -8,6 +8,7 @@ LLM в тестах — только моки (S00 правило 7): скрип
 
 import json
 from collections.abc import Callable
+from decimal import Decimal
 
 import pytest
 
@@ -229,6 +230,24 @@ class TestInterpretService:
             approximate=False,
             incomplete=False,
         )
+
+    def test_decimal_compact_is_json_serializable(self) -> None:
+        # BL-059: Decimal из SUM/AVG ронял json.dumps компакта — done блокировался
+        # на каждом агрегате (находка живого eval-прогона S55)
+        service, _ = self._service([])
+        messages = service._messages(
+            question="Сколько заказов?",
+            sql="SELECT sum(total) FROM orders",
+            compact={"total": [{"value": Decimal("112786.00")}]},
+            assumptions=[],
+            usage_notes=[],
+            cost_rub=0.0,
+            truncated=False,
+            approximate=False,
+            incomplete=False,
+            error_text=None,
+        )
+        assert "112786.0" in messages[1]["content"]
 
     def test_answer_via_tool(self) -> None:
         service, _ = self._service([_tool_answer("Всего 2 заказа.")])
