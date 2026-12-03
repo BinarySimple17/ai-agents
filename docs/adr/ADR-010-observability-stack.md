@@ -1,6 +1,6 @@
 # ADR-010 — Live-наблюдаемость: OTel → Prometheus/Jaeger → Grafana
 
-- **Статус:** Принято (v1.4, 2026-12-02 — S18/feat-018: стек построен; OTLP/**HTTP**-экспортёр `opentelemetry-exporter-otlp-proto-http` 1.45.3 (в ногу с SDK), эндпоинт — env и протоколоспецифичен (полный URL `/v1/traces`; gRPC — `host:4317`); compose-профили `observability` (jaeger/prometheus/grafana) и `observability-alerts` (Alertmanager опционален); механизм спанов — sink событий порта `Tracer` (+ обёртка `SQLExecutor`), авто-инструментация psycopg/httpx/fastapi не включается (PII); trace_id — приложение → OTel с fallback. v1.3, 2026-12-02 — источник `/metrics`: долгоживущий `agent-api` (D-040/D-045, ADR-012), Streamlit-демо не строится; v1.2, 2026-11-15 — источник `/metrics`: долгоживущий Streamlit-демо; CLI-прогоны — OTLP-спаны + query_trace; решение владельца, FIX-005. v1.1, 2026-11-14 — Jaeger вместо Tempo; без коллектора: Prometheus скрейбит `/metrics` напрямую)
+- **Статус:** Принято (v1.5, 2026-12-03 — S54/feat-031: Prometheus скрейбит `agent-api:8000` по internal-сети compose; через дверь `/metrics` не публикуется (404), `host.docker.internal` больше не нужен; v1.4, 2026-12-02 — S18/feat-018: стек построен; OTLP/**HTTP**-экспортёр `opentelemetry-exporter-otlp-proto-http` 1.45.3 (в ногу с SDK), эндпоинт — env и протоколоспецифичен (полный URL `/v1/traces`; gRPC — `host:4317`); compose-профили `observability` (jaeger/prometheus/grafana) и `observability-alerts` (Alertmanager опционален); механизм спанов — sink событий порта `Tracer` (+ обёртка `SQLExecutor`), авто-инструментация psycopg/httpx/fastapi не включается (PII); trace_id — приложение → OTel с fallback. v1.3, 2026-12-02 — источник `/metrics`: долгоживущий `agent-api` (D-040/D-045, ADR-012), Streamlit-демо не строится; v1.2, 2026-11-15 — источник `/metrics`: долгоживущий Streamlit-демо; CLI-прогоны — OTLP-спаны + query_trace; решение владельца, FIX-005. v1.1, 2026-11-14 — Jaeger вместо Tempo; без коллектора: Prometheus скрейбит `/metrics` напрямую)
 - **Требования prd.md:** FR-11 (наблюдаемость), NFR-1/2/6/8 (пороги — они же SLO)
 - **Связанные документы:** observability.md (операционный уровень: сигналы, пороги,
   корреляция), er-data-model.md (`query_trace` — system of record), c4-l2-container.md
@@ -78,7 +78,9 @@ observability.md v1.0 закрепил отчётный минимум: трей
    `observability`; публикация только `127.0.0.1`, отдельная сеть плоскости
    телеметрии; Alertmanager — отдельный профиль `observability-alerts`.
 3. **Prometheus** — метрики: скрейп `/metrics` напрямую (без коллектора); источник —
-   `agent-api` (v1.3; из compose — `host.docker.internal:<port>`); CLI-прогоны в
+   `agent-api` (v1.3; **v1.5 (S54):** из compose — `agent-api:8000` по internal-сети
+   двери; дверью `/metrics` отдаётся 404, `host.docker.internal` не используется);
+   CLI-прогоны в
    live-сериях не участвуют — их вклад виден аналитическим слоем `query_trace`
    (`v_metrics_*`); алерт-правила по симптомным сигналам observability.md §4. Названия и лейблы
    метрик — observability.md §2.3 (низкая кардинальность: node/role/model/status;
@@ -132,4 +134,5 @@ observability.md v1.0 закрепил отчётный минимум: трей
 
 ## Трассировка
 
-Ревизии: v1.4 (S18/feat-018 — стек построен: OTLP/HTTP, sink событий, compose-профили; v1.3 — источник `/metrics` — `agent-api`, D-040/D-045, ADR-012; v1.2 — Streamlit-демо, FIX-005; v1.1 — Jaeger вместо Tempo, без коллектора; S36 — редакционная правка футера) · Требования: prd FR-11, NFR-1/2/6/8 · Операционный уровень: observability.md · Хранилище бизнес-трейса: er-data-model.md (`query_trace`)
+Ревизии: v1.5 (S54/feat-031 — скрейп `agent-api:8000` по internal-сети, дверь не
+публикует `/metrics`); v1.4 (S18/feat-018 — стек построен: OTLP/HTTP, sink событий, compose-профили; v1.3 — источник `/metrics` — `agent-api`, D-040/D-045, ADR-012; v1.2 — Streamlit-демо, FIX-005; v1.1 — Jaeger вместо Tempo, без коллектора; S36 — редакционная правка футера) · Требования: prd FR-11, NFR-1/2/6/8 · Операционный уровень: observability.md · Хранилище бизнес-трейса: er-data-model.md (`query_trace`)

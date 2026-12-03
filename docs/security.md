@@ -41,7 +41,12 @@
   до запуска графа. Таблица паролей — схема `auth`, владелец `auth_owner`
   (миграция 0014): USAGE на схему нет ни у `agent_ro`, ни у `agent_planner`,
   `agent_trace`, `registry_writer`, `agent_analytics` (тест на живой БД);
-  схема — в deny-list валидатора.
+  схема — в deny-list валидатора. **Дверь (S54/feat-031):** наружу публикуется
+  только Envoy — `/api/*` требует cookie `auth_token` (`jwt_authn`,
+  default-deny), невалидный/чужой токен — 401 на двери; `agent-api` повторно
+  проверяет тот же cookie (приоритет над Bearer; cookie→Bearer Envoy не
+  конвертирует), подставленные identity-заголовки стираются на двери и кодом не
+  читаются.
 - **Кэш прав:** per-user кэш `resolve_access` с проверкой версии на **каждый**
   запрос. Версия — триггерный счётчик `settings_version` (ADR-005 §4), не
   `max(updated_at)`: UPDATE покрыт и им, но выдача/отзыв роли — INSERT/DELETE
@@ -234,11 +239,21 @@ GRANT INSERT ON query_trace TO agent_trace;
 
 ## 5. Сегментация сети
 
+- **Дверь (S54/feat-031):** единственный опубликованный порт — Envoy на
+  `127.0.0.1:${GATEWAY_PORT}`; `frontend`, `auth`, `agent-api` портов не
+  публикуют и живут в `internal`-сети (статический IP Envoy `10.42.0.10` — ему
+  доверяет `FORWARDED_ALLOW_IPS`, иначе uvicorn взял бы подделанный левый XFF).
+  `auth` и `agent-api` дополнительно в `default` (БД), `agent-api` — в
+  `telemetry`; admin Envoy (9901) — только на loopback контейнера. Маршруты —
+  allow-list: `/metrics`, `/livez`, `/readyz`, JWKS и `/auth/livez` дверью
+  отдаются 404. **Docker compose — не NetworkPolicy:** границу держат сети
+  compose, allow-list и тесты конфигурации (`test_gateway_config.py`), не
+  серверный firewall.
 - **docker-compose, внутренняя сеть:** PostgreSQL, Neo4j и Valkey порты наружу не
   публикуют (localhost-bind); единственные клиенты — `app` и сервис `auth`
   (только схема `auth` под `auth_owner`). Публикация портов БД
   для отладки — только профилем `debug` с явным флагом.
-- **Исходящие:** только к LLM-шлюзу — routerai.ru (облако) или локальный LM Studio `127.0.0.1:1234/v1` (dev-дефолт D-020, наружу не публикуется). Внешний IdP/OIDC
+- **Исходящие:** только к LLM-шлюзу — routerai.ru (облако) или локальный LM Studio `127.0.0.1:1234/v1` (dev-дефолт D-020, наружу не публикуется). Из контейнера агента LM Studio на хосте — `GATEWAY_LLM_BASE_URL` (`host.docker.internal`), другой адрес — только явной настройкой. Внешний IdP/OIDC
   отклонён владельцем (S53): вход — свой сервис `auth` (RS256-JWT).
 - **`agent_ro` — coarse-рубеж:** read-only, timeout, hardening запретом опасных
   функций; per-user изоляция на уровне БД сознательно не держится (ADR-005, трейд

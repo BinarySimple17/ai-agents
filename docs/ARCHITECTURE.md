@@ -14,10 +14,14 @@ V5 `agent-api` (`src/apps/agent_api.py`: `POST /ask` SSE, `POST /ask/{thread_id}
 маршрут ведёт код, модель наполняет узлы (ADR-002); тул-контур удалён (BL-048/D-041, коммит
 1533749 на `inter/hw05-hw06`); SQL проходит AST-валидатор sqlglot
 (`application/services/validate_sql_service.py`) и исполняется под read-only ролью `agent_ro`;
-инфраструктура — compose из трёх сервисов (PostgreSQL 17 + pgvector, Neo4j, Valkey);
+веб-вход (S52–S54) — `frontend` (NiceGUI) и `auth` (JWT) за дверью `Envoy`: наружу
+публикуется только `127.0.0.1:${GATEWAY_PORT}`, `/api/*` защищён cookie-JWT, сервисы не
+имеют published-портов (ADR-012 v1.3);
+инфраструктура — compose из трёх сервисов данных (PostgreSQL 17 + pgvector, Neo4j, Valkey);
 наблюдаемость — JSONL-трейсер и консольные события + писатель `query_trace`/`agent_audit`
 под INSERT-only ролью `agent_trace` (feat-026/S49: одна строка на прогон, `node_timings`, fail-open;
-аналитический слой — views `v_metrics_*` для роли `agent_analytics`); live-стек OTel — целевое (S18).
+аналитический слой — views `v_metrics_*` для роли `agent_analytics`); live-стек OTel — S18
+(профиль `observability`, ADR-010 v1.5).
 
 **Целевое (не построено):** очередь прогонов N1 — arq-воркеры `agent-worker` с очередью в Valkey
 (развёртывание — [c4-l2](diagrams/c4-l2-container.md); ADR-012 §3.4 — триггеры перехода;
@@ -45,13 +49,13 @@ D-020) с Intent-Based роутингом «узел → навык → моде
 | `.../application/ports/` | Protocol-интерфейсы: LLMProvider (complete с tools/usage, complete_stream — S19, embed), VectorStore, SchemaGraphStore (S35: +ensure_synced — сверка ревизий графа на старте прогона), SQLExecutor, SemanticCache (целевой, S16 — порт не создан), AuthProvider + PermissionStore (S05: identity/права), EdgeProposalStore (S09/D-030: очередь заявок на рёбра), Tracer, BudgetGuard, GraphRunner (S04; run/resume — interrupt-сессии S08), InterruptGate (S08: пауза узла — interrupt + checkpointer), CatalogRevision (S47: ревизия каталога мира — ключ кэша A-lite, R5) | typing.Protocol |
 | `.../domain/` | сущности (AgentState, JoinPlan), value objects, ошибки — без внешних зависимостей | Python + pydantic |
 | `.../infrastructure/` | адаптеры портов: openai_provider, pgvector_store, neo4j_graph_store, postgres_executor, jsonl_tracer (подпакеты llm/memory/graph/persistence/cache/observability). Подпакет `observability/` (S18/feat-018): `OtelTelemetry` (спаны/метрики §2.3, финализатор прогона), `json_logging` (JSON-логи с trace_id), `executor` (обёртка `SQLExecutor` → событие `sql.query`), `privacy` (PII-фильтр телеметрии), `terminal_status` (общий маппинг исходов). Пакет `guardrails/` — guardrails времени выполнения на границе API (S51/feat-028): `InputGuard` (I1 длина по код-поинтам после I2, I2 санитайзер `Cc`/`Cf`) и `UserRateLimiter` (token bucket per user в памяти процесса). Подпакет `auth/` (S53/feat-030): `JwtAuthProvider` — адаптер `AuthProvider` (RS256, `iss`/`aud`, алгоритм из Settings) и `AuthService` — логика входа (argon2id, выдача JWT, JWKS, сид демо); фактическое место AST-валидатора — `application/services/validate_sql_service.py` (чистая логика поверх sqlglot, но с обращением к каталогу мира) | psycopg, openai SDK, neo4j, redis-py, sqlglot, opentelemetry |
-| `infra/` (корень репо) | конфигурация плоскости наблюдаемости as code (S18/feat-018): `infra/observability/prometheus/` (scrape, алерт-правила §4), `grafana/` (provisioning datasource'ов и JSON-дашбордов), `alertmanager/`. Один из путей скоупа правок наравне с `src/`, `docs/`, `solution/` (R4); данные телеметрии — в named volumes compose, не в git | Prometheus/Grafana YAML+JSON |
+| `infra/` (корень репо) | as code: дверь `infra/gateway/` (S54/feat-031: `envoy.yaml` — allow-list маршрутов, `jwt_authn` по cookie, таймауты, JSON access-log; `Dockerfile` образа приложения) и плоскость наблюдаемости (S18/feat-018): `infra/observability/prometheus/` (scrape `agent-api:8000`, алерт-правила §4), `grafana/` (provisioning datasource'ов и JSON-дашбордов), `alertmanager/`. Один из путей скоупа правок наравне с `src/`, `docs/`, `solution/` (R4); данные телеметрии — в named volumes compose, не в git | Envoy YAML, Prometheus/Grafana YAML+JSON, Dockerfile |
 | `.../config/` | pydantic-settings: единственная точка чтения env | pydantic-settings |
 | `.../composition/` | единственное место сборки зависимостей (container) | — |
 | `src/migrations/` | инициализация и эволюция схемы БД — только миграции Alembic (`make infra-migrate`) | alembic + sqlalchemy |
 | `src/tests/` | unit / integration / e2e (БД-тесты скипаются без инфры) | pytest |
 
-Инфраструктура (построено): PostgreSQL 17 + pgvector (официальный образ), Neo4j (граф связей, ADR-003 v2.0) и Valkey — docker compose (три сервиса базовой инфры). **Live-наблюдаемость построена (S18/feat-018, ADR-010 v1.4):** профиль compose `observability` — Jaeger (OTLP/HTTP 4318, Badger), Prometheus (скрейп `/metrics` `agent-api`), Grafana (provisioning datasource'ов и дашборда); Alertmanager — опциональный профиль `observability-alerts` (поднимается `make infra-obs-alerts-up`; live-гейт доставки — `OBSERVABILITY_ALERTS=1`); конфигурация — `infra/observability/`; цели `make infra-obs-up` / `infra-obs-down`. Целевое: k8s-развёртывание N1 — BL-028/BL-047.
+Инфраструктура (построено): PostgreSQL 17 + pgvector (официальный образ), Neo4j (граф связей, ADR-003 v2.0) и Valkey — docker compose (три сервиса базовой инфры). **Дверь прод-контура (S54/feat-031):** профиль `gateway` — Envoy (`infra/gateway/envoy.yaml`) + контейнеры `frontend`/`auth`/`agent-api`; публикуется только `127.0.0.1:${GATEWAY_PORT}`, сервисы — в `internal`-сети без портов; `make infra-gateway-up` / `infra-gateway-down`. **Live-наблюдаемость построена (S18/feat-018, ADR-010 v1.5):** профиль compose `observability` — Jaeger (OTLP/HTTP 4318, Badger), Prometheus (скрейп `/metrics` `agent-api:8000` по internal-сети), Grafana (provisioning datasource'ов и дашборда); Alertmanager — опциональный профиль `observability-alerts` (поднимается `make infra-obs-alerts-up`; live-гейт доставки — `OBSERVABILITY_ALERTS=1`); конфигурация — `infra/observability/`; цели `make infra-obs-up` / `infra-obs-down`. Целевое: k8s-развёртывание N1 — BL-028/BL-047.
 
 ## Boundaries & Layer Model
 

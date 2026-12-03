@@ -38,10 +38,11 @@
 - Точки входа — CLI (MVP), HTTP `agent-api` v1 (построен S50: SSE `POST /ask`, `/livez`,
   `/readyz`, `/metrics`; ADR-012, контракт [docs/api/agent-api-v1.openapi.yaml](api/agent-api-v1.openapi.yaml))
   и страница агента `frontend` (построена S52: FastAPI + NiceGUI — `/login` и страница
-  вопроса; серверная cookie-сессия, токен в браузере не хранится; прокси `/api/*` —
-  временный шов до Envoy S54; один worker; своих метрик нет — хозяин `/metrics` —
-  `agent-api`). Streamlit-демо не строится (D-040). Очередь/воркеры — целевой этап
-  по триггерам ADR-012.
+  вопроса; серверная cookie-сессия, JWT в cookie `auth_token`; один worker; своих метрик
+  нет — хозяин `/metrics` — `agent-api`). Прод-контур публикует только дверь `Envoy`
+  (S54: `127.0.0.1:${GATEWAY_PORT}`, allow-list маршрутов, `jwt_authn` по cookie на
+  `/api/*`; сервисы без published-портов). Streamlit-демо не строится (D-040).
+  Очередь/воркеры — целевой этап по триггерам ADR-012.
 - Расширения владельца: live-наблюдаемость (ADR-010, ДЗ-06), внешний источник SAP
   (ADR-011, после ДЗ-06) — точки роста, не базовый скоуп.
 - Детальный план фич — [feature_list.json](../feature_list.json).

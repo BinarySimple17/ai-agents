@@ -1,6 +1,9 @@
 # Observability — наблюдаемость Text-to-SQL Agent
 
-- **Статус:** Принято v1.10 (2026-12-02 — S18/feat-018: live-стек построен —
+- **Статус:** Принято v1.11 (2026-12-03 — S54/feat-031: Prometheus скрейбит
+  `agent-api:8000` по internal-сети двери; через Envoy `/metrics`, `/livez`,
+  `/readyz` отдаются 404; у контейнеров профиля `gateway` свои healthchecks —
+  `docker compose --wait`). История v1.10 (2026-12-02 — S18/feat-018: live-стек построен —
   OTel-спаны OTLP/HTTP → Jaeger, метрики §2.3 на `/metrics` `agent-api`, JSON-логи,
   compose-профиль `observability` + дашборд/алерты по §4; механизм спанов — sink
   событий + обёртки, авто-инструментация psycopg/httpx/fastapi выключена; R2:
@@ -144,7 +147,8 @@ OTel trace id текущего прогона (у `llm.*`/`graph.node` его в
 Долгоживущий процесс — `agent-api` (построен S50/feat-027, ADR-012) — держит
 `/metrics` (prometheus-экспортёр OTel
 SDK — тот же крошечный HTTP-сервер, что `/livez`/`/readyz`); Prometheus скрейбит
-напрямую, без коллектора (из compose — `host.docker.internal`). CLI-прогон живёт
+напрямую, без коллектора (**S54:** из compose — `agent-api:8000` по internal-сети
+двери; через Envoy `/metrics` не публикуется — 404). CLI-прогон живёт
 секунды и не скрейбится: его телеметрия — OTLP-спаны (async-batch) и `query_trace`;
 вклад CLI-прогонов в счётчики — аналитическим слоем (`v_metrics_*`), не live-сериями
 (ADR-010 v1.2).
@@ -287,8 +291,10 @@ cause-сигналы — дашборд/тикет, разбор на вехе. 
 - **`/livez`** — процесс жив (без зависимостей): дёшево, для перезапуска.
 - **`/readyz`** — PG и Valkey доступны (+ версия сборки в теле): для оркестратора;
   отдаёт тот же HTTP-сервер долгоживущего процесса — `agent-api` (построен S50,
-  BL-047/ADR-012; healthchecks контейнеров — свои, см. ниже; app-контейнер — точка
-  роста, v1: процесс на хосте).
+  BL-047/ADR-012). С S54 оба endpoint'а — внутренние: дверь Envoy отвечает на них
+  404, ими пользуются healthcheck контейнера/оркестратора, не браузер. Свои
+  healthchecks — у всех контейнеров профиля `gateway` (`frontend` — `/login`,
+  `auth` — `/auth/livez`, `agent-api` — `/livez`, `envoy` — `envoy --mode validate`).
 - **db** — `pg_isready` в compose-healthcheck; контейнеры плоскости телеметрии —
   свои healthchecks, their up-таргеты — панель «watch the watcher» в Grafana.
 
@@ -318,5 +324,5 @@ cause-сигналы — дашборд/тикет, разбор на вехе. 
 
 ## Трассировка
 
-Ревизии: v1.10 (S18: live-стек ADR-010 v1.4 — OTLP→Jaeger, метрики §2.3 на `agent-api`, JSON-логи, профиль observability, BL-023) · v1.9 (S36: источник /metrics — целевой agent-api, BL-047) · v1.8 (S35: graph.sync) · v1.7 (S33: diagnose.verdict/unavailable) · v1.6 (BL-048/D-041: agent.*/contour ретирены с тул-контуром) · Связанные ADR: ADR-002, ADR-007, **ADR-010** · Канон: hw-01/README.md §6 ·
+Ревизии: v1.11 (S54: скрейп `agent-api:8000`, дверь не публикует `/metrics`) · v1.10 (S18: live-стек ADR-010 v1.4 — OTLP→Jaeger, метрики §2.3 на `agent-api`, JSON-логи, профиль observability, BL-023) · v1.9 (S36: источник /metrics — целевой agent-api, BL-047) · v1.8 (S35: graph.sync) · v1.7 (S33: diagnose.verdict/unavailable) · v1.6 (BL-048/D-041: agent.*/contour ретирены с тул-контуром) · Связанные ADR: ADR-002, ADR-007, **ADR-010** · Канон: hw-01/README.md §6 ·
 Хранилище бизнес-трейса: er-data-model.md (`query_trace`) · Аудит S8: er-data-model.md (`agent_audit`) · Пороги: prd.md (NFR-1/2/6/8)

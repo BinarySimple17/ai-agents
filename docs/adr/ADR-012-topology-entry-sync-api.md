@@ -1,6 +1,6 @@
 # ADR-012 — Топология входа: синхронный `agent-api` (V5) как этап к целевой очереди N1; local-first
 
-- **Статус:** Принято (v1.2, 2026-12-02 — canon-check S52: сервис `frontend` (FastAPI + NiceGUI, один worker), серверный прокси `/api/*` — временный шов до S54, cookie непрозрачного id серверной сессии (токен на сервере); v1.1, 2026-12-02 — canon-check S50: rulings R1–R6 внесены: без `token`-события в v1, один общий контейнер на процесс + один прогон (503/Retry-After), принадлежность resume — по `user_id` чекпоинта, швы composition; v1.0 — 2026-12-02, решения владельца D-045; резерв BL-028 сработал стартом веб-контура BL-047)
+- **Статус:** Принято (v1.3, 2026-12-03 — S54/feat-031: дверь Envoy построена, прокси `/api/*` во фронтенде снят; cookie `auth_token` проверяется дважды — `jwt_authn` двери и повторно `agent-api` (§3.1 п.6); v1.2, 2026-12-02 — canon-check S52: сервис `frontend` (FastAPI + NiceGUI, один worker), серверный прокси `/api/*` — временный шов до S54, cookie непрозрачного id серверной сессии (токен на сервере); v1.1, 2026-12-02 — canon-check S50: rulings R1–R6 внесены: без `token`-события в v1, один общий контейнер на процесс + один прогон (503/Retry-After), принадлежность resume — по `user_id` чекпоинта, швы composition; v1.0 — 2026-12-02, решения владельца D-045; резерв BL-028 сработал стартом веб-контура BL-047)
 - **Требования prd.md:** FR-1, FR-11, FR-14; NFR-1 (p95/TTFT), NFR-7 (смена провайдера конфигом)
 - **Связанные документы:** [BL-028](../../solution/backlog/BL-028-adr-topology-local-first.md)
   (резерв), [BL-047](../../solution/backlog/BL-047-web-entry-gateway-services.md) (вход в
@@ -78,10 +78,13 @@
 
 ### 3.1. Этап V5 (строится сейчас)
 
-1. **`agent-api` — FastAPI + uvicorn, один процесс, bind `127.0.0.1`.** Вход:
+1. **`agent-api` — FastAPI + uvicorn, один процесс.** Вход:
    `POST /ask` (SSE), `POST /ask/{thread_id}/resume` (SSE), `GET /livez`,
    `GET /readyz`, `GET /metrics`. Наружу не публикуется: перед ним Envoy (S54),
-   cookie-JWT и повторная проверка подписи — за портом `AuthProvider`.
+   который проверяет cookie-JWT и маршрутизирует `/api/*`; `agent-api`
+   повторно проверяет подпись за портом `AuthProvider` (§3.1 п.6). В compose
+   процесс слушает `0.0.0.0` **только внутри internal-сети** (флаг
+   `SERVICE_BIND_PRIVATE_NET=true`, R1a); на хосте/CLI — loopback.
 2. **Прогон синхронный, в отдельном потоке.** `GraphRunner.run/resume`
    выполняется в потоке, который хендлер стартует **до** ответа; sync-генератор
    Starlette только разбирает очередь событий (threadpool), event loop не
@@ -108,8 +111,14 @@
    существование, security §3); чекпоинта нет/истёк (неразличимы) → валидный
    `result{outcome: clarification}`. Сбой чтения на peek — идти в `resume`
    (он мапит в `fail`), не `5xx`.
-6. **Identity.** `Authorization: Bearer` → `AuthProvider.verify` **до** запуска
-   графа; dev-токены (`DevTokenAuth`) до S53, затем JWT тем же портом.
+6. **Identity (v1.3, S54).** Проверка — **до** запуска графа. Источник токена:
+   cookie `auth_token` (приоритет; так его видит браузер после входа) или
+   `Authorization: Bearer` (CLI/интеграции); затем `AuthProvider.verify`
+   (`JwtAuthProvider` с S53). Cookie→Bearer `jwt_authn` не конвертирует
+   (`forward` для `from_cookies` не действует), поэтому `agent-api` читает
+   cookie сам — вторая линия защиты, а не дубль: дверь отсекает анонимов, сервис
+   не доверяет двери. Identity-заголовки (`x-user-id` и т.п.) от клиента
+   стираются на двери и не читаются кодом.
 7. **Наблюдаемость.** `/metrics` — OTel SDK + Prometheus-экспортёр на том же
    HTTP-сервере; инструменты агента заводит S18, v1 отдаёт минимум процесса
    (`agent_api_info`). `/readyz` проверяет PG и Valkey, `/livez` — без
@@ -184,21 +193,24 @@
 ### 3.6. Сервис frontend (S52/feat-029; canon-check S52 R1–R5)
 
 - **Второй процесс контура входа:** `src/apps/frontend.py` — FastAPI + NiceGUI
-  4.1.0, bind `FRONTEND_HOST`/`FRONTEND_PORT` (127.0.0.1), страницы `/login`
-  и `/` (страница агента). Наружу не публикуется; за Envoy — S54.
-- **Прокси `/api/*` — временный шов до S54:** `/api/ask` и
-  `/api/ask/{thread_id}/resume` передаются `agent-api` **байт-в-байт** (коды,
-  тела `{code,message}`, `Retry-After`, SSE-кадры и heartbeat). После
-  маршрутизации `/api/*` Envoy'ем прокси снимается. Своих проверок ввода,
-  ретраев и авто-реконнекта фронтенд не добавляет: `/ask` не идемпотентен,
-  порядок guardrails — на `agent-api`; disconnect закрывает upstream, прогон
-  не отменяется.
+  4.1.0, bind `FRONTEND_HOST`/`FRONTEND_PORT` (loopback; в compose — 0.0.0.0
+  только внутри internal-сети), страницы `/login` и `/` (страница агента).
+  Наружу не публикуется; за Envoy (S54).
+- **Прокси `/api/*` снят в S54 (R3):** Envoy маршрутизирует `/api/*` в
+  `agent-api` по allow-list, ответы (SSE, коды, тела `{code,message}`,
+  `Retry-After`, heartbeat) идут байт-в-байт без промежуточного кода. Своих
+  проверок ввода, ретраев и авто-реконнекта фронтенд не добавляет: `/ask` не
+  идемпотентен, порядок guardrails — на `agent-api`; disconnect закрывает
+  upstream, прогон не отменяется. Браузер по-прежнему обращается к тому же
+  origin — дверь, а не прокси, держит маршрут.
 - **Identity:** cookie `frontend_session` — непрозрачный id серверной сессии
   в памяти процесса (TTL 8 ч, HttpOnly, SameSite=Lax, Secure вне loopback);
   токен в браузер не попадает. Режим `dev` (до S53) — выбор пользователя из
   `AGENT_DEV_TOKENS`; на не-loopback-хосте — отказ старта, пользователя по
-  умолчанию нет. Режим `auth` (S53) — cookie `auth_token` пасс-тру; заглушка
-  входа, отката в `dev` нет.
+  умолчанию нет. Режим `auth` (S53) — cookie `auth_token` читается страницей
+  для решения «впускать/редирект на `/login`»; проверку подписи делают дверь и
+  `agent-api`, фронтенд её не дублирует. Форма входа — нативная (`POST
+  /auth/login` → сервис `auth`), JS-обработчика и отката в `dev` нет.
 - **Один worker:** страницы и сессии — в памяти процесса; несколько воркеров
   ломают WebSocket-сессии NiceGUI. Перезапуск процесса = повторный вход.
 - **Не строится в S52:** сервис auth/JWT (S53), Envoy (S54), админка прав
@@ -219,7 +231,8 @@
 
 - долгий HTTP-запрос (до 90 s) и SSE чувствительны к буферизации/таймаутам
   прокси (митигация: `Cache-Control: no-cache`, `X-Accel-Buffering: no`,
-  heartbeat; Envoy-таймауты — S54);
+  heartbeat; Envoy — route timeout 120 s > `fsm_deadline_s`=90, WS-маршрут
+  `timeout: 0s`, `stream_idle_timeout` 300 s — S54);
 - падение процесса теряет незавершённый прогон (ретрай — этап B);
 - один прогон на процесс: второй одновременный запрос получает `503` +
   `Retry-After` (митигация: local-first и так сериализует генерацию; этап B
@@ -235,8 +248,12 @@
 - Identity — только проверенный токен; «голый `user_id`» не принимается
   (BL-047 п. 7). Пароли и хэши агенту недоступны (ADR-005; `auth` — S53).
 - Результат и поток отдаются только создавшей запрос identity.
-- Сеть: сервис слушает `127.0.0.1`, наружу — только Envoy (S54); секреты —
-  `.env`/Vault, не в коде; PII в метрики/спаны не идёт (observability §2.2).
+- Сеть: сервисы в internal-сети без публикации портов, наружу — только Envoy
+  на `127.0.0.1:${GATEWAY_PORT}` (S54); admin-порт Envoy и служебные endpoint'ы
+  (`/metrics`, `/livez`, `/readyz`, JWKS) дверью не публикуются (404);
+  identity-заголовки клиента стираются; секреты — `.env`/Vault, не в коде;
+  PII в метрики/спаны не идёт (observability §2.2). Docker compose — не
+  NetworkPolicy: границу держат сети compose и тесты конфигурации (S54).
 - SSRF/инъекции: HTTP-вход не расширяет права агента; SQL по-прежнему проходит
   AST-валидатор и read-only роль `agent_ro` (security §3).
 
