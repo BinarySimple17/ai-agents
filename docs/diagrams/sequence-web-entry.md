@@ -1,6 +1,6 @@
 # Sequence — веб-вход V5 (страница → Envoy → agent-api)
 
-- **Статус:** каноническая схема v1.0 (2026-12-04 — S56: сквозной сценарий построенного контура V5 — вход через дверь `Envoy`, страница `frontend`, `auth`-вход, SSE-ответ `agent-api`; источники факта — S52/S53/S54, ADR-012 v1.3)
+- **Статус:** каноническая схема v1.1 (2026-12-04 — S58/feat-033: в SSE-поток добавлено событие `step` — вход/выход узлов и факты панелей по белому списку; кадр `status` не изменился). v1.0 (2026-12-04 — S56: сквозной сценарий построенного контура V5 — вход через дверь `Envoy`, страница `frontend`, `auth`-вход, SSE-ответ `agent-api`; источники факта — S52/S53/S54, ADR-012 v1.3)
 - **Требования prd.md:** FR-1 (вопрос → ответ), FR-6 (identity до агента), FR-11 (трейс/наблюдаемость), NFR-1 (TTFT/латентность), NFR-3 (рубежи)
 - **Связанные:** ADR-012 (топология входа), ADR-005 (identity/AuthProvider), c4-l2 (блок V5), [sequence-query.md](sequence-query.md) (внутренний путь тяжёлого запроса), [api/agent-api-v1.openapi.yaml](../api/agent-api-v1.openapi.yaml)
 
@@ -38,8 +38,9 @@ sequenceDiagram
         API->>API: verify identity повторно (JwtAuthProvider, cookie приоритетнее Bearer)
         API->>FSM: запуск прогона (один контейнер = один прогон, второй — 503 + Retry-After)
         loop события прогона
-            FSM-->>API: status / node-события
-            API-->>U: SSE event: status
+            FSM-->>API: graph.node / graph.node.exit (+ вердикты, skeleton.built)
+            API-->>U: SSE event: status (вход узла)
+            API-->>U: SSE event: step (белый список: фазы, тайминги, таблицы/связи/стоимость)
         end
         alt нужен уточняющий вопрос
             FSM-->>API: clarify (thread_id, вопрос)

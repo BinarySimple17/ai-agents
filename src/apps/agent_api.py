@@ -46,6 +46,7 @@ from text_to_sql_agent.composition.answer_contract import (
     build_answer_contract,
     build_fail_contract,
 )
+from text_to_sql_agent.composition.run_events import build_step_event
 from text_to_sql_agent.composition.runtime import AppRuntime, AuthenticationError
 
 _LOGGER = logging.getLogger(__name__)
@@ -58,6 +59,7 @@ RATE_LIMITED_MESSAGE = "слишком много запросов — повт�
 
 # SSE: имена событий и служебные кадры (контракт yaml, `x-sse-events`)
 EVENT_STATUS = "status"
+EVENT_STEP = "step"
 EVENT_CLARIFY = "clarify"
 EVENT_RESULT = "result"
 EVENT_ERROR = "error"
@@ -385,6 +387,9 @@ def _stream_run(handle: _RunHandle, runtime: AppRuntime, *, thread_id: str) -> I
             frame = _status_frame(item)
             if frame is not None:
                 yield frame
+            step = _step_frame(item)
+            if step is not None:
+                yield step
         if handle.thread is not None:
             handle.thread.join(timeout=1.0)
         yield _terminal_frame(handle.outcome, thread_id=thread_id)
@@ -415,6 +420,14 @@ def _status_frame(trace: Any) -> str | None:
     if not isinstance(node, str) or not node:
         return None
     return _sse_frame(EVENT_STATUS, {"node": node})
+
+
+def _step_frame(trace: Any) -> str | None:
+    """Трейс → событие `step` (белый список полей — composition.run_events)."""
+    step = build_step_event(trace)
+    if step is None:
+        return None
+    return _sse_frame(EVENT_STEP, step)
 
 
 def _terminal_frame(outcome: dict[str, Any], *, thread_id: str) -> str:

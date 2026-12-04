@@ -20,7 +20,12 @@ from typing import Any
 from pydantic import ValidationError
 
 from text_to_sql_agent.application.ports.tracer import (
+    EVENT_SKELETON_BUILT,
     EVENT_SKELETON_UNAVAILABLE,
+    PAYLOAD_JOIN_EDGES,
+    PAYLOAD_JOIN_FROM,
+    PAYLOAD_JOIN_TO,
+    PAYLOAD_TABLES,
     Tracer,
 )
 from text_to_sql_agent.domain.entities import Trace
@@ -56,6 +61,25 @@ def make_build_skeleton_node(*, tracer: Tracer | None = None) -> Any:
             skeleton = build_skeleton(plan)
         except ValueError as exc:
             return _defect(str(exc), tracer)
+        if tracer is not None:
+            # Факт сборки для живого интерфейса (S58): таблицы плана и пары
+            # join-рёбер; доступ уже отфильтрован plan_joins (ruling Q4),
+            # текст SQL/предикатов и значения ключей наружу не идут.
+            tracer.record(
+                Trace(
+                    event=EVENT_SKELETON_BUILT,
+                    payload={
+                        PAYLOAD_TABLES: list(plan.tables),
+                        PAYLOAD_JOIN_EDGES: [
+                            {
+                                PAYLOAD_JOIN_FROM: edge.from_table,
+                                PAYLOAD_JOIN_TO: edge.to_table,
+                            }
+                            for edge in plan.edges
+                        ],
+                    },
+                )
+            )
         return {
             "skeleton": skeleton.model_dump(),
             "skeleton_hash": skeleton.skeleton_hash,

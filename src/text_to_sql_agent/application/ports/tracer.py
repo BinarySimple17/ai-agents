@@ -23,6 +23,17 @@ EVENT_AGENT_DEGRADE = "agent.degrade"  # деградация-исход (reason
 EVENT_AGENT_ANSWER = "agent.answer"  # финальный ответ (source)
 EVENT_AGENT_RETRIEVE = "agent.retrieve"  # retrieval контура ДЗ-03 (docs, source_refs)
 EVENT_GRAPH_NODE = "graph.node"  # FSM: содержательный узел вошёл (node; S04, ADR-002 §2)
+# FSM (S58/feat-033): содержательный узел ВЫШЕЛ — отдельный факт, не поле
+# graph.node (ruling Q2: семантика «вошёл» держит OTel-спаны/console/pg-sink/
+# status-кадр). payload: node, latency_ms, retry_count, exit_kind (ok|error|
+# paused). paused — GraphInterrupt (clarify): узел не завершён и будет
+# переисполнен на resume, такой этап НЕ «done».
+EVENT_GRAPH_NODE_EXIT = "graph.node.exit"
+PAYLOAD_EXIT_KIND = "exit_kind"
+PAYLOAD_RETRY_COUNT = "retry_count"
+EXIT_KIND_OK = "ok"
+EXIT_KIND_ERROR = "error"
+EXIT_KIND_PAUSED = "paused"
 # Сверка ревизий графа на старте прогона (S35): action = synced|fresh|unavailable
 EVENT_GRAPH_SYNC = "graph.sync"
 # FSM resolve_access: сбой чтения прав — деталь сбоя оператору (JSONL), не
@@ -65,6 +76,15 @@ EVENT_PLAN_JOINS_UNAVAILABLE = "plan_joins.unavailable"
 # FSM build_skeleton (S10): дефект каркаса на узле чистого кода (план не дошёл/
 # не валиден) — fail-closed в degrade, деталь дефекта оператору (S9-прецедент)
 EVENT_SKELETON_UNAVAILABLE = "skeleton.unavailable"
+# FSM build_skeleton (S58/feat-033): скелет собран — таблицы плана и пары
+# join-рёбер из JoinPlan (доступ уже отфильтрован plan_joins, ruling Q4);
+# текст SQL/предикатов и значения ключей не идут. payload: tables, join_edges.
+EVENT_SKELETON_BUILT = "skeleton.built"
+PAYLOAD_TABLES = "tables"
+PAYLOAD_JOIN_EDGES = "join_edges"
+PAYLOAD_JOIN_FROM = "from"
+PAYLOAD_JOIN_TO = "to"
+PAYLOAD_COST_RUB = "cost_rub"
 # FSM generate_sql (S10): вердикт генератора (sql/fail, эскалация M1) + сбой —
 # payload факты (outcome/llm_calls/escalated/tables), БЕЗ SQL-текста (D-022-аналог)
 EVENT_GENERATE_SQL_VERDICT = "generate_sql.verdict"
