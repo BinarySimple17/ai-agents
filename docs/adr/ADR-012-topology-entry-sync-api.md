@@ -2,8 +2,8 @@
 
 - **Статус:** Принято (v1.3, 2026-12-03 — S54/feat-031: дверь Envoy построена, прокси `/api/*` во фронтенде снят; cookie `auth_token` проверяется дважды — `jwt_authn` двери и повторно `agent-api` (§3.1 п.6); v1.2, 2026-12-02 — canon-check S52: сервис `frontend` (FastAPI + NiceGUI, один worker), серверный прокси `/api/*` — временный шов до S54, cookie непрозрачного id серверной сессии (токен на сервере); v1.1, 2026-12-02 — canon-check S50: rulings R1–R6 внесены: без `token`-события в v1, один общий контейнер на процесс + один прогон (503/Retry-After), принадлежность resume — по `user_id` чекпоинта, швы composition; v1.0 — 2026-12-02, решения владельца D-045; резерв BL-028 сработал стартом веб-контура BL-047)
 - **Требования prd.md:** FR-1, FR-11, FR-14; NFR-1 (p95/TTFT), NFR-7 (смена провайдера конфигом)
-- **Связанные документы:** [BL-028](../../solution/backlog/BL-028-adr-topology-local-first.md)
-  (резерв), [BL-047](../../solution/backlog/BL-047-web-entry-gateway-services.md) (вход в
+- **Связанные документы:** [BL-028](../../solution/backlog/archive/BL-028-adr-topology-local-first.md)
+  (резерв), [BL-047](../../solution/backlog/archive/BL-047-web-entry-gateway-services.md) (вход в
   прод-контур), BL-053 (ретрай/идемпотентность очереди), ADR-002 (FSM на коде —
   топологически агностичен), ADR-005 (identity/AuthProvider), ADR-007 (экономика —
   предпосылки локально инертны, см. §3.3), ADR-010 (Observability Plane),
@@ -60,10 +60,10 @@
   оборачивать в воркер без выигрыша для ДЗ.
 - **Вердикт:** отложен — целевой этап по триггерам §3.4.
 
-### C — оставить CLI / Streamlit-демо
+### C — оставить CLI / демо-страницу (снят D-040)
 
 - **Плюсы:** ноль работы.
-- **Минусы:** противоречит D-040 (Streamlit-демо не делается) и BL-047
+- **Минусы:** противоречит D-040 (Streamlit-демо не строится) и BL-047
   (продуктовый вход); нет `/metrics` у долгоживущего процесса.
 - **Вердикт:** отвергнут.
 
@@ -260,8 +260,8 @@
 
 ## 5. Ссылки
 
-- [BL-028](../../solution/backlog/BL-028-adr-topology-local-first.md),
-  [BL-047](../../solution/backlog/BL-047-web-entry-gateway-services.md),
+- [BL-028](../../solution/backlog/archive/BL-028-adr-topology-local-first.md),
+  [BL-047](../../solution/backlog/archive/BL-047-web-entry-gateway-services.md),
   BL-053 (ретрай/идемпотентность)
 - [c4-l2-container.md](../diagrams/c4-l2-container.md) — as-is / V5 / целевой N1
 - [observability.md](../observability.md) §2.3, §5; [security.md](../security.md) §3

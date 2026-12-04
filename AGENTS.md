@@ -134,7 +134,7 @@ Required checks:
 
 - Tests: `./init.sh` → `uv sync --frozen` + `ruff check` + `ruff format --check` + `lint-imports` + `pytest`
 - Контракты импортов слоёв (S30): `uv run lint-imports` (или `make lint-imports`) — входит в `./init.sh`, нарушение границы слоёв роняет `make check` так же, как lint
-- Инфраструктура (PostgreSQL + Valkey) для тестов с БД: `make infra-up`; тесты без поднятой инфры скипаются с понятной причиной — `./init.sh` остаётся зелёным без Docker
+- Инфраструктура (PostgreSQL + Neo4j + Valkey) для тестов с БД: `make infra-up`; тесты без поднятой инфры скипаются с понятной причиной — `./init.sh` остаётся зелёным без Docker. Профили контура входа и наблюдаемости: `make infra-gateway-up` (Envoy + frontend/auth/agent-api), `make infra-obs-up` (`observability`: Jaeger/Prometheus/Grafana), `make infra-obs-alerts-up` (Alertmanager, опц.)
 - Одна фича: `make verify-feature F=<feat-XXX>`
 - CI (S30): `.github/workflows/ci.yml` — тот же `bash init.sh` поверх сервисов `docker-compose.yml` (`up -d --wait`) и миграций; прогон — только на `milestone/**` (пуш после слияния + PR с целью milestone); рабочие ветки (`feat-**`, `harness/**`) и `dev`/`main` CI не запускают — минуты Actions бесплатного тарифа ограничены (D-035), локальный рубеж перед пушем — полный `make check`
 
@@ -142,7 +142,7 @@ The repo is in a consistent state when `make check` exits 0.
 
 ## Architecture Boundaries
 
-Код-архитектура — по [code-architecture-draft §2](`.drafts/code-architecture-draft.md`) с поправкой D-009 (весь код в `src/`); см. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):
+Код-архитектура — по `code-architecture-draft.md` §2 (вне гита) с поправкой D-009 (весь код в `src/`); см. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):
 
 - `src/text_to_sql_agent/domain/` — сущности (AgentState, JoinPlan), value objects, ошибки: без внешних зависимостей, без IO, без LLM;
 - `src/text_to_sql_agent/application/ports/` — Protocol-интерфейсы стыков (LLMProvider, VectorStore, SchemaGraphStore, SQLExecutor, SemanticCache (целевой, S16 — порт не создан), Tracer, BudgetGuard);
@@ -151,7 +151,7 @@ The repo is in a consistent state when `make check` exits 0.
 - `src/text_to_sql_agent/orchestration/` — LangGraph: граф и условные переходы — только рёбра;
 - `src/text_to_sql_agent/config/` — pydantic-settings, единственная точка чтения env;
 - `src/text_to_sql_agent/composition/` — единственное место сборки зависимостей;
-- `src/apps/` — презентационный слой: cli.py, agent_api.py (HTTP v1 — SSE, `/livez`/`/readyz`/`/metrics`; S50), frontend.py (страницы `/login` и `/`: FastAPI + NiceGUI; прокси `/api/*` снят в S54 — маршрут держит Envoy), index_knowledge.py, sync_graph.py, plan_joins_demo.py, bench_retrieval.py;
+- `src/apps/` — презентационный слой: cli.py, agent_api.py (HTTP v1 — SSE, `/livez`/`/readyz`/`/metrics`; S50), auth_service.py (сервис `auth` — `/auth/login`, JWKS, `/auth/livez`; S53), frontend.py + frontend_view.py (страницы `/login` и `/`: FastAPI + NiceGUI; прокси `/api/*` снят в S54 — маршрут держит Envoy), generate_auth_keys.py (`make auth-keys`), index_knowledge.py, sync_graph.py, plan_joins_demo.py, bench_retrieval.py, eval_run.py + eval_dataset/eval_verifier/eval_report (eval-сет ДЗ-06, S55);
 - `src/migrations/` — Alembic: единственный способ создать/изменить схему БД (`make infra-migrate`); правка применённой миграции запрещена;
 - `src/tests/` — unit / integration / e2e (БД-тесты скипаются без инфры).
 
@@ -163,7 +163,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) и ADR-реестр ([docs/adr/
 
 - File edits: allowed inside project scope only (`src/`, `tests/`, `docs/`, `solution/`, инфра-файлы корня)
 - Shell: read/debug commands freely; destructive commands require explicit user approval
-- Docker: `make infra-up` / `make infra-down` разрешены без подтверждения (локальные контейнеры проекта); команды с удалением томов — по согласованию
+- Docker: `make infra-up` / `make infra-down` и профили `make infra-gateway-up` / `infra-gateway-down`, `make infra-obs-up` / `infra-obs-down`, `infra-obs-alerts-up` разрешены без подтверждения (локальные контейнеры проекта); команды с удалением томов — по согласованию
 - Сеть: LLM-вызовы — только к OpenAI-совместимому шлюзу: `LLM_BASE_URL` из `.env` или проектный дефолт (локальный LM Studio, D-020); произвольные адреса запрещены; из тестов — только моки, реальный шлюз в тестах не вызывается
 - MCP/integrations: document here when added
 

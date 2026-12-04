@@ -1,6 +1,9 @@
 # Observability — наблюдаемость Text-to-SQL Agent
 
-- **Статус:** Принято v1.11 (2026-12-03 — S54/feat-031: Prometheus скрейбит
+- **Статус:** Принято v1.12 (2026-12-04 — S56: S55/feat-032 — представление
+  `v_eval_runs` (миграция 0015) как не-PII подмножество `query_trace` для eval-отчёта;
+  читает `agent_analytics`; вопрос/SQL/допущения остаются в базовой таблице).
+  v1.11 (2026-12-03 — S54/feat-031: Prometheus скрейбит
   `agent-api:8000` по internal-сети двери; через Envoy `/metrics`, `/livez`,
   `/readyz` отдаются 404; у контейнеров профиля `gateway` свои healthchecks —
   `docker compose --wait`). История v1.10 (2026-12-02 — S18/feat-018: live-стек построен —

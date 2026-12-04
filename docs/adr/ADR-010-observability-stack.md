@@ -135,4 +135,4 @@ observability.md v1.0 закрепил отчётный минимум: трей
 ## Трассировка
 
 Ревизии: v1.5 (S54/feat-031 — скрейп `agent-api:8000` по internal-сети, дверь не
-публикует `/metrics`); v1.4 (S18/feat-018 — стек построен: OTLP/HTTP, sink событий, compose-профили; v1.3 — источник `/metrics` — `agent-api`, D-040/D-045, ADR-012; v1.2 — Streamlit-демо, FIX-005; v1.1 — Jaeger вместо Tempo, без коллектора; S36 — редакционная правка футера) · Требования: prd FR-11, NFR-1/2/6/8 · Операционный уровень: observability.md · Хранилище бизнес-трейса: er-data-model.md (`query_trace`)
+публикует `/metrics`); v1.4 (S18/feat-018 — стек построен: OTLP/HTTP, sink событий, compose-профили; v1.3 — источник `/metrics` — `agent-api`, D-040/D-045, ADR-012; v1.2 — Streamlit-демо (история, FIX-005); v1.1 — Jaeger вместо Tempo, без коллектора; S36 — редакционная правка футера) · Требования: prd FR-11, NFR-1/2/6/8 · Операционный уровень: observability.md · Хранилище бизнес-трейса: er-data-model.md (`query_trace`)

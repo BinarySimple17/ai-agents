@@ -2,17 +2,18 @@
 
 Диаграммы хранятся **текстом (mermaid)** прямо в репозитории — ревьюятся в PR, как код, рендерятся на GitHub без внешних инструментов. Экспорт в картинки не ведётся (устаревает моментально).
 
-Источник схем — архитектурный пакет v1.9 ([arch-package.md](../arch-package.md)); порядок чтения: C4 L1 → L2 → L3 → state → sequence → ER. Диаграммы провалидированы mmdc в пакете.
+Источник схем — архитектурный пакет v1.12 ([arch-package.md](../arch-package.md)); порядок чтения: C4 L1 → L2 → L3 → state → sequence (query, web entry) → ER. Диаграммы провалидированы mmdc в пакете.
 
 ## Что здесь лежит
 
 | Файл | Уровень | Что показывает | Когда обновлять |
 |---|---|---|---|
 | [c4-l1-context.md](c4-l1-context.md) | C4 L1 | Системный контекст: роли пользователей (RBAC), IdP, LLM-шлюз | Изменение внешних стыков |
-| [c4-l2-container.md](c4-l2-container.md) | C4 L2 | Контейнеры: as-is MVP (CLI + compose) и целевой N1 (agent-api/agent-worker, k8s — не построен); Data Plane (PG, Neo4j, Valkey), Observability Plane (ADR-010), точки роста (SAP, ADR-011) | Изменение топологии/деплой-единиц |
+| [c4-l2-container.md](c4-l2-container.md) | C4 L2 | Контейнеры: as-is MVP (CLI + compose), построенный V5 (Envoy + frontend/auth/agent-api) и целевой N1 (agent-worker, k8s — не построен); Data Plane (PG, Neo4j, Valkey), Observability Plane (ADR-010), точки роста (SAP, ADR-011) | Изменение топологии/деплой-единиц |
 | [c4-l3-agent.md](c4-l3-agent.md) | C4 L3 | Внутреннее устройство агента: узлы, рубежи, роутинг, лимиты, позиции кэша/декомпозиции | Изменение узлов/маршрута (с ADR-002/004) |
 | [state-agent.md](state-agent.md) | FSM | Все исходы state machine: терминальные состояния, лимиты, `budget_stop`/`incomplete` | Изменение переходов (маршрут — только код) |
 | [sequence-query.md](sequence-query.md) | Sequence | Тяжёлый запрос сквозь всю систему (alt-ветки: кэш, декомпозиция, retry) | Изменение сквозного сценария |
+| [sequence-web-entry.md](sequence-web-entry.md) | Sequence | Веб-вход V5: страница → Envoy → `agent-api` (cookie-JWT, SSE, clarify/resume, служебные пути) | Изменение входа/двери/контракта API |
 | [er-data-model.md](er-data-model.md) | ER | Каноническая модель данных: 7 бизнес-таблиц + настройки (`agent_*`) + `query_trace`, версии настроек (`settings_version`) | Любое изменение схемы — в том же PR, что и seed |
 
 ## Соглашения

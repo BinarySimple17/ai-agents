@@ -18,7 +18,7 @@ Text-to-SQL — популярная ниша с готовыми инструм
 
 - **Vanna.ai** (open-source, MIT) — RAG text-to-SQL: «обучается» на DDL, документации и
   парах «вопрос → SQL» (векторное хранилище), генерирует SQL по похожим примерам;
-  есть коннекторы к БД и Streamlit-фронт.
+  есть коннекторы к БД и веб-фронт.
 - **LangChain SQLDatabaseChain / create_sql_agent** — цепочка «схема в промпт → SQL →
   (опц.) выполнение»; валидация минимальная, связи таблиц модель угадывает по схеме.
 - **LlamaIndex NLSQLTableQueryEngine / SQLAgent** — то же в терминах LlamaIndex:

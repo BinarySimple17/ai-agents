@@ -1,6 +1,6 @@
 # C4 Level 2 — Container
 
-- **Статус:** каноническая схема v2.5 (2026-12-03 — S54/feat-031: в блоке V5 дверь `Envoy` — единственный published port `127.0.0.1:${GATEWAY_PORT}`, allow-list маршрутов, `jwt_authn` по cookie `auth_token` на `/api/ask` (и `/api/ask/*`), `/metrics`·`/livez`·`/readyz`·JWKS — 404; серверный прокси `/api/*` во `frontend` снят; `auth`/`agent-api` в `internal`-сети, Prometheus скрейбит `agent-api:8000`. v2.4 (2026-12-03 — S53/feat-030: в блоке V5 сервис `auth` — `/auth/login`, `/auth/jwks.json`, JWT RS256; `agent-api` проверяет подпись `JwtAuthProvider`; пароли — схема `auth` в БД агента. v2.3 (2026-12-02 — S52/feat-029: в блоке V5 появился сервис `frontend` (FastAPI + NiceGUI, один worker) — страницы `/login` и `/`, серверная cookie-сессия, временный прокси `/api/*` до S54; v2.2 — 2026-12-02 — S18/feat-018: Observability Plane built в блоке V5 (Jaeger/Prometheus/Grafana, профиль compose, OTLP/HTTP, конфигурация `infra/observability/`); v2.1 — 2026-12-02 — S50: блок «V5 (построено): синхронный `agent-api`» между as-is MVP и целевым N1 (ADR-012, BL-028); v2.0 — 2026-12-02 — S36: два блока «as-is: MVP на compose» / «целевой контур N1 (не построен)», факт-синхронизация: валидатор в `application/services`, очередь arq — не Streams (BL-053), дедлайн прогона — FSM-гвард `deadline_at`, Streamlit-демо не строится (D-040); v1.9 — 2026-11-21, S09: пул agent_planner +INSERT заявок `agent_edge_proposals`, миграция 0009, D-030; v1.8 — 2026-11-18: развёртывание N1 — `agent-api` FastAPI/uvicorn + `agent-worker` arq, k8s, NetworkPolicy, OTel; v1.7 — Neo4j вместо AGE; v1.6 — решения владельца FIX-005; v1.5 — ревизия 02 + SAP)
+- **Статус:** каноническая схема v2.6 (2026-12-04 — S56: as-is приведён к факту — писатель `query_trace`/`agent_audit` построен (S49), кэш вопросов (S16) не построен и не рисуется; целевой N1 — `/metrics` источник `agent-api` (BL-047 закрыт), NetworkPolicy дополнена ingress только от Envoy, «вход и `/metrics` — BL-047» снято как устаревшее. v2.5 (2026-12-03 — S54/feat-031: в блоке V5 дверь `Envoy` — единственный published port `127.0.0.1:${GATEWAY_PORT}`, allow-list маршрутов, `jwt_authn` по cookie `auth_token` на `/api/ask` (и `/api/ask/*`), `/metrics`·`/livez`·`/readyz`·JWKS — 404; серверный прокси `/api/*` во `frontend` снят; `auth`/`agent-api` в `internal`-сети, Prometheus скрейбит `agent-api:8000`. v2.4 (2026-12-03 — S53/feat-030: в блоке V5 сервис `auth` — `/auth/login`, `/auth/jwks.json`, JWT RS256; `agent-api` проверяет подпись `JwtAuthProvider`; пароли — схема `auth` в БД агента. v2.3 (2026-12-02 — S52/feat-029: в блоке V5 появился сервис `frontend` (FastAPI + NiceGUI, один worker) — страницы `/login` и `/`, серверная cookie-сессия, временный прокси `/api/*` до S54; v2.2 — 2026-12-02 — S18/feat-018: Observability Plane built в блоке V5 (Jaeger/Prometheus/Grafana, профиль compose, OTLP/HTTP, конфигурация `infra/observability/`); v2.1 — 2026-12-02 — S50: блок «V5 (построено): синхронный `agent-api`» между as-is MVP и целевым N1 (ADR-012, BL-028); v2.0 — 2026-12-02 — S36: два блока «as-is: MVP на compose» / «целевой контур N1 (не построен)», факт-синхронизация: валидатор в `application/services`, очередь arq — не Streams (BL-053), дедлайн прогона — FSM-гвард `deadline_at`, Streamlit-демо не строится (D-040); v1.9 — 2026-11-21, S09: пул agent_planner +INSERT заявок `agent_edge_proposals`, миграция 0009, D-030; v1.8 — 2026-11-18: развёртывание N1 — `agent-api` FastAPI/uvicorn + `agent-worker` arq, k8s, NetworkPolicy, OTel; v1.7 — Neo4j вместо AGE; v1.6 — решения владельца FIX-005; v1.5 — ревизия 02 + SAP)
 - **Требования prd.md:** FR-1…FR-14 (контур целиком), NFR-1 (p95/TTFT), NFR-7 (смена провайдера конфигом)
 - **Связанные:** ADR-002 (state machine), ADR-003 (хранилища: PG + Neo4j), ADR-005 (RBAC, AuthProvider, рубеж БД), ADR-006 (реестр-SoT, синк снапшота графа), ADR-007 (роутер моделей), ADR-008 (принудительные форматы), ADR-009 (кэш), ADR-010 (Observability Plane), ADR-013 (разделение control/data plane — после ДЗ-06); code-architecture-draft.md (слои и порты); observability.md (сигналы); security.md §5 (сеть)
 
@@ -24,14 +24,14 @@ graph TB
     end
 
     LLM["LLM-шлюз (OpenAI-совместимый)<br/>локальный LM Studio — дефолт (127.0.0.1:1234, D-020)<br/>или облако routerai.ru · роли cheap/mid/strong (ADR-007)"]
-    TRACE["Трейс: JSONL-файл + консольные события<br/>(TeeTracer: ConsoleTracer + JsonlTracer);<br/>писатель таблицы query_trace — BL-021 (не построен)"]
+    TRACE["Трейс: JSONL-файл + консольные события<br/>(TeeTracer: ConsoleTracer + JsonlTracer);<br/>писатель query_trace/agent_audit — S49 (построен)"]
 
     U -->|"вопрос + токен"| CLI
     CLI --> FSM
     FSM -->|"права, retrieval, EXPLAIN, INSERT заявок (agent_planner)"| PG
     FSM -->|"исполнение SQL (agent_ro, read-only, RLS + SET LOCAL)"| PG
     FSM -->|"find_join_paths / sync"| NEO
-    FSM -->|"кэш: lookup после clarify"| VK
+    FSM -->|"чекпоинтер clarify (S08); кэш вопросов S16 — не построен"| VK
     FSM -->|"LLM-вызовы по ролям узлов"| LLM
     FSM -.->|"события/спаны"| TRACE
     OWNER -.->|"ревью рёбер (registry_writer) · заявки"| PG
@@ -62,7 +62,7 @@ graph TB
 
     LLM["LLM-шлюз (OpenAI-совместимый)<br/>локальный LM Studio — дефолт (D-020)"]
 
-    subgraph OBSV5 ["Observability Plane (S18/feat-018, ADR-010 v1.4, профиль observability)"]
+    subgraph OBSV5 ["Observability Plane (S18/feat-018, ADR-010 v1.5, профиль observability)"]
         PROM["Prometheus — скрейп /metrics"]
         JAE["Jaeger all-in-one — OTLP/HTTP (4318)"]
         GRAF["Grafana — дашборд + datasource'ы"]
@@ -114,7 +114,7 @@ graph TB
     subgraph K8S ["k8s (minikube — целевой dev) — D-017/N1"]
         API["agent-api — FastAPI + uvicorn (async)<br/>POST /ask → 202 + job_id; GET /ask/{id}/stream — SSE<br/>stateless Deployment + HPA"]
         WORKER["agent-worker — arq (Deployment)<br/>очередь в Valkey (zset/строковые ключи; НЕ Streams — BL-053)<br/>прогон FSM-графа; ретраи джобов на уровне очереди — не реализовано"]
-        NP["NetworkPolicy:<br/>egress — только LLM-шлюз + Data Plane/OBS"]
+        NP["NetworkPolicy:<br/>ingress к frontend/auth/agent-api — только от Envoy<br/>egress — только LLM-шлюз + Data Plane/OBS"]
     end
 
     subgraph DATA ["Data Plane"]
@@ -140,7 +140,7 @@ graph TB
     WORKER --> LLM
     WORKER -.->|"OTLP-спаны"| JAE
     API -.->|"OTLP"| JAE
-    PROM -.->|"скрейп /metrics (источник — BL-047)"| API
+    PROM -.->|"скрейп /metrics (источник — agent-api)"| API
     PROM --> GRAF
     JAE --> GRAF
     PROM -.->|"алерты"| AM
@@ -148,8 +148,9 @@ graph TB
 
 > Блок «целевой контур» — проектное состояние N1 (ревью-03/D-017), **не построен**:
 > ни arq, ни k8s в коде и `pyproject.toml` нет; FastAPI/uvicorn/OTel появились в V5
-> (синхронный `agent-api`, блок выше). Вход и `/metrics` в прод-контур — BL-047
-> (веха V5, D-040); Streamlit-демо не строится и на схемах не показывается.
+> (синхронный `agent-api`, блок выше). Вход и `/metrics` **построены** в V5 (BL-047
+> закрыт S54; источник `/metrics` — `agent-api`); Streamlit-демо не строится и на схемах
+> не показывается. Очередь/воркеры и k8s — остаются целью.
 > Топология развёртывания и local-first — ADR-012 (принят S50); разделение
 > control/data plane — ADR-013 (реализация волнами после ДЗ-06).
 

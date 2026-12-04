@@ -314,3 +314,73 @@
 **Где исправлено:** docs/diagrams/state-agent.md (v1.9), docs/adr/ADR-002-fsm-on-code.md (v1.8, карта решений), docs/diagrams/c4-l3-agent.md (v1.8), solution/sessions/S00_session.md (контракт 1), docs/ARCHITECTURE.md — в том же коммите, что код (routing.py, diagnose_error_node/service, plan_joins_node/service, degradation.py, degrade_node.py, settings.py-обоснование); сцена — hw-05/README.md. `hw-01/README.md` — артефакт сданного ДЗ-1, не правится (D-037/границы скоупа S34), расхождение легализовано этой записью.
 
 **Статус:** ЗАКРЫТ (2026-11-28, S34 — ребро в коде и каноне, fuse и анти-повтор пинятся тестами).
+
+---
+
+## FIX-021 — As-is/целевое после V5: построенное числилось целью, устаревшие метки BL-047/BL-021/BL-028
+
+**Дата:** 2026-12-04 · **Сессия:** S56 (канон-волна V5) · **Затрагивает:** `docs/ARCHITECTURE.md`, `docs/diagrams/c4-l1-context.md`, `docs/diagrams/c4-l2-container.md`
+
+**Противоречие.** После S18 и S49–S54 часть канона всё ещё описывала построенное как цель: `ARCHITECTURE.md` держал live-наблюдаемость в «Целевое (не построено)» (построена S18), k8s ссылался на закрытый BL-028, «12 принятых ADR… ADR-012 зарезервирован BL-028» (ADR-012 принят, ADR-013 есть); c4-l1 называл HTTP-вход `agent-api` «целевым контуром BL-047»; c4-l2 в as-is-блоке писал «писатель `query_trace` — BL-021 (не построен)» (построен S49), в целевом блоке — «`/metrics` источник — BL-047», «вход и `/metrics` в прод-контур — BL-047» (BL-047 закрыт S54), NetworkPolicy без ingress-правила «только от Envoy». Сквозного сценария веб-входа в `docs/diagrams/` не было.
+
+**Решение.** Канон приведён к факту с указанием источника (S18/S49/S50/S52–S54): построенное — в as-is/V5, цель — только очередь+воркеры и k8s (ADR-012); NetworkPolicy дополнена ingress от Envoy; добавлен `sequence-web-entry.md` (страница → Envoy → `agent-api`, cookie-JWT, SSE, clarify/resume, служебные пути).
+
+**Где исправлено:** ARCHITECTURE (Overview, Components, Decision Records, Related Documents), c4-l1 v1.5, c4-l2 v2.6, `docs/diagrams/sequence-web-entry.md` v1.0, `diagrams/README.md`, `arch-package.md`.
+
+**Статус:** ЗАКРЫТ (2026-12-04, S56).
+
+---
+
+## FIX-022 — Индексы пакета разъехались с шапками файлов (arch-package v1.11, docs/README «v1.9, 12 ADR»)
+
+**Дата:** 2026-12-04 · **Сессия:** S56 · **Затрагивает:** `docs/arch-package.md`, `docs/README.md`, `docs/diagrams/README.md`
+
+**Противоречие.** «Состав пакета» (arch-package) отставал от шапок: ADR-005 v1.7 при v1.9, ADR-010 v1.3 при v1.5, ADR-012 без версии при v1.3, c4-l1 v1.3 при v1.4, c4-l2 v2.0 при v2.5, security v2.4 при v2.5, observability v1.9 при v1.11, er v1.12 при v1.13, prd/RISKS — без ревизий S52–S55. `docs/README.md` — «пакет v1.9», «12 принятых решений» (ADR-013 уже был), история «v1.0–v1.9». История пакета обрывалась на S50.
+
+**Решение.** Пакет → v1.12: «Состав пакета» сверен с шапками, история достроена S52/S53/S54/S55/S56; README — v1.12 и 13 ADR; diagrams/README — v1.12 и sequence-web-entry.
+
+**Где исправлено:** `docs/arch-package.md` (статус, состав, история), `docs/README.md`, `docs/diagrams/README.md`.
+
+**Статус:** ЗАКРЫТ (2026-12-04, S56).
+
+---
+
+## FIX-023 — Содержательные правки канона без bump ревизии (prd, security, observability, er, RISKS)
+
+**Дата:** 2026-12-04 · **Сессия:** S56 · **Затрагивает:** `docs/prd.md`, `docs/security.md`, `docs/observability.md`, `docs/diagrams/er-data-model.md`, `docs/RISKS.md`
+
+**Противоречие.** S52–S55 правили содержание «в том же коммите», но не поднимали ревизию: prd оставался v1.11 при правках §Auth/§6 (S54/S55), security — v2.5 при правках §2/§5 (S54) и §2.1 (S55), observability — v1.11 при добавлении `v_eval_runs` (S55), er — v1.13 при миграции 0015 (S55), RISKS — v1.2 при правках S53/S55. Читатель не мог отличить текущую редакцию от исторической.
+
+**Решение.** Ревизии подняты с записью фактов: prd v1.12 (production-вход S52–S54, eval-сет S55, где измерены NFR-1/2/6), security v2.6 (дверь S54, `v_eval_runs` S55), observability v1.12 (S55), er v1.14 (0015), RISKS v1.3 (R-S1 дверь/guardrails, R-C2/R-C4 замеры, R-P1 датасет).
+
+**Где исправлено:** шапки и футеры перечисленных документов; `arch-package` «Состав пакета».
+
+**Статус:** ЗАКРЫТ (2026-12-04, S56).
+
+---
+
+## FIX-024 — Harness-документы отставали от факта V5: apps-перечень, профили инфры, ветка `milestone/v5`
+
+**Дата:** 2026-12-04 · **Сессия:** S56 · **Затрагивает:** `AGENTS.md`, `docs/AGENT-OPERATIONS.md`
+
+**Противоречие.** `AGENTS.md` в Architecture Boundaries перечислял `src/apps/` без `auth_service.py`, `frontend_view.py`, `generate_auth_keys.py` и eval-модулей; инфраструктура — «PostgreSQL + Valkey» без Neo4j и профилей `gateway`/`observability`; Tools & Permissions — только `make infra-up/down`. `AGENT-OPERATIONS.md` (полный граф веток) не содержал строки `milestone/v5`, хотя веха V5 работает с ней с S49.
+
+**Решение.** Перечни синхронизированы факту; добавлены профили `infra-gateway-*`, `infra-obs-*`, `infra-obs-alerts-up`; в граф веток — строка `milestone/v5` (D-045, мерж рабочих веток напрямую, реинтеграция PR).
+
+**Где исправлено:** `AGENTS.md` (Verification Commands, Architecture Boundaries, Tools & Permissions), `docs/AGENT-OPERATIONS.md` (Branch Hygiene).
+
+**Статус:** ЗАКРЫТ (2026-12-04, S56).
+
+---
+
+## FIX-025 — Комментарии в коде называют несуществующего читателя «Streamlit»
+
+**Дата:** 2026-12-04 · **Сессия:** S56 · **Затрагивает:** `src/text_to_sql_agent/application/services/interpret_result_node.py:5`, `src/text_to_sql_agent/domain/entities.py:155`
+
+**Противоречие.** Комментарии `final_answer` описывают читателей как «CLI/Streamlit», тогда как Streamlit-демо не строится (D-040), а фактический второй читатель — HTTP-контур (`agent-api`/`frontend`).
+
+**Решение.** Правка `src/` вне скоупа документальной сессии (нужен ревью-контур кода) — заведён BL-081; поведение не затронуто, приёмка V5 не зависит.
+
+**Где исправлено:** `solution/backlog/BL-081-stale-streamlit-comments.md` (реестр бэклога дополнен).
+
+**Статус:** ПЕРЕДАНО (2026-12-04, S56 → BL-081).
