@@ -144,12 +144,18 @@ def _layout_elements(client: Client) -> list[object]:
 
 
 def _panel_texts(body: object) -> list[str]:
-    """Тексты строк панели инспектора (только текстовые элементы)."""
-    return [
-        child.text
-        for child in body.default_slot.children  # type: ignore[attr-defined]
-        if getattr(child, "text", None)
-    ]
+    """Тексты панели инспектора рекурсивно (лог/чипы/граф — вложенные элементы)."""
+    texts: list[str] = []
+
+    def walk(element: object) -> None:
+        for child in element.default_slot.children:  # type: ignore[attr-defined]
+            text = getattr(child, "text", None)
+            if text:
+                texts.append(text)
+            walk(child)
+
+    walk(body)
+    return texts
 
 
 # --- вход (Task 2) ---
@@ -693,13 +699,21 @@ def test_agent_page_consumes_step_frames(api) -> None:
     assert page.tree.cost_rub == 0.5
     assert any("Генерация SQL" in line for line in page.tree.log_lines)
     # Панели инспектора: факты — строками, пустые — «—», не исчезают.
-    assert "employees: 0 строк" in _panel_texts(page.panels.bodies["tables"])
-    assert "employees → departments" in _panel_texts(page.panels.bodies["joins"])
+    table_texts = _panel_texts(page.panels.bodies["tables"])
+    assert "employees" in table_texts and "0" in table_texts  # S59: чипы таблиц
+    join_texts = _panel_texts(page.panels.bodies["joins"])
+    assert "employees" in join_texts and "departments" in join_texts  # S59: узлы графа
     decision_texts = _panel_texts(page.panels.bodies["decisions"])
     assert any("Исход: done" in line for line in decision_texts), decision_texts
     assert _panel_texts(page.panels.bodies["fields"]) == ["employees.department_id → departments"]
-    assert page.cost_label.text == "Стоимость: 0.0123 ₽"
-    assert "—" in _panel_texts(page.panels.bodies["log"]) or page.tree.log_lines
+    assert page.cost_label.text == "0.0123 ₽"
+    log_texts = _panel_texts(page.panels.bodies["log"])
+    assert any("Генерация SQL" in text for text in log_texts)
+    assert any(text.strip().replace(",", ".").replace(" ", "")[0].isdigit() for text in log_texts)
+    # S59: маршруты и счётчик дерева из тех же фактов визитов.
+    assert page.tree.route_counts[frontend.ROUTE_CYCLE].count.text == "2"
+    assert page.tree.route_counts[frontend.ROUTE_ESCALATION].count.text == "0"
+    assert page.tree.counter.text == f"1 / {len(STAGE_ORDER)}"
 
 
 def test_session_stores_view_settings() -> None:
@@ -799,6 +813,8 @@ def test_tree_marks_escalation_only_on_pause_and_resume_clears_it(api) -> None:
     assert "state-active" in page.tree.rows["clarify"].row.classes
     dispatch({"type": "step", "payload": {"node": "clarify", "phase": "exit", "verdict": "paused"}})
     assert "state-escalated" in page.tree.rows["clarify"].row.classes
+    assert page.tree.route_counts[frontend.ROUTE_ESCALATION].count.text == "1"
+    assert page.tree.route_counts[frontend.ROUTE_STOP].count.text == "0"
     # Резюм: узел снова в работе, после ответа — done (не красная эскалация).
     dispatch({"type": "step", "payload": {"node": "clarify", "phase": "enter"}})
     assert "state-active" in page.tree.rows["clarify"].row.classes
@@ -808,7 +824,7 @@ def test_tree_marks_escalation_only_on_pause_and_resume_clears_it(api) -> None:
 
 def test_terminal_fail_marks_last_visited_node(api) -> None:
     """Important ревью: fail/rejected/budget_stop видны, хотя exit уже закрыл узел."""
-    _, _, page, dispatch = _open_page(api)
+    _, page_client, page, dispatch = _open_page(api)
     dispatch({"type": "step", "payload": {"node": "plan_joins", "phase": "enter"}})
     dispatch({"type": "step", "payload": {"node": "plan_joins", "phase": "exit", "verdict": "ok"}})
     dispatch(
@@ -818,6 +834,12 @@ def test_terminal_fail_marks_last_visited_node(api) -> None:
         }
     )
     assert "state-fail" in page.tree.rows["plan_joins"].row.classes
+    assert page.tree.route_counts[frontend.ROUTE_STOP].count.text == "1"
+    with page_client.layout:
+        page.start_run()
+    assert page.tree.route_counts[frontend.ROUTE_STOP].count.text == "0"
+    assert page.tree.route_counts[frontend.ROUTE_ESCALATION].count.text == "0"
+    assert page.tree.counter.text == f"0 / {len(STAGE_ORDER)}"
 
 
 def test_switch_persists_setting_in_server_session(api) -> None:
