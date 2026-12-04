@@ -1,6 +1,6 @@
 # Runtime-проверка AST-валидатора SQL (уровень сервиса, без модели/LLM).
 # Рубеж 1: deny-by-default — в исполнение уходит только SELECT из мира прав.
-#   DDL/DML/SET/COPY/CALL/DO — отказ по форме (вердикт hallucination: FSM может
+#   DDL/DML/SET/COPY/CALL/DO — rejected по форме (вердикт hallucination: FSM может
 #     ретраить генерацию, но текст НЕ исполняется — executed_text возвращается как есть);
 #   SELECT … INTO — явный deny-гейт BL-055 (вердикт denied, без ретрая — write-попытка);
 #   валидный SELECT — OK, внешний LIMIT 1000 добавлен сервисом.
