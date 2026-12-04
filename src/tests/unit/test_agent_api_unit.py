@@ -311,6 +311,28 @@ def test_ask_streams_status_and_result_contract(tmp_path: Path) -> None:
     assert contract["error"] is None
 
 
+def test_ask_streams_step_frames_without_delaying_terminal(tmp_path: Path) -> None:
+    """S58: `step` идёт после `status`, терминальный кадр остаётся последним."""
+    result = _result(
+        "done",
+        state={
+            "final_answer": _DONE_ANSWER,
+            "trace_id": "trace-1",
+            "visited_nodes": ["resolve_access", "interpret_result"],
+        },
+    )
+    runtime, _ = _runtime(tmp_path, [result])
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post("/ask", json={"question": "вопрос"}, headers=_auth())
+    events = _events(response.text)
+    assert events[0] == {"type": "status", "node": "generate_sql"}
+    assert events[1] == {"type": "step", "node": "generate_sql", "phase": "enter"}
+    assert events[-1]["type"] == "result"
+    # Обратная совместимость: состав status-кадра не изменился (ровно node).
+    status_frames = [event for event in events if event["type"] == "status"]
+    assert all(set(frame) == {"type", "node"} for frame in status_frames)
+
+
 def test_ask_clarify_closes_stream_with_thread_and_trace(tmp_path: Path) -> None:
     result = _result(
         None,

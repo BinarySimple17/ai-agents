@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Text-to-SQL Agent API
-  version: 1.2.0
+  version: 1.3.0
   summary: Синхронный HTTP-вход агента (этап V5) — SSE-прогон FSM и служебные маршруты
   description: |
     Контракт `agent-api` v1 (feat-027, S50; BL-047 этап 1, D-045/ADR-012).
@@ -51,6 +51,11 @@ info:
     `report_answer`); добавление — обратно совместимое расширение набора
     событий (см. «Версионирование»).
 
+    События `step` (v1.3.0, S58) — промежуточная телеметрия живой консоли:
+    вход/выход узла и факты панелей по белому списку полей (`StepEvent`).
+    В кадр не попадают промпты модели, `user_id`, сырые тексты ошибок БД и
+    имена таблиц вне прав пользователя; терминальный кадр `step` не задерживает.
+
     Keep-alive: строки-комментарии `: keep-alive` с интервалом
     `API_SSE_HEARTBEAT_S` (Settings); заголовки `Cache-Control: no-cache` и
     `X-Accel-Buffering: no` обязательны (буферизация прокси/Envoy).
@@ -96,7 +101,8 @@ paths:
         identity → санитайзер I2 → лимит длины I1 → rate limit per user →
         слот прогона → запуск (отказ гварда не запускает граф и не занимает
         слот). События из sink-трейсера: `status` на входе содержательных
-        узлов (`graph.node`), `clarify` — пауза, `result` — терминальный
+        узлов (`graph.node`), `step` — телеметрия входа/выхода и панелей
+        (белый список, v1.3.0), `clarify` — пауза, `result` — терминальный
         контракт.
       requestBody:
         required: true
@@ -125,6 +131,12 @@ paths:
                 status:
                   $ref: "#/components/schemas/StatusEvent"
                   description: Содержательный узел FSM вошёл в исполнение
+                step:
+                  $ref: "#/components/schemas/StepEvent"
+                  description: |
+                    Телеметрия прогона по белому списку (вход/выход узла,
+                    вердикты, таблицы/связи/стоимость); без промптов, raw-ошибок
+                    и таблиц вне прав
                 clarify:
                   $ref: "#/components/schemas/ClarifyEvent"
                   description: |
@@ -193,6 +205,8 @@ paths:
               x-sse-events:
                 status:
                   $ref: "#/components/schemas/StatusEvent"
+                step:
+                  $ref: "#/components/schemas/StepEvent"
                 clarify:
                   $ref: "#/components/schemas/ClarifyEvent"
                 result:
@@ -411,6 +425,82 @@ components:
       example:
         type: status
         node: generate_sql
+    StepEvent:
+      type: object
+      additionalProperties: false
+      description: |
+        Шаг прогона для живой консоли (v1.3.0, S58). Белый список: полей вне
+        схемы не бывает. Промпты модели, `user_id`, сырые тексты ошибок БД и
+        имена таблиц вне прав пользователя не передаются; `llm.complete`
+        проецируется только в `cost_rub`.
+      properties:
+        type:
+          const: step
+        node:
+          type: string
+          description: Содержательный узел FSM (у кадра стоимости может не быть)
+        phase:
+          type: string
+          enum: [enter, exit]
+          description: Вход (`graph.node`) или выход (`graph.node.exit`) узла
+        duration_ms:
+          type: integer
+          minimum: 0
+          description: Длительность исполнения узла (только exit)
+        attempt:
+          type: integer
+          minimum: 0
+          description: |
+            Значение `retry_count` гейта ретрая (0 — узел не ретраился);
+            порядок вызовов модели сюда не входит
+        verdict:
+          type: string
+          description: |
+            Код/статус без сырого текста: исход узла, класс ошибки диагностики
+            либо `exit_kind` (`ok`/`error`/`paused`)
+        tables:
+          type: array
+          description: Таблицы плана/пробы — только разрешённые правами пользователя
+          items:
+            type: object
+            additionalProperties: false
+            required: [name]
+            properties:
+              name:
+                type: string
+              rows:
+                type: [integer, "null"]
+                description: Число строк из COUNT-пробы; null — неизвестно
+        join_edges:
+          type: array
+          description: Пары join-рёбер скелета (направление обхода плана)
+          items:
+            type: object
+            additionalProperties: false
+            required: [from, to]
+            properties:
+              from:
+                type: string
+              to:
+                type: string
+        fields:
+          type: array
+          description: |
+            Зарезервировано (S58 не заполняет): отдельного потока полей в прогоне
+            нет. Панель «Поля» страницы заполняется из `answer.usage_notes`
+            терминального контракта (смысл рёбер плана).
+          items:
+            type: string
+        cost_rub:
+          type: number
+          description: Стоимость последнего LLM-вызова; клиент суммирует инкременты
+      example:
+        type: step
+        node: generate_sql
+        phase: exit
+        duration_ms: 812
+        attempt: 1
+        verdict: ok
     ClarifyEvent:
       type: object
       additionalProperties: false

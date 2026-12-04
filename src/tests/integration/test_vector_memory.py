@@ -178,15 +178,22 @@ def test_glossary_and_few_shot_surface_for_relevant_tables(store, seeded) -> Non
     assert f"{_REF_PREFIX}few-shot-orders" in refs
 
 
-def test_denied_table_never_surfaces_even_with_exact_match(store, seeded) -> None:
+def test_denied_table_never_surfaces_even_with_exact_match(seeded) -> None:
     # Запрос = вектор документа bonuses: без фильтра это cosine distance 0 (топ-1).
     # u_analyst без прав на bonuses → документ не в выдаче вообще (NFR-4 ACL-leak = 0);
-    # S26: и FTS-нога по тексту «премии bonuses» его не вернёт — фильтр в ОБЕИХ ногах
-    analyst_docs = store.search("премии bonuses", V_BONUSES, ctx=CTX_ANALYST, top_k=50)
+    # S26: и FTS-нога по тексту «премии bonuses» его не вернёт — фильтр в ОБЕИХ ногах.
+    # S59: синтетический вектор сравниваем только с сидами той же model_version —
+    # иначе живой корпус чужой модели (другой эмбеддер) меняет RRF-ранги теста.
+    settings = load_settings()
+    isolated = PgVectorStore(
+        settings.agent_planner_dsn,
+        expected_model_version=_MODEL,
+    )
+    analyst_docs = isolated.search("премии bonuses", V_BONUSES, ctx=CTX_ANALYST, top_k=50)
     assert f"{_REF_PREFIX}ddl-bonuses" not in _refs(analyst_docs)
     assert "bonuses" not in {t for d in analyst_docs for t in d.referenced_tables}
     # Позитивный контроль: u_hr с правами на bonuses видит тот же документ
-    hr_docs = store.search("премии bonuses", V_BONUSES, ctx=CTX_HR, top_k=5)
+    hr_docs = isolated.search("премии bonuses", V_BONUSES, ctx=CTX_HR, top_k=5)
     assert f"{_REF_PREFIX}ddl-bonuses" in _refs(hr_docs)
 
 

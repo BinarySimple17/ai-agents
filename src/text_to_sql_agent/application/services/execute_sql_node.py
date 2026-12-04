@@ -38,6 +38,9 @@ from text_to_sql_agent.application.ports.sql_executor import (
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_EXECUTE_PROBE,
     EVENT_EXECUTE_UNAVAILABLE,
+    PAYLOAD_COUNTS,
+    PAYLOAD_TABLES,
+    PAYLOAD_VERDICT,
     Tracer,
 )
 from text_to_sql_agent.application.services.s9_messages import ACL_DENIED_MESSAGE, NO_MATCH_MESSAGE
@@ -263,9 +266,9 @@ def _run_probe(
                 event=EVENT_EXECUTE_PROBE,
                 payload={
                     "user_id": user_id,
-                    "tables": sorted(counts),
-                    "counts": counts,
-                    "verdict": "lost_join" if lost_join else "empty",
+                    PAYLOAD_TABLES: sorted(counts),
+                    PAYLOAD_COUNTS: counts,
+                    PAYLOAD_VERDICT: "lost_join" if lost_join else "empty",
                 },
             )
         )

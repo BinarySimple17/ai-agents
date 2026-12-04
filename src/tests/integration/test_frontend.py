@@ -15,23 +15,37 @@ JS — только транспорт SSE. Исключение — регре�
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from nicegui import Client
+from nicegui import Client, ui
 from nicegui import app as nicegui_app
 from pydantic import SecretStr
 
 from apps import frontend
 from apps.frontend_view import (
+    ESCALATION_LABEL,
+    FAILED_OUTCOMES,
     OUTCOME_FALLBACKS,
+    RETRY_ARC_LABEL,
+    STAGE_ACTIVE,
+    STAGE_DONE,
+    STAGE_ESCALATED,
+    STAGE_FAIL,
+    STAGE_IDLE,
+    STAGE_LABELS,
+    STAGE_ORDER,
+    STAGE_RETRY,
     answer_blocks,
     cost_text,
+    duration_text,
     flags_text,
     outcome_text,
+    stage_rows,
     stage_text,
 )
 from text_to_sql_agent.composition.answer_contract import API_FAIL_CLASS
@@ -117,6 +131,34 @@ def _login(client: TestClient, user: str = "u_analyst") -> None:
     assert response.status_code == 303
 
 
+def _layout_elements(client: Client) -> list[object]:
+    """Плоский обход дерева элементов страницы (DOM по websocket не проверить)."""
+    elements: list[object] = []
+
+    def walk(element: object) -> None:
+        elements.append(element)
+        for child in element.default_slot.children:  # type: ignore[attr-defined]
+            walk(child)
+
+    walk(client.layout)
+    return elements
+
+
+def _panel_texts(body: object) -> list[str]:
+    """Тексты панели инспектора рекурсивно (лог/чипы/граф — вложенные элементы)."""
+    texts: list[str] = []
+
+    def walk(element: object) -> None:
+        for child in element.default_slot.children:  # type: ignore[attr-defined]
+            text = getattr(child, "text", None)
+            if text:
+                texts.append(text)
+            walk(child)
+
+    walk(body)
+    return texts
+
+
 # --- вход (Task 2) ---
 
 
@@ -155,14 +197,7 @@ def test_login_page_auth_mode_has_password_form(api, tmp_path) -> None:
         response = client.get("/login")
         assert response.status_code == 200
         page_client = next(c for cid, c in Client.instances.items() if cid not in before)
-        elements: list[object] = []
-
-        def walk(element: object) -> None:
-            elements.append(element)
-            for child in element.default_slot.children:  # type: ignore[attr-defined]
-                walk(child)
-
-        walk(page_client.layout)
+        elements = _layout_elements(page_client)
         forms = [el for el in elements if getattr(el, "tag", "") == "form"]
         assert forms, "форма входа должна быть на странице"
         assert forms[0].props.get("action") == "/auth/login"  # type: ignore[attr-defined]
@@ -273,6 +308,70 @@ def test_logout_revokes_session(api) -> None:
 def test_stage_text_known_and_unknown() -> None:
     assert stage_text("plan_joins") == "Планирование связей"
     assert stage_text("custom_node") == "custom_node"
+
+
+# --- дерево этапов (S58/feat-033, Task 1: чистые данные карты FSM) ---
+
+
+def test_stage_order_covers_all_labeled_nodes() -> None:
+    """Ось дерева — 15 содержательных узлов канона, без дублей и без пропусков."""
+    assert len(STAGE_ORDER) == len(set(STAGE_ORDER))
+    assert set(STAGE_ORDER) == set(STAGE_LABELS)
+    assert STAGE_ORDER[0] == "resolve_access"
+    assert STAGE_ORDER[-1] == "degrade"
+
+
+def test_stage_rows_follow_fsm_order_and_states() -> None:
+    rows = stage_rows(["resolve_access", "plan_joins"], active="plan_joins")
+    assert [row.node for row in rows] == list(STAGE_ORDER)
+    by_node = {row.node: row for row in rows}
+    assert by_node["resolve_access"].state == STAGE_DONE
+    assert by_node["plan_joins"].state == STAGE_ACTIVE
+    assert by_node["clarify"].state == STAGE_IDLE
+    assert by_node["interpret_result"].state == STAGE_IDLE
+    # Подписи — бизнес-этапы, а не имена узлов.
+    assert by_node["plan_joins"].label == "Планирование связей"
+
+
+def test_stage_rows_unknown_node_is_kept_verbatim() -> None:
+    rows = stage_rows(["custom_node"], active="custom_node")
+    assert rows[-1].node == "custom_node"
+    assert rows[-1].label == "custom_node"
+    assert rows[-1].state == STAGE_ACTIVE
+
+
+def test_stage_rows_marks_retry_escalation_and_fail() -> None:
+    retry = stage_rows(
+        ["diagnose_error", "generate_sql", "validate_sql", "diagnose_error", "generate_sql"],
+        active="generate_sql",
+    )
+    retry_by_node = {row.node: row for row in retry}
+    assert retry_by_node["generate_sql"].state == STAGE_RETRY
+    assert retry_by_node["diagnose_error"].state == STAGE_RETRY
+
+    escalated = {row.node: row for row in stage_rows(["clarify"], active="clarify")}
+    # clarify исполняется классификатором в каждом прогоне: визит — не пауза.
+    assert escalated["clarify"].state == STAGE_ACTIVE
+    paused = {row.node: row for row in stage_rows(["clarify"], escalated="clarify")}
+    assert paused["clarify"].state == STAGE_ESCALATED
+
+    failed = {row.node: row for row in stage_rows(["plan_joins"], failed="plan_joins")}
+    assert failed["plan_joins"].state == STAGE_FAIL
+
+    # Провал — только терминальные отказы; бизнес-исходы degrade/short_circuit — нет.
+    assert {"fail", "rejected", "budget_stop", "clarification"} <= FAILED_OUTCOMES
+    assert not {"done", "degrade", "short_circuit"} & FAILED_OUTCOMES
+
+
+def test_escalation_and_retry_labels_are_fixed_business_texts() -> None:
+    assert RETRY_ARC_LABEL and "SQL" not in RETRY_ARC_LABEL
+    assert ESCALATION_LABEL and "пользовател" in ESCALATION_LABEL
+
+
+def test_duration_text() -> None:
+    assert duration_text(None) == "—"
+    assert duration_text(1.234) == "1.2 с"
+    assert duration_text(0.0) == "0.0 с"
 
 
 @pytest.mark.parametrize("outcome", sorted(OUTCOME_FALLBACKS))
@@ -424,11 +523,11 @@ def test_expired_session_redirects_to_login(api) -> None:
     assert response.headers["location"] == "/login"
 
 
-def test_secure_cookie_outside_loopback(api, tmp_path) -> None:
-    """R3: вне loopback cookie обязана быть Secure (ветка достижима через from_parts)."""
+def test_secure_cookie_flag_comes_from_settings(api, tmp_path) -> None:
+    """S58 Minor ревью: один механизм Secure-флага — FRONTEND_COOKIE_SECURE."""
     client, app, runtime = api
-    public_runtime = FrontendRuntime.from_parts(_settings(tmp_path, frontend_host="0.0.0.0"))
-    app.state.runtime = public_runtime
+    secure_runtime = FrontendRuntime.from_parts(_settings(tmp_path, frontend_cookie_secure=True))
+    app.state.runtime = secure_runtime
     try:
         response = client.get("/auth/dev?user=u_analyst", follow_redirects=False)
         assert response.status_code == 303
@@ -475,6 +574,413 @@ def test_agent_event_reaches_page_client(api) -> None:
     page = frontend._PAGE_UI[page_client.id]
     assert page.status.text == "Готово"
     assert page.result.default_slot.children, "результат должен отрендериться"
+
+
+def test_agent_page_has_three_columns_tree_and_inspector(api) -> None:
+    """S58 Task 1: дерево этапов слева, лента ответа в центре, инспектор справа."""
+    client, _, _ = api
+    _login(client)
+    before = set(Client.instances)
+    response = client.get("/")
+    assert response.status_code == 200
+    page_client = next(c for cid, c in Client.instances.items() if cid not in before)
+    elements = _layout_elements(page_client)
+
+    classes = [getattr(element, "classes", []) for element in elements]
+    for column in ("run-tree", "run-main", "run-inspector"):
+        assert sum(1 for item in classes if column in item) == 1, column
+    stage_row_elements = [element for element in elements if "stage-row" in element.classes]
+    assert len(stage_row_elements) == len(STAGE_ORDER), "строка на каждый узел карты FSM"
+    ids = {element.props.get("id") for element in elements if getattr(element, "props", None)}
+    assert "run-tree" in ids
+
+    switch_texts = {element.text for element in elements if isinstance(element, ui.switch)}
+    assert "Полный режим" in switch_texts
+    assert {title for _, title in frontend.INSPECTOR_SECTIONS} <= switch_texts
+
+    # S59: каркас прототипа — точки на спайне, чип статуса, маршруты, счётчик дерева.
+    assert sum(1 for item in classes if "stage-dot" in item) == len(STAGE_ORDER)
+    assert sum(1 for item in classes if "chip-status" in item) == 1
+    assert any("routes" in item for item in classes)
+    route_texts = {element.text for element in elements if getattr(element, "text", None)}
+    assert {"эскалация → пользователь", "цикл ретрая", "аварийный стоп"} <= route_texts
+    assert f"0 / {len(STAGE_ORDER)}" in route_texts
+
+
+def test_agent_page_consumes_step_frames(api) -> None:
+    """S58 Task 2: дерево и панели питаются только `step` (ruling Q5)."""
+    client, _, _ = api
+    _login(client)
+    before = set(Client.instances)
+    client.get("/")
+    page_client = next(c for cid, c in Client.instances.items() if cid not in before)
+    page = frontend._PAGE_UI[page_client.id]
+    layout = page_client.layout
+    listener = next(
+        listener
+        for listener in layout._event_listeners.values()  # noqa: SLF001 — шов диспетчеризации
+        if listener.type == frontend.EVENT_AGENT
+    )
+
+    def dispatch(event: dict[str, object]) -> None:
+        page_client.handle_event(
+            {
+                "id": layout.id,
+                "listener_id": listener.id,
+                "args": [json.dumps(event, ensure_ascii=False)],
+            }
+        )
+
+    dispatch({"type": "step", "payload": {"node": "generate_sql", "phase": "enter"}})
+    dispatch(
+        {
+            "type": "step",
+            "payload": {
+                "node": "generate_sql",
+                "phase": "exit",
+                "duration_ms": 812,
+                "attempt": 2,
+                "verdict": "ok",
+            },
+        }
+    )
+    dispatch(
+        {
+            "type": "step",
+            "payload": {
+                "node": "plan_joins",
+                "verdict": "plan",
+                "tables": [{"name": "employees", "rows": None}],
+            },
+        }
+    )
+    dispatch(
+        {
+            "type": "step",
+            "payload": {
+                "node": "build_skeleton",
+                "tables": [{"name": "employees", "rows": None}],
+                "join_edges": [{"from": "employees", "to": "departments"}],
+            },
+        }
+    )
+    dispatch(
+        {
+            "type": "step",
+            "payload": {
+                "node": "execute_sql",
+                "verdict": "empty",
+                "tables": [{"name": "employees", "rows": 0}],
+            },
+        }
+    )
+    dispatch({"type": "step", "payload": {"cost_rub": 0.5}})
+    dispatch(
+        {
+            "type": "result",
+            "payload": {
+                "outcome": "done",
+                "answer": {
+                    "text": "ответ",
+                    "cost_rub": 0.0123,
+                    "usage_notes": ["employees.department_id → departments"],
+                },
+            },
+        }
+    )
+
+    assert page.tree.rows["generate_sql"].timing.text == "0.8 с"
+    # S59: attempt — отдельный бейдж «повтор N» (не строка детали).
+    assert page.tree.rows["generate_sql"].badge.text == "повтор 2"
+    assert page.tree.rows["generate_sql"].badge.visible is True
+    assert page.tree.rows["plan_joins"].detail.text == "plan"
+    assert ("plan_joins", "plan") in page.tree.decisions
+    assert page.tree.tables["employees"] == 0  # счётчик пробы не затёрт планом
+    assert page.tree.join_edges == [{"from": "employees", "to": "departments"}]
+    assert page.tree.cost_rub == 0.5
+    assert any("Генерация SQL" in line for line in page.tree.log_lines)
+    # Панели инспектора: факты — строками, пустые — «—», не исчезают.
+    table_texts = _panel_texts(page.panels.bodies["tables"])
+    assert "employees" in table_texts and "0" in table_texts  # S59: чипы таблиц
+    join_texts = _panel_texts(page.panels.bodies["joins"])
+    assert "employees" in join_texts and "departments" in join_texts  # S59: узлы графа
+    decision_texts = _panel_texts(page.panels.bodies["decisions"])
+    assert any("Исход: done" in line for line in decision_texts), decision_texts
+    assert _panel_texts(page.panels.bodies["fields"]) == ["employees.department_id → departments"]
+    assert page.cost_label.text == "0,0123 ₽"
+    log_texts = _panel_texts(page.panels.bodies["log"])
+    assert any("Генерация SQL" in text for text in log_texts)
+    assert any(re.fullmatch(r"\s*\d+,\d", text) for text in log_texts)  # секунды лога
+    assert page.panels.counts["log"].text == str(len(page.tree.log_lines))
+    assert page.panels.counts["tables"].text == "1"
+    assert page.panels.counts["joins"].text == "1"
+    assert page.status.text == "Готово"
+    assert page.runline.text == "Прогон завершён"
+    # S59: маршруты и счётчик дерева из тех же фактов визитов.
+    assert page.tree.route_counts[frontend.ROUTE_CYCLE].count.text == "2"
+    assert page.tree.route_counts[frontend.ROUTE_ESCALATION].count.text == "0"
+    assert page.tree.counter.text == f"1 / {len(STAGE_ORDER)}"
+
+
+def test_session_stores_view_settings() -> None:
+    """S58 Task 3: переключатели живут в серверной сессии (TTL 8 ч)."""
+    store = SessionStore(ttl_s=10)
+    sid = store.create(user_id="u_analyst", token=_ANALYST_TOKEN)
+    assert store.settings_for(sid) == {}
+    store.set_setting(sid, "tree", False)
+    store.set_setting(sid, "cost", True)
+    assert store.settings_for(sid) == {"tree": False, "cost": True}
+    assert store.settings_for("unknown") == {}
+    store.set_setting("unknown", "tree", True)  # чужая сессия — без эффекта
+
+
+def test_page_restores_settings_from_server_session(api) -> None:
+    """S58 Task 3: F5 восстанавливает переключатели из сессии сервера."""
+    client, _, runtime = api
+    sid = runtime.sessions.create(user_id="u_analyst", token=_ANALYST_TOKEN)
+    runtime.sessions.set_setting(sid, "tree", False)
+    runtime.sessions.set_setting(sid, "cost", False)
+    client.cookies.set(frontend.COOKIE_SESSION, sid)
+    before = set(Client.instances)
+    client.get("/")
+    page_client = next(c for cid, c in Client.instances.items() if cid not in before)
+    elements = _layout_elements(page_client)
+    switch_values = {
+        element.text: element.value for element in elements if isinstance(element, ui.switch)
+    }
+    assert switch_values["Дерево этапов"] is False
+    assert switch_values["Стоимость"] is False
+    assert switch_values["Лог"] is True
+    assert switch_values["Полный режим"] is False
+    page = frontend._PAGE_UI[page_client.id]
+    assert page.cost_label.visible is False
+
+
+def test_auth_mode_lazily_creates_settings_session(api, tmp_path) -> None:
+    """S58 ruling Q3: в auth-режиме сессия настроек создаётся на `/` по identity."""
+    client, app, runtime = api
+    auth_runtime = FrontendRuntime.from_parts(
+        _settings(tmp_path, frontend_login_mode="auth", auth_provider="jwt")
+    )
+    app.state.runtime = auth_runtime
+    nicegui_runtime = nicegui_app.state.runtime
+    nicegui_app.state.runtime = auth_runtime
+    try:
+        client.cookies.set("auth_token", "jwt-cookie")
+        response = client.get("/")
+        assert response.status_code == 200
+        assert frontend.COOKIE_SESSION in response.headers.get("set-cookie", "")
+        sid = client.cookies.get(frontend.COOKIE_SESSION)
+        session = auth_runtime.sessions.get(sid)
+        assert session is not None
+        assert session.token == ""  # токен не сохраняется (Q3)
+        assert auth_runtime.sessions.settings_for(sid) == {}
+        # Повторный запрос переиспользует ту же сессию, настройки переживают F5.
+        auth_runtime.sessions.set_setting(sid, "tree", False)
+        response = client.get("/")
+        assert f"{frontend.COOKIE_SESSION}={sid}" not in response.headers.get("set-cookie", "")
+        assert auth_runtime.sessions.settings_for(sid) == {"tree": False}
+    finally:
+        client.cookies.pop("auth_token", None)
+        app.state.runtime = runtime
+        nicegui_app.state.runtime = nicegui_runtime
+
+
+def _open_page(api):
+    """Открыть `/` залогиненным клиентом и вернуть (client, page, dispatch)."""
+    client, _, _ = api
+    _login(client)
+    before = set(Client.instances)
+    client.get("/")
+    page_client = next(c for cid, c in Client.instances.items() if cid not in before)
+    layout = page_client.layout
+    listener = next(
+        listener
+        for listener in layout._event_listeners.values()  # noqa: SLF001 — шов диспетчеризации
+        if listener.type == frontend.EVENT_AGENT
+    )
+
+    def dispatch(event: dict[str, object]) -> None:
+        page_client.handle_event(
+            {
+                "id": layout.id,
+                "listener_id": listener.id,
+                "args": [json.dumps(event, ensure_ascii=False)],
+            }
+        )
+
+    return client, page_client, frontend._PAGE_UI[page_client.id], dispatch
+
+
+def test_tree_marks_escalation_only_on_pause_and_resume_clears_it(api) -> None:
+    """Important ревью: clarify исполняется всегда — escalated только по paused."""
+    _, _, page, dispatch = _open_page(api)
+    dispatch({"type": "step", "payload": {"node": "clarify", "phase": "enter"}})
+    assert "state-active" in page.tree.rows["clarify"].row.classes
+    dispatch({"type": "step", "payload": {"node": "clarify", "phase": "exit", "verdict": "paused"}})
+    assert "state-escalated" in page.tree.rows["clarify"].row.classes
+    assert page.tree.route_counts[frontend.ROUTE_ESCALATION].count.text == "1"
+    assert page.tree.route_counts[frontend.ROUTE_STOP].count.text == "0"
+    # Резюм: узел снова в работе, после ответа — done (не красная эскалация).
+    dispatch({"type": "step", "payload": {"node": "clarify", "phase": "enter"}})
+    assert "state-active" in page.tree.rows["clarify"].row.classes
+    dispatch({"type": "step", "payload": {"node": "clarify", "phase": "exit", "verdict": "ok"}})
+    assert "state-done" in page.tree.rows["clarify"].row.classes
+
+
+def test_terminal_fail_marks_last_visited_node(api) -> None:
+    """Important ревью: fail/rejected/budget_stop видны, хотя exit уже закрыл узел."""
+    _, page_client, page, dispatch = _open_page(api)
+    dispatch({"type": "step", "payload": {"node": "plan_joins", "phase": "enter"}})
+    dispatch({"type": "step", "payload": {"node": "plan_joins", "phase": "exit", "verdict": "ok"}})
+    dispatch(
+        {
+            "type": "result",
+            "payload": {"outcome": "fail", "error": {"class": "LLMRequestError"}},
+        }
+    )
+    assert "state-fail" in page.tree.rows["plan_joins"].row.classes
+    assert page.tree.route_counts[frontend.ROUTE_STOP].count.text == "1"
+    with page_client.layout:
+        page.start_run()
+    assert page.tree.route_counts[frontend.ROUTE_STOP].count.text == "0"
+    assert page.tree.route_counts[frontend.ROUTE_ESCALATION].count.text == "0"
+    assert page.tree.counter.text == f"0 / {len(STAGE_ORDER)}"
+
+
+def _collect(element: object) -> list[object]:
+    found: list[object] = []
+
+    def walk(node: object) -> None:
+        for child in node.default_slot.children:  # type: ignore[attr-defined]
+            found.append(child)
+            walk(child)
+
+    walk(element)
+    return found
+
+
+def test_relations_chain_uses_elbow_gutter(api) -> None:
+    """Important ревью: цепочка не рисует ребро «назад» через боксы."""
+    _, page_client, page, _ = _open_page(api)
+    with page_client.layout:
+        page.panels._fill_joins(  # noqa: SLF001 — проверяем геометрию панели
+            [
+                {"from": "customers", "to": "orders"},
+                {"from": "orders", "to": "campaigns"},
+            ]
+        )
+    nodes = _collect(page.panels.bodies["joins"])
+    node_labels = [node for node in nodes if "rel-node" in getattr(node, "classes", [])]
+    elbows = [node for node in nodes if "rel-edge-elbow" in getattr(node, "classes", [])]
+    lines = [node for node in nodes if "rel-edge-line" in getattr(node, "classes", [])]
+    assert len(node_labels) == 3
+    assert len(elbows) == 2
+    assert lines == []
+    assert {elbow._style["left"] for elbow in elbows} == {f"{frontend._GRAPH_NODE_W}px"}  # noqa: SLF001
+
+
+def test_log_counter_counts_all_lines_rendered_tail(api) -> None:
+    """Minor ревью-3: счётчик лога — все строки, в панели — хвост max_log_lines."""
+    _, _, page, dispatch = _open_page(api)
+    for _ in range(15):
+        dispatch({"type": "step", "payload": {"cost_rub": 0.01}})
+    assert page.panels.counts["log"].text == "15"
+    rendered = [text for text in _panel_texts(page.panels.bodies["log"]) if "₽" in text]
+    assert len(rendered) == page.panels.max_log_lines
+
+
+def test_answer_blocks_keep_line_breaks(api) -> None:
+    """Important ревью: допущения/смысл связей не схлопываются в одну строку."""
+    _, _, page, dispatch = _open_page(api)
+    dispatch(
+        {
+            "type": "result",
+            "payload": {
+                "outcome": "done",
+                "answer": {
+                    "text": "ответ",
+                    "assumptions": ["первое", "второе"],
+                    "usage_notes": ["orders → order_items"],
+                },
+            },
+        }
+    )
+    labels = [
+        node for node in _collect(page.result) if getattr(node, "text", None) and "\n" in node.text
+    ]
+    assert labels, "многострочные блоки должны рендериться"
+    assert all("whitespace-pre-wrap" in label.classes for label in labels)
+
+
+@pytest.mark.parametrize("outcome", sorted(frontend.FAILED_OUTCOMES))
+def test_failed_outcome_uses_error_chip(api, outcome: str) -> None:
+    """Important ревью-2: любой терминальный отказ — чип «Ошибка», не «Готово»."""
+    _, _, page, dispatch = _open_page(api)
+    dispatch({"type": "result", "payload": {"outcome": outcome, "error": {"class": "X"}}})
+    assert page.status.text == "Ошибка"
+    assert page.chip.props.get("data-status") == "fail"
+
+
+def test_resume_uses_short_chip_and_runline(api) -> None:
+    """Important ревью-2: путь resume не кладёт длинную фразу в чип."""
+    _, page_client, page, _ = _open_page(api)
+    with page_client.layout:
+        page.resume_run("thread-1", "ответ")
+    assert page.status.text == "Выполняется"
+    assert page.chip.props.get("data-status") == "run"
+    assert "Ответ отправлен" in page.runline.text
+
+
+def test_cost_section_wraps_answer_foot_and_hides_shell(api) -> None:
+    """Important ревью-2: hide-cost прячет и топбар, и стоимость карточки."""
+    _, page_client, page, dispatch = _open_page(api)
+    dispatch(
+        {
+            "type": "result",
+            "payload": {"outcome": "done", "answer": {"text": "ответ", "cost_rub": 0.5}},
+        }
+    )
+    foot = [node for node in _collect(page.result) if "cost-inline" in node.classes]
+    assert foot, "стоимость карточки должна быть внутри .cost-inline"
+    cost_switch = next(
+        switch
+        for switch in _collect(page_client.layout)
+        if isinstance(switch, ui.switch) and switch.text == "Стоимость"
+    )
+    with page_client.layout:
+        cost_switch.set_value(False)
+    shell = next(node for node in _collect(page_client.layout) if node.props.get("id") == "ac")
+    assert "hide-cost" in shell.classes
+
+
+def test_switch_persists_setting_in_server_session(api) -> None:
+    """Minor ревью: путь switch → SessionStore.set_setting + индикатор режима."""
+    client, page_client, _, _ = _open_page(api)
+    _, _, runtime = api
+    sid = client.cookies.get(frontend.COOKIE_SESSION)
+    elements = _layout_elements(page_client)
+    tree_switch = next(
+        element
+        for element in elements
+        if isinstance(element, ui.switch) and element.text == "Дерево этапов"
+    )
+    full_switch = next(
+        element
+        for element in elements
+        if isinstance(element, ui.switch) and element.text == "Полный режим"
+    )
+    with page_client.layout:
+        tree_switch.set_value(False)
+    assert runtime.sessions.settings_for(sid) == {"tree": False}
+    tree_col = next(element for element in elements if "run-tree" in element.classes)
+    assert tree_col.visible is False
+    shell = next(element for element in elements if element.props.get("id") == "ac")
+    assert "hide-tree" in shell.classes
+    assert full_switch.value is False  # индикатор синхронизирован с индивидуальными
+    with page_client.layout:
+        tree_switch.set_value(True)
+    assert "hide-tree" not in shell.classes
 
 
 def test_page_state_survives_reconnect_and_clears_on_delete(api) -> None:

@@ -12,14 +12,23 @@ generate_step_sql → validate_sql → …; рёбра merge_results → generat
 steps_pending/probe_lost_join (S14/S17).
 """
 
+import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from langgraph.errors import GraphInterrupt
 from langgraph.graph import END, START, StateGraph
 
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_GRAPH_NODE,
+    EVENT_GRAPH_NODE_EXIT,
+    EXIT_KIND_ERROR,
+    EXIT_KIND_OK,
+    EXIT_KIND_PAUSED,
+    PAYLOAD_EXIT_KIND,
+    PAYLOAD_LATENCY_MS,
     PAYLOAD_NODE,
+    PAYLOAD_RETRY_COUNT,
     Tracer,
 )
 from text_to_sql_agent.application.services.stub_nodes import STUB_NODES
@@ -92,10 +101,29 @@ def make_terminal(outcome: TerminalOutcome) -> Callable[[State], dict[str, Any]]
     return terminal
 
 
+def _trace(tracer: Tracer | None, event: str, payload: dict[str, Any]) -> None:
+    """Запись события узла — best-effort: трейсер не влияет на исход прогона.
+
+    Вызывается и в `finally` выхода узла: исключение записи не должно
+    подменять/маскировать исключение самого узла (Ловушка 4 S58).
+    """
+    if tracer is None:
+        return
+    try:
+        tracer.record(Trace(event=event, payload=payload))
+    except Exception:  # noqa: BLE001 — трейс best-effort, прогон не рвётся
+        return
+
+
 def _content_binder(
     name: str, node_fn: Callable[[State], dict[str, Any]], tracer: Tracer | None
 ) -> Callable[[State], dict[str, Any]]:
     """Обёртка содержательного узла: трейс-спан + запись порядка обхода.
+
+    Вход — `graph.node` (без новых полей: семантику держат OTel-спаны и
+    status-кадр), выход — отдельный факт `graph.node.exit` (ruling Q2 S58) с
+    таймингом, `retry_count` гейта и `exit_kind`: `paused` у GraphInterrupt
+    (clarify — пауза, не завершение), `error` у исключения, иначе `ok`.
 
     visited_nodes пишут только содержательные узлы (гейты/терминалы — glue, их
     ход виден через outcome/трейс) — печать порядка в CLI берётся отсюда (R3).
@@ -110,21 +138,47 @@ def _content_binder(
     """
 
     def binder(state: State) -> dict[str, Any]:
-        if tracer is not None:
-            tracer.record(Trace(event=EVENT_GRAPH_NODE, payload={PAYLOAD_NODE: name}))
-        prepared = state
-        if name in (state.get("visited_nodes") or []):
+        started = time.perf_counter()
+        exit_kind = EXIT_KIND_OK
+        _trace(tracer, EVENT_GRAPH_NODE, {PAYLOAD_NODE: name})
+        try:
+            prepared = state
+            if name in (state.get("visited_nodes") or []):
+                flags = state.get("route_flags") or {}
+                prepared = {
+                    **state,
+                    "route_flags": {k: v for k, v in flags.items() if k not in TRANSITION_FLAGS},
+                }
+            updates = dict(node_fn(prepared))
+            # Узел не трогал route_flags — очищенная карта уходит в state как есть
+            # (для частичных апдейт S05+); вернул свои — его решение главнее
+            updates.setdefault("route_flags", dict(prepared.get("route_flags") or {}))
+            updates["visited_nodes"] = [*(state.get("visited_nodes") or []), name]
+            return updates
+        except GraphInterrupt:
+            exit_kind = EXIT_KIND_PAUSED
+            raise
+        except Exception:
+            exit_kind = EXIT_KIND_ERROR
+            raise
+        finally:
+            # retry_count валиден только для активной цели ретрая (routing.
+            # attempts_used): после успешного цикла счётчик остаётся в state и
+            # прилип бы к последующим узлам как «повтор N».
             flags = state.get("route_flags") or {}
-            prepared = {
-                **state,
-                "route_flags": {k: v for k, v in flags.items() if k not in TRANSITION_FLAGS},
-            }
-        updates = dict(node_fn(prepared))
-        # Узел не трогал route_flags — очищенная карта уходит в state как есть
-        # (для частичных апдейт S05+); вернул свои — его решение главнее
-        updates.setdefault("route_flags", dict(prepared.get("route_flags") or {}))
-        updates["visited_nodes"] = [*(state.get("visited_nodes") or []), name]
-        return updates
+            retry_count = (
+                (state.get("retry_count") or 0) if flags.get(FLAG_RETRY_TARGET) == name else 0
+            )
+            _trace(
+                tracer,
+                EVENT_GRAPH_NODE_EXIT,
+                {
+                    PAYLOAD_NODE: name,
+                    PAYLOAD_LATENCY_MS: round((time.perf_counter() - started) * 1000),
+                    PAYLOAD_RETRY_COUNT: retry_count,
+                    PAYLOAD_EXIT_KIND: exit_kind,
+                },
+            )
 
     return binder
 

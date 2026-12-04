@@ -19,6 +19,8 @@ XSS: функции возвращают ПЛОСКИЙ ТЕКСТ. Выводи
 
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -43,6 +45,49 @@ STAGE_LABELS: dict[str, str] = {
     "interpret_result": "Формулировка ответа",
     "degrade": "Подготовка отказа",
 }
+
+# Порядок содержательных узлов FSM (state-agent.md v1.9, 15 узлов) — ось дерева
+# этапов: статическая карта механизма, а не пройденный маршрут. Ветки стоят рядом
+# с точкой появления: clarify — эскалация после проверки прав (plan_joins →
+# clarify), generate_step_sql — шаговый цикл после одиночной генерации,
+# diagnose_error — петля ретрая, degrade — запасной выход.
+STAGE_ORDER: tuple[str, ...] = (
+    "resolve_access",
+    "clarify",
+    "plan_joins",
+    "build_skeleton",
+    "plan_query",
+    "generate_sql",
+    "generate_step_sql",
+    "validate_sql",
+    "check_cost",
+    "execute_sql",
+    "merge_results",
+    "compact_result",
+    "diagnose_error",
+    "interpret_result",
+    "degrade",
+)
+
+# Состояния строки дерева → CSS-класс `state-<значение>` (frontend.py).
+STAGE_IDLE = "idle"
+STAGE_ACTIVE = "active"
+STAGE_DONE = "done"
+STAGE_FAIL = "fail"
+STAGE_RETRY = "retry"
+STAGE_ESCALATED = "escalated"
+
+# Выделенные маршруты канона (state-agent.md v1.9): дуга ретрая «диагностика →
+# повторная генерация» и эскалация уточнения. Подписи — фиксированные, не данные.
+RETRY_SOURCE = "diagnose_error"
+RETRY_TARGET = "generate_sql"
+RETRY_ARC_LABEL = "повтор после ошибки"
+ESCALATION_NODE = "clarify"
+ESCALATION_LABEL = "уточнение у пользователя"
+
+# Терминальные исходы, которые считаются провалом прогона (строка узла — `fail`).
+# degrade/short_circuit/overflow и т.п. — легальные бизнес-исходы, не провал.
+FAILED_OUTCOMES: frozenset[str] = frozenset({"fail", "rejected", "budget_stop", "clarification"})
 
 # Фолбэки терминальных исходов (state-agent.md v1.9): показываются, только если
 # в контракте нет `answer.text`. Бизнес-язык, без имён таблиц (S9).
@@ -82,6 +127,63 @@ class Block:
 def stage_text(node: str) -> str:
     """Событие `status` → бизнес-этап; неизвестный узел — как есть."""
     return STAGE_LABELS.get(node, node)
+
+
+@dataclass(frozen=True, slots=True)
+class StageRow:
+    """Строка дерева этапов: узел, подпись и состояние (без DOM)."""
+
+    node: str
+    label: str
+    state: str
+
+
+def stage_rows(
+    visits: Sequence[str],
+    *,
+    active: str | None = None,
+    failed: str | None = None,
+    escalated: str | None = None,
+) -> list[StageRow]:
+    """Собрать строки дерева по статической карте FSM и истории визитов.
+
+    `visits` — содержательные узлы в порядке входа (`graph.node`); `active` —
+    текущий узел; `failed` — узел с подтверждённым отказом; `escalated` — узел,
+    остановленный паузой (`exit_kind=paused`, clarify). Clarify исполняется
+    классификатором в каждом прогоне, поэтому «эскалация» — только факт паузы,
+    а не любой визит; его повторный визит после резюма — механика interrupt,
+    а не retry. Повторный визит прочих узлов — `retry`; неизвестный узел
+    показывается как есть и встаёт после карты — место и подпись не выдумываются.
+    """
+    counts = Counter(visits)
+    known = set(STAGE_ORDER)
+    order = list(STAGE_ORDER)
+    order.extend(node for node in dict.fromkeys(visits) if node not in known)
+    rows: list[StageRow] = []
+    for node in order:
+        count = counts.get(node, 0)
+        retryable = node != ESCALATION_NODE
+        if node == failed:
+            state = STAGE_FAIL
+        elif node == escalated:
+            state = STAGE_ESCALATED
+        elif node == active:
+            state = STAGE_RETRY if retryable and count > 1 else STAGE_ACTIVE
+        elif retryable and count > 1:
+            state = STAGE_RETRY
+        elif count:
+            state = STAGE_DONE
+        else:
+            state = STAGE_IDLE
+        rows.append(StageRow(node=node, label=stage_text(node), state=state))
+    return rows
+
+
+def duration_text(seconds: float | None) -> str:
+    """Тайминг строки дерева: None — узел не исполнялся или ещё идёт."""
+    if seconds is None:
+        return "—"
+    return f"{seconds:.1f} с"
 
 
 # Классы ошибок контракта, чьё `message` — фиксированный пользовательский текст

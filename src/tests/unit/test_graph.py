@@ -11,10 +11,11 @@ from typing import Any
 
 import pytest
 from langgraph.checkpoint.memory import MemorySaver
-from langgraph.errors import GraphRecursionError
+from langgraph.errors import GraphInterrupt, GraphRecursionError
 
 from text_to_sql_agent.application.ports.checkpointer import CheckpointStoreError
 from text_to_sql_agent.application.ports.llm_provider import BudgetExceededError, LLMRequestError
+from text_to_sql_agent.application.ports.tracer import EVENT_GRAPH_NODE, EVENT_GRAPH_NODE_EXIT
 from text_to_sql_agent.application.services.clarify_node import make_clarify_node
 from text_to_sql_agent.application.services.clarify_service import (
     ClarifyOutcome,
@@ -23,13 +24,14 @@ from text_to_sql_agent.application.services.clarify_service import (
 from text_to_sql_agent.application.services.stub_nodes import initial_state
 from text_to_sql_agent.application.use_cases.answer_question import AnswerQuestion, FSMResult
 from text_to_sql_agent.domain.entities import TERMINAL_OUTCOMES, Assumption
-from text_to_sql_agent.orchestration.graph import RETRY_GATES, build_fsm_app
+from text_to_sql_agent.orchestration.graph import RETRY_GATES, _content_binder, build_fsm_app
 from text_to_sql_agent.orchestration.interrupt_gate import LangGraphInterruptGate
 from text_to_sql_agent.orchestration.routing import (
     FLAG_CLARIFICATION_NEEDED,
     FLAG_PLAN_JOINS_CLARIFY,
     FLAG_PLAN_JOINS_INVALID,
     FLAG_RETRY_PLAN_JOINS,
+    FLAG_RETRY_TARGET,
     LLM_NODES,
     MAX_NODE_RETRIES,
     TRANSITION_FLAGS,
@@ -1554,3 +1556,70 @@ class TestReplanCycleS34:
         # Кап обрезает на входе diagnose 3-го цикла (~35-й супер-шаг) — задолго
         # до recursion_limit=50; fuse не успел: 3 план-визита уже произошли
         assert final["visited_nodes"].count("plan_joins") == 3
+
+
+class _ExplodingTracer:
+    """Трейсер, который падает: запись не должна менять исход узла (S58)."""
+
+    def record(self, trace: Any) -> None:
+        raise RuntimeError("трейсер недоступен")
+
+
+class TestNodeExitTrace:
+    """S58/feat-033 Task 2: вход узла не расширяется, выход — отдельный факт.
+
+    Ruling Q2: `graph.node` остаётся «узел вошёл» (OTel-спаны, status-кадр);
+    тайминг/попытка/исход выхода — `graph.node.exit`.
+    """
+
+    def test_entry_is_minimal_and_exit_carries_facts(self) -> None:
+        tracer = _RecordingTracer()
+        binder = _content_binder("plan_joins", lambda state: {"outcome": None}, tracer)
+        binder({"retry_count": 2, "route_flags": {FLAG_RETRY_TARGET: "plan_joins"}})
+        entry, exit_ = tracer.records
+        assert entry.event == EVENT_GRAPH_NODE
+        assert entry.payload == {"node": "plan_joins"}  # вход не расширен
+        assert exit_.event == EVENT_GRAPH_NODE_EXIT
+        assert exit_.payload["node"] == "plan_joins"
+        assert exit_.payload["exit_kind"] == "ok"
+        assert exit_.payload["retry_count"] == 2  # гейт, не порядковый llm-вызов
+        assert isinstance(exit_.payload["latency_ms"], int)
+        assert exit_.payload["latency_ms"] >= 0
+
+    def test_stale_retry_count_is_not_attached_to_other_nodes(self) -> None:
+        """retry_count валиден только для активной цели ретрая (routing)."""
+        tracer = _RecordingTracer()
+        binder = _content_binder("validate_sql", lambda state: {"outcome": None}, tracer)
+        binder({"retry_count": 2, "route_flags": {FLAG_RETRY_TARGET: "generate_sql"}})
+        exit_ = [record for record in tracer.records if record.event == EVENT_GRAPH_NODE_EXIT][0]
+        assert exit_.payload["retry_count"] == 0
+
+    def test_exception_marks_error_and_propagates(self) -> None:
+        tracer = _RecordingTracer()
+
+        def boom(state: Any) -> dict[str, Any]:
+            raise ValueError("узел упал")
+
+        with pytest.raises(ValueError, match="узел упал"):
+            _content_binder("execute_sql", boom, tracer)({})
+        exits = [record for record in tracer.records if record.event == EVENT_GRAPH_NODE_EXIT]
+        assert len(exits) == 1
+        assert exits[0].payload["exit_kind"] == "error"
+
+    def test_clarify_pause_is_paused_not_done(self) -> None:
+        tracer = _RecordingTracer()
+
+        def pause(state: Any) -> dict[str, Any]:
+            raise GraphInterrupt()
+
+        with pytest.raises(GraphInterrupt):
+            _content_binder("clarify", pause, tracer)({})
+        exits = [record for record in tracer.records if record.event == EVENT_GRAPH_NODE_EXIT]
+        assert exits[0].payload["exit_kind"] == "paused"  # пауза — не завершение
+
+    def test_broken_tracer_does_not_mask_node_error(self) -> None:
+        def boom(state: Any) -> dict[str, Any]:
+            raise ValueError("узел упал")
+
+        with pytest.raises(ValueError, match="узел упал"):
+            _content_binder("execute_sql", boom, _ExplodingTracer())({})

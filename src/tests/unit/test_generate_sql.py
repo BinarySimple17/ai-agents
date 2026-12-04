@@ -31,6 +31,7 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_GENERATE_SQL_VERDICT,
     EVENT_PLAN_JOINS_UNAVAILABLE,
     EVENT_PLAN_JOINS_VERDICT,
+    EVENT_SKELETON_BUILT,
     EVENT_SKELETON_UNAVAILABLE,
 )
 from text_to_sql_agent.application.ports.vector_store import (
@@ -944,6 +945,20 @@ class TestBuildSkeletonNode:
         node = make_build_skeleton_node()
         updated = node({"join_plan": {"tables": "not-a-list"}})
         assert updated["route_flags"][BUILDER_FAILED_FLAG] is True
+
+    def test_success_emits_tables_and_join_edge_pairs(self) -> None:
+        """S58: факт сборки для живого интерфейса — таблицы и пары рёбер, без SQL."""
+        tracer = _RecordingTracer()
+        node = make_build_skeleton_node(tracer=tracer)
+        node({"join_plan": _plan().model_dump()})
+        events = [record for record in tracer.records if record.event == EVENT_SKELETON_BUILT]
+        assert len(events) == 1
+        payload = events[0].payload
+        assert payload["tables"] == list(_plan().tables)
+        assert payload["join_edges"] == [
+            {"from": edge.from_table, "to": edge.to_table} for edge in _plan().edges
+        ]
+        assert set(payload) == {"tables", "join_edges"}  # без SQL/предикатов/ключей
 
 
 class TestGenerateSqlNode:
