@@ -1352,7 +1352,7 @@ def test_coverage_path_is_not_cut_by_candidate_cap() -> None:
     assert result.outcome is PlanOutcome.PLAN
     assert result.plan is not None
     assert result.plan.tables == ["customers", "orders", "order_items", "products"]
-    assert all("не вошла" not in note for note in result.plan.assumptions)
+    assert all("Не все сущности" not in note for note in result.plan.assumptions)
     assert result.coverage_anchors == [
         "customers",
         "order_items",
