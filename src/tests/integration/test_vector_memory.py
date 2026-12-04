@@ -178,7 +178,7 @@ def test_glossary_and_few_shot_surface_for_relevant_tables(store, seeded) -> Non
     assert f"{_REF_PREFIX}few-shot-orders" in refs
 
 
-def test_denied_table_never_surfaces_even_with_exact_match(store, seeded) -> None:
+def test_denied_table_never_surfaces_even_with_exact_match(seeded) -> None:
     # Запрос = вектор документа bonuses: без фильтра это cosine distance 0 (топ-1).
     # u_analyst без прав на bonuses → документ не в выдаче вообще (NFR-4 ACL-leak = 0);
     # S26: и FTS-нога по тексту «премии bonuses» его не вернёт — фильтр в ОБЕИХ ногах.

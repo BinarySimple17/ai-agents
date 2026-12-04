@@ -15,6 +15,7 @@ JS — только транспорт SSE. Исключение — регре�
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -706,10 +707,15 @@ def test_agent_page_consumes_step_frames(api) -> None:
     decision_texts = _panel_texts(page.panels.bodies["decisions"])
     assert any("Исход: done" in line for line in decision_texts), decision_texts
     assert _panel_texts(page.panels.bodies["fields"]) == ["employees.department_id → departments"]
-    assert page.cost_label.text == "0.0123 ₽"
+    assert page.cost_label.text == "0,0123 ₽"
     log_texts = _panel_texts(page.panels.bodies["log"])
     assert any("Генерация SQL" in text for text in log_texts)
-    assert any(text.strip().replace(",", ".").replace(" ", "")[0].isdigit() for text in log_texts)
+    assert any(re.fullmatch(r"\s*\d+,\d", text) for text in log_texts)  # секунды лога
+    assert page.panels.counts["log"].text == str(len(page.tree.log_lines[-12:]))
+    assert page.panels.counts["tables"].text == "1"
+    assert page.panels.counts["joins"].text == "1"
+    assert page.status.text == "Готово"
+    assert page.runline.text == "Прогон завершён"
     # S59: маршруты и счётчик дерева из тех же фактов визитов.
     assert page.tree.route_counts[frontend.ROUTE_CYCLE].count.text == "2"
     assert page.tree.route_counts[frontend.ROUTE_ESCALATION].count.text == "0"
@@ -842,6 +848,61 @@ def test_terminal_fail_marks_last_visited_node(api) -> None:
     assert page.tree.counter.text == f"0 / {len(STAGE_ORDER)}"
 
 
+def _collect(element: object) -> list[object]:
+    found: list[object] = []
+
+    def walk(node: object) -> None:
+        for child in node.default_slot.children:  # type: ignore[attr-defined]
+            found.append(child)
+            walk(child)
+
+    walk(element)
+    return found
+
+
+def test_relations_chain_uses_elbow_gutter(api) -> None:
+    """Important ревью: цепочка не рисует ребро «назад» через боксы."""
+    _, page_client, page, _ = _open_page(api)
+    with page_client.layout:
+        page.panels._fill_joins(  # noqa: SLF001 — проверяем геометрию панели
+            [
+                {"from": "customers", "to": "orders"},
+                {"from": "orders", "to": "campaigns"},
+            ]
+        )
+    nodes = _collect(page.panels.bodies["joins"])
+    node_labels = [node for node in nodes if "rel-node" in getattr(node, "classes", [])]
+    elbows = [node for node in nodes if "rel-edge-elbow" in getattr(node, "classes", [])]
+    lines = [node for node in nodes if "rel-edge-line" in getattr(node, "classes", [])]
+    assert len(node_labels) == 3
+    assert len(elbows) == 2
+    assert lines == []
+    assert {elbow._style["left"] for elbow in elbows} == {f"{frontend._GRAPH_NODE_W}px"}  # noqa: SLF001
+
+
+def test_answer_blocks_keep_line_breaks(api) -> None:
+    """Important ревью: допущения/смысл связей не схлопываются в одну строку."""
+    _, _, page, dispatch = _open_page(api)
+    dispatch(
+        {
+            "type": "result",
+            "payload": {
+                "outcome": "done",
+                "answer": {
+                    "text": "ответ",
+                    "assumptions": ["первое", "второе"],
+                    "usage_notes": ["orders → order_items"],
+                },
+            },
+        }
+    )
+    labels = [
+        node for node in _collect(page.result) if getattr(node, "text", None) and "\n" in node.text
+    ]
+    assert labels, "многострочные блоки должны рендериться"
+    assert all("whitespace-pre-wrap" in label.classes for label in labels)
+
+
 def test_switch_persists_setting_in_server_session(api) -> None:
     """Minor ревью: путь switch → SessionStore.set_setting + индикатор режима."""
     client, page_client, _, _ = _open_page(api)
@@ -863,7 +924,12 @@ def test_switch_persists_setting_in_server_session(api) -> None:
     assert runtime.sessions.settings_for(sid) == {"tree": False}
     tree_col = next(element for element in elements if "run-tree" in element.classes)
     assert tree_col.visible is False
+    shell = next(element for element in elements if element.props.get("id") == "ac")
+    assert "hide-tree" in shell.classes
     assert full_switch.value is False  # индикатор синхронизирован с индивидуальными
+    with page_client.layout:
+        tree_switch.set_value(True)
+    assert "hide-tree" not in shell.classes
 
 
 def test_page_state_survives_reconnect_and_clears_on_delete(api) -> None:

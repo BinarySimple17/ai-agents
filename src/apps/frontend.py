@@ -29,7 +29,6 @@ import json
 import logging
 import math
 import time
-from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -207,11 +206,25 @@ ROUTE_ESCALATION, ROUTE_CYCLE, ROUTE_STOP = (key for key, _ in ROUTE_ROWS)
 # коричневый, что и токен --accent в CSS (иначе Quasar рисует их синим).
 ACCENT_COLOR = "#b45309"
 
+# Короткие бизнес-подписи исхода для чипа карточки ответа (не сырые коды контракта).
+OUTCOME_CHIP_LABELS: dict[str, str] = {
+    "done": "полные данные",
+    "degrade": "доступ ограничен",
+    "short_circuit": "данных нет",
+    "overflow": "нужно сузить",
+    "degraded_out": "нужно сузить",
+    "fail": "ошибка",
+    "rejected": "нет доступа",
+    "budget_stop": "лимит стоимости",
+    "clarification": "нужно уточнение",
+}
+
 # Геометрия графа связей (px): фиксированные узлы двух колонок, линии считаются
 # по координатам; ширина инспектора позволяет 160 + 128.
 _GRAPH_NODE_W = 128
 _GRAPH_NODE_H = 24
 _GRAPH_ROW_H = 40
+_GRAPH_GUTTER = 16
 _GRAPH_RIGHT_X = 160
 
 # Иконки узлов (Material, доступны в NiceGUI/Quasar): ближайшие по смыслу
@@ -816,10 +829,12 @@ _PAGE_STYLE = """
   }
 
 /* --- NiceGUI adapters (S59): каркас 1:1 из прототипа, контролы — Quasar. --- */
-#ac { border: 0; border-radius: 0; min-height: 100vh; width: 100%; }
-#ac .workspace { width: 100%; }
-.nicegui-content { width: 100%; align-items: stretch !important; }
-body { margin: 0; background: #f2f0eb; }
+#ac { border: 0; border-radius: 0; min-height: 100vh; width: 100%;
+  display: flex; flex-direction: column; }
+#ac .workspace { width: 100%; flex: 1; }
+.nicegui-content { width: 100%; align-items: stretch !important;
+  padding: 0 !important; gap: 0 !important; }
+body { margin: 0; background: light-dark(#f2f0eb, #0f1215); }
 #ac .q-toggle { font-size: 28px; min-height: 0; padding: 2px 0; }
 #ac .q-toggle__inner { font-size: 28px; }
 #ac .q-toggle__label { font-size: 12.5px; color: var(--ink); margin-left: 9px; }
@@ -850,7 +865,19 @@ body { margin: 0; background: #f2f0eb; }
 #ac .btn-ask, #ac .btn-ask * { border: 0 !important; box-shadow: none !important;
   background-image: none !important; text-decoration: none !important; }
 #ac .btn-ask:focus, #ac .btn-ask:focus-visible { outline: none !important; }
-#ac .inspector-body { display: flex; flex-direction: column; gap: 2px; }
+#ac .rail-left, #ac .rail-right { display: flex; flex-direction: column; }
+#ac .inspector-body { display: flex; flex-direction: column; gap: 2px;
+  align-items: stretch; }
+#ac .mini-head { width: 100%; }
+#ac .mini-count { margin-left: auto; font-family: var(--mono); font-size: 11px;
+  letter-spacing: 0; color: var(--ink2); }
+#ac .log { width: 100%; }
+#ac .log-line { width: 100%; }
+#ac .log-txt { min-width: 0; }
+#ac .route-label { flex: 1; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+#ac .route-count { font-family: var(--mono); font-size: 11px; min-width: 16px;
+  text-align: right; }
 #ac .inspector-line { font-size: 11.5px; }
 #ac .inspector-line.font-mono { font-family: var(--mono); white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; }
@@ -868,10 +895,14 @@ body { margin: 0; background: #f2f0eb; }
   font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #ac .rel-edge-line { position: absolute; height: 1px; background: var(--line2);
   transform-origin: 0 50%; }
+#ac .rel-edge-elbow { position: absolute; border-top: 1px solid var(--line2);
+  border-right: 1px solid var(--line2); border-bottom: 1px solid var(--line2);
+  border-radius: 0 6px 6px 0; }
 #ac .rel-edge-label { position: absolute; font-family: var(--mono); font-size: 9.5px;
   color: var(--ink2); background: var(--panel); padding: 0 2px; }
 #ac .rel-graph.on .rel-node { border-color: var(--accent); color: var(--ink); }
 #ac .rel-graph.on .rel-edge-line { background: var(--accent); }
+#ac .rel-graph.on .rel-edge-elbow { border-color: var(--accent); }
 #ac .rel-graph.on .rel-edge-label { color: var(--accent); }
 #ac .tbl-name, #ac .tbl-rows { font-family: var(--mono); font-size: 11.5px; }
 #ac .tbl-rows { color: var(--ink2); }
@@ -887,9 +918,10 @@ _RETRY_ARC_SCRIPT = """
   var HOST_ID = 'run-tree';
   var FROM_ID = 'stage-diagnose_error';
   var TO_ID = 'stage-generate_sql';
-  var DOT_X = 27;
-  var OUT_X = 8;
+  var DOT_X = 15;
+  var OUT_X = 5;
   var HEAD = 6;
+  // Повторная отрисовка после первой раскладки NiceGUI (шрифты/ширины).
   var INITIAL_DELAYS_MS = [50, 300, 900, 1800];
   function element(svg, cls) {
     var node = svg.getElementsByClassName(cls)[0];
@@ -1157,7 +1189,7 @@ def _build_agent_ui(
         return bool(saved.get(key, True))
 
     ui.colors(primary=ACCENT_COLOR)
-    with ui.element("div").props("id=ac"):
+    with ui.element("div").props("id=ac") as shell:
         with ui.element("header").classes("topbar"):
             with ui.element("div").classes("brand"):
                 with ui.element("span").classes("brand-mark"):
@@ -1199,9 +1231,14 @@ def _build_agent_ui(
                         question = ui.input(placeholder="Вопрос агенту")
                         question.props("outlined dense")
                         send = ui.button("Спросить").props("unelevated no-caps").classes("btn-ask")
+                    with ui.element("div").classes("runline"):
+                        run_status = ui.label("ожидание")
+                        elapsed = ui.label("0,0 с").classes("elapsed")
                     clarify = ui.column().classes("clarify w-full gap-2")
+                    clarify.props("aria-live=polite")
                     clarify.set_visibility(False)
                     result = ui.column().classes("answer w-full gap-0")
+                    result.props("aria-live=polite")
                     result.set_visibility(False)
             with ui.element("aside").classes("rail-right run-inspector"):
                 ui.label("Отображение").classes("panel-head")
@@ -1218,13 +1255,16 @@ def _build_agent_ui(
                 for key, title in INSPECTOR_SECTIONS:
                     inspector_switches[key] = ui.switch(title, value=enabled(key)).props("dense")
                 panel_bodies: dict[str, Any] = {}
+                panel_counts: dict[str, Any] = {}
                 panels: dict[str, Any] = {}
                 for key, title in INSPECTOR_SECTIONS:
                     if key == "tree":
                         continue
                     panel = ui.column().classes("panel w-full gap-0")
                     with panel:
-                        ui.label(title).classes("mini-head")
+                        with ui.element("div").classes("mini-head"):
+                            ui.label(title)
+                            panel_counts[key] = ui.label("0").classes("mini-count")
                         body = ui.column().classes("inspector-body w-full")
                         with body:
                             ui.label("—").classes("inspector-empty")
@@ -1238,8 +1278,11 @@ def _build_agent_ui(
     def apply_section(key: str, visible: bool) -> None:
         target = tree_col if key == "tree" else panels[key]
         target.set_visibility(visible)
+        if key == "tree":
+            shell.classes(add="hide-tree") if not visible else shell.classes(remove="hide-tree")
         if key == "cost":
             cost_label.set_visibility(visible)
+            shell.classes(add="hide-cost") if not visible else shell.classes(remove="hide-cost")
 
     # Защита от обратной связи: full_mode — индикатор «все включены», его
     # программное обновление не должно каскадом гасить/включать все разделы.
@@ -1275,7 +1318,7 @@ def _build_agent_ui(
         counter=tree_counter,
         route_counts=route_rows,
     )
-    panels_ui = _Panels(bodies=panel_bodies)
+    panels_ui = _Panels(bodies=panel_bodies, counts=panel_counts)
     page = _PageUi(
         status=status,
         result=result,
@@ -1285,6 +1328,8 @@ def _build_agent_ui(
         panels=panels_ui,
         cost_label=cost_label,
         chip=chip,
+        runline=run_status,
+        elapsed=elapsed,
     )
     client = ui.context.client
     # Слушатель — на layout ЭТОГО клиента (C1 ревью): `ui.on` вне клиентского
@@ -1324,7 +1369,7 @@ class _StageRowUi:
 def _create_stage_row(node: str) -> _StageRowUi:
     with (
         ui.element("div")
-        .classes("stage stage-row")
+        .classes("stage stage-row state-idle")
         .props(f"id=stage-{node} data-state={STAGE_IDLE}") as row
     ):
         with ui.element("span").classes("stage-dot"):
@@ -1548,6 +1593,12 @@ class _StageTree:
                 self.run_started = self.clock()
             self.log_lines.append(f"{self._stamp()}	{line}")
 
+    def elapsed_s(self) -> float:
+        """Секунды прогона для строки состояния (0, если ещё не стартовал)."""
+        if self.run_started is None:
+            return 0.0
+        return self.clock() - self.run_started
+
     def _stamp(self) -> str:
         """Секунды от старта прогона — колонка времени журнала (как в макете)."""
         elapsed = self.clock() - (self.run_started or self.clock())
@@ -1609,23 +1660,6 @@ class _StageTree:
         ui.run_javascript("window.__drawRetryArc && window.__drawRetryArc()")
 
 
-def _table_lines(tables: dict[str, Any]) -> list[str]:
-    """Чипы таблиц: имя и, если известен, счётчик строк из COUNT-пробы."""
-    lines: list[str] = []
-    for name, rows in sorted(tables.items()):
-        lines.append(f"{name}: {rows} строк" if isinstance(rows, int) else name)
-    return lines
-
-
-def _join_lines(edges: list[dict[str, str]]) -> list[str]:
-    """Связи плана: `from → to`, кратность — ×N (скелет несёт повторы)."""
-    counts = Counter((edge["from"], edge["to"]) for edge in edges)
-    return [
-        f"{source} → {target}" + (f" ×{count}" if count > 1 else "")
-        for (source, target), count in sorted(counts.items())
-    ]
-
-
 def _decision_lines(decisions: list[tuple[str, str]], outcome: str | None) -> list[str]:
     """Решения узлов (коды вердиктов) и итоговый исход прогона."""
     lines = [f"{stage_text(node)}: {verdict}" for node, verdict in decisions]
@@ -1647,6 +1681,7 @@ class _Panels:
     """
 
     bodies: dict[str, Any]
+    counts: dict[str, Any] = field(default_factory=dict)
     # 12 строк — обозримый хвост журнала: панель читается без прокрутки.
     max_log_lines: int = 12
 
@@ -1661,12 +1696,18 @@ class _Panels:
         with body:
             ui.label("—").classes("inspector-empty")
 
+    def _count(self, key: str, value: int) -> None:
+        label = self.counts.get(key)
+        if label is not None:
+            label.set_text(str(value))
+
     def _fill_log(self, lines: list[str]) -> None:
         """Журнал как в макете: секунда от старта, отступ, обрезаемый текст."""
         body = self.bodies.get("log")
         if body is None:
             return
         body.clear()
+        self._count("log", len(lines))
         if not lines:
             self._empty(body)
             return
@@ -1684,6 +1725,7 @@ class _Panels:
         if body is None:
             return
         body.clear()
+        self._count("tables", len(tables))
         if not tables:
             self._empty(body)
             return
@@ -1697,60 +1739,89 @@ class _Panels:
                             ui.label(count).classes("tbl-rows")
 
     def _fill_joins(self, edges: list[dict[str, str]]) -> None:
-        """Связи — узлы-прямоугольники и линии, геометрия считается здесь.
+        """Связи — узлы-прямоугольники и линии; геометрия считается здесь.
 
-        Координаты — числа (без данных контракта в стилях), имена таблиц — только
-        текстовые лейблы NiceGUI: SVG-скрипт и innerHTML не нужны.
+        Звезда (цели не встречаются среди источников) — две колонки. Цепочка
+        (таблица бывает и source, и target) — один столбец с локтем в жёлобе
+        справа: так ребро не рисуется «назад» и не пересекает бокс. Координаты —
+        числа, имена таблиц — только текстовые лейблы (без HTML/innerHTML).
         """
         body = self.bodies.get("joins")
         if body is None:
             return
         body.clear()
-        pairs = [
-            (edge["from"], edge["to"])
-            for edge in edges
-            if isinstance(edge.get("from"), str) and isinstance(edge.get("to"), str)
-        ]
+        pairs = list(
+            dict.fromkeys(
+                (edge["from"], edge["to"])
+                for edge in edges
+                if isinstance(edge.get("from"), str) and isinstance(edge.get("to"), str)
+            )
+        )
+        self._count("joins", len(pairs))
         if not pairs:
             self._empty(body)
             return
-        left = list(dict.fromkeys(source for source, _ in pairs))
-        right = list(dict.fromkeys(target for _, target in pairs if target not in left))
-        positions: dict[str, tuple[float, float]] = {}
-        for row, name in enumerate(left):
-            positions[name] = (0.0, 4.0 + row * _GRAPH_ROW_H)
-        for row, name in enumerate(right):
-            positions[name] = (_GRAPH_RIGHT_X, 4.0 + row * _GRAPH_ROW_H)
-        height = max(len(left), len(right)) * _GRAPH_ROW_H + 12
-        counts = Counter(pairs)
+        sources = {source for source, _ in pairs}
+        targets = {target for _, target in pairs}
+        chain = bool(sources & targets)
         with body:
             with ui.element("div").classes("rel-graph on") as graph:
-                graph.style(f"height: {height}px")
-                for name, (x, y) in positions.items():
-                    node = ui.label(name).classes("rel-node")
-                    node.style(f"left: {x}px; top: {y}px; width: {_GRAPH_NODE_W}px")
-                for (source, target), count in counts.items():
-                    x1, y1 = positions[source]
-                    x2, y2 = positions[target]
-                    start_x = x1 + _GRAPH_NODE_W
-                    start_y = y1 + _GRAPH_NODE_H / 2
-                    end_x = x2
-                    end_y = y2 + _GRAPH_NODE_H / 2
-                    dx = end_x - start_x
-                    dy = end_y - start_y
-                    length = math.hypot(dx, dy)
-                    angle = math.degrees(math.atan2(dy, dx))
-                    line = ui.element("span").classes("rel-edge-line")
-                    line.style(
-                        f"left: {start_x}px; top: {start_y - 0.5}px; "
-                        f"width: {length:.1f}px; transform: rotate({angle:.1f}deg)"
-                    )
-                    label = ui.label("1:N" if count == 1 else f"×{count}")
-                    label.classes("rel-edge-label")
-                    label.style(
-                        f"left: {(start_x + end_x) / 2 - 8:.1f}px; "
-                        f"top: {(start_y + end_y) / 2 - 7:.1f}px"
-                    )
+                if chain:
+                    names = list(dict.fromkeys([name for pair in pairs for name in pair]))
+                    positions = {
+                        name: (0.0, 4.0 + row * _GRAPH_ROW_H) for row, name in enumerate(names)
+                    }
+                    graph.style(f"height: {len(names) * _GRAPH_ROW_H + 12}px")
+                    for name, (x, y) in positions.items():
+                        node = ui.label(name).classes("rel-node")
+                        node.style(f"left: {x}px; top: {y}px; width: {_GRAPH_NODE_W}px")
+                    for source, target in pairs:
+                        y1 = positions[source][1] + _GRAPH_NODE_H / 2
+                        y2 = positions[target][1] + _GRAPH_NODE_H / 2
+                        top, height = min(y1, y2), max(abs(y2 - y1), 8.0)
+                        elbow = ui.element("span").classes("rel-edge-elbow")
+                        elbow.style(
+                            f"left: {_GRAPH_NODE_W}px; top: {top:.1f}px; "
+                            f"width: {_GRAPH_GUTTER}px; height: {height:.1f}px"
+                        )
+                        label = ui.label("1:N").classes("rel-edge-label")
+                        label.style(
+                            f"left: {_GRAPH_NODE_W + _GRAPH_GUTTER + 2}px; "
+                            f"top: {(y1 + y2) / 2 - 7:.1f}px"
+                        )
+                else:
+                    positions = {}
+                    for row, name in enumerate(sources):
+                        positions[name] = (0.0, 4.0 + row * _GRAPH_ROW_H)
+                    right = [name for name in targets if name not in sources]
+                    for row, name in enumerate(right):
+                        positions[name] = (_GRAPH_RIGHT_X, 4.0 + row * _GRAPH_ROW_H)
+                    height = max(len(sources), len(right)) * _GRAPH_ROW_H + 12
+                    graph.style(f"height: {height}px")
+                    for name, (x, y) in positions.items():
+                        node = ui.label(name).classes("rel-node")
+                        node.style(f"left: {x}px; top: {y}px; width: {_GRAPH_NODE_W}px")
+                    for source, target in pairs:
+                        x1, y1 = positions[source]
+                        x2, y2 = positions[target]
+                        start_x = x1 + _GRAPH_NODE_W
+                        start_y = y1 + _GRAPH_NODE_H / 2
+                        end_x = x2
+                        end_y = y2 + _GRAPH_NODE_H / 2
+                        dx = end_x - start_x
+                        dy = end_y - start_y
+                        length = math.hypot(dx, dy)
+                        angle = math.degrees(math.atan2(dy, dx))
+                        line = ui.element("span").classes("rel-edge-line")
+                        line.style(
+                            f"left: {start_x}px; top: {start_y - 0.5}px; "
+                            f"width: {length:.1f}px; transform: rotate({angle:.1f}deg)"
+                        )
+                        label = ui.label("1:N").classes("rel-edge-label")
+                        label.style(
+                            f"left: {(start_x + end_x) / 2 - 8:.1f}px; "
+                            f"top: {(start_y + end_y) / 2 - 7:.1f}px"
+                        )
 
     def reset(self, tree: _StageTree) -> None:
         """Новый прогон: все панели (включая «Поля») — снова пустые."""
@@ -1773,17 +1844,18 @@ class _Panels:
         ]
         self._fill("fields", notes)
 
-    def _fill(self, key: str, lines: list[str], *, mono: bool = False) -> None:
+    def _fill(self, key: str, lines: list[str]) -> None:
         body = self.bodies.get(key)
         if body is None:
             return
         body.clear()
+        self._count(key, len(lines))
         with body:
             if not lines:
                 ui.label("—").classes("inspector-empty")
                 return
             for line in lines:
-                ui.label(line).classes("inspector-line font-mono" if mono else "inspector-line")
+                ui.label(line).classes("inspector-line")
 
 
 @dataclass(slots=True)
@@ -1798,6 +1870,8 @@ class _PageUi:
     panels: _Panels
     cost_label: Any
     chip: Any | None = None
+    runline: Any | None = None
+    elapsed: Any | None = None
 
     def start_run(self) -> None:
         self.result.clear()
@@ -1808,8 +1882,20 @@ class _PageUi:
         self.panels.reset(self.tree)
         self.cost_label.set_text("0,0000 ₽")
         self.send.set_enabled(False)
-        self._set_chip("run")
-        self.status.set_text("Запрос отправлен — ждём этапы прогона…")
+        self._state("Выполняется", "Запрос отправлен — ждём этапы прогона…", "run")
+        self._tick()
+
+    def _state(self, chip_text: str, detail: str = "", chip_state: str | None = None) -> None:
+        """Короткий текст в чипе топбара, подробности — в строке прогона."""
+        self.status.set_text(chip_text)
+        if self.runline is not None:
+            self.runline.set_text(detail)
+        if chip_state is not None:
+            self._set_chip(chip_state)
+
+    def _tick(self) -> None:
+        if self.elapsed is not None:
+            self.elapsed.set_text(f"{self.tree.elapsed_s():.1f} с".replace(".", ","))
 
     def _set_chip(self, state: str) -> None:
         if self.chip is not None:
@@ -1817,7 +1903,8 @@ class _PageUi:
 
     def _show_cost(self) -> None:
         cost = self.tree.cost_rub
-        self.cost_label.set_text(f"{cost:.4f} ₽" if cost else "0,0000 ₽")
+        value = f"{cost:.4f}".replace(".", ",") if cost else "0,0000"
+        self.cost_label.set_text(f"{value} ₽")
 
     def handle(self, event: dict[str, Any]) -> None:
         event_type = str(event.get("type") or "")
@@ -1826,14 +1913,15 @@ class _PageUi:
         if event_type == "status":
             node = str(payload.get("node") or "")
             if node:
-                self.status.set_text(stage_text(node))
-                self._set_chip("run")
+                self._state("Выполняется", stage_text(node), "run")
+                self._tick()
         elif event_type == "step":
             # Дерево питается только `step` (ruling Q5): `status` остался
             # строкой прогресса и контрактом прежних клиентов.
             self.tree.apply_step(payload)
             self.panels.refresh(self.tree)
             self._show_cost()
+            self._tick()
         elif event_type == "clarify":
             self.show_clarify(payload)
         elif event_type == "result":
@@ -1847,8 +1935,7 @@ class _PageUi:
         """Форма уточнения → resume ТОГО ЖЕ прогона (thread_id из события)."""
         thread_id = str(payload.get("thread_id") or "")
         self.send.set_enabled(True)
-        self.status.set_text("Нужно уточнение")
-        self._set_chip("wait")
+        self._state("Нужен ответ", "Нужно уточнение — ответьте на вопрос ниже", "wait")
         self.clarify.clear()
         self.clarify.set_visibility(True)
         with self.clarify:
@@ -1875,7 +1962,8 @@ class _PageUi:
         outcome = payload.get("outcome")
         self.tree.finish(failed=isinstance(outcome, str) and outcome in FAILED_OUTCOMES)
         self.send.set_enabled(True)
-        self.status.set_text("Готово")
+        self._state("Готово", "Прогон завершён", "done" if outcome == "done" else "wait")
+        self._tick()
         self.clarify.clear()
         self.clarify.set_visibility(False)
         self.result.clear()
@@ -1890,14 +1978,16 @@ class _PageUi:
                 ui.label("Ответ").classes("answer-label")
                 with ui.element("span").classes("chip-status").props(f"data-status={chip_state}"):
                     ui.element("span").classes("dot")
-                    ui.label(str(outcome) if outcome else "результат")
+                    ui.label(OUTCOME_CHIP_LABELS.get(str(outcome), str(outcome or "результат")))
             text = outcome_text(payload.get("outcome"), answer, error)
             if text:
                 ui.label(text).classes("answer-text")
             for block in answer_blocks(answer):
                 with ui.expansion(block.title).classes("block w-full"):
-                    pre_class = "font-mono whitespace-pre-wrap" if block.kind == "sql" else ""
-                    ui.label(block.text).classes(pre_class)
+                    text_class = "whitespace-pre-wrap"
+                    if block.kind == "sql":
+                        text_class += " font-mono"
+                    ui.label(block.text).classes(text_class)
             flags = flags_text(answer)
             if flags:
                 ui.label(f"Флаги: {flags}").classes("answer-meta")
@@ -1909,9 +1999,9 @@ class _PageUi:
             answer,
             outcome=str(outcome) if isinstance(outcome, str) else None,
         )
-        cost = cost_text(answer)
-        if cost:
-            self.cost_label.set_text(cost.removeprefix("Стоимость: "))
+        raw_cost = (answer or {}).get("cost_rub")
+        if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool):
+            self.cost_label.set_text(f"{float(raw_cost):.4f}".replace(".", ",") + " ₽")
         else:
             self._show_cost()
         self._set_chip("done" if outcome == "done" else "wait")
@@ -1922,8 +2012,7 @@ class _PageUi:
         self.panels.refresh(self.tree)
         self._show_cost()
         self.send.set_enabled(True)
-        self.status.set_text("Запрос не выполнен")
-        self._set_chip("fail")
+        self._state("Ошибка", "Запрос не выполнен", "fail")
         self.clarify.clear()
         self.clarify.set_visibility(False)
         self.result.clear()
