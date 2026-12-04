@@ -1362,6 +1362,27 @@ def test_coverage_path_is_not_cut_by_candidate_cap() -> None:
     assert result.covered_anchors == 4
 
 
+def test_named_entity_glossary_doc_enters_plan() -> None:
+    """S61/BL-085: документ названной сущности в хитах → якорь и таблица в плане.
+
+    Слой retrieval (лексическая нога) поставляет glossary-документ order_items;
+    план S60 обязан покрыть якорь, а не выбрать короткий путь без него — иначе
+    q19 снова посчитает денежную метрику вместо единиц товаров.
+    """
+    result = _service(
+        ScriptedLLM(results=[_tool_response({"ranking": [0, 1, 2]})]),
+        StaticVectorStore(_ddl_docs("customers", "orders", "order_items")),
+        _star_graph(),
+        RecordingProposals(),
+    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["customers", "orders", "order_items"]
+    assert result.coverage_anchors == ["customers", "order_items", "orders"]
+    assert result.covered_anchors == 3
+    assert all("Не все сущности" not in note for note in result.plan.assumptions)
+
+
 def test_uncovered_anchor_becomes_assumption() -> None:
     """Непокрытый якорь — явное допущение, не молчаливая потеря (F2 S60)."""
     result = _service(

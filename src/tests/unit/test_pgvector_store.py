@@ -1,9 +1,10 @@
 """Юнит-тесты PgVectorStore на моках курсора (S06 Task 5, S26 Task 3; S00 правило 7 — без БД).
 
 Проверяется форма SQL поиска: фильтр прав — джойн с настройками в самом запросе
-ОБЕИХ ног ДО слияния (ADR-005 deny-by-default, NFR-4; Ловушки-2 S26), инвариант
-по всем referenced_tables (ревью S06 Critical-1), user_id — bind-параметром
-(данные, не литералы SQL); контракты размерности (EMBEDDING_DIM), replace-
+ВСЕХ ног (dense, FTS, лексика по глоссарию — S61) ДО слияния (ADR-005
+deny-by-default, NFR-4; Ловушки-2 S26), инвариант по всем referenced_tables
+(ревью S06 Critical-1), user_id — bind-параметром (данные, не литералы SQL);
+контракты размерности (EMBEDDING_DIM), replace-
 семантика upsert (ruling N1 S26: upsert + удаление устаревших неймспейсов одной
 транзакцией), нормализация контента при записи (D-026 доп. 1(2)), фильтр
 model_version (BL-009 M3), типизированная ошибка хранилища и разделение
@@ -40,9 +41,10 @@ _QUERY = "выручка по заказам"
 _CTX = RunContext(trace_id="t-1", user_id="u_analyst")
 
 # Маркеры SQL ног на двойнике соединения: dense-нога содержит оператор cosine,
-# FTS-нога — plainto_tsquery (запрос текста без вектора)
+# FTS-нога — plainto_tsquery, лексическая — фильтр doc_kind глоссария (S61)
 _DENSE_MARKER = "embedding <=>"
 _FTS_MARKER = "plainto_tsquery"
+_LEXICAL_MARKER = "doc_kind = %s"
 
 
 class _FakeCursor:
@@ -157,11 +159,11 @@ def _executed_legs_of(fake_conn: _FakeConn) -> list[tuple[str, object]]:
     return [item for item in fake_conn.executed if "FROM agent_knowledge" in item[0]]
 
 
-def test_search_filters_by_rights_join_in_sql_of_both_legs(fake_conn: _FakeConn) -> None:
+def test_search_filters_by_rights_join_in_sql_of_all_legs(fake_conn: _FakeConn) -> None:
     store = PgVectorStore(_DSN)
     store.search(_QUERY, _VEC, ctx=_CTX, top_k=5)
     legs = _executed_legs_of(fake_conn)
-    assert len(legs) == 2, "гибридный поиск — две ноги на одном соединении"
+    assert len(legs) == 3, "поиск — три ноги (dense+FTS+лексика) на одном соединении"
     for sql, params in legs:
         # Фильтр прав — джойн с настройками в самом SQL (deny-by-default), а не
         # пост-фильтрация выдачи (ADR-005/ADR-003 §4; NFR-4: ДО слияния)
@@ -169,9 +171,10 @@ def test_search_filters_by_rights_join_in_sql_of_both_legs(fake_conn: _FakeConn)
         assert "unnest(" in sql  # инвариант по всем таблицам (ревью C1; FTS — k.квалификация)
         assert "= '{}'" in sql  # общие документы проходят всегда
         assert _CTX.user_id not in sql  # user_id — bind-параметр, не литерал SQL
-        assert params[1] == _CTX.user_id
+        assert _CTX.user_id in params
     assert any(_DENSE_MARKER in sql for sql, _ in legs), "dense-нога: cosine"
     assert any(_FTS_MARKER in sql for sql, _ in legs), "FTS-нога: plainto_tsquery"
+    assert any(_LEXICAL_MARKER in sql for sql, _ in legs), "лексика: только глоссарий"
 
 
 def test_search_ranks_by_weighted_rrf(fake_conn: _FakeConn) -> None:
@@ -476,7 +479,7 @@ def test_search_filters_by_model_version_when_expected(monkeypatch: pytest.Monke
     store.search(_QUERY, _VEC, ctx=_CTX, top_k=5)
     for sql, params in _executed_legs_of(conn):
         assert "model_version = %s" in sql
-        assert params[2] == "text-embedding-bge-m3"
+        assert "text-embedding-bge-m3" in params
 
 
 def test_search_without_expected_model_version_has_no_filter(fake_conn: _FakeConn) -> None:
@@ -485,4 +488,4 @@ def test_search_without_expected_model_version_has_no_filter(fake_conn: _FakeCon
     store.search(_QUERY, _VEC, ctx=_CTX, top_k=5)
     for sql, params in _executed_legs_of(fake_conn):
         assert "model_version = %s" not in sql
-        assert params[1] == _CTX.user_id  # параметры — только вектор/пользователь
+        assert _CTX.user_id in params  # параметры — только вектор/запрос/пользователь

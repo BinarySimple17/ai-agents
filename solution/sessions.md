@@ -99,7 +99,7 @@
 | S58 | [sessions/S58_session.md](sessions/S58_session.md) | Живая консоль прогона: дерево этапов и инспектор данных | агент | S50, S52, S54 | feat-033 — закрывает | 2.5 | P1 | ✅ 2026-12-04 |
 | S59 | [sessions/S59_session.md](sessions/S59_session.md) | Визуальный слой консоли по прототипу | агент | S58 | — (сессия без фичи, states не меняются) | 0.5 | P1 | ✅ 2026-12-04 |
 | S60 | [sessions/S60_session.md](sessions/S60_session.md) | Покрытие плана сущностями вопроса: планировщик и clarify | агент | S08, S09, S10, S33, S55 | feat-034 — закрывает | 2 | P1 | ✅ 2026-12-04 |
-| S61 | [sessions/S61_session.md](sessions/S61_session.md) | Retrieval: сущности вопроса и q19 (BL-085) | агент | S60, S55 | — (сессия без фичи, states не меняются) | 1.5 | P2 | ⬜ |
+| S61 | [sessions/S61_session.md](sessions/S61_session.md) | Retrieval: сущности вопроса и q19 (BL-085) | агент | S60, S55 | — (сессия без фичи, states не меняются) | 1.5 | P2 | ◐ |
 | S62 | [sessions/S62_session.md](sessions/S62_session.md) | Генератор SQL: диалект, псевдонимы, честный cause (BL-086) | агент | S60, S14 | — (сессия без фичи, states не меняются) | 1.5 | P2 | ⬜ |
 | S63 | [sessions/S63_session.md](sessions/S63_session.md) | Сопроводительная мини-волна: BL-082/083/080/072/073 | агент | S57, S58, S55, S50, S18 | — (сессия без фичи, states не меняются) | 1.5 | P2 | ⬜ |
 
