@@ -1,0 +1,12 @@
+# Строка query_trace прогона с остановкой по бюджету (FSM_MAX_LLM_CALLS=1):
+# status=budget_stop, incomplete=t — частичный ответ помечен; ₽ израсходовано (cost_rub).
+-[ RECORD 1 ]-------------------------------------
+trace_id    | 4b606a06-a197-4da8-b754-bc36b5fc4035
+user_id     | u_logist
+question    | Сколько всего заказов в базе?
+status      | budget_stop
+incomplete  | t
+cost_rub    | 0.0000
+latency_ms  | 5874
+retry_count | 0
+

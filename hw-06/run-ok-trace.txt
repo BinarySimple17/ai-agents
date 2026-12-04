@@ -1,0 +1,83 @@
+# Строка query_trace прогона «ok» (единственный источник метрик прогона, S49/feat-026):
+# status=ok, incomplete=f, cost_rub, latency_ms, node_timings по узлам.
+-[ RECORD 1 ]+-------------------------------------
+trace_id     | c7c7791f-d305-4631-96f8-aba241fba8c2
+user_id      | u_logist
+question     | Сколько всего заказов в базе?
+status       | ok
+incomplete   | f
+cost_rub     | 0.0000
+latency_ms   | 51896
+ttft_ms      | 
+retry_count  | 0
+cache_hit    | f
+truncated    | f
+approximate  | f
+node_timings | [                                   +
+             |     {                               +
+             |         "node": "clarify",          +
+             |         "role": "cheap",            +
+             |         "model": "qwen3.8-9b",      +
+             |         "attempt": 1,               +
+             |         "timeout": false,           +
+             |         "ttft_ms": null,            +
+             |         "cost_rub": 0.0,            +
+             |         "cache_hit": false,         +
+             |         "tokens_in": 847,           +
+             |         "latency_ms": 23905,        +
+             |         "tokens_out": 32            +
+             |     },                              +
+             |     {                               +
+             |         "node": "plan_joins",       +
+             |         "role": "cheap",            +
+             |         "model": "qwen3.8-9b",      +
+             |         "attempt": 1,               +
+             |         "timeout": false,           +
+             |         "ttft_ms": null,            +
+             |         "cost_rub": 0.0,            +
+             |         "cache_hit": false,         +
+             |         "tokens_in": 1837,          +
+             |         "latency_ms": 6565,         +
+             |         "tokens_out": 41            +
+             |     },                              +
+             |     {                               +
+             |         "node": "generate_sql",     +
+             |         "role": "mid",              +
+             |         "model": "qwen3.8-9b",      +
+             |         "attempt": 1,               +
+             |         "timeout": false,           +
+             |         "ttft_ms": null,            +
+             |         "cost_rub": 0.0,            +
+             |         "cache_hit": false,         +
+             |         "tokens_in": 955,           +
+             |         "latency_ms": 5869,         +
+             |         "tokens_out": 33            +
+             |     },                              +
+             |     {                               +
+             |         "node": "interpret_result", +
+             |         "role": "strong",           +
+             |         "model": "qwen3.8-9b",      +
+             |         "attempt": 1,               +
+             |         "timeout": false,           +
+             |         "ttft_ms": null,            +
+             |         "cost_rub": 0.0,            +
+             |         "cache_hit": false,         +
+             |         "tokens_in": 673,           +
+             |         "latency_ms": 1721,         +
+             |         "tokens_out": 47            +
+             |     },                              +
+             |     {                               +
+             |         "node": "interpret_result", +
+             |         "role": "strong",           +
+             |         "model": "qwen3.8-9b",      +
+             |         "attempt": 2,               +
+             |         "timeout": false,           +
+             |         "ttft_ms": null,            +
+             |         "cost_rub": 0.0,            +
+             |         "cache_hit": false,         +
+             |         "tokens_in": 734,           +
+             |         "latency_ms": 2377,         +
+             |         "tokens_out": 64            +
+             |     }                               +
+             | ]
+

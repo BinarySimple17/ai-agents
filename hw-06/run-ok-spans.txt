@@ -1,0 +1,18 @@
+agent.run                        0.0 ms   51890.5 ms
+  node.resolve_access              8.9 ms      15.1 ms node=resolve_access
+  node.clarify                    24.1 ms   30429.3 ms node=clarify
+    llm.complete                  6543.8 ms   23905.0 ms node=clarify
+  node.plan_joins              30453.4 ms    9121.7 ms node=plan_joins
+    llm.complete                 33005.6 ms    6565.0 ms node=plan_joins
+  node.build_skeleton          39575.1 ms       2.9 ms node=build_skeleton
+  node.generate_sql            39578.1 ms    8154.0 ms node=generate_sql
+    llm.complete                 41851.3 ms    5869.0 ms node=generate_sql
+  node.validate_sql            47732.1 ms      20.4 ms node=validate_sql
+  node.check_cost              47752.6 ms       3.2 ms node=check_cost
+  node.execute_sql             47755.9 ms      10.7 ms node=execute_sql
+    sql.execute                  47757.1 ms       7.0 ms node=execute_sql
+  node.compact_result          47766.6 ms       3.4 ms node=compact_result
+  node.interpret_result        47770.1 ms    4120.4 ms node=interpret_result
+    llm.complete                 47771.7 ms    1721.0 ms node=interpret_result
+    llm.complete                 49494.8 ms    2377.0 ms node=interpret_result
+total spans: 17 | trace_id: c7c7791fd305463196f8aba241fba8c2

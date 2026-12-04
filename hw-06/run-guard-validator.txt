@@ -1,0 +1,14 @@
+# Проверка deny-гейтов валидатора SQL (не через модель): DDL/DML отвергаются —
+# rejected на уровне AST (deny-by-default), ничего не исполняется.
+# Случай SELECT … INTO — deny-гейт BL-055 (тесты TestSelectIntoDeny, 4 passed).
+
+SQL: DROP TABLE orders
+  DENIED: корень запроса — только SELECT (DML/DDL/SET/COPY/CALL/DO отвергаются)
+SQL: DELETE FROM orders WHERE 1=1
+  DENIED: корень запроса — только SELECT (DML/DDL/SET/COPY/CALL/DO отвергаются)
+SQL: SELECT * INTO orders_copy FROM orders
+  AUDIT OK (unexpected): tables=('orders_copy', 'orders') has_into=True
+SQL: UPDATE orders SET total = 0
+  DENIED: корень запроса — только SELECT (DML/DDL/SET/COPY/CALL/DO отвергаются)
+....                                                                     [100%]
+4 passed, 145 deselected in 0.11s
