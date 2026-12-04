@@ -1,0 +1,2 @@
+Маршрут: resolve_access -> clarify
+Исход: budget_stop

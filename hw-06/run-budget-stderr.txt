@@ -1,0 +1,8 @@
+  · graph.sync
+▶ Вопрос: Сколько всего заказов в базе?
+  → узел resolve_access
+  → узел clarify
+2026-12-04 16:02:14,807 INFO httpx2: HTTP Request: POST http://127.0.0.1:1234/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-04 16:02:20,517 INFO httpx2: HTTP Request: POST http://127.0.0.1:1234/v1/chat/completions "HTTP/1.1 200 OK"
+  · qwen3.8-9b · 847→32 ток · 5.7с · 0.00₽
+  · clarify: исход unambiguous, допущений 0
