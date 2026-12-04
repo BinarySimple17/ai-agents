@@ -1,8 +1,13 @@
 """Сервис frontend: страница входа и страница агента (S52/feat-029; BL-047 этап 2).
 
-Презентационный слой (ADR-012 v1.3): FastAPI + NiceGUI, один процесс/один worker.
+Презентационный слой (ADR-012 v1.4): FastAPI + NiceGUI, один процесс/один worker.
 Страницы — NiceGUI (`@ui.page`), сборка — `composition.frontend_runtime.FrontendRuntime`
 (граница apps → composition); `infrastructure` приложение не импортирует.
+
+С S58 (feat-033) `/` — живая консоль прогона: слева дерево этапов FSM (состояния,
+тайминги, дуга ретрая), в центре вопрос/уточнение/ответ, справа инспектор с
+переключателями и панелями. Данные процесса приходят кадром `step` по белому
+списку (composition.run_events); переключатели живут в серверной сессии.
 
 С S54 (feat-031) серверный прокси `/api/*` снят (ADR-012 §3.6): браузер ходит
 `fetch` + ReadStream по тому же origin, `/api/*` маршрутизирует Envoy на agent-api;
@@ -12,7 +17,8 @@ identity — cookie `auth_token`, которую выставляет серви
 XSS: поля контракта рендерятся только текстовыми свойствами NiceGUI
 (`ui.label`, `ui.expansion`); HTML/Markdown для данных не используются (тест
 статически запрещает `ui.html`/`ui.markdown`/`innerHTML` для полей контракта).
-JS — только транспорт SSE (`fetch` + ReadStream): он не строит DOM из данных.
+JS — только транспорт SSE (`fetch` + ReadStream) и статическая дуга ретрая:
+ни один скрипт не строит DOM из данных.
 
 Запуск: `python -m apps.frontend` (bind `FRONTEND_HOST`/`FRONTEND_PORT`).
 """
@@ -21,7 +27,10 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+import time
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
@@ -34,10 +43,14 @@ from nicegui import ui
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from apps.frontend_view import (
+    FAILED_OUTCOMES,
+    STAGE_ORDER,
     answer_blocks,
     cost_text,
+    duration_text,
     flags_text,
     outcome_text,
+    stage_rows,
     stage_text,
 )
 from text_to_sql_agent.composition.frontend_runtime import (
@@ -164,6 +177,115 @@ def _stream_script() -> str:
     return script
 
 
+# Разделы правого инспектора (S58/feat-033): ключ → подпись. Значения — статическая
+# конфигурация страницы, не данные контракта; «дерево» скрывает левую колонку,
+# остальные — свои панели. Выключенный раздел убирается из раскладки
+# (`set_visibility`), а не оставляет пустое место.
+INSPECTOR_SECTIONS: tuple[tuple[str, str], ...] = (
+    ("tree", "Дерево этапов"),
+    ("log", "Лог"),
+    ("tables", "Таблицы"),
+    ("joins", "Связи"),
+    ("fields", "Поля"),
+    ("decisions", "Решения"),
+    ("cost", "Стоимость"),
+)
+
+# Статические стили страницы агента (без подстановки данных): трёхколоночная
+# раскладка, состояния строк дерева, дуга ретрая, режимы экрана по ширине.
+_PAGE_STYLE = """
+.run-layout { display: flex; gap: 16px; align-items: flex-start; width: 100%; }
+.run-col { min-width: 0; }
+.run-tree { flex: 0 0 240px; }
+.run-main { flex: 1 1 auto; }
+.run-inspector { flex: 0 0 260px; }
+.stage-title { font-weight: 700; font-size: 1rem; }
+.run-tree-rows { position: relative; width: 100%; gap: 2px; }
+.stage-row { display: flex; gap: 8px; align-items: baseline; padding: 3px 18px 3px 8px;
+             border-left: 3px solid transparent; border-radius: 4px; font-size: .875rem; }
+.stage-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stage-detail { color: #6b7280; font-size: .75rem; }
+.stage-meta { margin-left: auto; color: #6b7280; font-size: .75rem; white-space: nowrap; }
+.stage-row.state-idle { opacity: .45; }
+.stage-row.state-active { background: #eef2ff; border-left-color: #4f46e5;
+                          animation: stage-pulse 1.6s ease-in-out infinite; }
+.stage-row.state-active .stage-name { font-weight: 600; }
+.stage-row.state-done { border-left-color: #16a34a; }
+.stage-row.state-retry { border-left-color: #d97706; }
+.stage-row.state-escalated,
+.stage-row.state-fail { background: #fef2f2; border-left-color: #dc2626; }
+@keyframes stage-pulse {
+  0%, 100% { background: #eef2ff; }
+  50% { background: #e0e7ff; }
+}
+.retry-arc { position: absolute; inset: 0; width: 100%; height: 100%;
+             overflow: visible; pointer-events: none; }
+.retry-arc path { fill: none; stroke: #d97706; stroke-width: 1.5; stroke-dasharray: 4 3; }
+.inspector-panel { width: 100%; border: 1px solid #e5e7eb; border-radius: 6px; padding: 8px; }
+.inspector-title { font-weight: 600; font-size: .875rem; }
+.inspector-body { gap: 2px; }
+.inspector-line { font-size: .8125rem; white-space: pre-wrap; word-break: break-word; }
+.inspector-empty { color: #9ca3af; font-size: .8125rem; }
+@media (max-width: 1100px) {
+  .run-layout { flex-wrap: wrap; }
+  .run-tree, .run-inspector { flex: 1 1 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stage-row.state-active { animation: none; }
+  .stage-row { transition: none; }
+}
+"""
+
+# Дуга ретрая `diagnose_error → generate_sql`: статический скрипт (без данных)
+# считает координаты строк и рисует SVG-путь справа от дерева. Перерисовка — на
+# resize и по вызову из Python после каждого обновления дерева; DOM-данные
+# контракта здесь не участвуют (только id строк-констант).
+_RETRY_ARC_SCRIPT = """
+(function () {
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  var HOST_ID = 'run-tree';
+  var FROM_ID = 'stage-diagnose_error';
+  var TO_ID = 'stage-generate_sql';
+  var INITIAL_DELAYS_MS = [50, 300, 900, 1800];
+  function drawRetryArc() {
+    var host = document.getElementById(HOST_ID);
+    var from = document.getElementById(FROM_ID);
+    var to = document.getElementById(TO_ID);
+    if (!host || !from || !to) { return; }
+    var box = host.getBoundingClientRect();
+    if (!box.height) { return; }
+    var svg = document.getElementById('retry-arc');
+    if (!svg) {
+      svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('id', 'retry-arc');
+      svg.setAttribute('class', 'retry-arc');
+      host.appendChild(svg);
+    }
+    var path = svg.firstChild;
+    if (!path) {
+      path = document.createElementNS(SVG_NS, 'path');
+      svg.appendChild(path);
+    }
+    var a = from.getBoundingClientRect();
+    var b = to.getBoundingClientRect();
+    var x = box.width - 6;
+    var y1 = a.top - box.top + a.height / 2;
+    var y2 = b.top - box.top + b.height / 2;
+    var bulge = Math.min(24, Math.abs(y1 - y2) / 2);
+    path.setAttribute(
+      'd',
+      'M ' + x + ' ' + y1 +
+      ' C ' + (x + bulge) + ' ' + (y1 - bulge) + ', ' +
+      (x + bulge) + ' ' + (y2 + bulge) + ', ' + x + ' ' + y2
+    );
+  }
+  window.__drawRetryArc = drawRetryArc;
+  INITIAL_DELAYS_MS.forEach(function (delay) { setTimeout(drawRetryArc, delay); });
+  window.addEventListener('resize', drawRetryArc);
+})();
+"""
+
+
 def create_app(*, runtime: FrontendRuntime | None = None) -> FastAPI:
     """Собрать приложение; `runtime=None` — production-сборка из Settings.
 
@@ -215,6 +337,39 @@ def create_app(*, runtime: FrontendRuntime | None = None) -> FastAPI:
             status_code=500,
             content={"code": "internal_error", "message": INTERNAL_ERROR_MESSAGE},
         )
+
+    @app.middleware("http")
+    async def _settings_session(request: Request, call_next: Any) -> Response:
+        """auth-режим (S58, ruling Q3): ленивая сессия настроек для `/`.
+
+        Cookie `frontend_session` ставится при наличии identity (`auth_token`):
+        в сессии живут только переключатели страницы, токен не сохраняется.
+        В dev-режиме сессию создаёт сам вход (`/auth/dev`) — здесь ничего.
+        """
+        runtime: FrontendRuntime = request.app.state.runtime
+        sid: str | None = None
+        if (
+            runtime.login_mode == LOGIN_MODE_AUTH
+            and request.method == "GET"
+            and request.url.path == "/"
+            and _auth_cookie(request)
+            and runtime.sessions.get(request.cookies.get(COOKIE_SESSION)) is None
+        ):
+            sid = runtime.sessions.create(user_id="", token="")
+            # Страница этого запроса читает sid из state: cookie приедет с ответом.
+            request.state.frontend_settings_sid = sid
+        response = await call_next(request)
+        if sid is not None:
+            response.set_cookie(
+                COOKIE_SESSION,
+                sid,
+                max_age=runtime.settings.frontend_session_ttl_s,
+                path=COOKIE_PATH,
+                httponly=True,
+                samesite="lax",
+                secure=runtime.settings.frontend_cookie_secure,
+            )
+        return response
 
     # --- вход (R3) ---
 
@@ -314,27 +469,123 @@ def _register_pages() -> None:
     @ui.page("/")
     def agent_page(request: Request) -> Any:
         ui.add_head_html(f"<script>{_stream_script()}</script>")
+        ui.add_head_html(f"<style>{_PAGE_STYLE}</style>")
+        ui.add_head_html(f"<script>{_RETRY_ARC_SCRIPT}</script>")
         host_runtime = _runtime(request)
-        sid = _session_id(request)
+        sid = _session_id(request) or getattr(request.state, "frontend_settings_sid", None)
         if host_runtime.identity_token(session_id=sid, auth_cookie=_auth_cookie(request)) is None:
             return RedirectResponse("/login", status_code=303)
-        _build_agent_ui(host_runtime, user=host_runtime.session_user(sid) or "пользователь")
+        _build_agent_ui(
+            host_runtime,
+            user=host_runtime.session_user(sid) or "пользователь",
+            session_id=sid,
+            settings=host_runtime.sessions.settings_for(sid),
+        )
         return None
 
 
-def _build_agent_ui(runtime: FrontendRuntime, *, user: str) -> None:
-    """Страница агента: вопрос → события прогона; рендер — текстом (XSS-граница)."""
-    with ui.column().classes("w-full max-w-4xl mx-auto p-4 gap-4"):
-        with ui.row().classes("w-full items-center justify-between"):
-            ui.label("Агент-аналитик данных").classes("text-2xl")
-            ui.link(f"Выйти ({user})", "/auth/logout")
-        question = ui.input("Вопрос").props("outlined").classes("w-full")
-        send = ui.button("Спросить")
-        status = ui.label("")
-        result = ui.column().classes("w-full gap-2")
-        clarify = ui.column().classes("w-full gap-2")
+def _build_agent_ui(
+    runtime: FrontendRuntime,
+    *,
+    user: str,
+    session_id: str | None = None,
+    settings: dict[str, bool] | None = None,
+) -> None:
+    """Страница агента: дерево этапов слева, ответ в центре, инспектор справа.
 
-    page = _PageUi(status=status, result=result, clarify=clarify, send=send)
+    Рендер — текстом (XSS-граница): метки, состояния и тайминги идут текстовыми
+    свойствами NiceGUI; HTML — только статические стили и скрипт дуги.
+    Переключатели читаются из серверной сессии и пишутся в неё по изменению
+    (S58): настройки переживают перезагрузку в пределах TTL сессии.
+    """
+    saved = settings or {}
+
+    def enabled(key: str) -> bool:
+        return bool(saved.get(key, True))
+
+    with ui.column().classes("w-full p-4 gap-3"):
+        with ui.row().classes("w-full items-center justify-between"):
+            with ui.row().classes("items-baseline gap-3"):
+                ui.label("Агент-аналитик данных").classes("text-2xl")
+                cost_label = ui.label("").classes("text-gray-600")
+            ui.link(f"Выйти ({user})", "/auth/logout")
+        with ui.row().classes("w-full items-center gap-2"):
+            question = ui.input("Вопрос").props("outlined").classes("flex-1")
+            send = ui.button("Спросить")
+        status = ui.label("").props("aria-live=polite")
+        with ui.element("div").classes("run-layout"):
+            tree_col = ui.column().classes("run-col run-tree")
+            with tree_col:
+                ui.label("Этапы прогона").classes("stage-title")
+                tree_rows = ui.column().classes("run-tree-rows")
+                tree_rows.props("id=run-tree")
+                rows: dict[str, _StageRowUi] = {}
+                with tree_rows:
+                    for node in STAGE_ORDER:
+                        rows[node] = _create_stage_row(node)
+            with ui.column().classes("run-col run-main"):
+                result = ui.column().classes("w-full gap-2").props("aria-live=polite")
+                clarify = ui.column().classes("w-full gap-2")
+            with ui.column().classes("run-col run-inspector"):
+                ui.label("Инспектор").classes("stage-title")
+                full_mode = ui.switch(
+                    "Полный режим",
+                    value=all(enabled(key) for key, _ in INSPECTOR_SECTIONS),
+                )
+                inspector_switches: dict[str, Any] = {}
+                for key, title in INSPECTOR_SECTIONS:
+                    inspector_switches[key] = ui.switch(title, value=enabled(key))
+                panel_bodies: dict[str, Any] = {}
+                panels: dict[str, Any] = {}
+                for key, title in INSPECTOR_SECTIONS:
+                    if key == "tree":
+                        continue
+                    panel = ui.column().classes("inspector-panel")
+                    with panel:
+                        ui.label(title).classes("inspector-title")
+                        body = ui.column().classes("inspector-body w-full")
+                        with body:
+                            ui.label("—").classes("inspector-empty")
+                    panels[key] = panel
+                    panel_bodies[key] = body
+
+    def persist(key: str, value: bool) -> None:
+        if session_id:
+            runtime.sessions.set_setting(session_id, key, value)
+
+    def apply_section(key: str, visible: bool) -> None:
+        target = tree_col if key == "tree" else panels[key]
+        target.set_visibility(visible)
+        if key == "cost":
+            cost_label.set_visibility(visible)
+
+    def toggle(key: str, value: bool) -> None:
+        apply_section(key, value)
+        persist(key, value)
+
+    def apply_all(value: bool) -> None:
+        # set_value меняет значение каждого switch → его обработчик сам скроет
+        # панель и запишет настройку; повторное значение события не порождает.
+        for switch in inspector_switches.values():
+            switch.set_value(value)
+
+    for key, switch in inspector_switches.items():
+        switch.on_value_change(lambda event, k=key: toggle(k, bool(event.value)))
+    full_mode.on_value_change(lambda event: apply_all(bool(event.value)))
+    for key, _ in INSPECTOR_SECTIONS:
+        apply_section(key, enabled(key))
+
+    tree = _StageTree(rows=rows, container=tree_rows)
+    panels_ui = _Panels(bodies=panel_bodies)
+    page = _PageUi(
+        status=status,
+        result=result,
+        clarify=clarify,
+        send=send,
+        tree=tree,
+        panels=panels_ui,
+        cost_label=cost_label,
+    )
     client = ui.context.client
     # Слушатель — на layout ЭТОГО клиента (C1 ревью): `ui.on` вне клиентского
     # контекста (startup/import) цепляется к фантомному script-клиенту, и события
@@ -358,6 +609,280 @@ def _build_agent_ui(runtime: FrontendRuntime, *, user: str) -> None:
 
 
 @dataclass(slots=True)
+class _StageRowUi:
+    """Строка дерева: элемент строки, тайминг и деталь (все — текстом)."""
+
+    row: Any
+    timing: Any
+    detail: Any
+
+
+def _create_stage_row(node: str) -> _StageRowUi:
+    with ui.element("div").props(f"id=stage-{node}").classes("stage-row state-idle") as row:
+        ui.label(stage_text(node)).classes("stage-name")
+        detail = ui.label("").classes("stage-detail")
+        timing = ui.label(duration_text(None)).classes("stage-meta")
+    return _StageRowUi(row=row, timing=timing, detail=detail)
+
+
+def _step_line(step: dict[str, Any]) -> str:
+    """Строка журнала прогона: бизнес-этап и коды кадра, без сырых данных."""
+    node = step.get("node")
+    if not isinstance(node, str) or not node:
+        cost = step.get("cost_rub")
+        if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+            return f"стоимость +{float(cost):.4f} ₽"
+        return ""
+    parts = [stage_text(node)]
+    phase = step.get("phase")
+    if phase == "enter":
+        parts.append("вход")
+    elif phase == "exit":
+        parts.append("выход")
+    verdict = step.get("verdict")
+    if isinstance(verdict, str) and verdict:
+        parts.append(verdict)
+    duration = step.get("duration_ms")
+    if isinstance(duration, int):
+        parts.append(duration_text(duration / 1000))
+    return " · ".join(parts)
+
+
+@dataclass(slots=True)
+class _StageTree:
+    """Дерево этапов клиента: визиты, тайминги, состояния строк.
+
+    Данных контракта не хранит — только имена узлов из кадров `step` и время.
+    Неизвестный узел получает строку «как есть»: карта не теряет визит.
+    """
+
+    rows: dict[str, _StageRowUi]
+    container: Any
+    clock: Callable[[], float] = time.monotonic
+    visits: list[str] = field(default_factory=list)
+    entered: dict[str, float] = field(default_factory=dict)
+    active: str | None = None
+    failed: str | None = None
+    # Факты панелей инспектора (Task 3): только белый список кадра `step`.
+    tables: dict[str, Any] = field(default_factory=dict)
+    join_edges: list[dict[str, str]] = field(default_factory=list)
+    decisions: list[tuple[str, str]] = field(default_factory=list)
+    log_lines: list[str] = field(default_factory=list)
+    cost_rub: float = 0.0
+
+    def apply_step(self, step: dict[str, Any]) -> None:
+        """Кадр `step` → строки дерева, тайминги, детали и факты панелей."""
+        node = step.get("node")
+        phase = step.get("phase")
+        if isinstance(node, str) and node and phase == "enter":
+            self.enter(node)
+        elif isinstance(node, str) and node and phase == "exit":
+            self._exit(node, step)
+        elif isinstance(node, str) and node:
+            # Кадр-факт вердикта: узел уже в дереве, обновляем деталь/решения.
+            self._row(node)
+            verdict = step.get("verdict")
+            if isinstance(verdict, str) and verdict:
+                self.rows[node].detail.set_text(verdict)
+                self.decisions.append((node, verdict))
+            self._render()
+        self._remember(step)
+
+    def enter(self, node: str) -> None:
+        """Содержательный узел вошёл: закрыть предыдущий, отметить новый."""
+        now = self.clock()
+        if self.active is not None:
+            self._stop(self.active, now)
+        self.failed = None
+        self.visits.append(node)
+        self.entered[node] = now
+        self.active = node
+        self._row(node)
+        self._render()
+
+    def finish(self, *, failed: bool = False) -> None:
+        """Терминальный кадр: закрыть визит; провал — отметка `fail`."""
+        now = self.clock()
+        if self.active is not None:
+            node = self.active
+            self._stop(node, now)
+            if failed:
+                self.failed = node
+        self.active = None
+        self._render()
+
+    def reset(self) -> None:
+        """Новый прогон: карта снова пустая (неизвестные строки удаляются)."""
+        for node in list(self.rows):
+            if node not in STAGE_ORDER:
+                self.rows.pop(node).row.delete()
+        self.visits.clear()
+        self.entered.clear()
+        self.active = None
+        self.failed = None
+        self.tables.clear()
+        self.join_edges.clear()
+        self.decisions.clear()
+        self.log_lines.clear()
+        self.cost_rub = 0.0
+        for row in self.rows.values():
+            row.row.classes(replace="stage-row state-idle")
+            row.timing.set_text(duration_text(None))
+            row.detail.set_text("")
+        self._redraw_arc()
+
+    def _exit(self, node: str, step: dict[str, Any]) -> None:
+        """Выход узла: тайминг из duration_ms, исход; paused — не «done»."""
+        row = self._row(node)
+        if self.active == node:
+            self._stop(node, self.clock())
+            self.active = None
+        duration = step.get("duration_ms")
+        if isinstance(duration, int) and duration >= 0:
+            row.timing.set_text(duration_text(duration / 1000))
+        verdict = step.get("verdict")
+        attempt = step.get("attempt")
+        extras: list[str] = []
+        if isinstance(verdict, str) and verdict and verdict != "ok":
+            extras.append(verdict)
+        if isinstance(attempt, int) and attempt > 0:
+            # attempt — retry_count гейта (trap 5): не прибавляем единицу.
+            extras.append(f"повтор {attempt}")
+        if extras:
+            current = row.detail.text
+            row.detail.set_text(" · ".join([current, *extras]) if current else " · ".join(extras))
+        if verdict == "error":
+            self.failed = node
+        self._render()
+
+    def _remember(self, step: dict[str, Any]) -> None:
+        """Накопить факты панелей: таблицы, связи, стоимость, журнал.
+
+        Хранятся только значения белого списка; незаполненный `rows` у таблицы
+        (план/скелет) не перезаписывает счётчик пробы, если он уже есть.
+        """
+        for table in step.get("tables") or []:
+            if isinstance(table, dict) and isinstance(table.get("name"), str):
+                name = table["name"]
+                rows = table.get("rows")
+                if rows is not None or name not in self.tables:
+                    self.tables[name] = rows
+        for edge in step.get("join_edges") or []:
+            if (
+                isinstance(edge, dict)
+                and isinstance(edge.get("from"), str)
+                and isinstance(edge.get("to"), str)
+            ):
+                self.join_edges.append({"from": edge["from"], "to": edge["to"]})
+        cost = step.get("cost_rub")
+        if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+            self.cost_rub += float(cost)
+        line = _step_line(step)
+        if line:
+            self.log_lines.append(line)
+
+    def _row(self, node: str) -> _StageRowUi:
+        row = self.rows.get(node)
+        if row is None:
+            with self.container:
+                row = _create_stage_row(node)
+            self.rows[node] = row
+        return row
+
+    def _stop(self, node: str, now: float) -> None:
+        started = self.entered.pop(node, now)
+        self.rows[node].timing.set_text(duration_text(now - started))
+
+    def _render(self) -> None:
+        for stage in stage_rows(self.visits, active=self.active, failed=self.failed):
+            row = self.rows.get(stage.node)
+            if row is not None:
+                row.row.classes(replace=f"stage-row state-{stage.state}")
+        self._redraw_arc()
+
+    def _redraw_arc(self) -> None:
+        # Геометрия строк могла сдвинуться (появился узел) — дуга перерисовывается
+        # статическим скриптом страницы; данные контракта в вызов не попадают.
+        ui.run_javascript("window.__drawRetryArc && window.__drawRetryArc()")
+
+
+def _table_lines(tables: dict[str, Any]) -> list[str]:
+    """Чипы таблиц: имя и, если известен, счётчик строк из COUNT-пробы."""
+    lines: list[str] = []
+    for name, rows in sorted(tables.items()):
+        lines.append(f"{name}: {rows} строк" if isinstance(rows, int) else name)
+    return lines
+
+
+def _join_lines(edges: list[dict[str, str]]) -> list[str]:
+    """Связи плана: `from → to`, кратность — ×N (скелет несёт повторы)."""
+    counts = Counter((edge["from"], edge["to"]) for edge in edges)
+    return [
+        f"{source} → {target}" + (f" ×{count}" if count > 1 else "")
+        for (source, target), count in sorted(counts.items())
+    ]
+
+
+def _decision_lines(decisions: list[tuple[str, str]], outcome: str | None) -> list[str]:
+    """Решения узлов (коды вердиктов) и итоговый исход прогона."""
+    lines = [f"{stage_text(node)}: {verdict}" for node, verdict in decisions]
+    if outcome:
+        lines.append(f"Исход: {outcome}")
+    return lines
+
+
+def _cost_lines(cost: float) -> list[str]:
+    return [f"Накоплено: {cost:.4f} ₽"] if cost else []
+
+
+@dataclass(slots=True)
+class _Panels:
+    """Панели правого инспектора: только факты кадра `step` и контракта ответа.
+
+    Пустая панель показывает «—» и остаётся в раскладке: место панели
+    предсказуемо, скрывает её только переключатель раздела.
+    """
+
+    bodies: dict[str, Any]
+    # 12 строк — обозримый хвост журнала: панель читается без прокрутки.
+    max_log_lines: int = 12
+
+    def refresh(self, tree: _StageTree, *, outcome: str | None = None) -> None:
+        self._fill("log", tree.log_lines[-self.max_log_lines :], mono=True)
+        self._fill("tables", _table_lines(tree.tables), mono=True)
+        self._fill("joins", _join_lines(tree.join_edges))
+        self._fill("decisions", _decision_lines(tree.decisions, outcome))
+        self._fill("cost", _cost_lines(tree.cost_rub))
+
+    def show_result(
+        self,
+        tree: _StageTree,
+        answer: dict[str, Any] | None,
+        *,
+        outcome: str | None = None,
+    ) -> None:
+        self.refresh(tree, outcome=outcome)
+        notes = [
+            line.strip()
+            for line in (answer or {}).get("usage_notes") or []
+            if isinstance(line, str) and line.strip()
+        ]
+        self._fill("fields", notes)
+
+    def _fill(self, key: str, lines: list[str], *, mono: bool = False) -> None:
+        body = self.bodies.get(key)
+        if body is None:
+            return
+        body.clear()
+        with body:
+            if not lines:
+                ui.label("—").classes("inspector-empty")
+                return
+            for line in lines:
+                ui.label(line).classes("inspector-line font-mono" if mono else "inspector-line")
+
+
+@dataclass(slots=True)
 class _PageUi:
     """Элементы страницы одного клиента: события приходят с его client id."""
 
@@ -365,12 +890,22 @@ class _PageUi:
     result: Any
     clarify: Any
     send: Any
+    tree: _StageTree
+    panels: _Panels
+    cost_label: Any
 
     def start_run(self) -> None:
         self.result.clear()
         self.clarify.clear()
+        self.tree.reset()
+        self.panels.refresh(self.tree)
+        self.cost_label.set_text("")
         self.send.set_enabled(False)
         self.status.set_text("Запрос отправлен — ждём этапы прогона…")
+
+    def _show_cost(self) -> None:
+        cost = self.tree.cost_rub
+        self.cost_label.set_text(f"Стоимость: {cost:.4f} ₽" if cost else "")
 
     def handle(self, event: dict[str, Any]) -> None:
         event_type = str(event.get("type") or "")
@@ -380,6 +915,12 @@ class _PageUi:
             node = str(payload.get("node") or "")
             if node:
                 self.status.set_text(stage_text(node))
+        elif event_type == "step":
+            # Дерево питается только `step` (ruling Q5): `status` остался
+            # строкой прогресса и контрактом прежних клиентов.
+            self.tree.apply_step(payload)
+            self.panels.refresh(self.tree)
+            self._show_cost()
         elif event_type == "clarify":
             self.show_clarify(payload)
         elif event_type == "result":
@@ -415,6 +956,8 @@ class _PageUi:
 
     def show_result(self, payload: dict[str, Any]) -> None:
         """Терминальный контракт: ответ, SQL, допущения, флаги, стоимость."""
+        outcome = payload.get("outcome")
+        self.tree.finish(failed=isinstance(outcome, str) and outcome in FAILED_OUTCOMES)
         self.send.set_enabled(True)
         self.status.set_text("Готово")
         self.clarify.clear()
@@ -433,12 +976,23 @@ class _PageUi:
             flags = flags_text(answer)
             if flags:
                 ui.label(f"Флаги: {flags}").classes("text-orange-700")
-            cost = cost_text(answer)
-            if cost:
-                ui.label(cost).classes("text-gray-600")
+        # Панели и стоимость: итог из контракта ответа, иначе — накопленное.
+        self.panels.show_result(
+            self.tree,
+            answer,
+            outcome=str(outcome) if isinstance(outcome, str) else None,
+        )
+        cost = cost_text(answer)
+        if cost:
+            self.cost_label.set_text(cost)
+        else:
+            self._show_cost()
 
     def show_error(self, payload: dict[str, Any]) -> None:
         """Отказ границы (401/422/429/503/502): текст API — уже бизнес-формулировка."""
+        self.tree.finish(failed=True)
+        self.panels.refresh(self.tree)
+        self._show_cost()
         self.send.set_enabled(True)
         self.status.set_text("Запрос не выполнен")
         self.clarify.clear()

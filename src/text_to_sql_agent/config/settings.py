@@ -206,6 +206,11 @@ class Settings(BaseSettings):
     # TTL серверной сессии страницы: 8 часов — рабочая смена; просрочка — повторный
     # вход. Cookie — непрозрачный id (не токен), живёт на сервере (R3).
     frontend_session_ttl_s: int = Field(default=8 * 3600, gt=0)
+    # Secure-флаг cookie серверной сессии. Локальный контур (compose/gateway)
+    # ходит по http к Envoy, поэтому по умолчанию False — как auth_cookie_secure;
+    # за TLS-дверью выставить true. Настройки отображения (S58) живут в этой
+    # сессии, и без cookie в auth-режиме они не пережили бы перезагрузку.
+    frontend_cookie_secure: bool = False
 
     # --- Сервис auth (S53/feat-030; BL-047 этап 3, ADR-005) ---
     # Bind 127.0.0.1: наружу — только Envoy (S54), как у agent-api/frontend.

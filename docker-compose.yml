@@ -62,6 +62,8 @@ x-app-env: &app-env
   FRONTEND_PORT: ${FRONTEND_PORT:-8080}
   FRONTEND_LOGIN_MODE: auth
   FRONTEND_SESSION_TTL_S: ${FRONTEND_SESSION_TTL_S:-28800}
+  # Настройки отображения живут в серверной сессии (S58); локальная дверь — http.
+  FRONTEND_COOKIE_SECURE: ${FRONTEND_COOKIE_SECURE:-false}
   AUTH_HOST: 0.0.0.0
   AUTH_PORT: ${AUTH_PORT:-8001}
   # Наблюдаемость (ADR-010 v1.5, S54): спаны и скрейп — по сети telemetry.

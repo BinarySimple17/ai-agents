@@ -5,9 +5,12 @@ Composition — единственное место сборки (AGENTS.md Boun
 (ADR-012 v1.3 §3.6) серверного HTTP-клиента к agent-api нет: `/api/*` маршрутизирует
 Envoy, identity — cookie `auth_token`, которую проверяет agent-api.
 
-Сессия страницы dev-режима (R3): cookie — непрозрачный случайный id, токен — только
-в серверном хранилище в памяти с TTL. В режиме `auth` (S53) серверной сессии нет:
-identity — cookie auth_token (HttpOnly), в браузере она же — единственный носитель.
+Сессия страницы (R3): cookie — непрозрачный случайный id, токен — только
+в серверном хранилище в памяти с TTL. В режиме `auth` (S53) сессия создаётся
+лениво на `/` при наличии identity (`auth_token`): в ней живут только настройки
+отображения страницы (S58), токен не сохраняется — identity идёт cookie-пасс-тру.
+`app.storage.user` не используется: второй механизм состояния потребовал бы
+`storage_secret` (ADR-012 §3.6, ruling Q3 S58).
 
 Fail-closed (R3): режим `dev` на не-loopback-хосте — отказ сборки; пустой
 `AGENT_DEV_TOKENS` — вход невозможен, пользователя по умолчанию нет; режим
@@ -20,7 +23,7 @@ import ipaddress
 import secrets
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from text_to_sql_agent.config.settings import Settings, load_settings
 
@@ -43,11 +46,17 @@ def is_loopback_host(host: str) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class FrontendSession:
-    """Серверная сессия: кто вошёл и каким токеном ходить в agent-api."""
+    """Серверная сессия: кто вошёл, каким токеном ходить и настройки страницы.
+
+    `settings` — переключатели отображения живого прогона (S58): живут в
+    серверной сессии, а не в localStorage, и переживают перезагрузку в пределах
+    TTL. Токен в auth-режиме пустой: сессия создаётся только под настройки.
+    """
 
     user_id: str
     token: str
     expires_at: float
+    settings: dict[str, bool] = field(default_factory=dict)
 
 
 class SessionStore:
@@ -67,7 +76,13 @@ class SessionStore:
         self._clock = clock
         self._sessions: dict[str, FrontendSession] = {}
 
-    def create(self, *, user_id: str, token: str) -> str:
+    def create(
+        self,
+        *,
+        user_id: str,
+        token: str,
+        settings: dict[str, bool] | None = None,
+    ) -> str:
         """Создать сессию и вернуть непрозрачный id для cookie."""
         self.sweep()
         sid = secrets.token_urlsafe(32)
@@ -75,6 +90,7 @@ class SessionStore:
             user_id=user_id,
             token=token,
             expires_at=self._clock() + self._ttl_s,
+            settings=dict(settings or {}),
         )
         return sid
 
@@ -88,6 +104,17 @@ class SessionStore:
             self._sessions.pop(sid, None)
             return None
         return session
+
+    def settings_for(self, sid: str | None) -> dict[str, bool]:
+        """Сохранённые переключатели страницы; истёкшая/чужая сессия — пусто."""
+        session = self.get(sid)
+        return dict(session.settings) if session is not None else {}
+
+    def set_setting(self, sid: str | None, key: str, value: bool) -> None:
+        """Запомнить один переключатель (набор ключей задаёт страница)."""
+        session = self.get(sid)
+        if session is not None:
+            session.settings[key] = bool(value)
 
     def revoke(self, sid: str | None) -> None:
         if sid:
