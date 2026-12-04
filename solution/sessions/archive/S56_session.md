@@ -1,6 +1,6 @@
 # S56 — Канон-волна V5: as-is и целевое после веб-входа и observability
 
-Этап: V5 (ДЗ-06 «Контроль качества») · окно 26–27.12.2026 | Владелец: агент | Зависимости: S18, S54 | Оценка: 0.5 | Статус: ◐ в работе
+Этап: V5 (ДЗ-06 «Контроль качества») · окно 26–27.12.2026 | Владелец: агент | Зависимости: S18, S54 | Оценка: 0.5 | Статус: ✅ 2026-12-04
 Фичи: — (сессия без фичи, states не меняются)
 Роль по фиче: — (сессия без фичи, states не меняются)
 
@@ -142,7 +142,7 @@ grep -c "^## FIX-" solution/FIXES.md; grep -n "ЗАКРЫТ\|ОТКРЫТ" solut
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: N/A — документальная синхронизация канона по уже принятым решениям (D-040/D-045/ADR-012, ADR-005/010): границы модулей, зависимости, схема БД/ER и контуры развёртывания не меняются; новых архитектурных решений сессия не вводит — только фиксирует «цель vs факт» в docs/ и индексах
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ Ready to merge: Yes — ревью-1 `e569eb1..ca5b2d1` (With fixes 0C/6I/5M: версии в AGENTS/ARCHITECTURE, сеть `telemetry` vs `internal`, auth-режим frontend, ADR-012 в §9, закрытые BL как цель) → fix-волна `6b001d1` → re-review `ca5b2d1..6b001d1` Yes 0C/0I/1M (косметика «двери») → fix-2 `85aff9a`; итоговый диапазон `e569eb1..85aff9a`
 
 ## Отчёт по сессии (заполняется по факту)
 
@@ -152,6 +152,7 @@ grep -c "^## FIX-" solution/FIXES.md; grep -n "ЗАКРЫТ\|ОТКРЫТ" solut
   - **Task 3 — требования/продукт/риски:** prd v1.12 (§6 — где измерены NFR-1/2/6: 29 вопросов, success 0.50, p95 45.4 s на локальной модели; §8 — датасет построен, остаток BL-025; трассировка — ADR-001…013); PRODUCT — prd v1.12, eval-сет в Scope, SSO-формулировка (внешний IdP не делается, свой `auth` построен); RISKS v1.3 — R-S1 (дверь + guardrails S51), R-C2/R-C4 (живой сигнал S18 + замер S55), R-P1 (датасет построен).
   - **Task 4 — harness-доки:** AGENTS.md — перечень `src/apps` (+auth_service, frontend_view, generate_auth_keys, eval_*), инфра (Neo4j + профили `gateway`/`observability`/`observability-alerts`), Tools & Permissions; AGENT-OPERATIONS — строка `milestone/v5` (D-045).
   - **Task 5 — противоречия/качество:** FIX-021 (as-is/цель), FIX-022 (индексы), FIX-023 (bump ревизий S52–S55), FIX-024 (harness-доки), FIX-025 (комментарии «CLI/Streamlit» → BL-081); `quality-document.md` — строка `docs/` с S56. Попутно: в реестр бэклога добавлены отсутствовавшие строки BL-079/BL-080, назначения BL-074/075/077/078 уточнены «после ДЗ-06», три архивные ссылки реестра (BL-023/BL-047/BL-059) исправлены на `archive/`.
+  - **Ревью-контур:** `code-reviewer` ревью-1 `e569eb1..ca5b2d1` — With fixes 0C/6I/5M (устаревшие версии в AGENTS/ARCHITECTURE, сетевая сегментация `telemetry` вместо `internal`, auth-режим frontend, ADR-012 в §9, закрытые BL как цель) → fix-волна `6b001d1` → re-review `ca5b2d1..6b001d1` — **Yes** 0C/0I/1M (косметика «двери») → fix-2 `85aff9a`. Итоговый диапазон `e569eb1..85aff9a`.
   - **Evidence:** `make check` EXIT=0 — 1234 passed, 4 skipped; mmdc: c4-l1, c4-l2, sequence-web-entry — EXIT=0; broken links: 0; `git grep streamlit` живых упоминаний 0 (9 — исторический `audit-2026-11-23.md`, не переписывается); `feature_list.json` не менялся.
 - Отклонения от плана:
   - `audit-2026-11-23.md` затронут (2 строки — только цели ссылок: удалённый `run_sql_tool.py` и BL-016 → archive) ради self-check «битых ссылок 0»; выводы аудита и текст не менялись.
