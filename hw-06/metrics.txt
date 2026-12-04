@@ -17,19 +17,23 @@
 | fail | 2 | 0.0000 | 11124 |
 
 - success rate (ok / все терминальные) = 1/5 = **0.20**. Выборка намеренно не репрезентативна:
-  два прогона — сцены защиты (degrade), один — остановка по капу, один — отказ
-  провайдера внутри `plan_joins` (см. run-budget-rub-*). Оценка качества — по eval-сету (§3).
+  один degrade — сцена защиты ACL; один бюджетный кап (`FSM_MAX_LLM_CALLS=1`); два fail —
+  оба повтор того же ₽-кап сценария (ошибка адаптера внутри `plan_joins`, BL-082; в артефакте
+  сохранён последний лог `run-budget-rub-*`, первая строка `query_trace` осталась в БД).
+  Оценка качества — по eval-сету (§3).
 - p95 latency = **51.3 s** — порог NFR-1 (< 20 s) на локальной qwen3.8-9b **не выполняется**.
 - TTFT — `NULL` в FSM-пути: время до первого токена пишется только на стрим-пути,
   у FSM-исхода его нет (известное ограничение S55; см. README «Ограничения стенда»).
 - ₽/запрос = **0.0000** — локальный LM Studio, цены ролей в `.env` = 0; NFR-2 (≤ 0.70 ₽)
   проверяется только на облачном шлюзе с ненулевыми ценами (ADR-007).
 - `v_metrics_daily` за 2026-12-04: runs=5, ok_runs=1, success_rate=0.2000,
-  p95_latency_ms=51309, total_cost_rub=0.0000 (SQL выполнен под `agent_analytics`).
+  p95_latency_ms=51309, total_cost_rub=0.0000 (GRANT SELECT на `v_metrics_*` есть у
+  `agent_analytics`, миграция 0013; запрос в артефакте выполнен под `postgres`).
 
 ## 2. Метрики процесса agent-api (`/metrics`, OTel → Prometheus)
 
 ```
+# выжимка ключевых рядов (полный вывод — командой ниже)
 agent_runs_total{status="ok"} 1
 agent_runs_total{status="degrade"} 1
 agent_validator_rejects_total{class="hallucination"} 3
@@ -37,7 +41,9 @@ agent_breaker_open 0
 agent_llm_calls_total{node="clarify",role="cheap"} 5
 agent_llm_calls_total{node="plan_joins",role="cheap"} 2
 agent_llm_calls_total{node="generate_sql",role="mid"} 3
+agent_llm_calls_total{node="generate_sql",role="strong"} 1
 agent_llm_calls_total{node="interpret_result",role="strong"} 2
+agent_llm_calls_total{node="degrade",role="mid"} 1
 ```
 
 `agent_runs_total` живёт в процессе `agent-api` (счётчики OTel), поэтому меньше числа
@@ -72,6 +78,10 @@ Headline-метрики качества скрыты честно: при healt
 | plan_joins | 44 | 6918 | 72768 | 1678 | 0.0000 | 0 |
 | degrade | 26 | 2673 | 12266 | 2621 | 0.0000 | 0 |
 | diagnose_error | 3 | 2678 | 1881 | 390 | 0.0000 | 0 |
+
+Столбец ₽ у `clarify` = 0.1758 — это два прогона с env-override цен (демонстрация ₽-капа,
+100 ₽/1M токенов); в штатном режиме локальные цены 0, у fail-прогона `cost_rub` = 0
+(BL-082: стоимость не доходит до state/трейса при отказе внутри узла).
 
 ## 5. Дашборд
 

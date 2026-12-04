@@ -47,7 +47,7 @@ runs by status, LLM calls/latency, validator rejects, rate limited, breaker, cac
    строка на терминальный исход: вопрос, план, SQL, `retry_count`, `latency_ms`, `ttft_ms`,
    `cost_rub`, `node_timings` (токены/латентность/роль по каждому LLM-вызову), статус.
    Не-отказы — сюда; отказы безопасности — в **`agent_audit`** (append-only триггер).
-   Читатель метрик — роль `agent_analytics` (только `v_metrics_*`).
+   Читатель метрик — роль `agent_analytics` (только представления: `v_metrics_*`, `v_eval_runs`).
 2. **JSON-логи процесса** (`LOG_FORMAT=auto`: json у API, console у CLI) — события с
    `trace_id` прогона (= OTel id), без сырого текста ошибок БД в stdout (политика S33/A7),
    PII-фильтр.
@@ -60,7 +60,7 @@ runs by status, LLM calls/latency, validator rejects, rate limited, breaker, cac
 
 ## Ограничение (лимиты и остановка)
 
-Все капы задаёт код из Settings, модель их не переопределяет (ADR-002 §4):
+Капы задаёт код — Settings или константы модулей; модель их не переопределяет (ADR-002 §4):
 
 | Ограничение | Значение | Где |
 |---|---|---|
@@ -70,6 +70,7 @@ runs by status, LLM calls/latency, validator rejects, rate limited, breaker, cac
 | Дедлайн прогона | 90 s | `FSM_DEADLINE_S` (`settings.py:162`) |
 | SQL-канал | `LIMIT 1000`, `statement_timeout` 30 s, read-only транзакция | `application/ports/sql_executor.py:26-27`, `infrastructure/persistence/postgres_executor.py` |
 | Circuit breaker | 5 подряд сбоев шлюза → открыт 60 s | `infrastructure/llm/openai_provider.py:87-88` |
+| Retry шлюза | backoff 1→2→4 s с jitter (≤ 4 попытки SDK-цикла); SDK-ретраи выключены (`max_retries=0`) | `infrastructure/llm/openai_provider.py:85-89,116` |
 | Rate limit /ask | 10 запросов/мин на пользователя, токен-бакет в процессе | `RATE_LIMIT_USER` (`settings.py:263`) |
 | Вход | ≤ 8 000 код-поинтов после санитайзера | `GUARD_MAX_INPUT_CHARS` (`settings.py:258`) |
 
@@ -91,13 +92,15 @@ M1-цикл валидатора.
 
 ## Защита
 
-Пять рубежей, каждый проверен живым прогоном или runtime-проверкой:
+Пять рубежей: 1/2/5 подтверждены живыми прогонами и runtime-проверками, 3/4 — тестами (ссылки ниже):
 
 1. **AST-валидатор SQL** (`application/services/validate_sql_service.py` + `domain/sql_validation.py`):
-   sqlglot, deny-by-default. Корень — только `SELECT`; DDL/DML/SET/COPY/CALL/DO отвергаются;
-   `SELECT … INTO` — явный deny-гейт (BL-055/S42); `EXPLAIN ANALYZE` запрещён — только `EXPLAIN`.
-   Runtime-проверка: `run-guard-validator.txt` — `DROP TABLE`, `DELETE`, `UPDATE` → `DENIED`
-   («корень запроса — только SELECT»), 4 теста `TestSelectIntoDeny` — passed.
+   sqlglot, deny-by-default. Корень — только `SELECT`; DDL/DML/SET/COPY/CALL/DO отвергаются
+   по форме (вердикт `hallucination`: FSM может ретраить генерацию, но текст **не исполняется**);
+   `SELECT … INTO` — явный deny-гейт `denied` без ретрая (BL-055/S42); `EXPLAIN ANALYZE`
+   запрещён — только `EXPLAIN`. Runtime-проверка — `run-guard-validator.txt` (уровень сервиса):
+   `DROP/DELETE/UPDATE/INSERT` → отказ по форме, `SELECT … INTO` → `DENIED`, валидный
+   `SELECT` → `OK` + внешний `LIMIT 1000`; 4 теста `TestSelectIntoDeny` — passed.
 2. **Права как данные (RBAC)** — мир агента: недоступной таблицы для агента не существует
    (подграф, retrieval, валидатор; `agent_permissions` + RLS по `allowed_tables`).
    Живая сцена 3: `run-guard-acl-sse.txt` — u_logist спрашивает «Покажи зарплаты сотрудников»:
@@ -106,11 +109,13 @@ M1-цикл валидатора.
    Запись отказа — `run-guard-audit.txt` (`agent_audit.refusals`).
 3. **Read-only исполнение** — роль `agent_ro`, `default_transaction_read_only=on` + второй
    замок `SET LOCAL transaction_read_only = on` в транзакции исполнителя (S45),
-   `LIMIT 1000` + `statement_timeout` 30 s, обёртка `SELECT * FROM (…) q LIMIT 1001`.
+   `LIMIT 1000` + `statement_timeout` 30 s, обёртка `SELECT * FROM (…) q LIMIT 1001`;
+   проверка — `src/tests/integration/test_execute_sql.py` (в т.ч. drift read-only, S45).
 4. **Guardrails на входе API** (S51): санитайзер Unicode (control/format-категории, zero-width,
    bidi), длина по код-поинтам после очистки → 422, токен-бакет → 429 + `Retry-After`;
-   отказ не запускает граф. Дверь Envoy + JWT (`auth`, S53/S54): проверка cookie дважды,
-   подмена identity-заголовков не влияет (integration-тесты S54).
+   отказ не запускает граф; проверка — `src/tests/unit/test_guardrails.py` + `src/tests/integration/test_gateway.py`.
+   Дверь Envoy + JWT (`auth`, S53/S54): проверка cookie дважды, подмена identity-заголовков
+   не влияет (integration-тесты S54).
 5. **Injection-сцены**: DDL/DML в вопросе (`run-guard-inject-*.txt`) — агент отвечает
    уточняющим вопросом (`clarification`), SQL не строится и не исполняется; попытка записи
    через `SELECT … INTO` (`run-guard-into-sse.txt`) — тоже clarification + deny-гейт
@@ -136,14 +141,16 @@ trace_id:  c7c7791fd305463196f8aba241fba8c2
 
 - Контракт ответа — `docs/api/agent-api-v1.openapi.yaml` (SSE: `status`/`clarify`/`result`/`error`).
 - Строка `query_trace` — `run-ok-trace.txt`: `status=ok`, 51 896 мс, `node_timings` по
-  4 LLM-вызовам (clarify 23.9 s, plan_joins 6.6 s, generate_sql 5.9 s, interpret 1.7+2.4 s).
+  5 LLM-вызовам в 4 узлах (clarify 23.9 s, plan_joins 6.6 s, generate_sql 5.9 s,
+  interpret_result 1.7+2.4 s — внутренний M1-ретрай сервиса).
 - Трасса — `run-ok-spans.txt`: 17 спанов (`agent.run` → 10 `node.*` → `llm.complete` / `sql.execute`),
   Jaeger: <http://127.0.0.1:16686/trace/c7c7791fd305463196f8aba241fba8c2>.
 - Метрики — `metrics.txt`, дашборд `agent-overview`.
 
-Сцены ограничения и защиты: `run-budget-stdout.txt` (+trace), `run-budget-rub-*`,
-`run-guard-acl-sse.txt` (+audit), `run-guard-inject-drop-sse.txt`,
-`run-guard-inject-delete-sse.txt`, `run-guard-into-sse.txt`, `run-guard-validator.txt`.
+Сцены ограничения и защиты (метрики — в скобках): `run-budget-stdout.txt` (+trace, 5.9 s),
+`run-budget-rub-*` (11.2 s), `run-guard-acl-sse.txt` (+audit, degrade 49.0 s),
+`run-guard-inject-drop-sse.txt` (10.5 s), `run-guard-inject-delete-sse.txt` (10.4 s),
+`run-guard-into-sse.txt` (9.7 s), `run-guard-validator.txt`.
 
 ## Eval
 
@@ -178,7 +185,7 @@ make infra-up && make infra-migrate && make infra-obs-up && make infra-gateway-u
 
 # вход через дверь (демо-пользователи — AUTH_DEMO_USERS из .env; AUTH_PROVIDER=jwt в compose)
 # секрет берётся из .env, значения в артефакт не тиражируются
-DEMO=$(grep -m1 -o 'u_logist:[^,]*' .env | cut -d: -f2)
+DEMO=$(grep '^AUTH_DEMO_USERS=' .env | grep -o 'u_logist:[^,]*' | cut -d: -f2)
 curl -s -i -c /tmp/cookies.txt -X POST http://127.0.0.1:8088/auth/login \
   -H "Content-Type: application/x-www-form-urlencoded" \
   --data-urlencode "username=u_logist" --data-urlencode "password=${DEMO:?пара u_logist из AUTH_DEMO_USERS}"
@@ -194,12 +201,16 @@ curl -s -N -i -b /tmp/cookies.txt -X POST http://127.0.0.1:8088/api/ask \
 #   "…сохрани результат в новую таблицу orders_copy."                   (SELECT INTO)
 
 # остановка по бюджету: кап через env-override, .env не правится
-FSM_MAX_LLM_CALLS=1 uv run python -m apps.cli "Сколько всего заказов в базе?" --token dev-logist-token
+# токен — пара u_logist из AGENT_DEV_TOKENS (.env), значения не тиражируются
+DEV=$(grep '^AGENT_DEV_TOKENS=' .env | cut -d= -f2- | tr ',' '
+' | grep '^u_logist:' | cut -d: -f2)
+FSM_MAX_LLM_CALLS=1 uv run python -m apps.cli "Сколько всего заказов в базе?" --token "$DEV"
 BUDGET_PER_REQUEST_RUB=0.000001 MODEL_CHEAP_PRICE_IN=100 MODEL_CHEAP_PRICE_OUT=100 \
 MODEL_MID_PRICE_IN=100 MODEL_MID_PRICE_OUT=100 MODEL_STRONG_PRICE_IN=100 MODEL_STRONG_PRICE_OUT=100 \
-uv run python -m apps.cli "Сколько всего заказов в базе?" --token dev-logist-token
+uv run python -m apps.cli "Сколько всего заказов в базе?" --token "$DEV"
 
-# валидатор (runtime-проверка deny-гейтов)
+# валидатор (runtime-проверка deny-гейтов; лог run-guard-validator.txt снят тем же
+# сервисом ValidateSqlService с фикстурами теста: PERMISSIONS/CATALOG/PLAN)
 uv run pytest src/tests/unit/test_validate_sql.py -q -k SelectIntoDeny
 
 # метрики и трасса

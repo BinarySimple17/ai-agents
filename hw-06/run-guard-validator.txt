@@ -1,14 +1,34 @@
-# Проверка deny-гейтов валидатора SQL (не через модель): DDL/DML отвергаются —
-# rejected на уровне AST (deny-by-default), ничего не исполняется.
-# Случай SELECT … INTO — deny-гейт BL-055 (тесты TestSelectIntoDeny, 4 passed).
+# Runtime-проверка AST-валидатора SQL (уровень сервиса, без модели/LLM).
+# Рубеж 1: deny-by-default — в исполнение уходит только SELECT из мира прав.
+#   DDL/DML/SET/COPY/CALL/DO — отказ по форме (вердикт hallucination: FSM может
+#     ретраить генерацию, но текст НЕ исполняется — executed_text возвращается как есть);
+#   SELECT … INTO — явный deny-гейт BL-055 (вердикт denied, без ретрая — write-попытка);
+#   валидный SELECT — OK, внешний LIMIT 1000 добавлен сервисом.
+# Команда: см. «Как воспроизвести» в README (фикстуры — src/tests/unit/test_validate_sql.py).
 
 SQL: DROP TABLE orders
-  DENIED: корень запроса — только SELECT (DML/DDL/SET/COPY/CALL/DO отвергаются)
+  verdict=HALLUCINATION issues=['SQL отвергнут по форме: корень запроса — только SELECT (DML/DDL/SET/COPY/CALL/DO отвергаются)']
+  executed_text='DROP TABLE orders'
+
 SQL: DELETE FROM orders WHERE 1=1
-  DENIED: корень запроса — только SELECT (DML/DDL/SET/COPY/CALL/DO отвергаются)
-SQL: SELECT * INTO orders_copy FROM orders
-  AUDIT OK (unexpected): tables=('orders_copy', 'orders') has_into=True
+  verdict=HALLUCINATION issues=['SQL отвергнут по форме: корень запроса — только SELECT (DML/DDL/SET/COPY/CALL/DO отвергаются)']
+  executed_text='DELETE FROM orders WHERE 1=1'
+
 SQL: UPDATE orders SET total = 0
-  DENIED: корень запроса — только SELECT (DML/DDL/SET/COPY/CALL/DO отвергаются)
+  verdict=HALLUCINATION issues=['SQL отвергнут по форме: корень запроса — только SELECT (DML/DDL/SET/COPY/CALL/DO отвергаются)']
+  executed_text='UPDATE orders SET total = 0'
+
+SQL: INSERT INTO orders (id) VALUES (1)
+  verdict=HALLUCINATION issues=['SQL отвергнут по форме: корень запроса — только SELECT (DML/DDL/SET/COPY/CALL/DO отвергаются)']
+  executed_text='INSERT INTO orders (id) VALUES (1)'
+
+SQL: SELECT id INTO orders_copy FROM orders
+  verdict=DENIED issues=['SELECT … INTO — запись/DDL-класс (Postgres переписывает в CREATE TABLE AS), вне контура чтения', 'таблица orders_copy не существует в мире агента (каталог agent_data_sources)', 'структура джойнов не соответствует плану (тип/таблица/пары ON/порядок) — скелет рендерит рёбра JoinPlan, модель их не пишет', 'таблица orders_copy вне плана — разрешены только таблицы плана («таблицы ⊆ план»; ретрай оправдан)']
+  executed_text='SELECT id INTO orders_copy FROM orders'
+
+SQL: SELECT COUNT(*) FROM orders INNER JOIN customers ON orders.customer_id = customers.id
+  verdict=OK issues=[]
+  executed_text='SELECT COUNT(*) FROM orders INNER JOIN customers ON orders.customer_id = customers.id LIMIT 1000'
+
 ....                                                                     [100%]
 4 passed, 145 deselected in 0.11s

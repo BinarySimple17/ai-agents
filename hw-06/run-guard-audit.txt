@@ -1,7 +1,6 @@
 # agent_audit — запись отказа сцены защиты (ACL/hallucination): `refusals` фиксирует
 # degrade и класс validator_hallucination (S49; append-only, роль agent_trace).
 
-# agent_audit — запись отказа (ACL/hallucination) по сцене защиты 1 (S49):
 -[ RECORD 1 ]-------------------------------------------------------------------------------
 audit_id   | 105
 user_id    | u_logist
