@@ -43,7 +43,9 @@ from nicegui import ui
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from apps.frontend_view import (
+    ESCALATION_NODE,
     FAILED_OUTCOMES,
+    STAGE_DONE,
     STAGE_ORDER,
     answer_blocks,
     cost_text,
@@ -190,48 +192,149 @@ INSPECTOR_SECTIONS: tuple[tuple[str, str], ...] = (
     ("cost", "Стоимость"),
 )
 
-# Статические стили страницы агента (без подстановки данных): трёхколоночная
-# раскладка, состояния строк дерева, дуга ретрая, режимы экрана по ширине.
+# Статические стили страницы агента (без подстановки данных). Палитра и каркас —
+# по прототипу владельца `.reference/REF-agent-runtime-console.html`: рейлы с фоном,
+# дерево на вертикальном спайне с точками состояний, компактные переключатели,
+# ответ-карточка, моно-лог. Классы `run-tree`/`run-main`/`run-inspector` — якоря
+# раскладки для тестов и `set_visibility` (S58), переименовывать нельзя.
 _PAGE_STYLE = """
-.run-layout { display: flex; gap: 16px; align-items: flex-start; width: 100%; }
-.run-col { min-width: 0; }
-.run-tree { flex: 0 0 240px; }
-.run-main { flex: 1 1 auto; }
-.run-inspector { flex: 0 0 260px; }
-.stage-title { font-weight: 700; font-size: 1rem; }
-.run-tree-rows { position: relative; width: 100%; gap: 2px; }
-.stage-row { display: flex; gap: 8px; align-items: baseline; padding: 3px 18px 3px 8px;
-             border-left: 3px solid transparent; border-radius: 4px; font-size: .875rem; }
-.stage-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.stage-detail { color: #6b7280; font-size: .75rem; }
-.stage-meta { margin-left: auto; color: #6b7280; font-size: .75rem; white-space: nowrap; }
-.stage-row.state-idle { opacity: .45; }
-.stage-row.state-active { background: #eef2ff; border-left-color: #4f46e5;
-                          animation: stage-pulse 1.6s ease-in-out infinite; }
-.stage-row.state-active .stage-name { font-weight: 600; }
-.stage-row.state-done { border-left-color: #16a34a; }
-.stage-row.state-retry { border-left-color: #d97706; }
-.stage-row.state-escalated,
-.stage-row.state-fail { background: #fef2f2; border-left-color: #dc2626; }
-@keyframes stage-pulse {
-  0%, 100% { background: #eef2ff; }
-  50% { background: #e0e7ff; }
+.console-page {
+  --bg: #f2f0eb; --panel: #fbfaf7; --panel2: #f0eee8;
+  --ink: #1c1e21; --ink2: #5c6066; --line: #dedad1; --line2: #c9c4b8;
+  --accent: #b45309; --accent-ink: #fff7ed; --ok: #15803d; --bad: #b91c1c;
+  --warn: #b45309; --soft: rgba(180, 83, 9, 0.09);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  background: var(--bg); color: var(--ink); font-size: 14px; line-height: 1.45;
+  font-family: -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
+/* ---------- top bar ---------- */
+.console-page .topbar { display: flex; align-items: center; justify-content: space-between;
+  gap: 14px; flex-wrap: wrap; padding: 10px 16px; background: var(--panel);
+  border-bottom: 1px solid var(--line); }
+.brand { min-width: 0; }
+.brand-title { font-size: 15px; font-weight: 500; letter-spacing: -0.01em; }
+.brand-sub { font-size: 11px; color: var(--ink2); }
+.topbar-meta { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.cost-value { font-family: var(--mono); font-size: 11.5px; color: var(--ink2); }
+.chip-status { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px;
+  border-radius: 99px; border: 1px solid var(--line2); background: var(--panel2);
+  font-size: 11px; color: var(--ink2); white-space: nowrap; }
+.chip-status .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink2); }
+.logout { font-size: 12px; color: var(--ink2); text-decoration: underline dotted;
+  white-space: nowrap; }
+/* ---------- workspace ---------- */
+.workspace { display: grid; grid-template-columns: 300px minmax(0, 1fr) 322px;
+  align-items: stretch; min-height: calc(100vh - 56px); }
+.rail-left { padding: 14px 13px 14px 10px; background: var(--panel);
+  border-right: 1px solid var(--line); min-width: 0; }
+.rail-right { padding: 14px; background: var(--panel); border-left: 1px solid var(--line);
+  min-width: 0; }
+.conversation { padding: 18px 20px 20px; min-width: 0; display: flex;
+  flex-direction: column; gap: 12px; }
+.panel-head { display: flex; align-items: baseline; justify-content: space-between;
+  gap: 8px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--ink2); padding: 0 4px; }
+.panel-sub { font-family: var(--mono); font-size: 11px; letter-spacing: 0;
+  text-transform: none; }
+/* ---------- tree ---------- */
+.stages { position: relative; margin-top: 12px; }
+.stages::before { content: ""; position: absolute; left: 27px; top: 16px; bottom: 18px;
+  width: 1px; background: var(--line); }
+.run-tree-rows { gap: 0; }
+.stage-row { position: relative; z-index: 1; display: grid;
+  grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px;
+  padding: 7px 18px 7px 44px; border-left: 0; border-radius: 9px; min-height: 44px;
+  font-size: 13px; transition: background 0.2s ease; }
+.stage-dot { position: absolute; left: 15px; top: 8px; display: grid; place-items: center;
+  width: 25px; height: 25px; border-radius: 50%; border: 1px solid var(--line2);
+  background: var(--panel); color: var(--ink2);
+  transition: color 0.2s ease, border-color 0.2s ease, background 0.2s ease; }
+.stage-dot::after { content: ""; width: 7px; height: 7px; border-radius: 50%;
+  background: currentColor; }
+.stage-row.state-idle { opacity: 0.52; }
+.stage-row.state-active { background: linear-gradient(90deg, var(--soft), transparent 78%); }
+.stage-row.state-active .stage-dot { color: var(--accent); border-color: var(--accent);
+  background: var(--soft); }
+.stage-row.state-active .stage-dot::before { content: ""; position: absolute; inset: -4px;
+  border-radius: 50%; border: 1px solid var(--accent);
+  animation: stage-ring 1.4s ease-out infinite; }
+@keyframes stage-ring { 0% { transform: scale(0.72); opacity: 0.75; }
+  100% { transform: scale(1.55); opacity: 0; } }
+.stage-row.state-active .stage-name { font-weight: 600; }
+.stage-row.state-done .stage-dot { color: var(--ok); border-color: var(--ok); }
+.stage-row.state-fail .stage-dot { color: var(--bad); border-color: var(--bad); }
+.stage-row.state-fail .stage-name { color: var(--bad); }
+.stage-row.state-escalated { background: var(--soft);
+  box-shadow: inset 2px 0 0 var(--accent); }
+.stage-row.state-escalated .stage-dot { color: var(--accent); border-color: var(--accent); }
+.stage-row.state-retry .stage-dot { color: var(--accent); border-color: var(--accent);
+  border-style: dashed; }
+.stage-name-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.stage-name { font-size: 13px; font-weight: 500; color: var(--ink); min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stage-badge { flex: none; font-family: var(--mono); font-size: 11px; padding: 1px 5px;
+  border-radius: 4px; background: var(--soft); color: var(--accent);
+  border: 1px solid var(--accent); }
+.stage-meta { font-family: var(--mono); font-size: 11px; color: var(--ink2);
+  white-space: nowrap; }
+.stage-detail { grid-column: 1 / -1; font-size: 11.5px; color: var(--ink2);
+  min-height: 14px; overflow-wrap: anywhere; }
+.stage-row.state-active .stage-detail { color: var(--accent); }
+.stage-row.state-fail .stage-detail { color: var(--bad); }
 .retry-arc { position: absolute; inset: 0; width: 100%; height: 100%;
-             overflow: visible; pointer-events: none; }
-.retry-arc path { fill: none; stroke: #d97706; stroke-width: 1.5; stroke-dasharray: 4 3; }
-.inspector-panel { width: 100%; border: 1px solid #e5e7eb; border-radius: 6px; padding: 8px; }
-.inspector-title { font-weight: 600; font-size: .875rem; }
-.inspector-body { gap: 2px; }
-.inspector-line { font-size: .8125rem; white-space: pre-wrap; word-break: break-word; }
-.inspector-empty { color: #9ca3af; font-size: .8125rem; }
-@media (max-width: 1100px) {
-  .run-layout { flex-wrap: wrap; }
-  .run-tree, .run-inspector { flex: 1 1 100%; }
+  overflow: visible; pointer-events: none; }
+.retry-arc path { fill: none; stroke: var(--accent); stroke-width: 1.4;
+  stroke-dasharray: 3 3; animation: arc-dash 1.2s linear infinite; }
+@keyframes arc-dash { to { stroke-dashoffset: -12; } }
+/* ---------- routes ---------- */
+.routes { margin-top: 12px; padding: 10px 4px 0; border-top: 1px solid var(--line); }
+.routes-head { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--ink2); margin-bottom: 4px; }
+.route { display: flex; align-items: center; gap: 7px; padding: 4px 0;
+  font-size: 11.5px; color: var(--ink2); }
+.route-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.route-count { font-family: var(--mono); font-size: 11px; min-width: 16px;
+  text-align: right; }
+/* ---------- conversation ---------- */
+.msg-user { align-self: flex-end; max-width: 92%; padding: 10px 14px;
+  border-radius: 14px 14px 4px 14px; background: var(--panel2);
+  border: 1px solid var(--line); font-size: 13.5px; white-space: pre-wrap; }
+.composer { display: flex; gap: 8px; align-items: center; width: 100%; }
+.composer .q-field { flex: 1; min-width: 0; }
+.composer .q-field__control { height: 38px; border-radius: 10px; }
+.btn-ask { height: 38px; border-radius: 10px !important; background: var(--accent) !important;
+  color: var(--accent-ink) !important; white-space: nowrap; }
+.answer-card { border: 1px solid var(--line); background: var(--panel);
+  border-radius: 14px; padding: 15px 17px 13px; }
+.clarify-card { border: 1px solid var(--line2); border-left: 3px solid var(--accent);
+  background: var(--soft); border-radius: 12px; padding: 12px 14px; }
+/* ---------- inspector ---------- */
+.console-page .q-toggle { font-size: 24px; }
+.console-page .q-toggle__label { font-size: 12.5px; }
+.switch-master .q-toggle__label { font-weight: 500; }
+.switch-sep { border: 0; border-top: 1px solid var(--line); margin: 8px 0; width: 100%; }
+.inspector-panel { margin-top: 12px; padding-top: 11px; border: 0;
+  border-top: 1px solid var(--line); border-radius: 0; width: 100%; }
+.inspector-title { font-size: 11px; letter-spacing: 0.07em; text-transform: uppercase;
+  color: var(--ink2); font-weight: 600; }
+.inspector-body { gap: 3px; }
+.inspector-line { font-size: 11.5px; line-height: 1.4; }
+.inspector-line.font-mono { font-family: var(--mono); white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; }
+.inspector-empty { color: #9ca3af; font-size: 11.5px; }
+/* ---------- narrow screens ---------- */
+@media (max-width: 1120px) {
+  .workspace { grid-template-columns: minmax(0, 1fr); }
+  .rail-left { order: 2; border-right: 0; border-top: 1px solid var(--line); }
+  .conversation { order: 1; }
+  .rail-right { order: 3; border-left: 0; border-top: 1px solid var(--line); }
+  .stages { max-width: 420px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .stage-row.state-active { animation: none; }
-  .stage-row { transition: none; }
+  .stage-row, .stage-dot, .retry-arc path,
+  .stage-row.state-active .stage-dot::before { animation: none !important;
+    transition: none !important; }
 }
 """
 
@@ -504,35 +607,52 @@ def _build_agent_ui(
     def enabled(key: str) -> bool:
         return bool(saved.get(key, True))
 
-    with ui.column().classes("w-full p-4 gap-3"):
-        with ui.row().classes("w-full items-center justify-between"):
-            with ui.row().classes("items-baseline gap-3"):
-                ui.label("Агент-аналитик данных").classes("text-2xl")
-                cost_label = ui.label("").classes("text-gray-600")
-            ui.link(f"Выйти ({user})", "/auth/logout")
-        with ui.row().classes("w-full items-center gap-2"):
-            question = ui.input("Вопрос").props("outlined").classes("flex-1")
-            send = ui.button("Спросить")
-        status = ui.label("").props("aria-live=polite")
-        with ui.element("div").classes("run-layout"):
-            tree_col = ui.column().classes("run-col run-tree")
+    with ui.column().classes("console-page w-full gap-0 p-0"):
+        with ui.row().classes("topbar w-full"):
+            with ui.column().classes("brand gap-0"):
+                ui.label("Агент-аналитик данных").classes("brand-title")
+                ui.label("Text-to-SQL · живая схема прогона").classes("brand-sub")
+            with ui.row().classes("topbar-meta"):
+                cost_label = ui.label("").classes("cost-value")
+                with ui.row().classes("chip-status"):
+                    ui.element("span").classes("dot")
+                    status = ui.label("ожидание")
+                ui.link(f"Выйти ({user})", "/auth/logout").classes("logout")
+        with ui.element("div").classes("workspace"):
+            tree_col = ui.column().classes("rail-left run-tree")
             with tree_col:
-                ui.label("Этапы прогона").classes("stage-title")
-                tree_rows = ui.column().classes("run-tree-rows")
+                with ui.row().classes("panel-head w-full"):
+                    ui.label("Двигатель прогона")
+                    tree_counter = ui.label(f"0 / {len(STAGE_ORDER)}").classes("panel-sub")
+                tree_rows = ui.column().classes("stages run-tree-rows")
                 tree_rows.props("id=run-tree")
                 rows: dict[str, _StageRowUi] = {}
                 with tree_rows:
                     for node in STAGE_ORDER:
                         rows[node] = _create_stage_row(node)
-            with ui.column().classes("run-col run-main"):
-                result = ui.column().classes("w-full gap-2").props("aria-live=polite")
-                clarify = ui.column().classes("w-full gap-2")
-            with ui.column().classes("run-col run-inspector"):
-                ui.label("Инспектор").classes("stage-title")
+                with ui.column().classes("routes w-full gap-0"):
+                    ui.label("Маршруты").classes("routes-head")
+                    route_escalation = _create_route_row("эскалация → пользователь")
+                    route_cycle = _create_route_row("цикл ретрая")
+                    route_stop = _create_route_row("аварийный стоп")
+            with ui.column().classes("conversation run-main"):
+                bubble = ui.label("").classes("msg-user")
+                bubble.set_visibility(False)
+                with ui.row().classes("composer w-full"):
+                    question = ui.input(placeholder="Вопрос агенту").props("outlined dense")
+                    send = ui.button("Спросить").classes("btn-ask")
+                result = ui.column().classes("answer-card w-full gap-2")
+                result.props("aria-live=polite")
+                result.set_visibility(False)
+                clarify = ui.column().classes("clarify-card w-full gap-2")
+                clarify.set_visibility(False)
+            with ui.column().classes("rail-right run-inspector"):
+                ui.label("Отображение").classes("panel-head")
                 full_mode = ui.switch(
                     "Полный режим",
                     value=all(enabled(key) for key, _ in INSPECTOR_SECTIONS),
-                )
+                ).classes("switch-master")
+                ui.element("hr").classes("switch-sep")
                 inspector_switches: dict[str, Any] = {}
                 for key, title in INSPECTOR_SECTIONS:
                     inspector_switches[key] = ui.switch(title, value=enabled(key))
@@ -588,7 +708,16 @@ def _build_agent_ui(
     for key, _ in INSPECTOR_SECTIONS:
         apply_section(key, enabled(key))
 
-    tree = _StageTree(rows=rows, container=tree_rows)
+    tree = _StageTree(
+        rows=rows,
+        container=tree_rows,
+        counter=tree_counter,
+        route_counts={
+            "escalation": route_escalation,
+            "cycle": route_cycle,
+            "stop": route_stop,
+        },
+    )
     panels_ui = _Panels(bodies=panel_bodies)
     page = _PageUi(
         status=status,
@@ -615,6 +744,8 @@ def _build_agent_ui(
         if not text:
             status.set_text("Введите вопрос")
             return
+        bubble.set_text(text)
+        bubble.set_visibility(True)
         page.start_run()
         ui.run_javascript(f"askAgent({json.dumps(text, ensure_ascii=True)})")
 
@@ -623,19 +754,32 @@ def _build_agent_ui(
 
 @dataclass(slots=True)
 class _StageRowUi:
-    """Строка дерева: элемент строки, тайминг и деталь (все — текстом)."""
+    """Строка дерева: элемент строки, тайминг, деталь и бейдж повтора."""
 
     row: Any
     timing: Any
     detail: Any
+    badge: Any
 
 
 def _create_stage_row(node: str) -> _StageRowUi:
     with ui.element("div").props(f"id=stage-{node}").classes("stage-row state-idle") as row:
-        ui.label(stage_text(node)).classes("stage-name")
-        detail = ui.label("").classes("stage-detail")
+        ui.element("span").classes("stage-dot")
+        with ui.element("div").classes("stage-name-row"):
+            ui.label(stage_text(node)).classes("stage-name")
+            badge = ui.label("").classes("stage-badge")
+            badge.set_visibility(False)
         timing = ui.label(duration_text(None)).classes("stage-meta")
-    return _StageRowUi(row=row, timing=timing, detail=detail)
+        detail = ui.label("").classes("stage-detail")
+    return _StageRowUi(row=row, timing=timing, detail=detail, badge=badge)
+
+
+def _create_route_row(label: str) -> Any:
+    """Строка блока «Маршруты»: подпись и счётчик; возвращает элемент счётчика."""
+    with ui.row().classes("route w-full"):
+        ui.label(label).classes("route-label")
+        count = ui.label("0").classes("route-count")
+    return count
 
 
 def _step_line(step: dict[str, Any]) -> str:
@@ -683,6 +827,12 @@ class _StageTree:
     decisions: list[tuple[str, str]] = field(default_factory=list)
     log_lines: list[str] = field(default_factory=list)
     cost_rub: float = 0.0
+    # Шапка дерева и блок «Маршруты» (S59): счётчик выполненных узлов и
+    # счётчики маршрутов — те же факты визитов, не данные контракта.
+    counter: Any | None = None
+    route_counts: dict[str, Any] = field(default_factory=dict)
+    escalations: int = 0
+    stops: int = 0
 
     def apply_step(self, step: dict[str, Any]) -> None:
         """Кадр `step` → строки дерева, тайминги, детали и факты панелей."""
@@ -732,6 +882,7 @@ class _StageTree:
             node = self.visits[-1]
         if failed and node is not None:
             self.failed = node
+            self.stops = 1
         self.active = None
         self._render()
 
@@ -750,11 +901,15 @@ class _StageTree:
         self.decisions.clear()
         self.log_lines.clear()
         self.cost_rub = 0.0
+        self.escalations = 0
+        self.stops = 0
         for row in self.rows.values():
             row.row.classes(replace="stage-row state-idle")
             row.timing.set_text(duration_text(None))
             row.detail.set_text("")
-        self._redraw_arc()
+            row.badge.set_text("")
+            row.badge.set_visibility(False)
+        self._render()
 
     def _exit(self, node: str, step: dict[str, Any]) -> None:
         """Выход узла: тайминг из duration_ms, исход; paused — не «done»."""
@@ -772,14 +927,17 @@ class _StageTree:
             extras.append(verdict)
         if isinstance(attempt, int) and attempt > 0:
             # attempt — retry_count гейта (trap 5): не прибавляем единицу.
-            extras.append(f"повтор {attempt}")
+            row.badge.set_text(f"повтор {attempt}")
+            row.badge.set_visibility(True)
         if extras:
             current = row.detail.text
             row.detail.set_text(" · ".join([current, *extras]) if current else " · ".join(extras))
         if verdict == "paused":
             self.escalated = node  # пауза clarify — единственная эскалация канона
+            self.escalations += 1
         elif verdict == "error":
             self.failed = node
+            self.stops = 1
         self._render()
 
     def _remember(self, step: dict[str, Any]) -> None:
@@ -821,16 +979,33 @@ class _StageTree:
         self.rows[node].timing.set_text(duration_text(now - started))
 
     def _render(self) -> None:
-        for stage in stage_rows(
+        stages = stage_rows(
             self.visits,
             active=self.active,
             failed=self.failed,
             escalated=self.escalated,
-        ):
+        )
+        for stage in stages:
             row = self.rows.get(stage.node)
             if row is not None:
                 row.row.classes(replace=f"stage-row state-{stage.state}")
+        done = sum(1 for stage in stages if stage.state == STAGE_DONE)
+        if self.counter is not None:
+            self.counter.set_text(f"{done} / {len(stages)}")
+        self._set_route("escalation", self.escalations)
+        self._set_route("cycle", self._cycle_count())
+        self._set_route("stop", self.stops)
         self._redraw_arc()
+
+    def _cycle_count(self) -> int:
+        """Повторные визиты узлов — цикл ретрая (эскалация clarify не в счёт)."""
+        counts = Counter(self.visits)
+        return sum(count - 1 for node, count in counts.items() if node != ESCALATION_NODE)
+
+    def _set_route(self, key: str, value: int) -> None:
+        label = self.route_counts.get(key)
+        if label is not None:
+            label.set_text(str(value))
 
     def _redraw_arc(self) -> None:
         # Геометрия строк могла сдвинуться (появился узел) — дуга перерисовывается
@@ -939,7 +1114,9 @@ class _PageUi:
 
     def start_run(self) -> None:
         self.result.clear()
+        self.result.set_visibility(False)
         self.clarify.clear()
+        self.clarify.set_visibility(False)
         self.tree.reset()
         self.panels.reset(self.tree)
         self.cost_label.set_text("")
@@ -979,6 +1156,7 @@ class _PageUi:
         self.send.set_enabled(True)
         self.status.set_text("Нужно уточнение")
         self.clarify.clear()
+        self.clarify.set_visibility(True)
         with self.clarify:
             ui.label(str(payload.get("question") or "")).classes("text-lg whitespace-pre-wrap")
             answer = ui.input("Ответ").props("outlined").classes("w-full")
@@ -1004,7 +1182,9 @@ class _PageUi:
         self.send.set_enabled(True)
         self.status.set_text("Готово")
         self.clarify.clear()
+        self.clarify.set_visibility(False)
         self.result.clear()
+        self.result.set_visibility(True)
         answer = payload.get("answer")
         answer = answer if isinstance(answer, dict) else None
         error = payload.get("error")
@@ -1039,7 +1219,9 @@ class _PageUi:
         self.send.set_enabled(True)
         self.status.set_text("Запрос не выполнен")
         self.clarify.clear()
+        self.clarify.set_visibility(False)
         self.result.clear()
+        self.result.set_visibility(True)
         message = payload.get("message")
         with self.result:
             ui.label(str(message) if message else UPSTREAM_UNAVAILABLE_MESSAGE).classes(

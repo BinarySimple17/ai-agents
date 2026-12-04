@@ -591,6 +591,14 @@ def test_agent_page_has_three_columns_tree_and_inspector(api) -> None:
     assert "Полный режим" in switch_texts
     assert {title for _, title in frontend.INSPECTOR_SECTIONS} <= switch_texts
 
+    # S59: каркас прототипа — точки на спайне, чип статуса, маршруты, счётчик дерева.
+    assert sum(1 for item in classes if "stage-dot" in item) == len(STAGE_ORDER)
+    assert sum(1 for item in classes if "chip-status" in item) == 1
+    assert any("routes" in item for item in classes)
+    route_texts = {element.text for element in elements if getattr(element, "text", None)}
+    assert {"эскалация → пользователь", "цикл ретрая", "аварийный стоп"} <= route_texts
+    assert f"0 / {len(STAGE_ORDER)}" in route_texts
+
 
 def test_agent_page_consumes_step_frames(api) -> None:
     """S58 Task 2: дерево и панели питаются только `step` (ruling Q5)."""
@@ -675,7 +683,9 @@ def test_agent_page_consumes_step_frames(api) -> None:
     )
 
     assert page.tree.rows["generate_sql"].timing.text == "0.8 с"
-    assert page.tree.rows["generate_sql"].detail.text == "повтор 2"  # attempt = retry_count
+    # S59: attempt — отдельный бейдж «повтор N» (не строка детали).
+    assert page.tree.rows["generate_sql"].badge.text == "повтор 2"
+    assert page.tree.rows["generate_sql"].badge.visible is True
     assert page.tree.rows["plan_joins"].detail.text == "plan"
     assert ("plan_joins", "plan") in page.tree.decisions
     assert page.tree.tables["employees"] == 0  # счётчик пробы не затёрт планом
