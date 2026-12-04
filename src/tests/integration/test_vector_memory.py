@@ -104,8 +104,20 @@ def _seed_docs() -> tuple[list[KnowledgeDocument], list[list[float]]]:
             "[few-shot: кросс-test] выручка и премии: orders.total + bonuses.amount",
             "few-shot-cross",
         ),
+        # S61/BL-085: синонимы сущности — кураторские данные (строка «Синонимы:»),
+        # по которым лексическая нога поднимает документ, даже если dense-вектор
+        # этого документа ортогонален запросу (шумный корпус вытесняет из top-8).
+        doc(
+            DocKind.GLOSSARY,
+            ["order_items"],
+            "## [термин: позиция заказа-test] — таблица order_items\n"
+            "\n"
+            "Синонимы: единицы товаров, штуки товаров.\n"
+            "Заказ состоит из позиций order_items (quantity).",
+            "glossary-units",
+        ),
     ]
-    vectors = [V_ORDERS, V_BONUSES, V_ORDERS, V_ORDERS, V_COMMON, V_ORDERS]
+    vectors = [V_ORDERS, V_BONUSES, V_ORDERS, V_ORDERS, V_COMMON, V_ORDERS, V_BONUSES]
     return docs, vectors
 
 
@@ -195,6 +207,40 @@ def test_denied_table_never_surfaces_even_with_exact_match(seeded) -> None:
     # Позитивный контроль: u_hr с правами на bonuses видит тот же документ
     hr_docs = isolated.search("премии bonuses", V_BONUSES, ctx=CTX_HR, top_k=5)
     assert f"{_REF_PREFIX}ddl-bonuses" in _refs(hr_docs)
+
+
+def test_lexical_leg_surfaces_named_entity_first(seeded) -> None:
+    """S61/BL-085: вопрос называет сущность синонимом — её документ первый в выдаче.
+
+    Dense-вектор документа ортогонален запросу (V_BONUSES против V_ORDERS), поэтому
+    до фикса «единицы товаров» не попадали в top-8 (q19: candidate_tables =
+    [orders, customers]). Лексическая нога — детерминированное совпадение с
+    кураторской строкой `Синонимы:` — поднимает документ на первое место.
+    """
+    settings = load_settings()
+    isolated = PgVectorStore(settings.agent_planner_dsn, expected_model_version=_MODEL)
+    docs = isolated.search(
+        "Сколько единиц товаров купили клиенты из Германии?",
+        V_ORDERS,
+        ctx=CTX_ANALYST,
+        top_k=8,
+    )
+    assert docs[0].source_ref == f"{_REF_PREFIX}glossary-units"
+    assert docs[0].score == 1.0
+
+
+def test_lexical_leg_respects_rights_no_signal(seeded) -> None:
+    """S61/R2: сущность вне прав сигнала не даёт — документа нет в выдаче (ACL)."""
+    settings = load_settings()
+    isolated = PgVectorStore(settings.agent_planner_dsn, expected_model_version=_MODEL)
+    docs = isolated.search(
+        "Сколько единиц товаров купили клиенты из Германии?",
+        V_ORDERS,
+        ctx=CTX_HR,  # права: только bonuses/employees — order_items вне мира агента
+        top_k=50,
+    )
+    assert f"{_REF_PREFIX}glossary-units" not in _refs(docs)
+    assert "order_items" not in {t for d in docs for t in d.referenced_tables}
 
 
 def test_cross_table_doc_hidden_without_rights_on_referenced_table(store, seeded) -> None:

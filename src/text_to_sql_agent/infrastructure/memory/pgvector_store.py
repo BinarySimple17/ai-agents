@@ -47,6 +47,16 @@ S26): upsert всех переданных + транзакционное уда
 `SET LOCAL statement_timeout` канонного значения канала исполнения. Сбой
 хранилища — типизированный `VectorStoreError` (прецедент SQLExecutionError),
 не сырой psycopg.Error.
+
+Нога C — лексика по глоссарию (S61/BL-085): вопрос, называющий бизнес-сущность
+(«единицы товаров»), обязан поднять её glossary-документ, даже когда dense/FTS
+не вывели его в top-8. Термин и необязательные `Синонимы:` — кураторские данные
+в `agent_knowledge` (ADR-003 §4), сравнение с вопросом — детерминированное
+(lexical_entities; без LLM). Права/модель фильтруются тем же SQL ДО слияния
+(ruling R1 canon-check S61): карта сущностей не может существовать в коде —
+иначе она обходила бы права и становилась оракулом чужих таблиц. Совпавшие
+лексически документы идут в выдаче первыми (литеральное имя сущности — самый
+сильный сигнал), остаток top_k добирается RRF-слиянием ног A/B.
 """
 
 import psycopg
@@ -58,11 +68,13 @@ from text_to_sql_agent.application.ports.sql_executor import (
 )
 from text_to_sql_agent.application.ports.vector_store import (
     EMBEDDING_DIM,
+    DocKind,
     KnowledgeDocument,
     VectorStoreError,
 )
 from text_to_sql_agent.domain.entities import RunContext
 from text_to_sql_agent.infrastructure.memory.errors import shorten_error_message
+from text_to_sql_agent.infrastructure.memory.lexical_entities import matches_glossary_content
 from text_to_sql_agent.infrastructure.memory.text_normalizer import normalize_text
 
 # --- Числа-якоря взвешенного RRF (D-026 доп. 1(1); Ловушки-6: именованные, не в SQL) ---
@@ -77,6 +89,11 @@ RRF_K = 60
 # срабатывает (корпус меньше), страхует рост: длинный запрос одним термом без капа
 # затаскивает тысячи документов в ранжирование (D-026 доп. 1(1)); ≥ top_k (8, S24).
 MAX_LEG_DEPTH = 50
+
+# Оценка лексической ноги: сравнение идёт по порядку, но KnowledgeDocument.score —
+# число; 1.0 гарантированно выше RRF-оценок ног A/B (≈1/(K+rank) ≤ 0.017), т.е.
+# документ с названной в вопросе сущностью не перебивается дистрактором.
+_LEXICAL_LEG_SCORE = 1.0
 
 # Права — по всем таблицам документа (NFR-4, ревью S06 Critical-1): NOT EXISTS
 # (... NOT EXISTS ...) = «нет ни одной таблицы без прав». Внутренний EXISTS — джойн
@@ -135,6 +152,21 @@ WHERE split_part(source_ref, ':', 1) = ANY(%s)
   AND source_ref <> ALL(%s)
 """
 
+# Нога C — лексика по глоссарию (S61/BL-085): отбирает glossary-документы под
+# правами/моделью; совпадение термина/синонимов с вопросом считается в Python
+# (lexical_entities), потому что словоформы режутся префиксом, а не SQL-оператором.
+# Лимита нет: глоссарий куратора — десятки строк, а LIMIT по id молча терял бы
+# синонимы при росте (ревью S61 Important-3; MAX_LEG_DEPTH — глубина RRF-рангов,
+# не фильтр полноты). ORDER BY id — детерминизм; все совпадения идут в выдачу.
+_LEXICAL_LEG_SQL_TEMPLATE = """
+SELECT id, doc_kind, table_name, referenced_tables, content, model_version, source_ref,
+       %s::double precision AS leg_score
+FROM agent_knowledge
+WHERE doc_kind = %s
+  AND {rights}{model}
+ORDER BY id
+"""
+
 # Replace-идемпотентность — по source_ref (unique index миграции 0005): повторная
 # индексация обновляет содержимое, вектор и список таблиц, не дублирует документ.
 _UPSERT_SQL = """
@@ -166,6 +198,13 @@ def _fts_leg_sql(*, model_filter: bool) -> str:
     rights = _RIGHTS_FILTER_SQL.replace("referenced_tables", "k.referenced_tables")
     model = _MODEL_FILTER_SQL.replace("model_version", "k.model_version") if model_filter else ""
     return _FTS_LEG_SQL_TEMPLATE.format(rights=rights, model=model, depth=MAX_LEG_DEPTH)
+
+
+def _lexical_leg_sql(*, model_filter: bool) -> str:
+    return _LEXICAL_LEG_SQL_TEMPLATE.format(
+        rights=_RIGHTS_FILTER_SQL,
+        model=_MODEL_FILTER_SQL if model_filter else "",
+    )
 
 
 def _rrf_merge(
@@ -269,7 +308,7 @@ class PgVectorStore:
                 connect_timeout=CONNECT_TIMEOUT_S,
             ) as conn:
                 conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT_S}s'")
-                # Обе ноги — одна транзакция одного соединения: окно рассогласования
+                # Три ноги — одна транзакция одного соединения: окно рассогласования
                 # между ногами минимально (READ COMMITTED: снапшот на statement)
                 dense_params = [vector_literal, ctx.user_id, *model_param, vector_literal]
                 # Без prepare=True: соединение одноразовое, Parse не переиспользуется;
@@ -282,6 +321,17 @@ class PgVectorStore:
                 fts_rows = conn.execute(
                     _fts_leg_sql(model_filter=model_filter), fts_params
                 ).fetchall()
+                # Лексическая нога: тот же фильтр прав/модели ДО сравнения — документ
+                # вне прав пользователя в выдачу не попадает (оракула нет, R1 S61)
+                lexical_params = [
+                    _LEXICAL_LEG_SCORE,
+                    DocKind.GLOSSARY.value,
+                    ctx.user_id,
+                    *model_param,
+                ]
+                lexical_rows = conn.execute(
+                    _lexical_leg_sql(model_filter=model_filter), lexical_params
+                ).fetchall()
         except psycopg.Error as exc:
             raise VectorStoreError(
                 f"векторная память недоступна: {shorten_error_message(str(exc))}"
@@ -289,7 +339,17 @@ class PgVectorStore:
         dense_docs = [_doc_from_row(row) for row in dense_rows]
         fts_docs = [_doc_from_row(row) for row in fts_rows]
         merged = _rrf_merge(dense_docs, fts_docs, alpha_dense=self._rrf_alpha_dense)
-        return merged[:top_k]
+        # Лексика идёт первой: литеральное имя сущности в вопросе сильнее RRF-рангов;
+        # дубль из A/B не повторяется (source_ref — ключ replace-идемпотентности)
+        lexical_docs = [
+            _doc_from_row(row)
+            for row in lexical_rows
+            if matches_glossary_content(row["content"], query)
+        ]
+        lexical_refs = {doc.source_ref for doc in lexical_docs}
+        return [*lexical_docs, *(doc for doc in merged if doc.source_ref not in lexical_refs)][
+            :top_k
+        ]
 
     def upsert(self, documents: list[KnowledgeDocument], embeddings: list[list[float]]) -> int:
         if len(documents) != len(embeddings):

@@ -99,11 +99,14 @@ class VectorStore(Protocol):
     `upsert` — параллельные списки (documents[i] ↔ embeddings[i]); replace-
     семантика полной коллекции: все переданные документы пишутся (update по
     source_ref), устаревшие source_ref переиндексируемых неймспейсов удаляются
-    в той же транзакции (BL-009 M3). `search` — гибрид dense+FTS: top_k
-    документов, у которых права ctx.user_id покрывают все referenced_tables.
-    Диапазон выдачи: каждая нога отдаёт не больше MAX_LEG_DEPTH строк, поэтому
-    top_k > 2×MAX_LEG_DEPTH молча недостижим (выдача короче запрошенного);
-    канонные вызовы top_k ≤ 8 (S24) при глубине ноги 50 (m17 ревью S26).
+    в той же транзакции (BL-009 M3). `search` — три ноги: dense + FTS (RRF) +
+    лексика по glossary-термину/синонимам, литерально названным в вопросе
+    (S61/BL-085); права ctx.user_id покрывают все referenced_tables всех ног до
+    слияния. dense/FTS отдают не больше MAX_LEG_DEPTH строк, лексическая —
+    столько, сколько совпало (кураторский глоссарий мал), поэтому выдача может
+    быть короче top_k при top_k > 2×MAX_LEG_DEPTH; канонные вызовы top_k ≤ 8
+    (S24). `score`: RRF-оценка для dense/FTS, `1.0` для лексического хита —
+    потребители используют порядок, не шкалу.
     """
 
     def upsert(self, documents: list[KnowledgeDocument], embeddings: list[list[float]]) -> int: ...

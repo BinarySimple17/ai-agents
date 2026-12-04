@@ -1362,6 +1362,38 @@ def test_coverage_path_is_not_cut_by_candidate_cap() -> None:
     assert result.covered_anchors == 4
 
 
+def test_glossary_entity_doc_enters_plan() -> None:
+    """S61/BL-085: glossary-документ названной сущности в хитах → якорь и таблица в плане.
+
+    Регресс S60-покрытия (лексическая нога адаптера проверяется в
+    test_pgvector_store/test_vector_memory): если документ order_items попал в
+    хиты, план обязан покрыть якорь, а не выбрать короткий путь без него —
+    иначе q19 снова посчитает денежную метрику вместо единиц товаров.
+    """
+    glossary_units = KnowledgeDocument(
+        doc_kind=DocKind.GLOSSARY,
+        table_name="order_items",
+        referenced_tables=["order_items"],
+        content="## [термин: позиция заказа] — таблица order_items\n\n"
+        "Синонимы: единицы товаров.\nАгрегаты по товарам — quantity.",
+        model_version="bge-m3",
+        source_ref="glossary:позиция заказа",
+        score=1.0,
+    )
+    result = _service(
+        ScriptedLLM(results=[_tool_response({"ranking": [0, 1, 2]})]),
+        StaticVectorStore([_ddl_doc("customers"), _ddl_doc("orders"), glossary_units]),
+        _star_graph(),
+        RecordingProposals(),
+    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["customers", "orders", "order_items"]
+    assert result.coverage_anchors == ["customers", "order_items", "orders"]
+    assert result.covered_anchors == 3
+    assert all("Не все сущности" not in note for note in result.plan.assumptions)
+
+
 def test_uncovered_anchor_becomes_assumption() -> None:
     """Непокрытый якорь — явное допущение, не молчаливая потеря (F2 S60)."""
     result = _service(
