@@ -47,7 +47,7 @@ sequenceDiagram
     OR->>PJ: вопрос + допущения + scope
     PJ->>DB: retrieval: DDL, глоссарий, usage_notes (фильтр scope)
     PJ->>NEO: find_join_paths: k взвешенных путей по снапшоту реестра<br/>(active-рёбра, фильтр intent_tags/temporal· graph_version — ADR-006 §4.3)
-    PJ->>PJ: Reason: ранжирование топ-5 — ребро<br/>«заказ атрибутирован кампании»· JoinPlan: 4 таблицы<br/>→ T1 срабатывает (код, ≥ 4 таблиц· декомпозиция — целевая)
+    PJ->>PJ: Reason: покрытие якорей — код-фильтр пре-ранка,<br/>ранжирование топ-5 — ребро «заказ атрибутирован кампании»· JoinPlan: 4 таблицы<br/>→ T1 срабатывает (код, ≥ 4 таблиц· декомпозиция — целевая)
     PJ->>SK: JoinPlan (edge_id рёбер)
     SK->>SK: JOIN-скелет от кода: ключи, тип,<br/>mandatory_predicates → skeleton_hash
     SK->>PQ: скелет (T1 — декомпозиция)

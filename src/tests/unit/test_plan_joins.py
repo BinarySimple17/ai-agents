@@ -547,8 +547,8 @@ def test_llm_ranking_selects_winner() -> None:
     assert tools is not None and tools[0]["function"]["name"] == "rank_paths"  # ADR-008: тул
     payload = json.loads(messages[1]["content"].split("Кандидаты путей (JSON):\n", 1)[1])
     assert (
-        payload[0]["index"] == 0 and payload[0]["tables"] == path_a.tables
-    )  # pre-rank: hit-ребро + минимальный план (hops перед весом, ADR-003 §4)
+        payload[0]["index"] == 0 and payload[0]["tables"] == path_c.tables
+    )  # pre-rank: первым — путь, покрывающий якоря вопроса (Q3 S60)
 
 
 def test_hit_edge_prefilter_ranks_lighter_path_first() -> None:
@@ -595,7 +595,8 @@ def test_weight_tie_clarifies_not_escalates() -> None:
     )
     assert result.outcome is PlanOutcome.CLARIFY
     assert result.plan is None
-    assert "orders↔campaigns" in (result.clarifying_question or "")
+    # Q4 S60: уточнение — бизнес-смыслом связи (meaning), не именами таблиц
+    assert "заказ атрибутирован кампании" in (result.clarifying_question or "")
 
 
 def test_llm_ambiguous_uses_its_clarifying_question() -> None:
@@ -706,7 +707,7 @@ def test_retries_exhausted_honest_fail() -> None:
     ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
     assert result.outcome is PlanOutcome.FAIL
     assert result.plan is None
-    assert result.clarifying_question and "переформулируйте" in result.clarifying_question
+    assert result.clarifying_question and "уточните" in result.clarifying_question
     assert len(llm.complete_calls) == 3
 
 
@@ -1296,3 +1297,220 @@ class TestRankingPayloadFanout:
         edge_payload = payload[0]["edges"][0]
         assert edge_payload["fanout_guard"] is True
         assert edge_payload["cardinality"] == "1:n"
+
+
+# --- S60/feat-034: покрытие якорей вопроса (canon-check Q2/Q3/F2) ---
+
+
+def _ddl_docs(*tables: str) -> list[KnowledgeDocument]:
+    return [_ddl_doc(table) for table in tables]
+
+
+def _star_graph(*, drop: frozenset[str] = frozenset()) -> ScriptedGraphStore:
+    """Граф-«звезда»: короткие пути + длинная цепочка customers→…→products."""
+    c_o = _path(("e_customers_orders", "customers", "orders", 1.0), total=1.0)
+    o_i = _path(("e_orders_items", "orders", "order_items", 0.9), total=0.9)
+    i_p = _path(("e_products_items", "order_items", "products", 0.8), total=0.8)
+    c_i = _path(
+        ("e_customers_orders", "customers", "orders", 1.0),
+        ("e_orders_items", "orders", "order_items", 0.9),
+        total=1.9,
+    )
+    o_p = _path(
+        ("e_orders_items", "orders", "order_items", 0.9),
+        ("e_products_items", "order_items", "products", 0.8),
+        total=1.7,
+    )
+    c_p = _path(
+        ("e_customers_orders", "customers", "orders", 1.0),
+        ("e_orders_items", "orders", "order_items", 0.9),
+        ("e_products_items", "order_items", "products", 0.8),
+        total=2.7,
+    )
+    paths = {
+        ("customers", "orders"): [c_o],
+        ("customers", "order_items"): [c_i],
+        ("customers", "products"): [c_p],
+        ("orders", "order_items"): [o_i],
+        ("orders", "products"): [o_p],
+        ("order_items", "products"): [i_p],
+    }
+    for pair in [pair for pair in paths if pair[0] in drop or pair[1] in drop]:
+        paths.pop(pair)
+    return ScriptedGraphStore(paths)
+
+
+def test_coverage_path_is_not_cut_by_candidate_cap() -> None:
+    """4-табличный вопрос: покрывающий путь не вытесняется короткими (Q3 S60)."""
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [4, 3, 2, 1, 0]})])
+    result = _service(
+        llm,
+        StaticVectorStore(_ddl_docs("customers", "orders", "order_items", "products")),
+        _star_graph(),
+        RecordingProposals(),
+    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["customers", "orders", "order_items", "products"]
+    assert all("Не все сущности" not in note for note in result.plan.assumptions)
+    assert result.coverage_anchors == [
+        "customers",
+        "order_items",
+        "orders",
+        "products",
+    ]
+    assert result.covered_anchors == 4
+
+
+def test_uncovered_anchor_becomes_assumption() -> None:
+    """Непокрытый якорь — явное допущение, не молчаливая потеря (F2 S60)."""
+    result = _service(
+        ScriptedLLM(results=[]),
+        StaticVectorStore(_ddl_docs("customers", "orders", "products")),
+        ScriptedGraphStore(
+            {
+                ("customers", "orders"): [
+                    _path(("e_customers_orders", "customers", "orders", 1.0), total=1.0)
+                ],
+            }
+        ),
+        RecordingProposals(),
+    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["customers", "orders"]
+    # Имя таблицы — схемный идентификатор; допущение — бизнес-уровня (ревью I1).
+    assert any("неполным" in note for note in result.plan.assumptions)
+    assert all("products" not in note for note in result.plan.assumptions)
+    assert result.coverage_anchors == ["customers", "orders", "products"]
+    assert result.covered_anchors == 2
+
+
+def test_anchor_outside_permissions_does_not_cover() -> None:
+    """Якорь вне прав не даёт покрытия и не раскрывается в допущении (ACL)."""
+    permissions = {table: cols for table, cols in PERMISSIONS_ALL.items() if table != "products"}
+    result = _service(
+        ScriptedLLM(results=[]),
+        StaticVectorStore(_ddl_docs("customers", "orders", "products")),
+        ScriptedGraphStore(
+            {
+                ("customers", "orders"): [
+                    _path(("e_customers_orders", "customers", "orders", 1.0), total=1.0)
+                ],
+            }
+        ),
+        RecordingProposals(),
+    ).plan(_QUESTION, ctx=CTX, permissions=permissions)
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert "products" not in result.coverage_anchors
+    assert result.covered_anchors == 2
+    assert all("products" not in note for note in result.plan.assumptions)
+
+
+def test_referenced_tables_bridge_is_not_anchor() -> None:
+    """Мост referenced_tables — связность, не сущность вопроса (Q2 S60)."""
+    bridge = KnowledgeDocument(
+        doc_kind=DocKind.DDL,
+        table_name="customers",
+        referenced_tables=["customers", "products"],
+        content="DDL customers",
+        model_version="bge-m3",
+        source_ref="ddl:customers",
+        score=0.5,
+    )
+    result = _service(
+        ScriptedLLM(results=[]),
+        StaticVectorStore([bridge, _ddl_doc("orders")]),
+        ScriptedGraphStore(
+            {
+                ("customers", "orders"): [
+                    _path(("e_customers_orders", "customers", "orders", 1.0), total=1.0)
+                ],
+            }
+        ),
+        RecordingProposals(),
+    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.coverage_anchors == ["customers", "orders"]
+    assert result.covered_anchors == 2
+
+
+def test_s34_exclusion_happens_before_candidate_cap() -> None:
+    """Перепланирование: исключение провалившегося плана — до среза топ-5 (Q3 S60)."""
+    failed = {
+        "edges": [{"rel_id": "e_customers_orders"}],
+        "tables": ["customers", "orders"],
+    }
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0, 1, 2, 3, 4]})])
+    result = _service(
+        llm,
+        StaticVectorStore(_ddl_docs("customers", "orders", "order_items", "products")),
+        _star_graph(),
+        RecordingProposals(),
+    ).plan(
+        _QUESTION,
+        ctx=CTX,
+        permissions=PERMISSIONS_ALL,
+        retry_context={"failed_plan": failed, "hint": "нет пути к товарам"},
+    )
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    # Покрывающий путь вернулся в кандидаты после исключения (до среза, не после)
+    assert result.plan.tables == ["customers", "orders", "order_items", "products"]
+
+
+def test_model_tie_question_with_schema_falls_back_to_business_template() -> None:
+    """Свободный текст модели со схемными идентификаторами — не пользователю (Q4 S60)."""
+    path_a = _path(("e_campaigns_orders", "orders", "campaigns", 1.2), total=1.2)
+    path_b = _path(("e_customers_orders", "orders", "customers", 1.2), total=1.2)
+    graph = ScriptedGraphStore(
+        {("orders", "campaigns"): [path_a], ("orders", "customers"): [path_b]}
+    )
+    llm = ScriptedLLM(
+        results=[
+            _tool_response(
+                {
+                    "ranking": [0],
+                    "ambiguous": True,
+                    "clarifying_question": "Какие колонки из orders и campaigns нужны?",
+                }
+            )
+        ]
+    )
+    result = _service(llm, StaticVectorStore(_demo_docs()), graph, RecordingProposals()).plan(
+        _QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL
+    )
+    assert result.outcome is PlanOutcome.CLARIFY
+    question = result.clarifying_question or ""
+    assert "orders" not in question and "campaigns" not in question
+    assert "смысл связи" in question
+    assert result.coverage_anchors == ["campaigns", "customers", "orders"]
+
+
+def test_model_tie_question_with_allowed_non_candidate_table_falls_back() -> None:
+    """Гвард второго канала — идентификаторы мира, а не урезанные кандидаты (Q4)."""
+    path_a = _path(("e_campaigns_orders", "orders", "campaigns", 1.2), total=1.2)
+    path_b = _path(("e_customers_orders", "orders", "customers", 1.2), total=1.2)
+    graph = ScriptedGraphStore(
+        {("orders", "campaigns"): [path_a], ("orders", "customers"): [path_b]}
+    )
+    llm = ScriptedLLM(
+        results=[
+            _tool_response(
+                {
+                    "ranking": [0],
+                    "ambiguous": True,
+                    "clarifying_question": "Нужны ли данные из payments?",
+                }
+            )
+        ]
+    )
+    permissions = {**PERMISSIONS_ALL, "payments": ["*"]}
+    result = _service(llm, StaticVectorStore(_demo_docs()), graph, RecordingProposals()).plan(
+        _QUESTION, ctx=CTX, permissions=permissions
+    )
+    assert result.outcome is PlanOutcome.CLARIFY
+    question = result.clarifying_question or ""
+    assert "payments" not in question
+    assert "смысл связи" in question

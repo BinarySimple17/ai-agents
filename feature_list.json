@@ -857,6 +857,40 @@
           "repair": "Проверить маршрут /api/ask, проброс step при heartbeat и терминальном кадре, состояние сессии; повторить."
         }
       ]
+    },
+    {
+      "id": "feat-034",
+      "name": "Покрытие плана сущностями вопроса (планировщик соединений)",
+      "description": "Живые прогоны 2026-12-04 (демо владельца и eval 2026-12-03) показали: plan_joins выбирает один кратчайший путь из топ-5 пре-ранка, поэтому вопросы на 4 таблицы получают скелет из 2-3 и деградируют (q09 clarification, q19 done с неверной метрикой, q24 degrade; доля вопросов без ответа 41%). Canon-check S60: план остаётся цепочкой ≤ 4 таблиц (дерево/звезда — отдельный ADR + BL, вопросы > 4 — декомпозиция plan_query), меняется выбор пути: покрытие якорей retrieval — первый ключ пре-ранка; clarify не спрашивает бизнес-пользователя об именах таблиц и колонок.",
+      "behavior": "Для вопроса с якорями retrieval (doc.table_name не-noise хитов + концы hit_edge_ids) выбранная цепочка ≤ 4 таблиц покрывает их; непокрытый якорь даёт явное допущение в JoinPlan.assumptions или честный исход, а не молчаливую неверную цифру; вопросы > 4 сущностей дают честный исход; clarify (оба канала: сервис и plan_joins) задаёт только бизнес-вопросы (период, метрика, фильтры) и не спрашивает имена таблиц/колонок, бизнес-слова не банятся; регресс q01, q03, q04, q12, q16 и ACL adv01-adv03 (leak = 0).",
+      "verification": "uv run pytest src/tests/unit/test_plan_joins.py src/tests/unit/test_clarify.py src/tests/unit/test_graph.py -q",
+      "dependencies": [
+        "feat-008",
+        "feat-009",
+        "feat-010",
+        "feat-023",
+        "feat-032"
+      ],
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «uv run pytest src/tests/unit/test_plan_joins.py src/tests/unit/test_clarify.py src/tests/unit/test_graph.py -q» exited 0 at 2026-12-04T23:16:28+03:00 (scripts/verify-feature.sh)",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run lint-imports",
+          "repair": "Fix lint and layer boundaries (pyproject.toml [tool.importlinter]); re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "uv run pytest src/tests/unit/test_plan_joins.py src/tests/unit/test_clarify.py src/tests/unit/test_graph.py -q",
+          "repair": "Read the failing test; check path coverage selection, pre-rank cap and clarify prompt grounding; fix and re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "консоль/Envoy: live 2026-12-04 — q09 (4 таблицы) план и скелет содержат customers,orders,order_items,products (coverage работает); q03 done COUNT=100; clarify задаёт только бизнес-вопросы (период), не имена таблиц/колонок; q01/q04/q12/q16 — unit-набор make check. q19/q24 не в этом слое: retrieval-промах (BL-085), генератор/диалект (BL-086) — вне скоупа feat-034.",
+          "repair": "Проверить план/скелет в трейсе (tables, join_edges), ответ и метрику; при необходимости вернуться к pre-rank/промпту и повторить."
+        }
+      ]
     }
   ]
 }

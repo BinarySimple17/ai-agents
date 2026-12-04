@@ -148,6 +148,10 @@ def make_plan_joins_node(
                         "graph_version": result.graph_version,
                         PAYLOAD_CANDIDATE_TABLES: result.candidate_tables,
                         "hit_edge_ids": result.hit_edge_ids,
+                        # S60/Q3: покрытие якорей вопроса — диагностика выбора
+                        # плана (консоль/трейс), не данные пользователю
+                        "coverage_anchors": result.coverage_anchors,
+                        "covered_anchors": result.covered_anchors,
                     },
                 )
             )
