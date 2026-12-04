@@ -504,3 +504,64 @@ class TestClarifyNode:
         node = make_clarify_node(service, _RecordingGate("ответ"))  # tracer не передан
         updated = node({"question": "Сколько?", "user_id": "u_analyst", "trace_id": "t-1"})
         assert updated["error"]["class"] == "clarify_unavailable"
+
+
+# --- S60/feat-034: схемные вопросы пользователю запрещены (canon-check Q4/F3) ---
+
+from text_to_sql_agent.application.services.clarify_text_guard import (  # noqa: E402
+    find_schema_mentions,
+    world_identifiers,
+)
+
+_PERMISSIONS = {"orders": ["*"], "products": ["*"], "customers": ["*"]}
+
+
+def test_schema_mentions_use_exact_world_tokens() -> None:
+    ids = world_identifiers(_PERMISSIONS)
+    assert find_schema_mentions("Как называется поле категории в products?", ids) == ["products"]
+    assert find_schema_mentions("Уточните products.category", ids) == ["products"]
+    assert find_schema_mentions("Уточните период и показатель", ids) == []
+    # бизнес-слово и голая колонка не банятся (ложный отказ хуже вопроса)
+    assert find_schema_mentions("Какие кампании учитывать и нужен ли email?", ids) == []
+
+
+def test_clarify_rejects_schema_question_and_retries() -> None:
+    llm = _ScriptedLLM(
+        [
+            _tool_response(
+                {"ambiguity": "ambiguous", "clarifying_question": "Какие поля в orders нужны?"}
+            ),
+            _tool_response(
+                {"ambiguity": "ambiguous", "clarifying_question": "За какой период нужны заказы?"}
+            ),
+        ]
+    )
+    result = (
+        TestClarifyService()
+        ._service(llm)
+        .clarify("Сколько заказов?", ctx=_CTX, permissions=_PERMISSIONS)
+    )
+    assert result.outcome == ClarifyOutcome.CLARIFY
+    assert result.question == "За какой период нужны заказы?"
+    assert len(llm.calls) == 2  # первая попытка отклонена валидатором → M1-ретрай
+
+
+def test_clarify_schema_questions_exhaust_retries_to_fail() -> None:
+    llm = _ScriptedLLM(
+        [
+            _tool_response(
+                {"ambiguity": "ambiguous", "clarifying_question": "Какая таблица orders нужна?"}
+            ),
+            _tool_response(
+                {"ambiguity": "ambiguous", "clarifying_question": "Какой столбец в products?"}
+            ),
+            _tool_response(
+                {"ambiguity": "ambiguous", "clarifying_question": "Что за поле в customers?"}
+            ),
+        ]
+    )
+    result = (
+        TestClarifyService()._service(llm).clarify("Сколько?", ctx=_CTX, permissions=_PERMISSIONS)
+    )
+    assert result.outcome == ClarifyOutcome.FAIL
+    assert len(llm.calls) == 3

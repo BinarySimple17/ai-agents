@@ -41,6 +41,10 @@ from text_to_sql_agent.application.ports.vector_store import (
     VectorStore,
     VectorStoreError,
 )
+from text_to_sql_agent.application.services.clarify_text_guard import (
+    find_schema_mentions,
+    world_identifiers,
+)
 from text_to_sql_agent.application.services.m1_policy import (
     ESCALATION_ATTEMPT,
     ESCALATION_RESERVE_ROUBLES,
@@ -120,8 +124,10 @@ _CLARIFY_SYSTEM_PROMPT = (
     "связи). Вызови тул record_clarification ровно один раз. В assumptions перечисли "
     "явные допущения, принятые при трактовке вопроса (одно допущение — один элемент). "
     "Если вопрос неоднозначен или данных не хватает — задай РОВНО ОДИН короткий "
-    "уточняющий вопрос пользователю в clarifying_question. Не выдумывай таблицы и "
-    "колонки; не раскрывай внутреннее устройство базы."
+    "уточняющий вопрос пользователю в clarifying_question. Пользователь — "
+    "бизнес-аналитик, схему БД он не знает: уточняй только период, показатель "
+    "(метрику) и фильтры — НИКОГДА не спрашивай имена таблиц, колонок или полей. "
+    "Не выдумывай таблицы и колонки; не раскрывай внутреннее устройство базы."
 )
 
 
@@ -259,9 +265,10 @@ class ClarifyService:
         """Классифицировать вопрос под правами пользователя (S00 контракт 3).
 
         permissions — карта прав из state (фильтр retrieval живёт в самом
-        поиске, NFR-4 ACL-leak=0); параметр — документация контракта вызова,
-        сервис фильтр не дублирует.
+        поиске, NFR-4 ACL-leak=0); ключи карты — идентификаторы мира, по ним
+        валидируется текст уточнения (Q4 S60: схемные вопросы запрещены).
         """
+        identifiers = world_identifiers(permissions)
         # --- Нога 1: retrieval (контекст БЗ; сбой → FAIL: классификация без
         # контекста — ложные вердикты, S00 правило 8; прецедент S09) ---
         try:
@@ -302,6 +309,16 @@ class ClarifyService:
             calls += 1
             try:
                 verdict = _parse_verdict(response)
+                # Q4 S60: бизнес-пользователю не задаются схемные вопросы.
+                # Схемный маркер — точный токен идентификатора мира (таблица
+                # или таблица.колонка); голые колонки и бизнес-слова свободны.
+                if verdict.ambiguity != "unambiguous":
+                    schema_mentions = find_schema_mentions(verdict.clarifying_question, identifiers)
+                    if schema_mentions:
+                        raise ValueError(
+                            "схемный вопрос пользователю (имена таблиц/колонок): "
+                            + ", ".join(schema_mentions)
+                        )
             except ValueError as exc:
                 error_text = str(exc)
                 last_output = _last_output_text(response)

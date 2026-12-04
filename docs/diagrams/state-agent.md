@@ -16,7 +16,7 @@ stateDiagram-v2
     clarify --> plan_joins: допущения зафиксированы (вердикт классификатора + ответ пользователя)
 
     plan_joins --> clarify: равные кандидаты пути → уточняющий вопрос (ребро FIX-009; активирует S10)
-    plan_joins --> build_skeleton: k взвешенных путей + ранжирование топ-5 → JoinPlan (edge_id рёбер)
+    plan_joins --> build_skeleton: k взвешенных путей (покрытие якорей — ключ пре-ранка) + ранжирование топ-5 → JoinPlan (edge_id рёбер)
     plan_joins --> plan_query: T1 (≥ 4 таблиц или ≥ 3 хопов)
     plan_joins --> degrade: нет активного пути → отказ + заявка agent_edge_proposals (S10, R2; отказ формулирует S15)
     plan_joins --> plan_joins: план невалиден, попытка 2 — та же модель + текст ошибки (M1)

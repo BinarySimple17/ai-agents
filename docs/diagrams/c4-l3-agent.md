@@ -13,7 +13,7 @@ graph TB
 
         CL["clarify — cheap (qwen)<br/>Reason: однозначен ли вопрос?<br/>→ один уточняющий вопрос (interrupt() + checkpointer, TTL 10 мин)<br/>ИЛИ явные допущения"]
 
-        PJ["plan_joins — код строит k взвешенных путей (find_join_paths),<br/>cheap (qwen) ранжирует топ-5; при равных — clarify<br/>Act: retrieval (pgvector, фильтр scope) + граф<br/>→ JoinPlan: edge_id рёбер<br/>валидация плана — код при парсинге (scope, рёбра графа, ≤ 4 таблиц)<br/>retry по M1: попытка 2 — та же модель + ошибка, попытка 3 — уровень вверх"]
+        PJ["plan_joins — код строит k взвешенных путей (find_join_paths),<br/>покрытие якорей вопроса — первый ключ пре-ранка;<br/>cheap (qwen) ранжирует топ-5; при равных — clarify<br/>Act: retrieval (pgvector, фильтр scope) + граф<br/>→ JoinPlan: edge_id рёбер<br/>валидация плана — код при парсинге (scope, рёбра графа, ≤ 4 таблиц)<br/>retry по M1: попытка 2 — та же модель + ошибка, попытка 3 — уровень вверх"]
 
         SK["build_skeleton — код, без LLM<br/>JOIN-скелет из рёбер плана: ключи, тип, mandatory_predicates<br/>→ skeleton_hash (модель скелет не трогает)"]
 
