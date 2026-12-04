@@ -23,16 +23,21 @@ SQL-фильтр прав и становилась оракулом сущес�
 import re
 from collections.abc import Sequence
 
+from text_to_sql_agent.infrastructure.memory.knowledge_sources import SECTION_RE
 from text_to_sql_agent.infrastructure.memory.text_normalizer import normalize_text
 
-# Заголовок glossary-раздела: имя термина — якорь смысла (формат knowledge_sources)
-_HEADER_RE = re.compile(r"^##\s*\[термин:\s*([^\]]+)\]", re.MULTILINE)
-# Строка синонимов в теле раздела: данные куратора, формат задокументирован в
-# docs/glossary.md («Синонимы: единицы товаров, штуки, количество товаров»)
-_ALIASES_RE = re.compile(r"^Синонимы:\s*(.+)$", re.MULTILINE | re.IGNORECASE)
+# Строка-маркер блока синонимов: формат задокументирован в docs/glossary.md.
+# Блок может переноситься по строкам (кураторские списки длинные) — продолжение
+# читается до пустой строки/заголовка; `(.+)$` с MULTILINE тут терял бы хвост
+# (ревью S61 Critical-1: обёрнутые списки молча игнорировались).
+_ALIASES_MARKER_RE = re.compile(r"^Синонимы:\s*(.*)$", re.IGNORECASE)
 # Минимальный общий префикс токена: короче — совпадением словоформ не считаем
 # (иначе «по» матчило бы «покажи»); русское окончание снимается хвостом префикса.
 _MIN_PREFIX = 4
+# Максимальная разница длин словоформ: русское окончание — до 3 символов, но
+# продолжение основы длиннее превращает наречие в синоним («отдел»→«отдельно»,
+# «штат»→«штатный» — ревью S61 Important-2); больше 2 — не словоформа.
+_MAX_WORD_FORM_TAIL = 2
 # Токены: буквы/цифры, нормализованный текст в нижнем регистре (normalize_text
 # регистр не трогает — FTS приводит лексемы сам, а сравнение словоформ — здесь).
 _TOKEN_RE = re.compile(r"[a-zа-я0-9]+")
@@ -42,18 +47,31 @@ def _tokens(text: str) -> list[str]:
     return _TOKEN_RE.findall(normalize_text(text).lower())
 
 
+def _split_phrases(text: str) -> list[str]:
+    # Хвостовая пунктуация — часть предложения, не фразы («…товаров.»)
+    return [phrase for part in text.split(",") if (phrase := part.strip(" .;:"))]
+
+
 def glossary_aliases(content: str) -> tuple[str, ...]:
-    """Термин раздела + строки `Синонимы:` → плоский список фраз (дубли убраны).
+    """Термин раздела + блоки `Синонимы:` → плоский список фраз (дубли убраны).
 
     Карта остаётся данными: таблицы фразы — заголовок раздела и `referenced_tables`
     документа (их уже отфильтровал SQL прав до слияния, D-026/Ловушки-2).
     """
-    aliases: list[str] = [match.group(1).strip() for match in _HEADER_RE.finditer(content)]
-    for match in _ALIASES_RE.finditer(content):
-        # Хвостовая пунктуация — часть предложения, не фразы («…товаров.»)
-        aliases.extend(
-            phrase for part in match.group(1).split(",") if (phrase := part.strip(" .;:"))
-        )
+    aliases: list[str] = [match.group(1).strip() for match in SECTION_RE.finditer(content)]
+    collecting = False
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if collecting:
+            if not line or line.startswith("#"):
+                break
+            aliases.extend(_split_phrases(line))
+            continue
+        match = _ALIASES_MARKER_RE.match(line)
+        if match:
+            collecting = True
+            if match.group(1):
+                aliases.extend(_split_phrases(match.group(1)))
     return tuple(dict.fromkeys(alias for alias in aliases if alias))
 
 
@@ -61,6 +79,8 @@ def _token_matches(alias_token: str, question_token: str) -> bool:
     """Словоформы одного слова: равно или общий префикс ≥ min(длин)−1 и ≥ _MIN_PREFIX."""
     if alias_token == question_token:
         return True
+    if abs(len(alias_token) - len(question_token)) > _MAX_WORD_FORM_TAIL:
+        return False
     common = 0
     for left, right in zip(alias_token, question_token, strict=False):
         if left != right:
@@ -81,7 +101,9 @@ def alias_matches_question(alias: str, question: str) -> bool:
     )
 
 
-def matches_glossary_content(content: str, question: str, *, aliases: Sequence[str] | None = None):
+def matches_glossary_content(
+    content: str, question: str, *, aliases: Sequence[str] | None = None
+) -> bool:
     """Есть ли в glossary-документе фраза, названная в вопросе (детерминированно)."""
     phrases = aliases if aliases is not None else glossary_aliases(content)
     return any(alias_matches_question(phrase, question) for phrase in phrases)

@@ -67,7 +67,7 @@ _CREATE_TABLE_RE = re.compile(r"CREATE TABLE (\w+) \(\n(.*?)\n\);", re.DOTALL)
 
 # Заголовок раздела glossary/few_shot: `## [термин: X] — таблица Y` (одна) или
 # `## [термин: X] — таблицы Y, Z` (кросс-табличный контент — ревью S06 C1)
-_SECTION_RE = re.compile(
+SECTION_RE = re.compile(
     r"^## \[(?:термин|few-shot): ([^\]]+)\] — таблиц[ыа] (.+?)\s*$", re.MULTILINE
 )
 
@@ -231,7 +231,7 @@ def markdown_documents(
             f"markdown-разделы индексируются только как glossary/few_shot, получен {doc_kind}"
         )
     text = path.read_text(encoding="utf-8")
-    matches = list(_SECTION_RE.finditer(text))
+    matches = list(SECTION_RE.finditer(text))
     if not matches:
         raise ValueError(
             f"{path.name}: не найдено ни одного раздела '## [термин|few-shot: …] — таблица …'"

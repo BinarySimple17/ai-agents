@@ -155,7 +155,9 @@ WHERE split_part(source_ref, ':', 1) = ANY(%s)
 # Нога C — лексика по глоссарию (S61/BL-085): отбирает glossary-документы под
 # правами/моделью; совпадение термина/синонимов с вопросом считается в Python
 # (lexical_entities), потому что словоформы режутся префиксом, а не SQL-оператором.
-# LIMIT MAX_LEG_DEPTH — тот же потолок ноги; глоссарий куратора много меньше.
+# Лимита нет: глоссарий куратора — десятки строк, а LIMIT по id молча терял бы
+# синонимы при росте (ревью S61 Important-3; MAX_LEG_DEPTH — глубина RRF-рангов,
+# не фильтр полноты). ORDER BY id — детерминизм; все совпадения идут в выдачу.
 _LEXICAL_LEG_SQL_TEMPLATE = """
 SELECT id, doc_kind, table_name, referenced_tables, content, model_version, source_ref,
        %s::double precision AS leg_score
@@ -163,7 +165,6 @@ FROM agent_knowledge
 WHERE doc_kind = %s
   AND {rights}{model}
 ORDER BY id
-LIMIT {depth}
 """
 
 # Replace-идемпотентность — по source_ref (unique index миграции 0005): повторная
@@ -203,7 +204,6 @@ def _lexical_leg_sql(*, model_filter: bool) -> str:
     return _LEXICAL_LEG_SQL_TEMPLATE.format(
         rights=_RIGHTS_FILTER_SQL,
         model=_MODEL_FILTER_SQL if model_filter else "",
-        depth=MAX_LEG_DEPTH,
     )
 
 

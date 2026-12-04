@@ -489,3 +489,40 @@ def test_search_without_expected_model_version_has_no_filter(fake_conn: _FakeCon
     for sql, params in _executed_legs_of(fake_conn):
         assert "model_version = %s" not in sql
         assert _CTX.user_id in params  # параметры — только вектор/запрос/пользователь
+
+
+def _glossary_row(i: int, term: str) -> dict:
+    """Строка glossary-документа: заголовок + блок синонимов (S61)."""
+    row = _row(i, table="orders", kind="glossary", ref=f"glossary:{i}")
+    row["content"] = f"## [термин: {term}] — таблица orders\n\nСинонимы: {term}.\n"
+    row["leg_score"] = 1.0  # SQL ноги отдаёт константу _LEXICAL_LEG_SCORE
+    return row
+
+
+def test_lexical_leg_reads_whole_glossary_not_leg_depth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Регресс S61 Important-3: LIMIT по id терял бы синонимы при росте глоссария.
+
+    Совпадающий документ с максимальным id обязан попасть в выдачу — глоссарий
+    куратора читается целиком (права/модель уже отфильтрованы SQL).
+    """
+    match_id = MAX_LEG_DEPTH + 5
+    rows = [_glossary_row(i, f"тема{i}") for i in range(match_id)]
+    rows.append(_glossary_row(match_id, "единицы товаров"))
+    conn = _FakeConn(rows_by_marker={_LEXICAL_MARKER: rows})
+    monkeypatch.setattr(pgvector_module.psycopg, "connect", _connect_to(conn))
+    docs = PgVectorStore(_DSN).search("Сколько единиц товаров купили?", _VEC, ctx=_CTX, top_k=3)
+    assert docs[0].source_ref == f"glossary:{match_id}"
+    lexical_sql = next(sql for sql, _ in _executed_legs_of(conn) if _LEXICAL_MARKER in sql)
+    assert "LIMIT" not in lexical_sql
+
+
+def test_lexical_leg_returns_all_matching_documents(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Несколько совпавших разделов — все в выдаче (порядок SQL — ORDER BY id)
+    rows = [_glossary_row(7, "единицы товаров"), _glossary_row(3, "единиц товаров")]
+    conn = _FakeConn(rows_by_marker={_LEXICAL_MARKER: rows})
+    monkeypatch.setattr(pgvector_module.psycopg, "connect", _connect_to(conn))
+    docs = PgVectorStore(_DSN).search("Сколько единиц товаров купили?", _VEC, ctx=_CTX, top_k=5)
+    assert {d.source_ref for d in docs} == {"glossary:7", "glossary:3"}
+    assert all(d.score == 1.0 for d in docs)
