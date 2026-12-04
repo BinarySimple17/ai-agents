@@ -27,7 +27,7 @@ sequenceDiagram
     Note over U,GW: 2. Страница агента
     U->>GW: GET / (cookie auth_token)
     GW->>FE: прокси
-    FE-->>U: страница вопроса (cookie frontend_session — id серверной сессии)
+    FE-->>U: страница вопроса (auth-режим — identity в cookie auth_token, frontend_session — только dev-вход S52)
 
     Note over U,API: 3. Вопрос (SSE)
     U->>GW: POST /api/ask (cookie auth_token)
@@ -57,8 +57,8 @@ sequenceDiagram
 
     Note over GW,API: 4. Служебные пути
     U--xGW: /metrics · /livez · /readyz · JWKS → 404 (не публикуются)
-    PG-->>API: /readyz — ping PG + Valkey (внутри internal-сети)
-    Note over GW,API: Prometheus скрейбит agent-api:8000 по internal-сети, спаны — OTLP/HTTP → Jaeger
+    PG-->>API: /readyz — ping PG + Valkey (по сети данных default)
+    Note over GW,API: Prometheus скрейбит agent-api:8000 по сети telemetry, спаны — OTLP/HTTP → Jaeger
 ```
 
 ## Чтение схемы
@@ -76,10 +76,11 @@ sequenceDiagram
   второй запрос получает `503` + `Retry-After`. Очередь и воркеры — целевой N1
   (ADR-012 §3.4), на этой схеме их нет.
 - **Продолжение — только владельцу.** `resume` проверяет `user_id` чекпоинта:
-  чужой `thread_id` → 404; токен в браузере не хранится — только серверная
-  cookie-сессия `frontend_session` и `auth_token` (HttpOnly).
+  чужой `thread_id` → 404. В auth-режиме identity — cookie `auth_token` (HttpOnly:
+  JS токен не читает); `frontend_session` — только dev-вход S52, в auth-режиме не
+  используется.
 - **Служебные пути не публикуются.** `/metrics`, `/livez`, `/readyz`, JWKS через
-  дверь — 404; Prometheus скрейбит `agent-api:8000` по internal-сети (ADR-010 v1.5).
+  дверь — 404; Prometheus скрейбит `agent-api:8000` по сети `telemetry` (ADR-010 v1.5).
 - **Внутренний путь запроса** (узлы FSM, валидатор, ретраи, executor) — в
   [sequence-query.md](sequence-query.md); эта схема заканчивается на входе в FSM.
 

@@ -13,7 +13,7 @@ work, and resume cleanly.
 полные исторические спецификации (вне гита, **READ ONLY** — D-011). Полная историческая
 спецификация ДЗ-1 — `.docs/hw-01/README.md` (≈89 КБ, только чтение); живые прикладные
 требования — [docs/prd.md](docs/prd.md); `hw-01/README.md` — решение ДЗ-1 (≈42 КБ).
-Архитектурный пакет v1.9 (12 ADR, C4 L1–L3, FSM, ER, prd, security) — [docs/arch-package.md](docs/arch-package.md);
+Архитектурный пакет v1.12 (13 ADR, C4 L1–L3, FSM, ER, prd, security) — [docs/arch-package.md](docs/arch-package.md);
 краткие свёртки — [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PRODUCT.md](docs/PRODUCT.md).
 
 **Стек:** Python 3.13 · LangGraph · PostgreSQL (pgvector) · Neo4j (граф связей) · Valkey ·
@@ -88,7 +88,7 @@ If baseline verification is failing, repair that first — do not add new scope 
 - `docs/ARCHITECTURE.md`, `docs/PRODUCT.md`, `docs/quality-document.md` — topic docs
 - `docs/AGENT-OPERATIONS.md` — полный операционный объём ритуалов (граф веток вех, чеклист End of Session)
 - `docs/prd.md`, `docs/security.md`, `docs/observability.md`, `docs/model-card.md`, `docs/RISKS.md` — обвязка архитектурного пакета
-- `docs/adr/` — architecture decision records (реестр: ADR-001…011 + [шаблон](docs/adr/ADR-TEMPLATE.md))
+- `docs/adr/` — architecture decision records (реестр: ADR-001…013 + [шаблон](docs/adr/ADR-TEMPLATE.md))
 - `docs/diagrams/` — C4 L1/L2/L3, state FSM, sequence, ER-модель (каноническая)
 - `solution/` — план-сессий многосессионных проектов: индекс (`solution/sessions.md`), канон ([solution/sessions/S00_session.md](solution/sessions/S00_session.md)), журнал противоречий (`solution/FIXES.md`)
 
@@ -186,7 +186,7 @@ If running low on context, do not rush to finish — stop, update `progress.md`,
 
 ## Escalation
 
-- **Architecture decisions**: consult [arch-package.md](docs/arch-package.md) and the ADR index ([docs/adr/README.md](docs/adr/README.md), ADR-001…011 приняты); for complex trade-off decisions dispatch the `architect` subagent (`consult` mode: options + tradeoffs + recommendation, token-compact dispatch); significant decisions get a new ADR, otherwise ask the user
+- **Architecture decisions**: consult [arch-package.md](docs/arch-package.md) and the ADR index ([docs/adr/README.md](docs/adr/README.md), ADR-001…013 приняты); for complex trade-off decisions dispatch the `architect` subagent (`consult` mode: options + tradeoffs + recommendation, token-compact dispatch); significant decisions get a new ADR, otherwise ask the user
 - **Data changes**: sync `docs/diagrams/er-data-model.md` in the same commit as the migration/seed
 - **Unclear requirements**: check [docs/prd.md](docs/prd.md) (живые FR/NFR + трассировка) and [docs/PRODUCT.md](docs/PRODUCT.md); исторические детали — `.docs/hw-01/README.md` (READ ONLY, D-011; `hw-01/README.md` — только решение ДЗ); изменения требований фиксировать в prd.md + ADR, иначе ask the user
 - **Риски перед фичей**: свериться с [docs/RISKS.md](docs/RISKS.md) — какие риски затрагивает фича и что уже заложено в митигации

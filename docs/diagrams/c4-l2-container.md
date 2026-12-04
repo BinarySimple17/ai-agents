@@ -47,7 +47,7 @@ graph TB
 
     subgraph V5 ["контур входа V5 — дверь + три процесса (Python 3.13, FastAPI/uvicorn)"]
         GW["Envoy (infra/gateway/envoy.yaml, S54)<br/>127.0.0.1:${GATEWAY_PORT} — единственный published port<br/>jwt_authn: cookie auth_token на /api/ask* (default-deny)<br/>allow-list; identity-заголовки клиента стираются<br/>/metrics · /livez · /readyz · JWKS → 404"]
-        FE["frontend (src/apps/frontend.py)<br/>FastAPI + NiceGUI, один worker<br/>/login · / — страница агента<br/>cookie `frontend_session` — id серверной сессии (HttpOnly)<br/>прокси /api/* снят: маршрут держит Envoy"]
+        FE["frontend (src/apps/frontend.py)<br/>FastAPI + NiceGUI, один worker<br/>/login · / — страница агента<br/>auth-режим — identity в cookie auth_token (HttpOnly);<br/>frontend_session — только dev-вход S52<br/>прокси /api/* снят: маршрут держит Envoy"]
         AUTH["auth (src/apps/auth_service.py)<br/>POST /auth/login — пароль → RS256-JWT в cookie auth_token<br/>GET /auth/jwks.json · GET /auth/livez<br/>схема auth (auth_owner): пароли вне агентных ролей"]
         API["agent-api (src/apps/agent_api.py)<br/>POST /ask — SSE · POST /ask/{thread_id}/resume — SSE<br/>GET /livez · GET /readyz (PG+Valkey) · GET /metrics<br/>verify identity (cookie/Bearer) → прогон; один контейнер; один прогон (503)"]
         FSM["FSM на коде (orchestration + application)<br/>тот же GraphRunner.run/resume (синхронный)<br/>SSE-sink трейсера → события status/clarify/result"]
@@ -94,14 +94,14 @@ graph TB
 > портов не публикуют и живут в `internal`-сети (bind `0.0.0.0` только внутри
 > сети; у `auth` — явным флагом `SERVICE_BIND_PRIVATE_NET`, у `agent-api`
 > bind-guard — BL-078). `frontend` (S52) — страницы входа и
-> агента; токен в браузере не хранится (cookie `frontend_session` — id серверной
-> сессии, JWT — в cookie `auth_token`), `/api/ask` маршрутизирует Envoy, прокси во
+> агента; в auth-режиме identity — cookie `auth_token` (HttpOnly, JS токен не читает),
+> `frontend_session` — только dev-вход S52; `/api/ask` маршрутизирует Envoy, прокси во
 > фронтенде снят (S54). SSE-контракт —
 > [docs/api/agent-api-v1.openapi.yaml](../api/agent-api-v1.openapi.yaml).
 > Падение процесса теряет незавершённый прогон; ретрай и HA — триггеры ADR-012 §3.4.
 > Плоскость телеметрии (S18) — отдельные контейнеры профиля `observability`
 > в собственной compose-сети, порты только `127.0.0.1`; Alertmanager — опциональный
-> профиль `observability-alerts`; Prometheus скрейбит `agent-api:8000` по internal-сети.
+> профиль `observability-alerts`; Prometheus скрейбит `agent-api:8000` по сети `telemetry`.
 
 ## Целевой контур N1 (не построен)
 
@@ -114,7 +114,7 @@ graph TB
     subgraph K8S ["k8s (minikube — целевой dev) — D-017/N1"]
         API["agent-api — FastAPI + uvicorn (async)<br/>POST /ask → 202 + job_id; GET /ask/{id}/stream — SSE<br/>stateless Deployment + HPA"]
         WORKER["agent-worker — arq (Deployment)<br/>очередь в Valkey (zset/строковые ключи; НЕ Streams — BL-053)<br/>прогон FSM-графа; ретраи джобов на уровне очереди — не реализовано"]
-        NP["NetworkPolicy:<br/>ingress к frontend/auth/agent-api — только от Envoy<br/>egress — только LLM-шлюз + Data Plane/OBS"]
+        NP["NetworkPolicy:<br/>ingress к agent-api — только от Envoy (дверь V5 сохраняется)<br/>egress — только LLM-шлюз + Data Plane/OBS"]
     end
 
     subgraph DATA ["Data Plane"]
