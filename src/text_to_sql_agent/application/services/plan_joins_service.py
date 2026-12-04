@@ -420,7 +420,7 @@ class PlanJoinsService:
                     self._chain_meaning(candidates[i], sem_by_rel) for i in ranking.ranking[:2]
                 )
                 model_question = ranking.clarifying_question
-                if find_schema_mentions(model_question, candidate_tables):
+                if find_schema_mentions(model_question, allowed):
                     # Свободный текст модели со схемными идентификаторами не идёт
                     # пользователю (Q4 S60) — fallback на шаблон бизнес-уровня
                     model_question = None
@@ -431,6 +431,7 @@ class PlanJoinsService:
                     or _CLARIFY_TIE_QUESTION.format(chains=chains),
                     candidate_tables=candidate_tables,
                     hit_edge_ids=hit_edge_ids,
+                    coverage_anchors=sorted(anchors),
                     llm_calls=llm_calls,
                 )
             # Победитель — лучший по покрытию среди ранжированных моделью:
@@ -449,10 +450,7 @@ class PlanJoinsService:
         # цифру (ADR-003:95) — раскрываем допущением в ответе (usage_notes).
         uncovered = sorted(anchors.difference(winner.tables))
         if uncovered:
-            extra = [
-                f"Сущность «{table}» не вошла в расчёт: нет активной связи с планом"
-                for table in uncovered
-            ]
+            extra = ["Не все сущности вопроса вошли в план расчёта — результат может быть неполным"]
             plan = plan.model_copy(
                 update={"assumptions": [*dict.fromkeys([*plan.assumptions, *extra])]}
             )
@@ -848,14 +846,6 @@ class PlanJoinsService:
             clarifying_question=_FAIL_CLARIFY_QUESTION,
             llm_calls=llm_calls,
         )
-
-    @staticmethod
-    def _chain(path: JoinPath) -> str:
-        """Человекочитаемая цепочка пути для уточняющего вопроса: a←b→c."""
-        arrows: list[str] = [path.edges[0].from_table]
-        for edge in path.edges:
-            arrows.append(f"↔{edge.to_table}")
-        return "".join(arrows)
 
     @staticmethod
     def _chain_meaning(path: JoinPath, sem_by_rel: Mapping[str, EdgeSemantics]) -> str:

@@ -15,8 +15,10 @@
    запрещает → `validate_sql: hallucination`.
 2. Считал `SUM(products.price)` — агрегат над стороной «1» fan-out ребра
    `e_products_items`; правильный ход — агрегировать сторону «n»
-   (`SUM(order_items.quantity * order_items.unit_price)`) или подзапрос. Хинт
-   валидатора дополнен этим вариантом (S60, точечная правка).
+   (`SUM(order_items.quantity * order_items.unit_price)`) или подзапрос. В S60
+   хинт валидатора пробовали дополнить этим вариантом, но откатили как
+   вне-скоупную правку — направление остаётся здесь (ревью S60): текст сообщения
+   не должен быть единственным носителем правила, нужен тест/пример.
 3. Использовал `YEAR(orders.order_date)` — не функция PostgreSQL: validate_sql
    пропустил (AST-функции не диалект-строгие), `execute_sql` упал, diagnose —
    класс `syntax`, прогон ушёл в degrade.

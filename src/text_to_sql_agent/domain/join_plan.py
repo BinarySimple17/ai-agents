@@ -57,8 +57,9 @@ class JoinPlan(BaseModel):
 
     `graph_version` — пин ревизии снапшота, по которому построен план (ADR-006
     §4.3: сверяется с версией снапшота графовой ноги — Ловушка-3 S09).
-    `assumptions` — допущения из usage_notes рёбер пути (+temporal-замечания):
-    входят в ответ пользователю (атрибуция first-touch — то, чего нет у готовых
+    `assumptions` — допущения из usage_notes рёбер пути (+temporal-замечания)
+    и непокрытые якоря вопроса (S60/F2; формулировки бизнес-уровня): входят в
+    ответ пользователю (атрибуция first-touch — то, чего нет у готовых
     Text-to-SQL; раскрытие — feat-015). `mandatory_predicates` — skeleton-якоря
     для build_skeleton (S10): rel_id → обязательные предикаты ребра
     (MANDT/lang/deleted=false — ADR-006 §4.6 инвариант plan_joins/validate_sql).

@@ -1353,6 +1353,13 @@ def test_coverage_path_is_not_cut_by_candidate_cap() -> None:
     assert result.plan is not None
     assert result.plan.tables == ["customers", "orders", "order_items", "products"]
     assert all("не вошла" not in note for note in result.plan.assumptions)
+    assert result.coverage_anchors == [
+        "customers",
+        "order_items",
+        "orders",
+        "products",
+    ]
+    assert result.covered_anchors == 4
 
 
 def test_uncovered_anchor_becomes_assumption() -> None:
@@ -1372,7 +1379,61 @@ def test_uncovered_anchor_becomes_assumption() -> None:
     assert result.outcome is PlanOutcome.PLAN
     assert result.plan is not None
     assert result.plan.tables == ["customers", "orders"]
-    assert any("products" in note for note in result.plan.assumptions)
+    # Имя таблицы — схемный идентификатор; допущение — бизнес-уровня (ревью I1).
+    assert any("неполным" in note for note in result.plan.assumptions)
+    assert all("products" not in note for note in result.plan.assumptions)
+    assert result.coverage_anchors == ["customers", "orders", "products"]
+    assert result.covered_anchors == 2
+
+
+def test_anchor_outside_permissions_does_not_cover() -> None:
+    """Якорь вне прав не даёт покрытия и не раскрывается в допущении (ACL)."""
+    permissions = {table: cols for table, cols in PERMISSIONS_ALL.items() if table != "products"}
+    result = _service(
+        ScriptedLLM(results=[]),
+        StaticVectorStore(_ddl_docs("customers", "orders", "products")),
+        ScriptedGraphStore(
+            {
+                ("customers", "orders"): [
+                    _path(("e_customers_orders", "customers", "orders", 1.0), total=1.0)
+                ],
+            }
+        ),
+        RecordingProposals(),
+    ).plan(_QUESTION, ctx=CTX, permissions=permissions)
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert "products" not in result.coverage_anchors
+    assert result.covered_anchors == 2
+    assert all("products" not in note for note in result.plan.assumptions)
+
+
+def test_referenced_tables_bridge_is_not_anchor() -> None:
+    """Мост referenced_tables — связность, не сущность вопроса (Q2 S60)."""
+    bridge = KnowledgeDocument(
+        doc_kind=DocKind.DDL,
+        table_name="customers",
+        referenced_tables=["customers", "products"],
+        content="DDL customers",
+        model_version="bge-m3",
+        source_ref="ddl:customers",
+        score=0.5,
+    )
+    result = _service(
+        ScriptedLLM(results=[]),
+        StaticVectorStore([bridge, _ddl_doc("orders")]),
+        ScriptedGraphStore(
+            {
+                ("customers", "orders"): [
+                    _path(("e_customers_orders", "customers", "orders", 1.0), total=1.0)
+                ],
+            }
+        ),
+        RecordingProposals(),
+    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.coverage_anchors == ["customers", "orders"]
+    assert result.covered_anchors == 2
 
 
 def test_s34_exclusion_happens_before_candidate_cap() -> None:
@@ -1423,4 +1484,33 @@ def test_model_tie_question_with_schema_falls_back_to_business_template() -> Non
     assert result.outcome is PlanOutcome.CLARIFY
     question = result.clarifying_question or ""
     assert "orders" not in question and "campaigns" not in question
+    assert "смысл связи" in question
+    assert result.coverage_anchors == ["campaigns", "customers", "orders"]
+
+
+def test_model_tie_question_with_allowed_non_candidate_table_falls_back() -> None:
+    """Гвард второго канала — идентификаторы мира, а не урезанные кандидаты (Q4)."""
+    path_a = _path(("e_campaigns_orders", "orders", "campaigns", 1.2), total=1.2)
+    path_b = _path(("e_customers_orders", "orders", "customers", 1.2), total=1.2)
+    graph = ScriptedGraphStore(
+        {("orders", "campaigns"): [path_a], ("orders", "customers"): [path_b]}
+    )
+    llm = ScriptedLLM(
+        results=[
+            _tool_response(
+                {
+                    "ranking": [0],
+                    "ambiguous": True,
+                    "clarifying_question": "Нужны ли данные из payments?",
+                }
+            )
+        ]
+    )
+    permissions = {**PERMISSIONS_ALL, "payments": ["*"]}
+    result = _service(llm, StaticVectorStore(_demo_docs()), graph, RecordingProposals()).plan(
+        _QUESTION, ctx=CTX, permissions=permissions
+    )
+    assert result.outcome is PlanOutcome.CLARIFY
+    question = result.clarifying_question or ""
+    assert "payments" not in question
     assert "смысл связи" in question

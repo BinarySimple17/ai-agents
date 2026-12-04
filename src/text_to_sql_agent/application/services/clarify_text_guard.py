@@ -35,7 +35,7 @@ def find_schema_mentions(text: str | None, identifiers: Iterable[str]) -> list[s
     if not text:
         return []
     found: list[str] = []
-    for identifier in sorted(set(identifiers)):
+    for identifier in sorted({item for item in identifiers if item}):
         pattern = _TOKEN.format(token=re.escape(identifier))
         if re.search(pattern, text, re.IGNORECASE):
             found.append(identifier)

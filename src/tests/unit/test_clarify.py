@@ -523,6 +523,8 @@ def test_schema_mentions_use_exact_world_tokens() -> None:
     assert find_schema_mentions("Уточните период и показатель", ids) == []
     # бизнес-слово и голая колонка не банятся (ложный отказ хуже вопроса)
     assert find_schema_mentions("Какие кампании учитывать и нужен ли email?", ids) == []
+    # пустой ключ прав не даёт паттерн «совпадает со всем» (ревью m6)
+    assert find_schema_mentions("Уточните период", ["", *ids]) == []
 
 
 def test_clarify_rejects_schema_question_and_retries() -> None:
