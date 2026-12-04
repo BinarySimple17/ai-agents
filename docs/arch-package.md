@@ -1,6 +1,6 @@
 # Архитектурный пакет — Text-to-SQL Agent
 
-- **Статус:** пакет v1.11 (2026-12-02 — S50: ADR-012 «Топология входа» принят (синхронный `agent-api` — этап V5, очередь — цель; local-first), BL-028 закрыт, контракт `docs/api/agent-api-v1.openapi.yaml`; v1.10 — 2026-12-03, S49/feat-026: писатель `query_trace`/`agent_audit` построен (BL-021), views `v_metrics_*` + роль `agent_analytics`, факты в ARCHITECTURE/observability/security/RISKS/er; v1.9 — 2026-12-02, S36: индексы пакета сведены к шапкам файлов, состав и история достроены до S47, свёртки и схемы помечают as-is/целевое; принят владельцем 2026-11-14; ревизии 01–03 применены; v1.8 — отработка ревью-03 + addition в каноне, S20/BL-002: ADR-002 v1.3, ADR-003 v2.1, ADR-004 v1.3, ADR-005 v1.2, ADR-006 v1.3, ADR-007 v1.2, prd v1.8, security v1.7, диаграммы, model-card v1.2/RISKS/observability; + D-018/D-019/D-020 — см. [История](#история))
+- **Статус:** пакет v1.12 (2026-12-04 — S56: сводный синк канона после V5 — as-is/целевое в ARCHITECTURE/c4-l1/c4-l2 (live-наблюдаемость и вход построены; очередь и k8s — цель), новый `sequence-web-entry.md`, ревизии prd/security/observability/er/RISKS приведены к факту S52–S55, «Состав пакета» сверен с шапками файлов; v1.11 — 2026-12-02 — S50: ADR-012 «Топология входа» принят (синхронный `agent-api` — этап V5, очередь — цель; local-first), BL-028 закрыт, контракт `docs/api/agent-api-v1.openapi.yaml`; v1.10 — 2026-12-03, S49/feat-026: писатель `query_trace`/`agent_audit` построен (BL-021), views `v_metrics_*` + роль `agent_analytics`, факты в ARCHITECTURE/observability/security/RISKS/er; v1.9 — 2026-12-02, S36: индексы пакета сведены к шапкам файлов, состав и история достроены до S47, свёртки и схемы помечают as-is/целевое; принят владельцем 2026-11-14; ревизии 01–03 применены; v1.8 — отработка ревью-03 + addition в каноне, S20/BL-002: ADR-002 v1.3, ADR-003 v2.1, ADR-004 v1.3, ADR-005 v1.2, ADR-006 v1.3, ADR-007 v1.2, prd v1.8, security v1.7, диаграммы, model-card v1.2/RISKS/observability; + D-018/D-019/D-020 — см. [История](#история))
 - **Скоуп:** HW-01 «Архитектура агента» (кейс 2) + расширения владельца; фундамент пет-проекта
 - **Размещение:** с 2026-11-15 пакет разложен по harness-структуре и трекается в git
   (решение владельца — [DECISIONS.md D-007](../DECISIONS.md)): ADR — [adr/](adr/),
@@ -20,7 +20,7 @@
 
 1. **[prd.md](prd.md)** — ТЗ: проблема, пользователи, FR/NFR, приёмка, **матрица трассировки** (связывает пакет).
 2. **[ADR-001…013](adr/README.md)** — решения, каждое в формате: контекст → сравнение по осям → варианты → решение → последствия + revisit triggers.
-3. **Схемы** — [c4-l1-context](diagrams/c4-l1-context.md) → [c4-l2-container](diagrams/c4-l2-container.md) → [c4-l3-agent](diagrams/c4-l3-agent.md) → [state-agent](diagrams/state-agent.md) → [sequence-query](diagrams/sequence-query.md) → [er-data-model](diagrams/er-data-model.md).
+3. **Схемы** — [c4-l1-context](diagrams/c4-l1-context.md) → [c4-l2-container](diagrams/c4-l2-container.md) → [c4-l3-agent](diagrams/c4-l3-agent.md) → [state-agent](diagrams/state-agent.md) → [sequence-query](diagrams/sequence-query.md) → [sequence-web-entry](diagrams/sequence-web-entry.md) → [er-data-model](diagrams/er-data-model.md).
 4. **Обвязка** — [model-card](model-card.md) (модели как карточка), [security](security.md) (операционный уровень поверх ADR-005), [observability](observability.md) (сигналы и пороги NFR; стек — ADR-010), [RISKS](RISKS.md) (регистр рисков).
 
 ## Матрица «вопрос → документ»
@@ -45,6 +45,7 @@
 | Как устроен агент изнутри (узлы, рубежи, роутинг, лимиты)? | [c4-l3-agent.md](diagrams/c4-l3-agent.md) |
 | Какие исходы возможны и кто их не пропускает? | [state-agent.md](diagrams/state-agent.md) |
 | Как выглядит тяжёлый запрос сквозь всю систему? | [sequence-query.md](diagrams/sequence-query.md) |
+| Как устроен веб-вход: страница, дверь, вход, SSE? | [sequence-web-entry.md](diagrams/sequence-web-entry.md) |
 | Какая структура данных в БД (бизнес + настройки + трейс)? | [er-data-model.md](diagrams/er-data-model.md) |
 | Что проверяется операционно: угрозы, пороги, секреты, инциденты? | [security.md](security.md) |
 | Как узнаём, что система деградирует: какие логи, метрики, пороги? | [observability.md](observability.md) |
@@ -54,30 +55,31 @@
 
 | Файл | Содержание | Статус |
 |---|---|---|
-| [prd.md](prd.md) | ТЗ: FR-1…14 (P0/P1), NFR-1…8, сцены приёмки + eval-критерии N4 (ACL-leak = 0 — hard gate), трассировка FR → ADR | принято v1.11 |
+| [prd.md](prd.md) | ТЗ: FR-1…14 (P0/P1), NFR-1…8, сцены приёмки + eval-критерии N4 (ACL-leak = 0 — hard gate), трассировка FR → ADR | принято v1.12 |
 | [adr/ADR-001](adr/ADR-001-build-vs-buy.md) | своё vs готовое Text-to-SQL | принято v1.0 |
 | [adr/ADR-002](adr/ADR-002-fsm-on-code.md) | оркестрация: workflow-скелет с агентным ядром; Reason = краткий план; два уровня предохранителей (per-node M1 + recursion_limit) | принято v1.8 |
 | [adr/ADR-003](adr/ADR-003-single-postgres.md) | PostgreSQL (pgvector) + Neo4j (граф связей); PG — истина, граф — производный снапшот реестра; хранилище заменяемо за find_join_paths() | принято v2.1 |
 | [adr/ADR-004](adr/ADR-004-query-decomposition.md) | декомпозиция тяжёлых запросов (key-set exchange): T1 — основной путь, T2 → async/отказ (терминал) или approximate/matview через interpret_result; key-set без LIMIT, кап 50 000 | принято v1.4 |
-| [adr/ADR-005](adr/ADR-005-rbac-as-data.md) | права как данные, рубежи 1–5 (AST+скелет, deny-list схем, ACL колонок соединения, БД: RLS + SET LOCAL), AuthProvider | принято v1.7 |
+| [adr/ADR-005](adr/ADR-005-rbac-as-data.md) | права как данные, рубежи 1–5 (AST+скелет, deny-list схем, ACL колонок соединения, БД: RLS + SET LOCAL), AuthProvider, cookie `auth_token` — приоритетная identity | принято v1.9 |
 | [adr/ADR-006](adr/ADR-006-relationship-semantics.md) | реестр связей — единственный SoT; контракт ребра R1, жизненный цикл draft → CI → active, graph_version, agent_edge_proposals | принято v1.11 |
 | [adr/ADR-007](adr/ADR-007-model-cascade.md) | Intent-Based Routing, политика ретраев M1 (D-016), экономика в ₽ — фикс. снимок каталога 18.11.2026 (D-017) | принято v1.4 |
 | [adr/ADR-008](adr/ADR-008-structured-output.md) | constrained decoding + тул-based enforcement | принято v1.0 |
 | [adr/ADR-009](adr/ADR-009-semantic-cache.md) | кэш вопросов (точное совпадение); не обходит гейт — ключ rights_hash + graph_version + assumptions | принято v1.2 |
-| [adr/ADR-010](adr/ADR-010-observability-stack.md) | live-наблюдаемость: OTel SDK → Jaeger (трейсы) + Prometheus (скрейп /metrics; источник — `agent-api`) → Grafana | принято v1.3 |
+| [adr/ADR-010](adr/ADR-010-observability-stack.md) | live-наблюдаемость: OTel SDK → Jaeger (трейсы) + Prometheus (скрейп /metrics `agent-api:8000`) → Grafana; OTLP/HTTP, sink событий, compose-профили | принято v1.5 |
 | [adr/ADR-011](adr/ADR-011-external-sap-datasource.md) | внешний источник SAP: OAuth за AuthProvider; QuerySpec → ручка на ABAP строит Open SQL и проверяет права | принято v1.2 |
-| [adr/ADR-012](adr/ADR-012-topology-entry-sync-api.md) | топология входа: V5 — синхронный `agent-api` (SSE, `/metrics`) как этап; очередь+воркеры — целевая по триггерам; local-first (D-020) | принято 2026-12-02 |
+| [adr/ADR-012](adr/ADR-012-topology-entry-sync-api.md) | топология входа: V5 — синхронный `agent-api` (SSE, `/metrics`) + frontend/auth/Envoy как этап; очередь+воркеры — целевая по триггерам; local-first (D-020) | принято v1.3 |
 | [adr/ADR-013](adr/ADR-013-db-separation.md) | разделение control plane / data plane: топология двух БД принята, реализация волнами 0–3 после ДЗ-06 (BL-067) | принято 2026-12-02 |
-| [diagrams/c4-l1-context.md](diagrams/c4-l1-context.md) | системный контекст | принято v1.3 |
-| [diagrams/c4-l2-container.md](diagrams/c4-l2-container.md) | контейнеры: as-is MVP на compose / целевой N1 (agent-api FastAPI + agent-worker arq, k8s, NetworkPolicy — не построены), Data Plane + Observability Plane | принято v2.0 |
+| [diagrams/c4-l1-context.md](diagrams/c4-l1-context.md) | системный контекст (as-is-интерфейс — CLI + веб-вход через Envoy) | принято v1.5 |
+| [diagrams/c4-l2-container.md](diagrams/c4-l2-container.md) | контейнеры: as-is MVP на compose / построенный V5 (Envoy + frontend/auth/agent-api) / целевой N1 (agent-worker arq, k8s, NetworkPolicy — не построены), Data Plane + Observability Plane | принято v2.6 |
 | [diagrams/c4-l3-agent.md](diagrams/c4-l3-agent.md) | внутреннее устройство агента (15 узлов, k путей + ранжирование, M1, Reason = краткий план) | принято v1.8 |
 | [diagrams/state-agent.md](diagrams/state-agent.md) | FSM: 15 узлов = hw-01 §2.1, терминальные исходы, лимиты, ретрай шага, входящие рёбра overflow/short_circuit (FIX-008) | принято v1.9 |
 | [diagrams/sequence-query.md](diagrams/sequence-query.md) | тяжёлый запрос сквозь систему (alt-ветки, M1, probe, compact_result, T2-исходы) | принято v1.5 |
-| [diagrams/er-data-model.md](diagrams/er-data-model.md) | 7 бизнес-таблиц + настройки (права, роли, реестр-SoT, заявки, источники) + их версии + query_trace + аудит S8 + контракты N3 | принято v1.12 |
+| [diagrams/sequence-web-entry.md](diagrams/sequence-web-entry.md) | веб-вход V5: страница → Envoy → `agent-api` (cookie-JWT, SSE, clarify/resume, служебные пути) | принято v1.0 |
+| [diagrams/er-data-model.md](diagrams/er-data-model.md) | 7 бизнес-таблиц + настройки (права, роли, реестр-SoT, заявки, источники) + их версии + query_trace + аудит S8 + контракты N3 | принято v1.14 |
 | [model-card.md](model-card.md) | карточка моделей (HF-формат); снимок каталога 18.11.2026, тарифы зафиксированы | принято v1.5 |
-| [security.md](security.md) | модель угроз, guardrails-таблица (рубежи 1–5, S1–S9), секреты, инциденты | принято v2.4 |
-| [observability.md](observability.md) | сигналы/пороги/корреляция; live-слой — ADR-010, аналитический — query_trace; аудит S8 отдельно | принято v1.9 |
-| [RISKS.md](RISKS.md) | регистр рисков с митигациями → ADR | принято v1.2 |
+| [security.md](security.md) | модель угроз, guardrails-таблица (рубежи 1–5, S1–S9), секреты, инциденты | принято v2.6 |
+| [observability.md](observability.md) | сигналы/пороги/корреляция; live-слой — ADR-010, аналитический — query_trace; аудит S8 отдельно | принято v1.12 |
+| [RISKS.md](RISKS.md) | регистр рисков с митигациями → ADR | принято v1.3 |
 
 ## Соглашения пакета
 
@@ -127,3 +129,8 @@
 | 2026-12-03 | **S49/feat-026 (BL-021) — писатель трейса:** `query_trace`/`agent_audit` пишутся на каждом терминальном исходе (INSERT-only `agent_trace`, append-only триггер аудита — миграция 0013); `node_timings` из событий `llm.*`, fail-open `trace_write_failed`; views `v_metrics_daily`/`v_metrics_per_node` + read-only `agent_analytics` (SELECT только на views). Обновлены ARCHITECTURE (as-is), observability §2.1–2.3, security §2.2, RISKS R-P1, er-data-model; новый ADR не потребовался (ADR-010 §4 + security §2.2). |
 | 2026-12-02 | **S36 — индексы и факт:** версии в `docs/adr/README.md` и «Составе пакета» сведены к шапкам файлов (14 расхождений закрыто), история достроена; as-is/целевое в ARCHITECTURE/c4-l1/c4-l2/sequence; prd v1.11 (сцена 3 — clarify/деградация без подтверждения существования, сцена 6 — 4 таблицы), RISKS v1.2 (R-Q7/R-C5/R-C6, закрытые риски аудита), c4-l2 v2.0, c4-l1 v1.3, sequence v1.5; FIX-012…FIX-016 закрыты. |
 | 2026-12-02 | **S50/feat-027 — топология входа и API v1 (BL-028 закрыт, BL-047 этап 1):** ADR-012 принят — синхронный `agent-api` (SSE, `/livez`/`/readyz`/`/metrics`) как этап V5, очередь+воркеры — целевая по триггерам §3.4; local-first (D-020) с пометкой неактуальных предпосылок ADR-007 (R-C1/R-S4). Новый контракт `docs/api/agent-api-v1.openapi.yaml`; c4-l2 v2.1 (блок V5 между as-is и N1), ARCHITECTURE as-is/целевое, ADR-007 §4.3 note, RISKS R-C1/R-S4. |
+| 2026-12-03 | **S52/feat-029 — frontend (BL-047 этап 2):** FastAPI + NiceGUI 4.1.0, один worker; `/login` (dev-выбор) и `/` (вопрос → серверный прокси → SSE); cookie `frontend_session` — непрозрачный id серверной сессии, токен в браузер не попадает; ADR-012 v1.2, c4-l2 v2.3, PRODUCT/ARCHITECTURE. |
+| 2026-12-03 | **S53/feat-030 — auth (BL-047 этап 3):** свой сервис `auth` — argon2id → RS256-JWT в cookie `auth_token`, JWKS, два бакета лимита; `JwtAuthProvider` — адаптер порта; схема `auth` под `auth_owner` (миграция 0014), агентные роли без грантов; ADR-005 v1.8, security v2.5, er v1.13, c4-l1 v1.4, c4-l2 v2.4. |
+| 2026-12-03 | **S54/feat-031 — Envoy (BL-047 этап 4, закрыт):** дверь `infra/gateway/` — единственный published port, allow-list, `jwt_authn` по cookie `auth_token` на `/api/ask`; прокси `/api/*` во `frontend` снят; `agent-api` проверяет cookie сам; ADR-012 v1.3, ADR-005 v1.9, ADR-010 v1.5, security §2/§5, c4-l2 v2.5, observability v1.11. |
+| 2026-12-04 | **S55/feat-032 — eval-сет ДЗ-06:** датасет 29 вопросов, детерминированный верификатор, раннер `apps.eval_run` и отчёт метрик; миграция 0015 — `v_eval_runs` + роль `agent_analytics`; prd §6 (ссылка на eval), RISKS R-P1, er 0015, observability (v_eval_runs), security §2.1 (PII-подмножество). |
+| 2026-12-04 | **S56 — сводный синк канона V5:** v1.12 — as-is/целевое в ARCHITECTURE (live-наблюдаемость и вход — построены; очередь/k8s — цель), c4-l1 v1.5, c4-l2 v2.6, новый sequence-web-entry v1.0, prd v1.12, PRODUCT, RISKS v1.3, security v2.6, observability v1.12, er v1.14; FIX-021…024 закрыты, «Состав пакета» сверен с шапками файлов. |

@@ -1,6 +1,6 @@
 # Architecture
 
-Полная архитектурная спецификация — архитектурный пакет v1.9: [arch-package.md](arch-package.md)
+Полная архитектурная спецификация — архитектурный пакет v1.12: [arch-package.md](arch-package.md)
 (порядок чтения, матрица «вопрос → документ», история), живые прикладные требования —
 [prd.md](prd.md); историческая полная спецификация — `.docs/hw-01/README.md` (вне гита,
 READ ONLY — D-011; `hw-01/README.md` — решение ДЗ-1, ужатый артефакт сдачи). Этот файл —
@@ -21,13 +21,14 @@ V5 `agent-api` (`src/apps/agent_api.py`: `POST /ask` SSE, `POST /ask/{thread_id}
 наблюдаемость — JSONL-трейсер и консольные события + писатель `query_trace`/`agent_audit`
 под INSERT-only ролью `agent_trace` (feat-026/S49: одна строка на прогон, `node_timings`, fail-open;
 аналитический слой — views `v_metrics_*` для роли `agent_analytics`); live-стек OTel — S18
-(профиль `observability`, ADR-010 v1.5).
+(профиль `observability`, ADR-010 v1.5); контроль качества — eval-сет ДЗ-06 (`apps.eval_run`,
+детерминированный верификатор, отчёт метрик из `v_eval_runs`; S55/feat-032).
 
 **Целевое (не построено):** очередь прогонов N1 — arq-воркеры `agent-worker` с очередью в Valkey
 (развёртывание — [c4-l2](diagrams/c4-l2-container.md); ADR-012 §3.4 — триггеры перехода;
-ретрай/идемпотентность — BL-053); live-наблюдаемость — OTel SDK → Jaeger +
-Prometheus + Grafana (+Alertmanager) как Observability Plane (ADR-010, S18/ДЗ-06);
-k8s/minikube — BL-028.
+ретрай/идемпотентность — BL-053); k8s/minikube — целевой N1 по ADR-012 (BL-028 закрыт —
+решение принято, реализации нет). Live-наблюдаемость (Jaeger + Prometheus + Grafana,
+Alertmanager опц.) **построена** S18 и в «целевое» не входит.
 
 **Стек (D-017):** Python 3.13, LangGraph (FSM), pydantic, psycopg 3, neo4j, redis-py, sqlglot;
 LLM — за OpenAI-совместимым шлюзом (облако routerai.ru или локальный LM Studio по умолчанию —
@@ -39,11 +40,11 @@ D-020) с Intent-Based роутингом «узел → навык → моде
 
 ## Components
 
-Код-архитектура — по [code-architecture-draft §2](`.drafts/code-architecture-draft.md`, вне гита; слои и порты — [c4-l2](diagrams/c4-l2-container.md)) с поправкой D-009: весь код — в `src/` (пакет, apps, миграции Alembic, тесты):
+Код-архитектура — по `code-architecture-draft.md` §2 (вне гита; слои и порты — [c4-l2](diagrams/c4-l2-container.md)) с поправкой D-009: весь код — в `src/` (пакет, apps, миграции Alembic, тесты):
 
 | Компонент | Ответственность | Технология |
 |---|---|---|
-| `src/apps/` (cli, agent_api, auth_service, frontend, index_knowledge, sync_graph, plan_joins_demo, bench_retrieval, eval_run) | точки входа MVP: CLI-прогон (FSM), HTTP-вход `agent-api` (SSE, `/livez`/`/readyz`/`/metrics`; S50), сервис `auth` (`/auth/login`, `/auth/jwks.json`, `/auth/livez`; S53), страница агента `frontend` (FastAPI + NiceGUI, S52), индексация знаний, синк графа, mini-прогон `plan_joins`, бенч retrieval, раннер eval-сета ДЗ-06 (`eval_run` + датасет/верификатор/отчёт, S55). Streamlit-демо не строится (D-040) | Python, argparse, FastAPI, NiceGUI |
+| `src/apps/` (cli, agent_api, auth_service, frontend + frontend_view, generate_auth_keys, index_knowledge, sync_graph, plan_joins_demo, bench_retrieval, eval_run + eval_dataset/eval_verifier/eval_report) | точки входа MVP: CLI-прогон (FSM), HTTP-вход `agent-api` (SSE, `/livez`/`/readyz`/`/metrics`; S50), сервис `auth` (`/auth/login`, `/auth/jwks.json`, `/auth/livez`; S53), страница агента `frontend` (FastAPI + NiceGUI, S52), индексация знаний, синк графа, mini-прогон `plan_joins`, бенч retrieval, раннер eval-сета ДЗ-06 (`eval_run` + датасет/верификатор/отчёт, S55). Streamlit-демо не строится (D-040) | Python, argparse, FastAPI, NiceGUI |
 | `src/text_to_sql_agent/orchestration/` | LangGraph state machine: граф и условные переходы — только рёбра | langgraph |
 | `.../application/services/` | по одному классу на узел (clarify, plan_joins, generate_sql, …) | чистая логика + порты |
 | `.../application/ports/` | Protocol-интерфейсы: LLMProvider (complete с tools/usage, complete_stream — S19, embed), VectorStore, SchemaGraphStore (S35: +ensure_synced — сверка ревизий графа на старте прогона), SQLExecutor, SemanticCache (целевой, S16 — порт не создан), AuthProvider + PermissionStore (S05: identity/права), EdgeProposalStore (S09/D-030: очередь заявок на рёбра), Tracer, BudgetGuard, GraphRunner (S04; run/resume — interrupt-сессии S08), InterruptGate (S08: пауза узла — interrupt + checkpointer), CatalogRevision (S47: ревизия каталога мира — ключ кэша A-lite, R5), EvalMetricsReader (S55: метрики eval-отчёта из `v_eval_runs`) | typing.Protocol |
@@ -55,7 +56,7 @@ D-020) с Intent-Based роутингом «узел → навык → моде
 | `src/migrations/` | инициализация и эволюция схемы БД — только миграции Alembic (`make infra-migrate`) | alembic + sqlalchemy |
 | `src/tests/` | unit / integration / e2e (БД-тесты скипаются без инфры) | pytest |
 
-Инфраструктура (построено): PostgreSQL 17 + pgvector (официальный образ), Neo4j (граф связей, ADR-003 v2.0) и Valkey — docker compose (три сервиса базовой инфры). **Дверь прод-контура (S54/feat-031):** профиль `gateway` — Envoy (`infra/gateway/envoy.yaml`) + контейнеры `frontend`/`auth`/`agent-api`; публикуется только `127.0.0.1:${GATEWAY_PORT}`, сервисы — в `internal`-сети без портов; `make infra-gateway-up` / `infra-gateway-down`. **Live-наблюдаемость построена (S18/feat-018, ADR-010 v1.5):** профиль compose `observability` — Jaeger (OTLP/HTTP 4318, Badger), Prometheus (скрейп `/metrics` `agent-api:8000` по internal-сети), Grafana (provisioning datasource'ов и дашборда); Alertmanager — опциональный профиль `observability-alerts` (поднимается `make infra-obs-alerts-up`; live-гейт доставки — `OBSERVABILITY_ALERTS=1`); конфигурация — `infra/observability/`; цели `make infra-obs-up` / `infra-obs-down`. Целевое: k8s-развёртывание N1 — BL-028/BL-047.
+Инфраструктура (построено): PostgreSQL 17 + pgvector (официальный образ), Neo4j (граф связей, ADR-003 v2.0) и Valkey — docker compose (три сервиса базовой инфры). **Дверь прод-контура (S54/feat-031):** профиль `gateway` — Envoy (`infra/gateway/envoy.yaml`) + контейнеры `frontend`/`auth`/`agent-api`; публикуется только `127.0.0.1:${GATEWAY_PORT}`, сервисы — в `internal`-сети без портов; `make infra-gateway-up` / `infra-gateway-down`. **Live-наблюдаемость построена (S18/feat-018, ADR-010 v1.5):** профиль compose `observability` — Jaeger (OTLP/HTTP 4318, Badger), Prometheus (скрейп `/metrics` `agent-api:8000` по сети `telemetry`), Grafana (provisioning datasource'ов и дашборда); Alertmanager — опциональный профиль `observability-alerts` (поднимается `make infra-obs-alerts-up`; live-гейт доставки — `OBSERVABILITY_ALERTS=1`); конфигурация — `infra/observability/`; цели `make infra-obs-up` / `infra-obs-down`. Целевое: k8s-развёртывание N1 — ADR-012 (BL-028 закрыт, реализации нет).
 
 ## Boundaries & Layer Model
 
@@ -76,7 +77,7 @@ D-020) с Intent-Based роутингом «узел → навык → моде
 
 ## Decision Records
 
-12 принятых ADR (ADR-001…011 и ADR-013; ADR-012 зарезервирован BL-028 — топология развёртывания) — реестр: [docs/adr/README.md](adr/README.md); порядок чтения и трассировка FR → ADR — [prd.md](prd.md) §9. Оперативные решения сессий — [DECISIONS.md](../DECISIONS.md); архитектурно значимые из них переносятся в ADR.
+13 принятых ADR (ADR-001…013; ADR-012 — топология входа, принят S50, BL-028 закрыт) — реестр: [docs/adr/README.md](adr/README.md); порядок чтения и трассировка FR → ADR — [prd.md](prd.md) §9. Оперативные решения сессий — [DECISIONS.md](../DECISIONS.md); архитектурно значимые из них переносятся в ADR.
 
 ## Related Documents
 
@@ -84,5 +85,6 @@ D-020) с Intent-Based роутингом «узел → навык → моде
 - [ТЗ (prd.md)](prd.md) — FR/NFR и матрица трассировки
 - [Модель данных (ER)](diagrams/er-data-model.md) — каноническая схема данных и инварианты
 - [Контейнеры и развёртывание (C4 L2)](diagrams/c4-l2-container.md) — топология и сетевые границы
+- [Веб-вход (sequence)](diagrams/sequence-web-entry.md) — страница → Envoy → `agent-api` (SSE, cookie-JWT)
 - [FSM агента](diagrams/state-agent.md) — терминальные исходы и лимиты
 - [Карта документации](README.md) — приоритеты источников при конфликте

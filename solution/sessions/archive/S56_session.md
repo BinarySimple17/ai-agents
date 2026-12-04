@@ -1,6 +1,6 @@
 # S56 — Канон-волна V5: as-is и целевое после веб-входа и observability
 
-Этап: V5 (ДЗ-06 «Контроль качества») · окно 26–27.12.2026 | Владелец: агент | Зависимости: S18, S54 | Оценка: 0.5 | Статус: [ ] не начата
+Этап: V5 (ДЗ-06 «Контроль качества») · окно 26–27.12.2026 | Владелец: агент | Зависимости: S18, S54 | Оценка: 0.5 | Статус: ✅ 2026-12-04
 Фичи: — (сессия без фичи, states не меняются)
 Роль по фиче: — (сессия без фичи, states не меняются)
 
@@ -34,7 +34,7 @@ S37/S38 и харнесс-беклогов (после сдачи ДЗ-06, D-040
 - [ ] S54 закрыта: `grep -n "| S54 |" solution/sessions.md` → ✅ — либо применён вариант отреза (D-045: S54 перенесена в выпускную, перенос записан в реестре); тогда синк канона пишется по построенному — без фактов Envoy, c4-l2 и security §5 не получают «Envoy построен»
 - [ ] `make check` зелёный (baseline репозитория)
 - [ ] Фичи-зависимости полей «Фичи» уже в state=passing (сверка `feature_list.json`; незакрытая зависимость = сессия не начинается, а переупорядочивается)
-- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
+- [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
 
 ## Задачи
 
@@ -122,13 +122,13 @@ grep -c "^## FIX-" solution/FIXES.md; grep -n "ЗАКРЫТ\|ОТКРЫТ" solut
 
 ## Критерии приёмки
 
-- [ ] ARCHITECTURE и c4-l2 различают построенное в V5 и цель (очередь — ADR-012); ни одного ложного as-is
-- [ ] ADR-005/010/012, реестр ADR, arch-package и docs/README синхронны; битых ссылок 0
-- [ ] prd, PRODUCT и RISKS отражают вход, observability и eval-сет по факту
-- [ ] AGENTS.md и AGENT-OPERATIONS синхронны факту (apps, профили, ветка `milestone/v5`)
-- [ ] Найденные противоречия записаны FIX-NN и закрыты или переданы с решением
-- [ ] `make check` EXIT=0; states `feature_list.json` не менялись (`git diff` по файлу пуст либо только тексты с пометкой в отчёте)
-- [ ] Фичи закрыты или переданы: сессия-«закрывает» — все свои фичи в state=passing с evidence (`make verify-feature F=<id>` для каждой); сессия-«продолжает» — фича остаётся active с allowlist (`bash scripts/clean-state-check.sh . <id>`), продолжение зафиксировано в `progress.md`
+- [x] ARCHITECTURE и c4-l2 различают построенное в V5 и цель (очередь — ADR-012); ни одного ложного as-is — проверено grep по коду (S18/S49–S55), live-наблюдаемость и вход переведены в as-is, цель — очередь/воркеры + k8s
+- [x] ADR-005/010/012, реестр ADR, arch-package и docs/README синхронны; битых ссылок 0 — `arch-package v1.12`, `docs/README` (13 ADR, v1.12), broken links: 0
+- [x] prd, PRODUCT и RISKS отражают вход, observability и eval-сет по факту — prd v1.12, PRODUCT (eval-сет, SSO), RISKS v1.3 (R-S1/R-C2/R-C4/R-P1)
+- [x] AGENTS.md и AGENT-OPERATIONS синхронны факту (apps, профили, ветка `milestone/v5`) — `grep milestone/v5` ≥ 2, перечень `src/apps` сверен с `ls`
+- [x] Найденные противоречия записаны FIX-NN и закрыты или переданы с решением — FIX-021…024 закрыты, FIX-025 → BL-081
+- [x] `make check` EXIT=0; states `feature_list.json` не менялись — 1234 passed, 4 skipped; feature_list.json не тронут
+- [x] Фичи закрыты или переданы: сессия без фичи — states не менялись, `feature_list.json` пуст в diff
 
 ## Ловушки
 
@@ -141,14 +141,23 @@ grep -c "^## FIX-" solution/FIXES.md; grep -n "ЗАКРЫТ\|ОТКРЫТ" solut
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- ARCH-GATE: N/A — документальная синхронизация канона по уже принятым решениям (D-040/D-045/ADR-012, ADR-005/010): границы модулей, зависимости, схема БД/ER и контуры развёртывания не меняются; новых архитектурных решений сессия не вводит — только фиксирует «цель vs факт» в docs/ и индексах
+- REVIEW-GATE: ✅ Ready to merge: Yes — ревью-1 `e569eb1..ca5b2d1` (With fixes 0C/6I/5M: версии в AGENTS/ARCHITECTURE, сеть `telemetry` vs `internal`, auth-режим frontend, ADR-012 в §9, закрытые BL как цель) → fix-волна `6b001d1` → re-review `ca5b2d1..6b001d1` Yes 0C/0I/1M (косметика «двери») → fix-2 `85aff9a`; итоговый диапазон `e569eb1..85aff9a`
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - **Task 1 — as-is/целевое:** `ARCHITECTURE.md` — live-наблюдаемость (S18) и eval-сет (S55) переведены в as-is, из «Целевое» убраны; цель — очередь/воркеры N1 (ADR-012) и k8s (BL-028 закрыт, реализации нет); `c4-l1` v1.5 — as-is-интерфейс CLI + веб-вход через Envoy (снят «целевой контур BL-047»); `c4-l2` v2.6 — писатель `query_trace` S49 (не BL-021), кэш S16 не рисуется, NetworkPolicy + ingress только от Envoy, `/metrics` — `agent-api`; новый `sequence-web-entry.md` v1.0 (страница → Envoy → agent-api, cookie-JWT, SSE, clarify/resume) — mmdc EXIT=0.
+  - **Task 2 — ADR и индексы:** ADR-005 v1.9 / ADR-010 v1.5 / ADR-012 v1.3 сверены с шапками; `arch-package` → v1.12, «Состав пакета» (prd v1.12, ADR-005/010/012, c4-l1 v1.5, c4-l2 v2.6, sequence-web-entry v1.0, er v1.14, security v2.6, observability v1.12, RISKS v1.3) и история S52–S56; `docs/README` — v1.12, 13 ADR; `diagrams/README` — sequence-web-entry. Битых ссылок 0 (было 8: `.drafts`-форматирование, ADR-012 → archive, audit-2026-11-23 path-only).
+  - **Task 3 — требования/продукт/риски:** prd v1.12 (§6 — где измерены NFR-1/2/6: 29 вопросов, success 0.50, p95 45.4 s на локальной модели; §8 — датасет построен, остаток BL-025; трассировка — ADR-001…013); PRODUCT — prd v1.12, eval-сет в Scope, SSO-формулировка (внешний IdP не делается, свой `auth` построен); RISKS v1.3 — R-S1 (дверь + guardrails S51), R-C2/R-C4 (живой сигнал S18 + замер S55), R-P1 (датасет построен).
+  - **Task 4 — harness-доки:** AGENTS.md — перечень `src/apps` (+auth_service, frontend_view, generate_auth_keys, eval_*), инфра (Neo4j + профили `gateway`/`observability`/`observability-alerts`), Tools & Permissions; AGENT-OPERATIONS — строка `milestone/v5` (D-045).
+  - **Task 5 — противоречия/качество:** FIX-021 (as-is/цель), FIX-022 (индексы), FIX-023 (bump ревизий S52–S55), FIX-024 (harness-доки), FIX-025 (комментарии «CLI/Streamlit» → BL-081); `quality-document.md` — строка `docs/` с S56. Попутно: в реестр бэклога добавлены отсутствовавшие строки BL-079/BL-080, назначения BL-074/075/077/078 уточнены «после ДЗ-06», три архивные ссылки реестра (BL-023/BL-047/BL-059) исправлены на `archive/`.
+  - **Ревью-контур:** `code-reviewer` ревью-1 `e569eb1..ca5b2d1` — With fixes 0C/6I/5M (устаревшие версии в AGENTS/ARCHITECTURE, сетевая сегментация `telemetry` вместо `internal`, auth-режим frontend, ADR-012 в §9, закрытые BL как цель) → fix-волна `6b001d1` → re-review `ca5b2d1..6b001d1` — **Yes** 0C/0I/1M (косметика «двери») → fix-2 `85aff9a`. Итоговый диапазон `e569eb1..85aff9a`.
+  - **Evidence:** `make check` EXIT=0 — 1234 passed, 4 skipped; mmdc: c4-l1, c4-l2, sequence-web-entry — EXIT=0; broken links: 0; `git grep streamlit` живых упоминаний 0 (9 — исторический `audit-2026-11-23.md`, не переписывается); `feature_list.json` не менялся.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - `audit-2026-11-23.md` затронут (2 строки — только цели ссылок: удалённый `run_sql_tool.py` и BL-016 → archive) ради self-check «битых ссылок 0»; выводы аудита и текст не менялись.
+  - Правка устаревших комментариев `src/` («CLI/Streamlit») не выполнена — заведён BL-081 (S56 без кода продукта; нужен ревью-контур кода).
+  - Строки BL-079/BL-080 отсутствовали в реестре бэклога (недочёт S55) — добавлены в S56 как гигиена реестра.
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/ (см. backlog/README.md)]
+  - BL-081 — устаревшие комментарии `interpret_result_node.py:5`, `domain/entities.py:155` (ближайшая сессия, трогающая эти файлы).
+  - BL-074/075/077/078 — назначение уточнено: после сдачи ДЗ-06, выпускная (D-040).

@@ -13,7 +13,7 @@ work, and resume cleanly.
 полные исторические спецификации (вне гита, **READ ONLY** — D-011). Полная историческая
 спецификация ДЗ-1 — `.docs/hw-01/README.md` (≈89 КБ, только чтение); живые прикладные
 требования — [docs/prd.md](docs/prd.md); `hw-01/README.md` — решение ДЗ-1 (≈42 КБ).
-Архитектурный пакет v1.9 (12 ADR, C4 L1–L3, FSM, ER, prd, security) — [docs/arch-package.md](docs/arch-package.md);
+Архитектурный пакет v1.12 (13 ADR, C4 L1–L3, FSM, ER, prd, security) — [docs/arch-package.md](docs/arch-package.md);
 краткие свёртки — [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PRODUCT.md](docs/PRODUCT.md).
 
 **Стек:** Python 3.13 · LangGraph · PostgreSQL (pgvector) · Neo4j (граф связей) · Valkey ·
@@ -88,7 +88,7 @@ If baseline verification is failing, repair that first — do not add new scope 
 - `docs/ARCHITECTURE.md`, `docs/PRODUCT.md`, `docs/quality-document.md` — topic docs
 - `docs/AGENT-OPERATIONS.md` — полный операционный объём ритуалов (граф веток вех, чеклист End of Session)
 - `docs/prd.md`, `docs/security.md`, `docs/observability.md`, `docs/model-card.md`, `docs/RISKS.md` — обвязка архитектурного пакета
-- `docs/adr/` — architecture decision records (реестр: ADR-001…011 + [шаблон](docs/adr/ADR-TEMPLATE.md))
+- `docs/adr/` — architecture decision records (реестр: ADR-001…013 + [шаблон](docs/adr/ADR-TEMPLATE.md))
 - `docs/diagrams/` — C4 L1/L2/L3, state FSM, sequence, ER-модель (каноническая)
 - `solution/` — план-сессий многосессионных проектов: индекс (`solution/sessions.md`), канон ([solution/sessions/S00_session.md](solution/sessions/S00_session.md)), журнал противоречий (`solution/FIXES.md`)
 
@@ -134,7 +134,7 @@ Required checks:
 
 - Tests: `./init.sh` → `uv sync --frozen` + `ruff check` + `ruff format --check` + `lint-imports` + `pytest`
 - Контракты импортов слоёв (S30): `uv run lint-imports` (или `make lint-imports`) — входит в `./init.sh`, нарушение границы слоёв роняет `make check` так же, как lint
-- Инфраструктура (PostgreSQL + Valkey) для тестов с БД: `make infra-up`; тесты без поднятой инфры скипаются с понятной причиной — `./init.sh` остаётся зелёным без Docker
+- Инфраструктура (PostgreSQL + Neo4j + Valkey) для тестов с БД: `make infra-up`; тесты без поднятой инфры скипаются с понятной причиной — `./init.sh` остаётся зелёным без Docker. Профили контура входа и наблюдаемости: `make infra-gateway-up` (Envoy + frontend/auth/agent-api), `make infra-obs-up` (`observability`: Jaeger/Prometheus/Grafana), `make infra-obs-alerts-up` (Alertmanager, опц.)
 - Одна фича: `make verify-feature F=<feat-XXX>`
 - CI (S30): `.github/workflows/ci.yml` — тот же `bash init.sh` поверх сервисов `docker-compose.yml` (`up -d --wait`) и миграций; прогон — только на `milestone/**` (пуш после слияния + PR с целью milestone); рабочие ветки (`feat-**`, `harness/**`) и `dev`/`main` CI не запускают — минуты Actions бесплатного тарифа ограничены (D-035), локальный рубеж перед пушем — полный `make check`
 
@@ -142,7 +142,7 @@ The repo is in a consistent state when `make check` exits 0.
 
 ## Architecture Boundaries
 
-Код-архитектура — по [code-architecture-draft §2](`.drafts/code-architecture-draft.md`) с поправкой D-009 (весь код в `src/`); см. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):
+Код-архитектура — по `code-architecture-draft.md` §2 (вне гита) с поправкой D-009 (весь код в `src/`); см. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):
 
 - `src/text_to_sql_agent/domain/` — сущности (AgentState, JoinPlan), value objects, ошибки: без внешних зависимостей, без IO, без LLM;
 - `src/text_to_sql_agent/application/ports/` — Protocol-интерфейсы стыков (LLMProvider, VectorStore, SchemaGraphStore, SQLExecutor, SemanticCache (целевой, S16 — порт не создан), Tracer, BudgetGuard);
@@ -151,7 +151,7 @@ The repo is in a consistent state when `make check` exits 0.
 - `src/text_to_sql_agent/orchestration/` — LangGraph: граф и условные переходы — только рёбра;
 - `src/text_to_sql_agent/config/` — pydantic-settings, единственная точка чтения env;
 - `src/text_to_sql_agent/composition/` — единственное место сборки зависимостей;
-- `src/apps/` — презентационный слой: cli.py, agent_api.py (HTTP v1 — SSE, `/livez`/`/readyz`/`/metrics`; S50), frontend.py (страницы `/login` и `/`: FastAPI + NiceGUI; прокси `/api/*` снят в S54 — маршрут держит Envoy), index_knowledge.py, sync_graph.py, plan_joins_demo.py, bench_retrieval.py;
+- `src/apps/` — презентационный слой: cli.py, agent_api.py (HTTP v1 — SSE, `/livez`/`/readyz`/`/metrics`; S50), auth_service.py (сервис `auth` — `/auth/login`, JWKS, `/auth/livez`; S53), frontend.py + frontend_view.py (страницы `/login` и `/`: FastAPI + NiceGUI; прокси `/api/*` снят в S54 — маршрут держит Envoy), generate_auth_keys.py (`make auth-keys`), index_knowledge.py, sync_graph.py, plan_joins_demo.py, bench_retrieval.py, eval_run.py + eval_dataset/eval_verifier/eval_report (eval-сет ДЗ-06, S55);
 - `src/migrations/` — Alembic: единственный способ создать/изменить схему БД (`make infra-migrate`); правка применённой миграции запрещена;
 - `src/tests/` — unit / integration / e2e (БД-тесты скипаются без инфры).
 
@@ -163,7 +163,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) и ADR-реестр ([docs/adr/
 
 - File edits: allowed inside project scope only (`src/`, `tests/`, `docs/`, `solution/`, инфра-файлы корня)
 - Shell: read/debug commands freely; destructive commands require explicit user approval
-- Docker: `make infra-up` / `make infra-down` разрешены без подтверждения (локальные контейнеры проекта); команды с удалением томов — по согласованию
+- Docker: `make infra-up` / `make infra-down` и профили `make infra-gateway-up` / `infra-gateway-down`, `make infra-obs-up` / `infra-obs-down`, `infra-obs-alerts-up` разрешены без подтверждения (локальные контейнеры проекта); команды с удалением томов — по согласованию
 - Сеть: LLM-вызовы — только к OpenAI-совместимому шлюзу: `LLM_BASE_URL` из `.env` или проектный дефолт (локальный LM Studio, D-020); произвольные адреса запрещены; из тестов — только моки, реальный шлюз в тестах не вызывается
 - MCP/integrations: document here when added
 
@@ -186,7 +186,7 @@ If running low on context, do not rush to finish — stop, update `progress.md`,
 
 ## Escalation
 
-- **Architecture decisions**: consult [arch-package.md](docs/arch-package.md) and the ADR index ([docs/adr/README.md](docs/adr/README.md), ADR-001…011 приняты); for complex trade-off decisions dispatch the `architect` subagent (`consult` mode: options + tradeoffs + recommendation, token-compact dispatch); significant decisions get a new ADR, otherwise ask the user
+- **Architecture decisions**: consult [arch-package.md](docs/arch-package.md) and the ADR index ([docs/adr/README.md](docs/adr/README.md), ADR-001…013 приняты); for complex trade-off decisions dispatch the `architect` subagent (`consult` mode: options + tradeoffs + recommendation, token-compact dispatch); significant decisions get a new ADR, otherwise ask the user
 - **Data changes**: sync `docs/diagrams/er-data-model.md` in the same commit as the migration/seed
 - **Unclear requirements**: check [docs/prd.md](docs/prd.md) (живые FR/NFR + трассировка) and [docs/PRODUCT.md](docs/PRODUCT.md); исторические детали — `.docs/hw-01/README.md` (READ ONLY, D-011; `hw-01/README.md` — только решение ДЗ); изменения требований фиксировать в prd.md + ADR, иначе ask the user
 - **Риски перед фичей**: свериться с [docs/RISKS.md](docs/RISKS.md) — какие риски затрагивает фича и что уже заложено в митигации
