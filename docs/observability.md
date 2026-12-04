@@ -150,8 +150,8 @@ OTel trace id текущего прогона (у `llm.*`/`graph.node` его в
 Долгоживущий процесс — `agent-api` (построен S50/feat-027, ADR-012) — держит
 `/metrics` (prometheus-экспортёр OTel
 SDK — тот же крошечный HTTP-сервер, что `/livez`/`/readyz`); Prometheus скрейбит
-напрямую, без коллектора (**S54:** из compose — `agent-api:8000` по сети `telemetry`
-двери; через Envoy `/metrics` не публикуется — 404). CLI-прогон живёт
+напрямую, без коллектора (**S54:** из compose — `agent-api:8000` по сети `telemetry`;
+через Envoy `/metrics` не публикуется — 404). CLI-прогон живёт
 секунды и не скрейбится: его телеметрия — OTLP-спаны (async-batch) и `query_trace`;
 вклад CLI-прогонов в счётчики — аналитическим слоем (`v_metrics_*`), не live-сериями
 (ADR-010 v1.2).

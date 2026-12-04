@@ -79,7 +79,7 @@ observability.md v1.0 закрепил отчётный минимум: трей
    телеметрии; Alertmanager — отдельный профиль `observability-alerts`.
 3. **Prometheus** — метрики: скрейп `/metrics` напрямую (без коллектора); источник —
    `agent-api` (v1.3; **v1.5 (S54):** из compose — `agent-api:8000` по сети `telemetry`
-   двери (уточнено S56); дверью `/metrics` отдаётся 404, `host.docker.internal` не используется);
+   (уточнено S56); дверью `/metrics` отдаётся 404, `host.docker.internal` не используется);
    CLI-прогоны в
    live-сериях не участвуют — их вклад виден аналитическим слоем `query_trace`
    (`v_metrics_*`); алерт-правила по симптомным сигналам observability.md §4. Названия и лейблы
