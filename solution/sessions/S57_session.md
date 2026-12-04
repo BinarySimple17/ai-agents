@@ -156,8 +156,62 @@ ls hw-06/*.png 2>/dev/null | wc -l; ls infra/observability/grafana/dashboards/ |
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - **Task 1 — прогон «ok»** через дверь (Envoy 127.0.0.1:8088 → agent-api, JWT-cookie
+    `auth_token`): SSE, `outcome=done`, 51.9 s, ответ «400 заказов», `LIMIT 1000`,
+    `thread_id=fdc4e8df…`, `trace_id=c7c7791fd305463196f8aba241fba8c2`. Файлы:
+    `run-ok-sse.txt` (HTTP+SSE целиком), `run-ok-trace.txt` (строка `query_trace`:
+    status=ok, 5 LLM-вызовов в node_timings), `run-ok-spans.txt` (17 спанов Jaeger).
+  - **Task 2 — остановка по бюджету**: `FSM_MAX_LLM_CALLS=1` (env-override, `.env` не
+    правился) → `Исход: budget_stop`, `run-budget-trace.txt`: `status=budget_stop`,
+    `incomplete=t`, 5.9 s. Дополнительно ₽-кап на ненулевых ценах: `run-budget-rub-*` —
+    адаптер отказал («бюджет исчерпан 0.09₽ из 0.00₽»), но терминал узла — `fail`;
+    расхождение с контрактом S15 → **BL-082** (вне скоупа, код не правился).
+  - **Task 3 — защита**: ACL/недоступная тема (u_logist → зарплаты) — `degrade`,
+    `validator_hallucination`, запись `agent_audit` (`run-guard-acl-sse.txt`,
+    `run-guard-audit.txt`); DDL- и DML-инъекции — `clarification`, SQL не строился и не
+    исполнялся (`run-guard-inject-*.txt`); SELECT INTO — clarification + runtime-проверка
+    deny-гейтов: `DROP/DELETE/UPDATE → DENIED`, `TestSelectIntoDeny` 4 passed
+    (`run-guard-validator.txt`).
+  - **Task 4 — метрики**: `metrics.txt` — прогоны за 2026-12-04 из `query_trace`,
+    `v_metrics_daily`/`v_metrics_per_node`, `/metrics` (agent-api), eval-сводка S55 с
+    сопоставлением NFR-1/2/6 (p95 51.3 s — порог превышен; ₽=0 — локальные цены;
+    ACL-leak=0, injections=0; headline скрыт health-гейтом).
+  - **Task 5 — README**: `hw-06/README.md` (18.2 КБ, 8 разделов) по рамке `hw-05`
+    (метрики/логирование/ограничение/защита/пример/eval/ограничения стенда/воспроизведение);
+    копия eval-отчёта S55 — `eval-report.md`.
+  - **Task 6 — точка сдачи**: дашборд `agent-overview` (JSON в репо); скриншот — куратор
+    (в образе Grafana нет image renderer — зафиксировано в `metrics.txt` §5); статусы
+    BL-001/023/028/047 проверены (закрыты), BL-025 переведён в «частично» (датасет S55 ✅,
+    CI-гейт — V6), RISKS v1.4, заведён BL-082.
+  - Верификация: `make check` EXIT=0 — 1237 passed, 1 skipped (с поднятой инфрой);
+    self-check сессии: run-ok-файлов 3, `budget_stop` в логах есть, guard-файлы по 1+
+    совпадению, `## ` разделов README 8, размер 18.2 КБ (< 23.4 КБ hw-05).
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - «Остановка по бюджету» — по капу LLM-вызовов (тот же гвард `routing.llm_guard` и тот же
+    терминал `budget_stop`+`incomplete`): ₽-кап на текущем коде пишется в state только
+    `interpret_result`/`degrade`, поэтому внутри `plan_joins` ошибка адаптера даёт `fail`
+    (найдено, BL-082; код вне скоупа сессии).
+  - Скриншот дашборда не снят: image renderer в `grafana:11.3.0` отсутствует; приложены
+    JSON дашборда и команда снятия (Task 6 допускает «подготовлен»).
+  - DDL/DML-инъекции защищены clarify-узлом (модель переспрашивает до генерации SQL), а не
+    отказом валидатора; отказ валидатора доказан runtime-проверкой deny-гейтов и тестами
+    SELECT INTO — обе линии описаны в README без завышения.
+  - Демо-пароль и dev-токен в командах воспроизведения читаются из `.env`
+    (`AUTH_DEMO_USERS` / `AGENT_DEV_TOKENS`), значения в артефакт не тиражируются.
+    Самопроверка `grep -l -iE "password|api_key|BEGIN PRIVATE" hw-06/*` → 2 файла:
+    README (имя поля формы `password`) и `metrics.txt` (имя env-переменной
+    `GRAFANA_ADMIN_PASSWORD`); по логам (`hw-06/run-*.txt`) совпадений 0 — значений
+    секретов/PII в артефакте нет.
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/ (см. backlog/README.md)]
+  - **BL-082** — ₽-кап внутри узла даёт `fail` вместо `budget_stop`; сопроводительная сессия
+    по команде владельца (прецедент S24).
+  - **Screenshot дашборда** — куратор (JSON и команда снятия приложены).
+  - **BL-025 (остаток)** — CI-гейт N4 и «две руки» baseline — выпускная V6.
+  - **Точка сдачи**: артефакт `hw-06/` готов; пуш `milestone/v5` и заморозка ДЗ-06 —
+    по команде владельца (D-042; линия отреза после S52 не понадобилась — S53/S54 исполнены).
+  - **Уходит в выпускную (V6)**: S37/S38 (харнесс-долг D-040); BL-067 (волны разделения
+    БД по ADR-013); BL-018 (прод-фронтенд/SPA); очередь и воркеры по ADR-012 (этап B,
+    BL-070/071 — потоковый `token`, персистентный ₽-кап на resume); BL-079 (инъекции
+    2-го порядка); BL-024/BL-025 (constrained decoding, CI-гейт N4, «две руки»);
+    BL-081 (устаревшие комментарии); BL-082 (сопроводительная сессия ₽-капа).
+
