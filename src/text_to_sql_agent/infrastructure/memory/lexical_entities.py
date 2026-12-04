@@ -53,10 +53,12 @@ def _split_phrases(text: str) -> list[str]:
 
 
 def glossary_aliases(content: str) -> tuple[str, ...]:
-    """Термин раздела + блоки `Синонимы:` → плоский список фраз (дубли убраны).
+    """Термин раздела + блок `Синонимы:` → плоский список фраз (дубли убраны).
 
-    Карта остаётся данными: таблицы фразы — заголовок раздела и `referenced_tables`
-    документа (их уже отфильтровал SQL прав до слияния, D-026/Ловушки-2).
+    Блок — маркер и строки-продолжения до пустой строки/заголовка (кураторские
+    списки переносятся). Карта остаётся данными: таблицы фразы — заголовок раздела
+    и `referenced_tables` документа (их уже отфильтровал SQL прав до слияния,
+    D-026/Ловушки-2).
     """
     aliases: list[str] = [match.group(1).strip() for match in SECTION_RE.finditer(content)]
     collecting = False
@@ -76,7 +78,11 @@ def glossary_aliases(content: str) -> tuple[str, ...]:
 
 
 def _token_matches(alias_token: str, question_token: str) -> bool:
-    """Словоформы одного слова: равно или общий префикс ≥ min(длин)−1 и ≥ _MIN_PREFIX."""
+    """Словоформы одного слова: равно или общий префикс ≥ min(длин)−1 и ≥ _MIN_PREFIX.
+
+    Хвост длиннее `_MAX_WORD_FORM_TAIL` — уже другая основа (наречие/прилагательное
+    от того же корня), не словоформа.
+    """
     if alias_token == question_token:
         return True
     if abs(len(alias_token) - len(question_token)) > _MAX_WORD_FORM_TAIL:
