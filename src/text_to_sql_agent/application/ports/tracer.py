@@ -85,6 +85,11 @@ PAYLOAD_JOIN_EDGES = "join_edges"
 PAYLOAD_JOIN_FROM = "from"
 PAYLOAD_JOIN_TO = "to"
 PAYLOAD_COST_RUB = "cost_rub"
+# Ключи payload вердиктов (проекция `step` в composition.run_events):
+# plan_joins.verdict — кандидаты после ACL; execute.probe — вердикт и счётчики.
+PAYLOAD_CANDIDATE_TABLES = "candidate_tables"
+PAYLOAD_VERDICT = "verdict"
+PAYLOAD_COUNTS = "counts"
 # FSM generate_sql (S10): вердикт генератора (sql/fail, эскалация M1) + сбой —
 # payload факты (outcome/llm_calls/escalated/tables), БЕЗ SQL-текста (D-022-аналог)
 EVENT_GENERATE_SQL_VERDICT = "generate_sql.verdict"

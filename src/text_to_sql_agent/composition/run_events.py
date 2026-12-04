@@ -25,7 +25,9 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_PLAN_JOINS_VERDICT,
     EVENT_SKELETON_BUILT,
     EVENT_VALIDATE_SQL_VERDICT,
+    PAYLOAD_CANDIDATE_TABLES,
     PAYLOAD_COST_RUB,
+    PAYLOAD_COUNTS,
     PAYLOAD_EXIT_KIND,
     PAYLOAD_JOIN_EDGES,
     PAYLOAD_JOIN_FROM,
@@ -35,6 +37,7 @@ from text_to_sql_agent.application.ports.tracer import (
     PAYLOAD_OUTCOME,
     PAYLOAD_RETRY_COUNT,
     PAYLOAD_TABLES,
+    PAYLOAD_VERDICT,
 )
 
 STEP_PHASE_ENTER = "enter"
@@ -97,13 +100,13 @@ def build_step_event(trace: Any) -> dict[str, Any] | None:
         step = {
             "node": _VERDICT_NODES[event],
             "verdict": _as_text(payload.get(PAYLOAD_OUTCOME)),
-            "tables": _name_rows(payload.get("candidate_tables")),
+            "tables": _name_rows(payload.get(PAYLOAD_CANDIDATE_TABLES)),
         }
     elif event == EVENT_EXECUTE_PROBE:
         step = {
             "node": _VERDICT_NODES[event],
-            "verdict": _as_text(payload.get("verdict")),
-            "tables": _counted_rows(payload.get("counts")),
+            "verdict": _as_text(payload.get(PAYLOAD_VERDICT)),
+            "tables": _counted_rows(payload.get(PAYLOAD_COUNTS)),
         }
     elif event in _VERDICT_NODES:
         verdict_key = "error_class" if event == EVENT_DIAGNOSE_VERDICT else PAYLOAD_OUTCOME

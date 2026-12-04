@@ -31,6 +31,7 @@ from text_to_sql_agent.orchestration.routing import (
     FLAG_PLAN_JOINS_CLARIFY,
     FLAG_PLAN_JOINS_INVALID,
     FLAG_RETRY_PLAN_JOINS,
+    FLAG_RETRY_TARGET,
     LLM_NODES,
     MAX_NODE_RETRIES,
     TRANSITION_FLAGS,
@@ -1574,7 +1575,7 @@ class TestNodeExitTrace:
     def test_entry_is_minimal_and_exit_carries_facts(self) -> None:
         tracer = _RecordingTracer()
         binder = _content_binder("plan_joins", lambda state: {"outcome": None}, tracer)
-        binder({"retry_count": 2})
+        binder({"retry_count": 2, "route_flags": {FLAG_RETRY_TARGET: "plan_joins"}})
         entry, exit_ = tracer.records
         assert entry.event == EVENT_GRAPH_NODE
         assert entry.payload == {"node": "plan_joins"}  # вход не расширен
@@ -1584,6 +1585,14 @@ class TestNodeExitTrace:
         assert exit_.payload["retry_count"] == 2  # гейт, не порядковый llm-вызов
         assert isinstance(exit_.payload["latency_ms"], int)
         assert exit_.payload["latency_ms"] >= 0
+
+    def test_stale_retry_count_is_not_attached_to_other_nodes(self) -> None:
+        """retry_count валиден только для активной цели ретрая (routing)."""
+        tracer = _RecordingTracer()
+        binder = _content_binder("validate_sql", lambda state: {"outcome": None}, tracer)
+        binder({"retry_count": 2, "route_flags": {FLAG_RETRY_TARGET: "generate_sql"}})
+        exit_ = [record for record in tracer.records if record.event == EVENT_GRAPH_NODE_EXIT][0]
+        assert exit_.payload["retry_count"] == 0
 
     def test_exception_marks_error_and_propagates(self) -> None:
         tracer = _RecordingTracer()

@@ -162,13 +162,20 @@ def _content_binder(
             exit_kind = EXIT_KIND_ERROR
             raise
         finally:
+            # retry_count валиден только для активной цели ретрая (routing.
+            # attempts_used): после успешного цикла счётчик остаётся в state и
+            # прилип бы к последующим узлам как «повтор N».
+            flags = state.get("route_flags") or {}
+            retry_count = (
+                (state.get("retry_count") or 0) if flags.get(FLAG_RETRY_TARGET) == name else 0
+            )
             _trace(
                 tracer,
                 EVENT_GRAPH_NODE_EXIT,
                 {
                     PAYLOAD_NODE: name,
                     PAYLOAD_LATENCY_MS: round((time.perf_counter() - started) * 1000),
-                    PAYLOAD_RETRY_COUNT: state.get("retry_count") or 0,
+                    PAYLOAD_RETRY_COUNT: retry_count,
                     PAYLOAD_EXIT_KIND: exit_kind,
                 },
             )

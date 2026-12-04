@@ -29,6 +29,7 @@ from uuid import uuid4
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_PLAN_JOINS_UNAVAILABLE,
     EVENT_PLAN_JOINS_VERDICT,
+    PAYLOAD_CANDIDATE_TABLES,
     Tracer,
 )
 from text_to_sql_agent.application.services.plan_joins_service import (
@@ -145,7 +146,7 @@ def make_plan_joins_node(
                         "user_id": user_id,
                         "outcome": result.outcome.value,
                         "graph_version": result.graph_version,
-                        "candidate_tables": result.candidate_tables,
+                        PAYLOAD_CANDIDATE_TABLES: result.candidate_tables,
                         "hit_edge_ids": result.hit_edge_ids,
                     },
                 )

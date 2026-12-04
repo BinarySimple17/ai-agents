@@ -57,7 +57,6 @@ from text_to_sql_agent.composition.frontend_runtime import (
     LOGIN_MODE_AUTH,
     LOGIN_MODE_DEV,
     FrontendRuntime,
-    is_loopback_host,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -394,7 +393,9 @@ def create_app(*, runtime: FrontendRuntime | None = None) -> FastAPI:
             path=COOKIE_PATH,
             httponly=True,
             samesite="lax",
-            secure=not is_loopback_host(host_runtime.settings.frontend_host),
+            # Одна cookie — один механизм флага (S58): настройка Settings, а не
+            # производная от bind-хоста (иначе dev и auth ставят флаг по-разному).
+            secure=host_runtime.settings.frontend_cookie_secure,
         )
         return response
 
@@ -559,13 +560,25 @@ def _build_agent_ui(
         if key == "cost":
             cost_label.set_visibility(visible)
 
+    # Защита от обратной связи: full_mode — индикатор «все включены», его
+    # программное обновление не должно каскадом гасить/включать все разделы.
+    syncing = {"busy": False}
+
     def toggle(key: str, value: bool) -> None:
         apply_section(key, value)
         persist(key, value)
+        if not syncing["busy"]:
+            syncing["busy"] = True
+            try:
+                full_mode.set_value(all(sw.value for sw in inspector_switches.values()))
+            finally:
+                syncing["busy"] = False
 
     def apply_all(value: bool) -> None:
         # set_value меняет значение каждого switch → его обработчик сам скроет
         # панель и запишет настройку; повторное значение события не порождает.
+        if syncing["busy"]:
+            return
         for switch in inspector_switches.values():
             switch.set_value(value)
 
@@ -663,6 +676,7 @@ class _StageTree:
     entered: dict[str, float] = field(default_factory=dict)
     active: str | None = None
     failed: str | None = None
+    escalated: str | None = None
     # Факты панелей инспектора (Task 3): только белый список кадра `step`.
     tables: dict[str, Any] = field(default_factory=dict)
     join_edges: list[dict[str, str]] = field(default_factory=list)
@@ -694,6 +708,8 @@ class _StageTree:
         if self.active is not None:
             self._stop(self.active, now)
         self.failed = None
+        if node == self.escalated:
+            self.escalated = None  # пауза снята резюмом — узел снова в работе
         self.visits.append(node)
         self.entered[node] = now
         self.active = node
@@ -701,13 +717,21 @@ class _StageTree:
         self._render()
 
     def finish(self, *, failed: bool = False) -> None:
-        """Терминальный кадр: закрыть визит; провал — отметка `fail`."""
+        """Терминальный кадр: закрыть визит; провал — отметка `fail`.
+
+        К терминалу последний узел обычно уже закрыт кадром `exit`: строку
+        провала помечаем по последнему визиту (иначе `fail`/`rejected`/
+        `budget_stop`/`clarification` не оставляли бы следа в дереве).
+        """
         now = self.clock()
+        node: str | None = None
         if self.active is not None:
             node = self.active
             self._stop(node, now)
-            if failed:
-                self.failed = node
+        elif self.visits:
+            node = self.visits[-1]
+        if failed and node is not None:
+            self.failed = node
         self.active = None
         self._render()
 
@@ -720,6 +744,7 @@ class _StageTree:
         self.entered.clear()
         self.active = None
         self.failed = None
+        self.escalated = None
         self.tables.clear()
         self.join_edges.clear()
         self.decisions.clear()
@@ -751,7 +776,9 @@ class _StageTree:
         if extras:
             current = row.detail.text
             row.detail.set_text(" · ".join([current, *extras]) if current else " · ".join(extras))
-        if verdict == "error":
+        if verdict == "paused":
+            self.escalated = node  # пауза clarify — единственная эскалация канона
+        elif verdict == "error":
             self.failed = node
         self._render()
 
@@ -794,7 +821,12 @@ class _StageTree:
         self.rows[node].timing.set_text(duration_text(now - started))
 
     def _render(self) -> None:
-        for stage in stage_rows(self.visits, active=self.active, failed=self.failed):
+        for stage in stage_rows(
+            self.visits,
+            active=self.active,
+            failed=self.failed,
+            escalated=self.escalated,
+        ):
             row = self.rows.get(stage.node)
             if row is not None:
                 row.row.classes(replace=f"stage-row state-{stage.state}")
@@ -854,6 +886,11 @@ class _Panels:
         self._fill("decisions", _decision_lines(tree.decisions, outcome))
         self._fill("cost", _cost_lines(tree.cost_rub))
 
+    def reset(self, tree: _StageTree) -> None:
+        """Новый прогон: все панели (включая «Поля») — снова пустые."""
+        self.refresh(tree)
+        self._fill("fields", [])
+
     def show_result(
         self,
         tree: _StageTree,
@@ -861,6 +898,12 @@ class _Panels:
         *,
         outcome: str | None = None,
     ) -> None:
+        """Итог: обновить факты и «Поля» — смысл связей из контракта ответа.
+
+        `answer.usage_notes` — строки «таблица.поле → таблица» от
+        interpret_result (смысл рёбер плана); отдельного потока полей в `step`
+        нет (`StepEvent.fields` зарезервирован).
+        """
         self.refresh(tree, outcome=outcome)
         notes = [
             line.strip()
@@ -898,7 +941,7 @@ class _PageUi:
         self.result.clear()
         self.clarify.clear()
         self.tree.reset()
-        self.panels.refresh(self.tree)
+        self.panels.reset(self.tree)
         self.cost_label.set_text("")
         self.send.set_enabled(False)
         self.status.set_text("Запрос отправлен — ждём этапы прогона…")

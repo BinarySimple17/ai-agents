@@ -143,14 +143,17 @@ def stage_rows(
     *,
     active: str | None = None,
     failed: str | None = None,
+    escalated: str | None = None,
 ) -> list[StageRow]:
     """Собрать строки дерева по статической карте FSM и истории визитов.
 
     `visits` — содержательные узлы в порядке входа (`graph.node`); `active` —
-    текущий узел; `failed` — узел с подтверждённым отказом. Повторный визит
-    узла — `retry`; использованный `clarify` остаётся `escalated` (эскалация
-    подсвечивается, а не растворяется в «done»). Неизвестный узел показывается
-    как есть и встаёт после карты — место и подпись не выдумываются.
+    текущий узел; `failed` — узел с подтверждённым отказом; `escalated` — узел,
+    остановленный паузой (`exit_kind=paused`, clarify). Clarify исполняется
+    классификатором в каждом прогоне, поэтому «эскалация» — только факт паузы,
+    а не любой визит; его повторный визит после резюма — механика interrupt,
+    а не retry. Повторный визит прочих узлов — `retry`; неизвестный узел
+    показывается как есть и встаёт после карты — место и подпись не выдумываются.
     """
     counts = Counter(visits)
     known = set(STAGE_ORDER)
@@ -159,15 +162,16 @@ def stage_rows(
     rows: list[StageRow] = []
     for node in order:
         count = counts.get(node, 0)
+        retryable = node != ESCALATION_NODE
         if node == failed:
             state = STAGE_FAIL
-        elif node == ESCALATION_NODE and count:
+        elif node == escalated:
             state = STAGE_ESCALATED
         elif node == active:
-            state = STAGE_RETRY if count > 1 else STAGE_ACTIVE
-        elif count > 1:
+            state = STAGE_RETRY if retryable and count > 1 else STAGE_ACTIVE
+        elif retryable and count > 1:
             state = STAGE_RETRY
-        elif count == 1:
+        elif count:
             state = STAGE_DONE
         else:
             state = STAGE_IDLE
