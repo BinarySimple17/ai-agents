@@ -34,9 +34,9 @@
 
 - [x] S55 закрыта: `grep -n "| S55 |" solution/sessions.md` → ✅ 2026-12-04 (файл — в `sessions/archive/`)
 - [x] S56 закрыта: `grep -n "| S56 |" solution/sessions.md` → ✅ 2026-12-04 (файл — в `sessions/archive/`)
-- [ ] `make check` зелёный (baseline репозитория)
+- [x] `make check` зелёный (baseline репозитория) — EXIT=0, 1237 passed, 1 skipped (до и после фикс-волн)
 - [x] Фичи-зависимости полей «Фичи» уже в state=passing (сессия без фичи; active-фич нет — WIP свободен)
-- [ ] Стек поднят целиком: `make infra-up && make infra-migrate && make infra-obs-up && make infra-gateway-up` → OK; сервисы запущены (вариант отреза — без `infra-gateway-up` и сервиса `auth`: S53/S54 перенесены, D-045)
+- [x] Стек поднят целиком: `make infra-up && make infra-migrate && make infra-obs-up && make infra-gateway-up` → OK (gateway 127.0.0.1:8088 healthy; профиль отреза не применялся — S53/S54 исполнены)
 - [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
 
 ## Задачи
@@ -130,13 +130,13 @@ ls hw-06/*.png 2>/dev/null | wc -l; ls infra/observability/grafana/dashboards/ |
 
 ## Критерии приёмки
 
-- [ ] Критерии OTUS закрыты и видны в README: метрики заданы (пороги, где смотреть), ограничение и защита реализованы (ссылки на код и логи), лог выполнения приложен
-- [ ] Обязательные прогоны (ok и остановка по бюджету) и сцены защиты приложены с логами и метриками; каждый лог получен командой из «Как воспроизвести»
-- [ ] Скриншот дашборда приложен либо подготовлен к снятию (JSON дашборда в репо, команда снятия)
-- [ ] В логах нет секретов и PII (grep-проверка в отчёте); сырых текстов ошибок БД в пользовательском stdout нет (S33/A7)
-- [ ] README самодостаточен и ужат; ссылки на код и канон рабочие
-- [ ] `make check` EXIT=0; states `feature_list.json` не менялись
-- [ ] Фичи закрыты или переданы: сессия-«закрывает» — все свои фичи в state=passing с evidence (`make verify-feature F=<id>` для каждой); сессия-«продолжает» — фича остаётся active с allowlist (`bash scripts/clean-state-check.sh . <id>`), продолжение зафиксировано в `progress.md`
+- [x] Критерии OTUS закрыты и видны в README: метрики/пороги (§Метрики), ограничение (§Ограничение), защита (§Защита), лог выполнения (§Логирование + run-ok-*)
+- [x] Обязательные прогоны (ok, budget) и сцены защиты приложены с логами/метриками; каждый лог — командой из «Как воспроизвести» (валидатор — `repro_validator.py`)
+- [x] Скриншот подготовлен к снятию: JSON дашборда в репо, команда снятия в `metrics.txt` §5 (image renderer в образе Grafana отсутствует)
+- [x] В логах нет секретов/PII (grep в отчёте: `run-*.txt` — 0); сырых текстов ошибок БД в stdout нет (S33/A7)
+- [x] README самодостаточен и ужат (19.8 КБ < 23.4 КБ hw-05); ссылки на код проверены ревью
+- [x] `make check` EXIT=0 — 1237 passed, 1 skipped; states `feature_list.json` не менялись
+- [x] Фичи: сессия без фичи (`—`) — states не менялись; WIP свободен
 
 ## Ловушки
 
@@ -170,13 +170,14 @@ ls hw-06/*.png 2>/dev/null | wc -l; ls infra/observability/grafana/dashboards/ |
     `validator_hallucination`, запись `agent_audit` (`run-guard-acl-sse.txt`,
     `run-guard-audit.txt`); DDL- и DML-инъекции — `clarification`, SQL не строился и не
     исполнялся (`run-guard-inject-*.txt`); SELECT INTO — clarification + runtime-проверка
-    deny-гейтов: `DROP/DELETE/UPDATE → DENIED`, `TestSelectIntoDeny` 4 passed
+    deny-гейтов: `DROP/DELETE/UPDATE/INSERT` → отказ по форме (`hallucination`, текст не исполняется),
+    `SELECT … INTO` → `DENIED`; `TestSelectIntoDeny` 4 passed
     (`run-guard-validator.txt`).
   - **Task 4 — метрики**: `metrics.txt` — прогоны за 2026-12-04 из `query_trace`,
     `v_metrics_daily`/`v_metrics_per_node`, `/metrics` (agent-api), eval-сводка S55 с
     сопоставлением NFR-1/2/6 (p95 51.3 s — порог превышен; ₽=0 — локальные цены;
     ACL-leak=0, injections=0; headline скрыт health-гейтом).
-  - **Task 5 — README**: `hw-06/README.md` (18.2 КБ, 8 разделов) по рамке `hw-05`
+  - **Task 5 — README**: `hw-06/README.md` (19.8 КБ, 8 разделов) по рамке `hw-05`
     (метрики/логирование/ограничение/защита/пример/eval/ограничения стенда/воспроизведение);
     копия eval-отчёта S55 — `eval-report.md`.
   - **Task 6 — точка сдачи**: дашборд `agent-overview` (JSON в репо); скриншот — куратор
@@ -185,7 +186,7 @@ ls hw-06/*.png 2>/dev/null | wc -l; ls infra/observability/grafana/dashboards/ |
     CI-гейт — V6), RISKS v1.4, заведён BL-082.
   - Верификация: `make check` EXIT=0 — 1237 passed, 1 skipped (с поднятой инфрой);
     self-check сессии: run-ok-файлов 3, `budget_stop` в логах есть, guard-файлы по 1+
-    совпадению, `## ` разделов README 8, размер 18.2 КБ (< 23.4 КБ hw-05).
+    совпадению, `## ` разделов README 8, размер 19.8 КБ (< 23.4 КБ hw-05).
 - Отклонения от плана:
   - «Остановка по бюджету» — по капу LLM-вызовов (тот же гвард `routing.llm_guard` и тот же
     терминал `budget_stop`+`incomplete`): ₽-кап на текущем коде пишется в state только
@@ -214,4 +215,3 @@ ls hw-06/*.png 2>/dev/null | wc -l; ls infra/observability/grafana/dashboards/ |
     BL-070/071 — потоковый `token`, персистентный ₽-кап на resume); BL-079 (инъекции
     2-го порядка); BL-024/BL-025 (constrained decoding, CI-гейт N4, «две руки»);
     BL-081 (устаревшие комментарии); BL-082 (сопроводительная сессия ₽-капа).
-

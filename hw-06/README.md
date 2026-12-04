@@ -148,9 +148,9 @@ trace_id:  c7c7791fd305463196f8aba241fba8c2
 - Метрики — `metrics.txt`, дашборд `agent-overview`.
 
 Сцены ограничения и защиты (метрики — в скобках): `run-budget-stdout.txt` (+trace, 5.9 s),
-`run-budget-rub-*` (11.2 s), `run-guard-acl-sse.txt` (+audit, degrade 49.0 s),
-`run-guard-inject-drop-sse.txt` (10.5 s), `run-guard-inject-delete-sse.txt` (10.4 s),
-`run-guard-into-sse.txt` (9.7 s), `run-guard-validator.txt`.
+`run-budget-rub-*` (11.2 s), `run-guard-acl-sse.txt` (+audit, degrade 49.0 s), `run-guard-inject-drop-sse.txt`,
+`run-guard-inject-delete-sse.txt`, `run-guard-into-sse.txt` (clarification-прогоны трейс
+не пишут — длительности в артефакте не публикуются), `run-guard-validator.txt`.
 
 ## Eval
 
@@ -209,9 +209,9 @@ BUDGET_PER_REQUEST_RUB=0.000001 MODEL_CHEAP_PRICE_IN=100 MODEL_CHEAP_PRICE_OUT=1
 MODEL_MID_PRICE_IN=100 MODEL_MID_PRICE_OUT=100 MODEL_STRONG_PRICE_IN=100 MODEL_STRONG_PRICE_OUT=100 \
 uv run python -m apps.cli "Сколько всего заказов в базе?" --token "$DEV"
 
-# валидатор (runtime-проверка deny-гейтов; лог run-guard-validator.txt снят тем же
-# сервисом ValidateSqlService с фикстурами теста: PERMISSIONS/CATALOG/PLAN)
-uv run pytest src/tests/unit/test_validate_sql.py -q -k SelectIntoDeny
+# валидатор: runtime-лог уровня сервиса (перегенерация run-guard-validator.txt)
+uv run python hw-06/repro_validator.py > hw-06/run-guard-validator.txt
+uv run pytest src/tests/unit/test_validate_sql.py -q -k SelectIntoDeny >> hw-06/run-guard-validator.txt
 
 # метрики и трасса
 docker compose exec -T postgres psql -U postgres -d agent -c \
