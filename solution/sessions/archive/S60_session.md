@@ -1,6 +1,6 @@
 # S60 — Покрытие плана сущностями вопроса: планировщик и clarify
 
-Этап: агентный контур V5 (починка планировщика по итогам демо) | Владелец: агент | Зависимости: S08, S09, S10, S33, S55 | Оценка: 2 | Статус: ◐ в работе
+Этап: агентный контур V5 (починка планировщика по итогам демо) | Владелец: агент | Зависимости: S08, S09, S10, S33, S55 | Оценка: 2 | Статус: ✅ 2026-12-04
 Фичи: feat-034 — Покрытие плана сущностями вопроса (планировщик соединений); их dependencies (feat-008, feat-009, feat-010, feat-023, feat-032) уже в passing
 Роль по фиче: закрывает feat-034 — финальная сессия, через make verify-feature
 
@@ -199,8 +199,10 @@ observability, D-046). Layer 3: q03 `done` (COUNT=100); q09 — план 4 та�
       демо-вопрос (5 сущностей) — декомпозиция `plan_query`, не S60.
 - [x] `JoinPlan`, `build_skeleton`, `validate_join_plan` не изменены (цепочка ≤ 4 таблиц).
 - [x] `make check` зелёный (2026-12-04, 1293 passed, 1 skipped; до fix-волны — 1290/1).
-- [ ] `make verify-feature F=feat-034` — после ревью.
-- [ ] Ревью `code-reviewer` по диапазону `BASE..HEAD` пройдено, Critical закрыты.
+- [x] `make verify-feature F=feat-034` — PASS, 175 passed; evidence в `feature_list.json`
+      (`state=passing`, scripts/verify-feature.sh).
+- [x] Ревью `code-reviewer` по диапазону `4239f0b..ec8af8b` пройдено: 1-е — With fixes 0C/3I/8M,
+      re-review — **Ready to merge: Yes** 0C/0I/4M; Critical нет, Important закрыты fix-волной.
 
 ## Ловушки
 
@@ -257,7 +259,7 @@ observability, D-046). Layer 3: q03 `done` (COUNT=100); q09 — план 4 та�
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ needs-decision → rulings Q1–Q5 внесены, findings F1–F4 закрыты — solution/sessions/S60_session.md
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ Ready to merge: Yes — re-review 0C/0I/4M (fix-волна 84aec71, minor ec8af8b), диапазон 4239f0b..ec8af8b
 
 ## Отчёт по сессии (заполняется по факту)
 
@@ -282,7 +284,8 @@ observability, D-046). Layer 3: q03 `done` (COUNT=100); q09 — план 4 та�
     docstring `JoinPlan.assumptions`, добавлены ACL/bridge/диагностика-тесты.
   - Доки: ADR-006 §4 (v1.12), указатели ADR-003 §4 / ADR-007 §4, PRD FR-2,
     `state-agent.md`, `sequence-query.md`, `c4-l3-agent.md`, `observability.md`, D-046.
-  - Возможности: `make check` EXIT=0 — 1293 passed, 1 skipped; живой q03 `done` (100 заказов).
+  - Возможности: `make check` EXIT=0 — 1293 passed, 1 skipped; живой q03 `done` (100 заказов);
+    `make verify-feature F=feat-034` — PASS (175 passed), `state=passing`.
 - Отклонения от плана:
   - **Генератор/валидатор (вне Task 1–3):** попутные правки промпта `generate_sql_service.py`
     и хинта fanout в `sql_validation.py`, сделанные при live-отладке q09, **откачены** по
