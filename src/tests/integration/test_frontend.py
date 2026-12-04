@@ -903,6 +903,45 @@ def test_answer_blocks_keep_line_breaks(api) -> None:
     assert all("whitespace-pre-wrap" in label.classes for label in labels)
 
 
+def test_failed_outcome_uses_error_chip(api) -> None:
+    """Important ревью-2: терминальный отказ — короткий чип «Ошибка», не «Готово»."""
+    _, _, page, dispatch = _open_page(api)
+    dispatch({"type": "result", "payload": {"outcome": "fail", "error": {"class": "X"}}})
+    assert page.status.text == "Ошибка"
+    assert page.chip.props.get("data-status") == "fail"
+
+
+def test_resume_uses_short_chip_and_runline(api) -> None:
+    """Important ревью-2: путь resume не кладёт длинную фразу в чип."""
+    _, page_client, page, _ = _open_page(api)
+    with page_client.layout:
+        page.resume_run("thread-1", "ответ")
+    assert page.status.text == "Выполняется"
+    assert "Ответ отправлен" in page.runline.text
+
+
+def test_cost_section_wraps_answer_foot_and_hides_shell(api) -> None:
+    """Important ревью-2: hide-cost прячет и топбар, и стоимость карточки."""
+    _, page_client, page, dispatch = _open_page(api)
+    dispatch(
+        {
+            "type": "result",
+            "payload": {"outcome": "done", "answer": {"text": "ответ", "cost_rub": 0.5}},
+        }
+    )
+    foot = [node for node in _collect(page.result) if "cost-inline" in node.classes]
+    assert foot, "стоимость карточки должна быть внутри .cost-inline"
+    cost_switch = next(
+        switch
+        for switch in _collect(page_client.layout)
+        if isinstance(switch, ui.switch) and switch.text == "Стоимость"
+    )
+    with page_client.layout:
+        cost_switch.set_value(False)
+    shell = next(node for node in _collect(page_client.layout) if node.props.get("id") == "ac")
+    assert "hide-cost" in shell.classes
+
+
 def test_switch_persists_setting_in_server_session(api) -> None:
     """Minor ревью: путь switch → SessionStore.set_setting + индикатор режима."""
     client, page_client, _, _ = _open_page(api)

@@ -219,12 +219,13 @@ OUTCOME_CHIP_LABELS: dict[str, str] = {
     "clarification": "нужно уточнение",
 }
 
-# Геометрия графа связей (px): фиксированные узлы двух колонок, линии считаются
-# по координатам; ширина инспектора позволяет 160 + 128.
+# Геометрия графа связей (px): звезда — две колонки, цепочка — один столбец с
+# локтем в жёлобе; линии считаются по координатам. Ширина инспектора — 160 + 128.
 _GRAPH_NODE_W = 128
 _GRAPH_NODE_H = 24
 _GRAPH_ROW_H = 40
 _GRAPH_GUTTER = 16
+_GRAPH_MIN_ELBOW_H = 8.0
 _GRAPH_RIGHT_X = 160
 
 # Иконки узлов (Material, доступны в NiceGUI/Quasar): ближайшие по смыслу
@@ -834,6 +835,7 @@ _PAGE_STYLE = """
 #ac .workspace { width: 100%; flex: 1; }
 .nicegui-content { width: 100%; align-items: stretch !important;
   padding: 0 !important; gap: 0 !important; }
+html, body { color-scheme: light dark; }
 body { margin: 0; background: light-dark(#f2f0eb, #0f1215); }
 #ac .q-toggle { font-size: 28px; min-height: 0; padding: 2px 0; }
 #ac .q-toggle__inner { font-size: 28px; }
@@ -1686,7 +1688,7 @@ class _Panels:
     max_log_lines: int = 12
 
     def refresh(self, tree: _StageTree, *, outcome: str | None = None) -> None:
-        self._fill_log(tree.log_lines[-self.max_log_lines :])
+        self._fill_log(tree.log_lines)
         self._fill_tables(tree.tables)
         self._fill_joins(tree.join_edges)
         self._fill("decisions", _decision_lines(tree.decisions, outcome))
@@ -1708,6 +1710,7 @@ class _Panels:
             return
         body.clear()
         self._count("log", len(lines))
+        lines = lines[-self.max_log_lines :]
         if not lines:
             self._empty(body)
             return
@@ -1778,7 +1781,7 @@ class _Panels:
                     for source, target in pairs:
                         y1 = positions[source][1] + _GRAPH_NODE_H / 2
                         y2 = positions[target][1] + _GRAPH_NODE_H / 2
-                        top, height = min(y1, y2), max(abs(y2 - y1), 8.0)
+                        top, height = min(y1, y2), max(abs(y2 - y1), _GRAPH_MIN_ELBOW_H)
                         elbow = ui.element("span").classes("rel-edge-elbow")
                         elbow.style(
                             f"left: {_GRAPH_NODE_W}px; top: {top:.1f}px; "
@@ -1949,20 +1952,30 @@ class _PageUi:
                 if not text or not thread_id:
                     return
                 submit.set_enabled(False)
-                self.status.set_text("Ответ отправлен — ждём продолжение прогона…")
-                ui.run_javascript(
-                    f"resumeAgent({json.dumps(thread_id, ensure_ascii=True)}, "
-                    f"{json.dumps(text, ensure_ascii=True)})"
-                )
+                self.resume_run(thread_id, text)
 
             submit.on_click(resume)
+
+    def resume_run(self, thread_id: str, text: str) -> None:
+        """Ответ на уточнение: тот же прогон, короткий чип + подробность в runline."""
+        self._state("Выполняется", "Ответ отправлен — ждём продолжение прогона…", "run")
+        self._tick()
+        ui.run_javascript(
+            f"resumeAgent({json.dumps(thread_id, ensure_ascii=True)}, "
+            f"{json.dumps(text, ensure_ascii=True)})"
+        )
 
     def show_result(self, payload: dict[str, Any]) -> None:
         """Терминальный контракт: ответ, SQL, допущения, флаги, стоимость."""
         outcome = payload.get("outcome")
         self.tree.finish(failed=isinstance(outcome, str) and outcome in FAILED_OUTCOMES)
         self.send.set_enabled(True)
-        self._state("Готово", "Прогон завершён", "done" if outcome == "done" else "wait")
+        failed = isinstance(outcome, str) and outcome in FAILED_OUTCOMES
+        if failed:
+            self._state("Ошибка", "Прогон завершён с отказом", "fail")
+        else:
+            done = outcome == "done"
+            self._state("Готово", "Прогон завершён", "done" if done else "wait")
         self._tick()
         self.clarify.clear()
         self.clarify.set_visibility(False)
@@ -1992,7 +2005,8 @@ class _PageUi:
             if flags:
                 ui.label(f"Флаги: {flags}").classes("answer-meta")
             with ui.element("div").classes("answer-foot"):
-                ui.label(cost_text(answer) or "стоимость прогона").classes("cost-final")
+                with ui.element("span").classes("cost-inline"):
+                    ui.label(cost_text(answer) or "стоимость прогона").classes("cost-final")
         # Панели и стоимость: итог из контракта ответа, иначе — накопленное.
         self.panels.show_result(
             self.tree,
@@ -2004,7 +2018,6 @@ class _PageUi:
             self.cost_label.set_text(f"{float(raw_cost):.4f}".replace(".", ",") + " ₽")
         else:
             self._show_cost()
-        self._set_chip("done" if outcome == "done" else "wait")
 
     def show_error(self, payload: dict[str, Any]) -> None:
         """Отказ границы (401/422/429/503/502): текст API — уже бизнес-формулировка."""
