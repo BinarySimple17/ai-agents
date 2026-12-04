@@ -338,6 +338,8 @@ _PAGE_STYLE = """
     animation: blink 0.9s ease-in-out infinite; }
   .chip-status[data-status="done"] { color: var(--ok); border-color: var(--ok); }
   .chip-status[data-status="done"] .dot { background: var(--ok); }
+  .chip-status[data-status="fail"] { color: var(--bad); border-color: var(--bad); }
+  .chip-status[data-status="fail"] .dot { background: var(--bad); }
   @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
   .btn-icon {
     display: grid;
@@ -1968,9 +1970,9 @@ class _PageUi:
     def show_result(self, payload: dict[str, Any]) -> None:
         """Терминальный контракт: ответ, SQL, допущения, флаги, стоимость."""
         outcome = payload.get("outcome")
-        self.tree.finish(failed=isinstance(outcome, str) and outcome in FAILED_OUTCOMES)
-        self.send.set_enabled(True)
         failed = isinstance(outcome, str) and outcome in FAILED_OUTCOMES
+        self.tree.finish(failed=failed)
+        self.send.set_enabled(True)
         if failed:
             self._state("Ошибка", "Прогон завершён с отказом", "fail")
         else:
@@ -1985,7 +1987,7 @@ class _PageUi:
         answer = answer if isinstance(answer, dict) else None
         error = payload.get("error")
         error = error if isinstance(error, dict) else None
-        chip_state = "done" if outcome == "done" else "wait"
+        chip_state = "fail" if failed else ("done" if outcome == "done" else "wait")
         with self.result:
             with ui.element("div").classes("answer-head"):
                 ui.label("Ответ").classes("answer-label")

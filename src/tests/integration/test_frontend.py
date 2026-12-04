@@ -711,7 +711,7 @@ def test_agent_page_consumes_step_frames(api) -> None:
     log_texts = _panel_texts(page.panels.bodies["log"])
     assert any("Генерация SQL" in text for text in log_texts)
     assert any(re.fullmatch(r"\s*\d+,\d", text) for text in log_texts)  # секунды лога
-    assert page.panels.counts["log"].text == str(len(page.tree.log_lines[-12:]))
+    assert page.panels.counts["log"].text == str(len(page.tree.log_lines))
     assert page.panels.counts["tables"].text == "1"
     assert page.panels.counts["joins"].text == "1"
     assert page.status.text == "Готово"
@@ -880,6 +880,16 @@ def test_relations_chain_uses_elbow_gutter(api) -> None:
     assert {elbow._style["left"] for elbow in elbows} == {f"{frontend._GRAPH_NODE_W}px"}  # noqa: SLF001
 
 
+def test_log_counter_counts_all_lines_rendered_tail(api) -> None:
+    """Minor ревью-3: счётчик лога — все строки, в панели — хвост max_log_lines."""
+    _, _, page, dispatch = _open_page(api)
+    for _ in range(15):
+        dispatch({"type": "step", "payload": {"cost_rub": 0.01}})
+    assert page.panels.counts["log"].text == "15"
+    rendered = [text for text in _panel_texts(page.panels.bodies["log"]) if "₽" in text]
+    assert len(rendered) == page.panels.max_log_lines
+
+
 def test_answer_blocks_keep_line_breaks(api) -> None:
     """Important ревью: допущения/смысл связей не схлопываются в одну строку."""
     _, _, page, dispatch = _open_page(api)
@@ -903,10 +913,11 @@ def test_answer_blocks_keep_line_breaks(api) -> None:
     assert all("whitespace-pre-wrap" in label.classes for label in labels)
 
 
-def test_failed_outcome_uses_error_chip(api) -> None:
-    """Important ревью-2: терминальный отказ — короткий чип «Ошибка», не «Готово»."""
+@pytest.mark.parametrize("outcome", sorted(frontend.FAILED_OUTCOMES))
+def test_failed_outcome_uses_error_chip(api, outcome: str) -> None:
+    """Important ревью-2: любой терминальный отказ — чип «Ошибка», не «Готово»."""
     _, _, page, dispatch = _open_page(api)
-    dispatch({"type": "result", "payload": {"outcome": "fail", "error": {"class": "X"}}})
+    dispatch({"type": "result", "payload": {"outcome": outcome, "error": {"class": "X"}}})
     assert page.status.text == "Ошибка"
     assert page.chip.props.get("data-status") == "fail"
 
@@ -917,6 +928,7 @@ def test_resume_uses_short_chip_and_runline(api) -> None:
     with page_client.layout:
         page.resume_run("thread-1", "ответ")
     assert page.status.text == "Выполняется"
+    assert page.chip.props.get("data-status") == "run"
     assert "Ответ отправлен" in page.runline.text
 
 
