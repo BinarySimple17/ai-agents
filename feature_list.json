@@ -825,6 +825,38 @@
           "repair": "Проверить датасет (пользователи, gold SQL), доступ на чтение query_trace и верификатор; повторить."
         }
       ]
+    },
+    {
+      "id": "feat-033",
+      "name": "Живой интерфейс прогона: дерево FSM и инспектор данных",
+      "description": "Решение владельца 2026-12-04 (после интерактивного макета): страница агента показывает прогон как схему работающего механизма. Слева — дерево содержательных узлов FSM с состояниями (ожидание/активно/готово/провал/повтор), таймингами и счётчиками циклов; дуга ретрая diagnose_error → generate_sql и эскалация clarify → пользователь выделены. В центре — поток вопроса/уточнения/ответа без изменения контракта. Справа — переключатели отображения («Полный режим», дерево, лог, таблицы, связи, поля, решения, стоимость) и панели инспектора; состояние переключателей переживает перезагрузку страницы в пределах серверной сессии. Данные процесса приходят новым SSE-событием step (белый список: node, phase enter/exit, duration_ms, attempt, verdict, tables, join_edges, fields, cost_rub) из существующих трейс-событий и обвязки графа; промпты модели, сырые ошибки БД и имена недоступных таблиц наружу не уходят. Рендер — только текстовыми свойствами NiceGUI (XSS-граница); переходы FSM по-прежнему задаёт код.",
+      "behavior": "Страница / показывает прогон: дерево этапов с активным узлом, таймингом и отметками повтор/эскалация; событие step несёт только поля белого списка и не задерживает терминальный кадр (heartbeat и result/clarify/error сохраняются); выключенный переключателем раздел исчезает из раскладки, включённый возвращается; настройки сохраняются в серверной сессии и восстанавливаются после перезагрузки; в SSE-потоке нет промптов модели, сырых текстов ошибок БД и имён таблиц вне прав пользователя; прогон под урезанными правами не раскрывает запрещённые таблицы в панелях таблиц/связей.",
+      "verification": "uv run pytest src/tests/unit/test_run_events.py src/tests/integration/test_frontend.py -q",
+      "dependencies": [
+        "feat-027",
+        "feat-029",
+        "feat-031"
+      ],
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «uv run pytest src/tests/unit/test_run_events.py src/tests/integration/test_frontend.py -q» exited 0 at 2026-12-04T18:32:29+03:00 (scripts/verify-feature.sh)",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run lint-imports",
+          "repair": "Fix lint and layer boundaries (pyproject.toml [tool.importlinter]); re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "uv run pytest src/tests/unit/test_run_events.py src/tests/integration/test_frontend.py -q",
+          "repair": "Read the failing test; check the step whitelist, settings persistence and text-only rendering; fix and re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "браузер через Envoy: вход → вопрос → дерево/цикл/эскалация живьём, переключатели скрывают панели и переживают перезагрузку; поток SSE не содержит промптов и сырых ошибок",
+          "repair": "Проверить маршрут /api/ask, проброс step при heartbeat и терминальном кадре, состояние сессии; повторить."
+        }
+      ]
     }
   ]
 }
