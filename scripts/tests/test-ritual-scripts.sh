@@ -232,6 +232,11 @@ assert_rc 2 "пустой MSG-файл → отказ (exit 2)" \
 assert_last_out "пустой MSG: причина отказа — валидация MSG (предложение 3)" 'MSG обязателен'
 rm -f empty-msg.txt
 
+# BL-017: зафиксировать фактическую конвенцию EOL до цикла закрытия — после шага 3
+# файл обязан сохранить её (на LF-раннере «смешанных EOL» не бывает, проверка ниже
+# тривиально зелёная; сравнение до/после ловит и полный перевод файла в LF).
+EOL_BEFORE=$(node -e 'process.stdout.write(require("fs").readFileSync("solution/sessions.md","utf8").includes("\r\n")?"crlf":"lf")')
+
 # --- happy path: полный цикл в песочнице (clean-state глушен self-test hook'ом) ---
 assert_rc 0 "полный цикл close-session — exit 0" \
   env CLOSE_SESSION_CLEANSTATE=0 "${CLOSE_SESS[@]}" S=$FIX_S MSG=close-msg.txt SUMMARY="self-test полного цикла"
@@ -251,6 +256,10 @@ const lf = (raw.match(/(?<!\r)\n/g) || []).length;
 if (crlf > 0 && lf > 0) { console.error("смешанные EOL: CRLF=" + crlf + ", LF=" + lf); process.exit(1); }
 ' && ok "archive.sh: «Текущее состояние» не смешал EOL (BL-017)" \
   || bad "archive.sh: смешанные EOL в sessions.md (BL-017)"
+EOL_AFTER=$(node -e 'process.stdout.write(require("fs").readFileSync("solution/sessions.md","utf8").includes("\r\n")?"crlf":"lf")')
+[ "$EOL_BEFORE" = "$EOL_AFTER" ] \
+  && ok "archive.sh: конвенция EOL файла сохранена ($EOL_BEFORE, BL-017)" \
+  || bad "archive.sh: EOL файла изменился ($EOL_BEFORE → $EOL_AFTER, BL-017)"
 # BL-068: строка реестра закрытой сессии после archive ведёт в sessions/archive/
 assert_grep "реестр: href закрытой сессии → archive/ (BL-068)" \
   '| S99C | \[sessions/archive/S99C_session\.md\](sessions/archive/S99C_session\.md) |' solution/sessions.md
@@ -268,10 +277,54 @@ for (const line of md.split(/\r?\n/)) {
   const target = link ? link[2] : (/^sessions\/[^/]+_session\.md$/.test(cell) ? cell : null);
   if (!target) continue;
   if (!fs.existsSync(path.join("solution", target))) bad.push(id + " → " + target);
+  // Строка со «стале»-размещением: корневого файла нет, а архивный есть —
+  // битое состояние независимо от статуса (BL-068 I-1: ⬜-строка закрытой сессии).
+  const name = path.basename(target);
+  const rootRel = "sessions/" + name;
+  const archRel = "sessions/archive/" + name;
+  if (!fs.existsSync(path.join("solution", rootRel)) && fs.existsSync(path.join("solution", archRel))
+      && target !== archRel) {
+    bad.push(id + " stale: root missing, archive exists");
+  }
 }
 if (bad.length) { console.error("битые href: " + bad.join("; ")); process.exit(1); }
 ' && ok "реестр: все ✅-строки ссылаются на существующий файл (BL-068)" \
   || bad "реестр: битые href у ✅-строк (BL-068)"
+
+# BL-068 I-4: fail-closed — ✅-строка без файла ни в корне, ни в archive/ → exit 1
+node -e '
+const fs = require("fs");
+fs.appendFileSync("solution/sessions.md",
+  "\n| S99X | [sessions/S99X_session.md](sessions/S99X_session.md) | фикстура fail-closed | агент | — | — | 0.1 | P3 | ✅ 2026-12-05 |\n");
+'
+assert_rc 1 "archive.sh: ✅-строка без файла → exit 1 (BL-068 fail-closed)" bash scripts/archive.sh
+assert_last_out "BL-068: причина отказа — несуществующие файлы" 'несуществующие файлы'
+node -e '
+const fs = require("fs");
+const p = "solution/sessions.md";
+const raw = fs.readFileSync(p, "utf8");
+const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+fs.writeFileSync(p, raw.split(/\r?\n/).filter((l) => !l.startsWith("| S99X |")).join(eol));
+'
+# BL-068 I-4: «голый» путь (без markdown-ссылки) ретаргетится на archive/
+node -e '
+const fs = require("fs");
+fs.mkdirSync("solution/sessions/archive", { recursive: true });
+fs.writeFileSync("solution/sessions/archive/S99E_session.md", "# S99E — фикстура\n");
+fs.appendFileSync("solution/sessions.md",
+  "\n| S99E | sessions/S99E_session.md | фикстура голого пути | агент | — | — | 0.1 | P3 | ✅ 2026-12-05 |\n");
+'
+assert_rc 0 "archive.sh: голый путь ретаргетится без ошибки (BL-068)" bash scripts/archive.sh
+assert_grep "BL-068: голый путь → sessions/archive/S99E_session.md" \
+  '| S99E | sessions/archive/S99E_session\.md |' solution/sessions.md
+node -e '
+const fs = require("fs");
+const p = "solution/sessions.md";
+const raw = fs.readFileSync(p, "utf8");
+const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+fs.writeFileSync(p, raw.split(/\r?\n/).filter((l) => !l.startsWith("| S99E |")).join(eol));
+fs.rmSync("solution/sessions/archive/S99E_session.md", { force: true });
+'
 
 echo ""
 echo "Ritual scripts self-test: $PASS passed, $FAIL failed."

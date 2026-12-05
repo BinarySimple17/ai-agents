@@ -6,6 +6,7 @@
 #   bash scripts/clean-state-check.sh                       # строгий режим (или: make clean-check)
 #   bash scripts/clean-state-check.sh . feat-002,feat-003   # allowlist: фичи, сознательно остающиеся
 #                                                           # active между сессиями многосессионной фичи
+#   CLEAN_STATE_FULL=1 bash scripts/clean-state-check.sh    # прогнать ./init.sh даже при FAIL>0 (BL-039)
 # Exit 0 — все проверки чистого состояния пройдены.
 # ЗАПОЛНИТЬ: расширьте CHECK_DEBUG своими паттернами debug-артефактов проекта.
 

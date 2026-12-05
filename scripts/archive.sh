@@ -17,6 +17,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+command -v node >/dev/null 2>&1 || { echo "ERROR: node required (see verify-feature.sh)" >&2; exit 2; }
 SESSIONS="$ROOT/solution/sessions"
 BACKLOG="$ROOT/solution/backlog"
 SESSIONS_MD="$ROOT/solution/sessions.md"
@@ -66,7 +68,8 @@ const missing = [];
 let fixed = 0;
 for (let i = 0; i < lines.length; i++) {
   const line = lines[i];
-  if (!line.startsWith("| ") || !/\|\s*✅/.test(line)) continue;
+  if (!line.startsWith("| ")) continue;
+  const closed = /\|\s*✅/.test(line);
   const id = line.split("|")[1].trim();
   const cells = line.split("|");
   const cell = (cells[2] || "").trim();
@@ -76,12 +79,20 @@ for (let i = 0; i < lines.length; i++) {
   const name = path.basename(target);
   const rootRel = "sessions/" + name;
   const archRel = "sessions/archive/" + name;
-  if (target === archRel) continue;
-  if (!fs.existsSync(path.join("solution", rootRel)) && fs.existsSync(path.join("solution", archRel))) {
+  const rootExists = fs.existsSync(path.join("solution", rootRel));
+  const archExists = fs.existsSync(path.join("solution", archRel));
+  if (target !== archRel && !rootExists && archExists) {
+    // Файл перенесён в archive/ — ретаргет href и label (независимо от статуса:
+    // строка могла остаться ⬜ при закрытом файле — BL-068 I-1).
     cells[2] = " " + (link ? "[" + archRel + "](" + archRel + ")" : archRel) + " ";
     lines[i] = cells.join("|");
     fixed++;
-  } else if (!fs.existsSync(path.join("solution", rootRel)) && !fs.existsSync(path.join("solution", archRel))) {
+  } else if (target === archRel && link && link[1] !== archRel) {
+    // href уже архивный, label отстал — выровнять отображаемый путь.
+    cells[2] = " [" + archRel + "](" + archRel + ") ";
+    lines[i] = cells.join("|");
+    fixed++;
+  } else if (closed && !rootExists && !archExists) {
     missing.push(id + " → " + target);
   }
 }
@@ -100,7 +111,6 @@ if (fixed) {
 # ── 3. «Текущее состояние» — только последняя закрытая сессия ─────────────────
 # EOL-preserving (BL-017): файл на Windows-чекахауте — CRLF; секция пересобирается
 # построчно и пишется тем же EOL, что и остальной файл (образец — close-session.sh).
-command -v node >/dev/null 2>&1 || { echo "ERROR: node required (see verify-feature.sh)" >&2; exit 2; }
 node -e '
 const fs = require("fs");
 const p = process.argv[1];
@@ -123,7 +133,7 @@ if (keep) { rebuilt.push("", keep); }
 rebuilt.push("");
 lines.splice(start, end - start, ...rebuilt);
 fs.writeFileSync(p, lines.join(eol));
-console.log("sessions.md: «Текущее состояние» → " + (keep ? "1 строка (последняя закрытая)" : "пусто (нет закрытых сессий)") + (keep ? "" : ""));
+console.log("sessions.md: «Текущее состояние» → " + (keep ? "1 строка (последняя закрытая)" : "пусто (нет закрытых сессий)"));
 ' "$SESSIONS_MD"
 
 echo ""

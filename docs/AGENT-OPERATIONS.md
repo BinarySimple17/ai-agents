@@ -162,7 +162,8 @@ Pre-flight — ВСЕ проверки до первой мутации (fail-cl
 рабочее дерево чистое вне allowlist коммита (`solution/`, `progress.md`,
 `feature_list.json`, `DECISIONS.md`, `docs/quality-document.md` + сам MSG) — код и
 прочее закоммичены ДО close-session; clean-state protocol (полный `./init.sh`
-внутри; self-test hook `CLOSE_SESSION_CLEANSTATE=0` — только для
+при зелёных проверках 1–5; при `FAIL > 0` шаг 6 пропускается — `CLEAN_STATE_FULL=1`
+возвращает полный прогон; self-test hook `CLOSE_SESSION_CLEANSTATE=0` — только для
 `scripts/tests/test-ritual-scripts.sh`).
 
 Мутации (атомарны в памяти; концы строк правимых файлов сохраняются): статус шапки →

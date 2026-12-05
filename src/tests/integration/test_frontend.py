@@ -488,6 +488,10 @@ def test_fail_outcome_never_shows_error_message() -> None:
     assert outcome_text("fail", None, technical) == OUTCOME_FALLBACKS["fail"]
     assert outcome_text("fail", {"text": ""}, technical) == OUTCOME_FALLBACKS["fail"]
     assert outcome_text("fail", None, None) == OUTCOME_FALLBACKS["fail"]
+    # bite: на до-фиксовом коде allowlist показывал message именно для этого
+    # класса — регрессия ловит возврат удалённой ветки.
+    boundary = {"class": "api_boundary_error", "message": "технический текст границы"}
+    assert outcome_text("fail", None, boundary) == OUTCOME_FALLBACKS["fail"]
 
 
 def test_technical_error_message_is_not_shown_to_user() -> None:

@@ -1,5 +1,6 @@
-"""Доменные сущности и value objects — без IO, без внешних зависимостей, без LLM
-(AGENTS.md Architecture Boundaries; S00 правило 6).
+"""Доменные сущности и value objects — без IO, без LLM, без инфраструктурных
+зависимостей (pydantic для VO — модель данных, не инфраструктура;
+AGENTS.md Architecture Boundaries; S00 правило 6).
 """
 
 from typing import Any, Literal, TypedDict

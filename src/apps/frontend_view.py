@@ -194,6 +194,8 @@ def outcome_text(
     `answer.text` — бизнес-текст от `interpret_result`/degrade. `error.message`
     — техническая диагностика оператора (BL-074): в браузер не идёт даже для
     `fail`, пользователь получает фиксированный текст `OUTCOME_FALLBACKS`.
+    Параметр `error` сохранён в сигнатуре для совместимости вызовов и не
+    используется (политика сообщений — на стороне продюсеров, BL-074).
     """
     text = (answer or {}).get("text")
     if isinstance(text, str) and text.strip():
