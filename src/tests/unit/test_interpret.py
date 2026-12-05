@@ -791,18 +791,27 @@ class TestDegradeNode:
             _EXECUTE_DEFECT_FLAG,
             _GENERATOR_FAILED_FLAG,
             _NO_PATH_FLAG,
+            _RETRY_GENERATOR_FLAG,
+            _RETRY_TARGET_FLAG,
+            _RETRY_TARGET_GENERATE_SQL,
         )
         from text_to_sql_agent.domain.sql_validation import ValidationOutcome
         from text_to_sql_agent.orchestration.routing import (
             FLAG_EXECUTE_DEFECT,
             FLAG_GENERATE_SQL_FAILED,
             FLAG_PLAN_JOINS_NO_PATH,
+            FLAG_RETRY_GENERATE_SQL,
+            FLAG_RETRY_TARGET,
         )
 
         assert _EXECUTE_DEFECT_FLAG == FLAG_EXECUTE_DEFECT
         assert _NO_PATH_FLAG == FLAG_PLAN_JOINS_NO_PATH
         assert _GENERATOR_FAILED_FLAG == FLAG_GENERATE_SQL_FAILED
         assert _DENIED_OUTCOME == ValidationOutcome.DENIED.value
+        # S62: исчерпание генератора определяется по паре флаг ретрая + цель
+        assert _RETRY_GENERATOR_FLAG == FLAG_RETRY_GENERATE_SQL
+        assert _RETRY_TARGET_FLAG == FLAG_RETRY_TARGET
+        assert _RETRY_TARGET_GENERATE_SQL == "generate_sql"
 
     def test_llm_unavailable_still_answers_by_template(self) -> None:
         # NFR-8: degrade не падает — шаблон без LLM, событие unavailable
