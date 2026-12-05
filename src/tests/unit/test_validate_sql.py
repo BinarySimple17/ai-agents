@@ -453,6 +453,39 @@ class TestDialectFunctions:
         assert result.verdict.outcome is ValidationOutcome.OK
 
 
+class TestDialectCarveOutInvariant:
+    """S62 (M-3 ревью): carve-out — отказ-канал, а не тихий allow-путь.
+
+    Каждый из 9 узлов, пропускаемых форм-гейтом, обязан остаться отвергнутым
+    доменом и получить свою actionable-подсказку; состав узлов и карта подсказок
+    не должны разъезжаться (главный рубеж безопасности — ADR-005 §4).
+    """
+
+    def test_reject_nodes_match_domain_hint_keys(self):
+        from text_to_sql_agent.application.services.validate_sql_service import (
+            _DIALECT_REJECT_NODES,
+        )
+        from text_to_sql_agent.domain.sql_validation import DIALECT_FUNCTION_HINTS
+
+        node_names = {node.sql_name().lower() for node in _DIALECT_REJECT_NODES}
+        assert node_names == set(DIALECT_FUNCTION_HINTS)
+
+    @pytest.mark.parametrize(
+        "name",
+        ["year", "month", "day", "hour", "minute", "second", "week", "quarter", "date"],
+    )
+    def test_every_form_rejected_with_its_hint(self, name: str):
+        from text_to_sql_agent.domain.sql_validation import DIALECT_FUNCTION_HINTS
+
+        result = _validate(
+            f"SELECT {name}(orders.created_at) FROM orders "
+            "INNER JOIN customers ON orders.customer_id = customers.id"
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        hint = DIALECT_FUNCTION_HINTS[name]
+        assert any(hint in issue for issue in result.verdict.issues), result.verdict.issues
+
+
 class TestAliasHint:
     """S62: псевдоним, не объявленный скелетом, — отказ с подсказкой полного имени."""
 
@@ -463,6 +496,13 @@ class TestAliasHint:
         )
         assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
         assert any("полное имя таблицы" in issue for issue in result.verdict.issues)
+
+    def test_unjoined_full_name_is_not_blamed_on_alias(self):
+        # M-1 ревью S62: customers — полное имя, а не псевдоним; причина —
+        # таблица не входит в FROM/JOIN, и текст обязан её называть первой
+        result = _validate("SELECT customers.id FROM orders")
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert any("не входит в источники FROM/JOIN" in issue for issue in result.verdict.issues)
 
 
 class TestNestedTraversal:

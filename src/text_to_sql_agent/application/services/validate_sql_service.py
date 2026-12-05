@@ -545,9 +545,9 @@ def _resolve_qualifier(qualifier: str, maps: list[dict[str, _Source]]) -> _Sourc
         if source is not None:
             return source
     raise SqlAuditError(
-        f"квалификатор {qualifier!r} не резолвится к источнику запроса — "
-        "псевдонимы таблиц скелетом не объявлены, используйте полное имя таблицы "
-        "(table.column)"
+        f"квалификатор {qualifier!r} не входит в источники FROM/JOIN запроса — "
+        "используйте полное имя таблицы из скелета (table.column); "
+        "псевдонимы таблиц скелетом не объявляются"
     )
 
 
