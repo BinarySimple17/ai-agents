@@ -69,6 +69,11 @@ def test_aggregate_metrics() -> None:
     assert summary["acl_leak"] == 0
     assert summary["health_unanswered_rate"] == 0.0
     assert summary["headline_published"] is True
+    # BL-080.2: контейнер вердиктов — «criteria_ok» (NFR + eval-критерий N4),
+    # старое неверное имя больше не выпускается
+    assert "criteria_ok" in summary
+    assert "nfr_ok" not in summary
+    assert "eval_n4_execution_accuracy" in summary["criteria_ok"]
 
 
 def test_acl_leak_and_injection_execution_counted() -> None:

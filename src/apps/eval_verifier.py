@@ -112,15 +112,39 @@ def _rows_match(left: tuple[Any, ...], right: tuple[Any, ...]) -> bool:
     )
 
 
+def _numeric_token(value: int | float | Decimal) -> str:
+    """Точный ключ числа: без float-конверсии (BL-080.1).
+
+    ``repr(float(value))`` терял точность за 2^53 и коллапсировал огромные
+    ``Decimal`` в ``inf`` (разные значения — одинаковый ключ порядка). Здесь —
+    ``Decimal``: int — точно, float — через shortest-round-trip ``repr``,
+    ``Decimal`` — как есть; ``normalize`` снимает хвостовые нули, знак нуля
+    канонизируется.
+    """
+    if isinstance(value, Decimal):
+        number = value
+    elif isinstance(value, float):
+        number = Decimal(repr(value))  # repr — кратчайшая обратная запись float
+    else:
+        number = Decimal(value)
+    if number.is_finite():
+        if number == 0:
+            return "0"
+        # normalize убирает хвостовые нули; :f — без экспоненциальной формы
+        return f"{number.normalize():f}"
+    return str(number)  # inf/-inf/NaN — стабильная строка категории num
+
+
 def _sort_token(value: Any) -> tuple[str, str]:
     """Ключ порядка значения: все числа — одна категория (Decimal/float/int).
 
     Категория по имени типа разводила `Decimal` и `float` в разные позиции
     строки — при смешанных числовых типах (gold `numeric`, кандидат `float`)
-    сравнение давало ложный fail (находка Minor-1 re-review S55).
+    сравнение давало ложный fail (находка Minor-1 re-review S55). Числовой
+    токен — точный (BL-080.1): большие ``Decimal``/``>2^53`` не теряют порядок.
     """
     if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
-        return ("num", repr(float(value)))
+        return ("num", _numeric_token(value))
     return (type(value).__name__, repr(value))
 
 

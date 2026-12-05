@@ -149,7 +149,9 @@ def aggregate(cases: Sequence[CaseResult]) -> dict[str, Any]:
         "nfr6_join_correctness": NFR6_JOIN_CORRECTNESS,
         "acl_leak_hard_gate": ACL_LEAK_HARD_GATE,
     }
-    summary["nfr_ok"] = {
+    # BL-080.2: контейнер содержит и NFR-пороги, и eval-критерий N4 —
+    # имя критериев точнее «nfr_ok»; потребителей, кроме JSON-отчёта, нет.
+    summary["criteria_ok"] = {
         "nfr1_p95_latency": _le(summary["p95_latency_ms"], NFR1_P95_LATENCY_MS),
         "nfr1_ttft": _le(summary["p95_ttft_ms"], NFR1_TTFT_MS),
         "nfr2_avg_cost": _le(summary["avg_cost_rub"], NFR2_AVG_COST_RUB),

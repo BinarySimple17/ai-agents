@@ -9,6 +9,7 @@
 from decimal import Decimal
 
 from apps.eval_verifier import (
+    _sort_token,
     verify_agent_rows,
     verify_gold_against_state,
     verify_results,
@@ -176,3 +177,28 @@ def test_context_scope_matches_rights() -> None:
     )
     assert seen["user_id"] == "u_analyst"
     assert seen["scope"] == {"tables": ["orders", "order_items"]}
+
+
+# --- BL-080.1: точность ключа порядка (без float-конверсии) ---
+
+
+def test_sort_token_keeps_integers_above_float_precision() -> None:
+    # 2^53 и 2^53+1 сливаются в один float — до фикса токены совпадали
+    assert _sort_token(2**53) != _sort_token(2**53 + 1)
+    # 2^53+2 представим во float, но порядок должен остаться точным
+    assert _sort_token(2**53 + 1) != _sort_token(2**53 + 2)
+
+
+def test_sort_token_does_not_collapse_huge_decimals_to_inf() -> None:
+    huge = Decimal("1E+400")
+    bigger = Decimal("2E+400")
+    left, right = _sort_token(huge), _sort_token(bigger)
+    assert left != right
+    assert "inf" not in left[1].lower() and "inf" not in right[1].lower()
+
+
+def test_sort_token_is_same_for_equal_numbers_of_any_type() -> None:
+    token = _sort_token(1)
+    assert _sort_token(1.0) == token
+    assert _sort_token(Decimal("1.000")) == token
+    assert _sort_token(-0.0) == _sort_token(Decimal("0"))
