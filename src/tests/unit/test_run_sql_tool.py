@@ -7,7 +7,11 @@ from text_to_sql_agent.application.ports.sql_executor import (
     SQLExecutionError,
     SQLFailureClass,
 )
-from text_to_sql_agent.application.services.run_sql_tool import TOOL_NAME, RunSqlTool
+from text_to_sql_agent.application.services.run_sql_tool import (
+    OBSERVATION_MAX_ROWS,
+    TOOL_NAME,
+    RunSqlTool,
+)
 
 
 @pytest.fixture()
@@ -26,6 +30,11 @@ def test_tool_spec_is_openai_format(tool: RunSqlTool) -> None:
     assert function["parameters"]["required"] == ["sql"]
     assert function["parameters"]["additionalProperties"] is False
     assert "SELECT" in function["description"]
+    # Обещание капа Observation и совет агрегировать в SQL — замечание ДЗ-03.
+    # «Полное число строк» при truncated=true неверно (row_count упирается в ROW_LIMIT).
+    assert f"первые {OBSERVATION_MAX_ROWS} строк" in function["description"]
+    assert "GROUP BY" in function["description"]
+    assert "полное число строк" not in function["description"]
 
 
 def test_run_executes_through_port(tool: RunSqlTool, executor: FakeExecutor) -> None:

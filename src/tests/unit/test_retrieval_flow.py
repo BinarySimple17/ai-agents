@@ -12,6 +12,7 @@ from apps.cli import (
     AGENT_SYSTEM_PROMPT,
     RETRIEVAL_CONTEXT_MAX_CHARS,
     RETRIEVAL_TOP_K,
+    SYSTEM_PROMPT,
     format_retrieval_block,
 )
 from text_to_sql_agent.application.ports.vector_store import DocKind, KnowledgeDocument
@@ -100,8 +101,8 @@ def test_system_prompt_names_all_demo_schema_tables() -> None:
     }
     assert len(tables) == 7, "демо-схема = 7 бизнес-таблиц (сид 0003)"
     for table in sorted(tables):
-        assert f"{table}(" in AGENT_SYSTEM_PROMPT, (
-            f"SYSTEM_PROMPT не описывает таблицу {table} — синхронизируй с каталогом"
+        assert f"{table}(" in SYSTEM_PROMPT, (
+            f"SYSTEM_PROMPT (--plain) не описывает таблицу {table} — синхронизируй с каталогом"
         )
 
 
@@ -142,3 +143,21 @@ def test_agent_system_prompt_forbids_fabricated_results() -> None:
     assert "получай их запросами run_sql" in AGENT_SYSTEM_PROMPT
     assert "не выдумывай схему" in AGENT_SYSTEM_PROMPT
     assert "каких знаний не хватает" in AGENT_SYSTEM_PROMPT
+
+
+def test_agent_prompt_delegates_data_to_retrieval() -> None:
+    # Данные демо-схемы и справочников живут в векторах (ddl:*/glossary:*),
+    # промпт объединённого контура — только правила. Регресс: вернувшаяся в
+    # AGENT_SYSTEM_PROMPT схема/коды снова начнут дублировать корпус и
+    # занимать слоты retrieval.
+    assert "Демо-схема" not in AGENT_SYSTEM_PROMPT
+    assert "country = 'RU'" not in AGENT_SYSTEM_PROMPT
+    assert "status = 'paid'" not in AGENT_SYSTEM_PROMPT
+    assert "employees(" not in AGENT_SYSTEM_PROMPT
+
+
+def test_plain_prompt_keeps_schema_for_no_retrieval_contour() -> None:
+    # --plain (ДЗ-02) идёт без retrieval: схема и коды обязаны остаться в
+    # промпте, иначе тул-контуру не из чего строить SQL.
+    assert "Демо-схема" in SYSTEM_PROMPT
+    assert "country = 'RU'/'KZ'/'DE'/'BY'" in SYSTEM_PROMPT
