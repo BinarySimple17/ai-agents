@@ -9,12 +9,17 @@
 #      solution/backlog/BL-*.md → solution/backlog/archive/.
 #   3. Анти-раздувание: раздел «Текущее состояние» в solution/sessions.md приводится
 #      к ОДНОЙ строке статуса последней закрытой сессии (подробности — в файле сессии).
+#   4. Ретаргет ссылок реестра: строка закрытой сессии (в т.ч. status-drift ⬜/◐)
+#      ведёт на sessions/archive/SNN_session.md, label выравнивается; битая цель
+#      у ✅-строки — fail-closed ошибка (BL-068).
 #
 # Скрипт идемпотентен: повторный запуск ничего не ломает. Требуется node.
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+command -v node >/dev/null 2>&1 || { echo "ERROR: node required (see verify-feature.sh)" >&2; exit 2; }
 SESSIONS="$ROOT/solution/sessions"
 BACKLOG="$ROOT/solution/backlog"
 SESSIONS_MD="$ROOT/solution/sessions.md"
@@ -50,27 +55,86 @@ for f in "$BACKLOG"/BL-*.md; do
   fi
 done
 
+# ── 2b. Ретаргет ссылок реестра (BL-068): закрытая сессия уехала в archive/ ─────
+# Строка реестра после переноса файла должна вести на sessions/archive/SNN_session.md;
+# fail-closed: ✅-строка, чей файл не найден ни в корне, ни в archive/, — ошибка.
+node -e '
+const fs = require("fs");
+const path = require("path");
+const p = process.argv[1];
+const raw = fs.readFileSync(p, "utf8");
+const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+const lines = raw.split(/\r?\n/);
+const missing = [];
+let fixed = 0;
+for (let i = 0; i < lines.length; i++) {
+  const line = lines[i];
+  if (!line.startsWith("| ")) continue;
+  const closed = /\|\s*✅/.test(line);
+  const id = line.split("|")[1].trim();
+  const cells = line.split("|");
+  const cell = (cells[2] || "").trim();
+  const link = cell.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+  const target = link ? link[2] : (/^sessions\/[^/]+_session\.md$/.test(cell) ? cell : null);
+  if (!target) continue;
+  const name = path.basename(target);
+  const rootRel = "sessions/" + name;
+  const archRel = "sessions/archive/" + name;
+  const rootExists = fs.existsSync(path.join("solution", rootRel));
+  const archExists = fs.existsSync(path.join("solution", archRel));
+  if (target !== archRel && !rootExists && archExists) {
+    // Файл перенесён в archive/ — ретаргет href и label (независимо от статуса:
+    // строка могла остаться ⬜ при закрытом файле — BL-068 I-1).
+    cells[2] = " " + (link ? "[" + archRel + "](" + archRel + ")" : archRel) + " ";
+    lines[i] = cells.join("|");
+    fixed++;
+  } else if (target === archRel && link && link[1] !== archRel) {
+    // href уже архивный, label отстал — выровнять отображаемый путь.
+    cells[2] = " [" + archRel + "](" + archRel + ") ";
+    lines[i] = cells.join("|");
+    fixed++;
+  } else if (closed && !rootExists && !archExists) {
+    missing.push(id + " → " + target);
+  }
+}
+if (missing.length) {
+  console.error("ERROR: реестр sessions.md: ✅-строки ссылаются на несуществующие файлы: " + missing.join("; "));
+  process.exit(1);
+}
+if (fixed) {
+  fs.writeFileSync(p, lines.join(eol));
+  console.log("sessions.md: href закрытых сессий → archive/: исправлено " + fixed);
+} else {
+  console.log("sessions.md: href закрытых сессий — все корректны");
+}
+' "$SESSIONS_MD"
+
 # ── 3. «Текущее состояние» — только последняя закрытая сессия ─────────────────
-command -v node >/dev/null 2>&1 || { echo "ERROR: node required (see verify-feature.sh)" >&2; exit 2; }
+# EOL-preserving (BL-017): файл на Windows-чекахауте — CRLF; секция пересобирается
+# построчно и пишется тем же EOL, что и остальной файл (образец — close-session.sh).
 node -e '
 const fs = require("fs");
 const p = process.argv[1];
-let md = fs.readFileSync(p, "utf8");
-const start = md.indexOf("## Текущее состояние");
+const raw = fs.readFileSync(p, "utf8");
+const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+const lines = raw.split(/\r?\n/);
+const start = lines.findIndex((l) => l.trim() === "## Текущее состояние");
 if (start === -1) { console.log("sessions.md: section not found — skip"); process.exit(0); }
-const next = md.indexOf("\n## ", start + 1);
-const end = next === -1 ? md.length : next + 1;
-const section = md.slice(start, end);
-const keep = (section.match(/^[- ]*Последняя ✅.*$/gm) || []).slice(-1);
-const rebuilt =
-  "## Текущее состояние\n\n" +
-  "> Обновляется при закрытии сессии (clock-out — `AGENTS.md`); проверка — `make check`.\n" +
-  "> В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —\n" +
-  "> в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).\n" +
-  (keep.length ? "\n" + keep[0] + "\n" : "\n");
-md = md.slice(0, start) + rebuilt + md.slice(end).replace(/^\n/, "");
-fs.writeFileSync(p, md);
-console.log("sessions.md: «Текущее состояние» → " + (keep.length ? "1 строка (последняя закрытая)" : "пусто (нет закрытых сессий)") + (keep.length > 1 ? " (удалено старых строк: " + (keep.length - 1) + ")" : ""));
+let end = lines.findIndex((l, i) => i > start && /^## /.test(l));
+if (end === -1) end = lines.length;
+const keep = lines.slice(start, end).filter((l) => /^[- ]*Последняя ✅/.test(l)).pop();
+const rebuilt = [
+  "## Текущее состояние",
+  "",
+  "> Обновляется при закрытии сессии (clock-out — `AGENTS.md`); проверка — `make check`.",
+  "> В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —",
+  "> в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).",
+];
+if (keep) { rebuilt.push("", keep); }
+rebuilt.push("");
+lines.splice(start, end - start, ...rebuilt);
+fs.writeFileSync(p, lines.join(eol));
+console.log("sessions.md: «Текущее состояние» → " + (keep ? "1 строка (последняя закрытая)" : "пусто (нет закрытых сессий)"));
 ' "$SESSIONS_MD"
 
 echo ""

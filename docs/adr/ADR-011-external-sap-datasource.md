@@ -50,7 +50,7 @@
    *, ctx: RunContext)` (v1.1: запрос — дискриминированный `QueryRequest`), где
    `RunContext` несёт `trace_id` (= OTel trace_id, ADR-010), `user_id` (v1.2,
    ruling ARCH-GATE S13 — владелец scope; fail-closed непустое), `scope` и
-   `token_ref`; RunContext — VO в `domain/` (без внешних зависимостей).
+   `token_ref`; RunContext — VO в `domain/` (без IO/LLM/инфраструктурных зависимостей).
    `PostgresSqlExecutor` игнорирует токен (ходит под `agent_ro`; trace_id и
    user_id — в `SET LOCAL`/`set_config(…, is_local=true)`, рубеж 5 — ADR-005 §4);
    `SapHttpExecutor` кладёт токен в `Authorization: Bearer`, trace_id —

@@ -6,6 +6,7 @@
 #   bash scripts/clean-state-check.sh                       # строгий режим (или: make clean-check)
 #   bash scripts/clean-state-check.sh . feat-002,feat-003   # allowlist: фичи, сознательно остающиеся
 #                                                           # active между сессиями многосессионной фичи
+#   CLEAN_STATE_FULL=1 bash scripts/clean-state-check.sh    # прогнать ./init.sh даже при FAIL>0 (BL-039)
 # Exit 0 — все проверки чистого состояния пройдены.
 # ЗАПОЛНИТЬ: расширьте CHECK_DEBUG своими паттернами debug-артефактов проекта.
 
@@ -73,9 +74,15 @@ CHECK_DEBUG=(-name '*.orig' -o -name '*.rej' -o -name '*.tmp' -o -name '*.log')
 FOUND="$(find . -maxdepth 2 -not -path './.git/*' -not -path './node_modules/*' -not -path './target/*' -not -path './build/*' \( "${CHECK_DEBUG[@]}" \) -print -quit 2>/dev/null)"
 [ -z "$FOUND" ]; report "no debug artifacts left (*.orig, *.rej, *.tmp, *.log)" $?
 
-# 6. Стандартный путь верификации работает (главный критерий чистого состояния)
-echo "  --- running ./init.sh (startup + verification path) ---"
-bash ./init.sh >/dev/null 2>&1; report "./init.sh exits 0 (startup path works)" $?
+# 6. Стандартный путь верификации работает (главный критерий чистого состояния).
+# Short-circuit (BL-039): при уже красных проверках 1–5 полный init.sh заведомо
+# лишний (1–2 мин); CLEAN_STATE_FULL=1 — старый режим «прогнать всё, показать все FAIL».
+if [ "$FAIL" -gt 0 ] && [ "${CLEAN_STATE_FULL:-0}" != "1" ]; then
+  echo "  [SKIP] ./init.sh — уже есть FAIL выше (CLEAN_STATE_FULL=1 — прогнать всё)"
+else
+  echo "  --- running ./init.sh (startup + verification path) ---"
+  bash ./init.sh >/dev/null 2>&1; report "./init.sh exits 0 (startup path works)" $?
+fi
 
 echo ""
 echo "Clean state: $PASS passed, $FAIL failed."

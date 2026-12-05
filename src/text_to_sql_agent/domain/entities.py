@@ -1,5 +1,6 @@
-"""Доменные сущности и value objects — без IO, без внешних зависимостей, без LLM
-(AGENTS.md Architecture Boundaries; S00 правило 6).
+"""Доменные сущности и value objects — без IO, без LLM, без инфраструктурных
+зависимостей (pydantic для VO — модель данных, не инфраструктура;
+AGENTS.md Architecture Boundaries; S00 правило 6).
 """
 
 from typing import Any, Literal, TypedDict
@@ -112,8 +113,8 @@ class AgentState(TypedDict, total=False):
     """State между узлами FSM — контракт стыка 1 (S00; решение D-004, ADR-002).
 
     Стандартный ``typing.TypedDict``: LangGraph потребляет его нативно (канон S00
-    «typed dict LangGraph»), при этом domain остаётся без внешних зависимостей —
-    импорт langgraph сюда запрещён (ARCH-GATE S04, вопрос Q1).
+    «typed dict LangGraph»), при этом domain остаётся без инфраструктурных
+    зависимостей (импорт langgraph сюда запрещён; ARCH-GATE S04, вопрос Q1).
 
     Инвариант «узел читает только свои поля и пишет только свои» (S00 стык 1) —
     карта владения полей:
@@ -152,7 +153,7 @@ class AgentState(TypedDict, total=False):
                       {text, sql, assumptions, usage_notes, row_count, truncated,
                       approximate, incomplete, cost_rub}; degrade добавляет cause/
                       has_variant (и пишет sql=None — SQL недоступной выборки не
-                      показывается, S9); читают CLI/Streamlit (FSMResult.answer).
+                      показывается, S9); читают CLI / HTTP-контур (FSMResult.answer).
                       Два писателя — как у sql (generate_sql/generate_step_sql):
                       оба узла — терминальные авторы ответа (done/degrade)
     error             diagnose_error / узлы, поймавшие сбой; кодовое поле — читается

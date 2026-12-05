@@ -60,10 +60,16 @@ EXECUTE_DEFECT_FLAG = "execute_defect"
 
 # Флаги шагового контура (S17, имена — routing.FLAG_STEP_*): в шаговом цикле
 # 0 строк ключа — short_circuit/overflow-решения, probe одиночного запроса
-# туда не входит (S17 подключит шаговое исполнение)
-_STEP_LOOP_FLAGS: frozenset[str] = frozenset(
-    {"step_done", "steps_pending", "step_empty_keyset", "step_keyset_overflow"}
+# туда не входит (S17 подключит шаговое исполнение). Единственный источник имён
+# в application — кортёж; frozenset выводится из него, тест сверяет кортёж с
+# routing-константами (BL-019: литералы guard'а и теста больше не расходятся).
+STEP_FLAG_NAMES: tuple[str, ...] = (
+    "step_done",
+    "steps_pending",
+    "step_empty_keyset",
+    "step_keyset_overflow",
 )
+_STEP_LOOP_FLAGS: frozenset[str] = frozenset(STEP_FLAG_NAMES)
 
 _MISSING_SQL_CLASS = SQLFailureClass.SYNTAX
 _MISSING_SQL_MESSAGE = "в state нет SQL для исполнения"

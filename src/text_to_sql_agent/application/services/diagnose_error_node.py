@@ -164,7 +164,7 @@ def make_diagnose_error_node(
         budget["llm_calls"] = (budget.get("llm_calls") or 0) + result.llm_calls
         if budget_guard is not None:
             # R6 S15/BL-082: ₽ — снапшот факта для llm_guard следующего узла
-            budget["rub"] = round(budget_guard.spent_rub(), 6)
+            budget["rub"] = budget_guard.spent_rub()
 
         if result.verdict is None:
             # Разбор не удался (шлюз/M1) — ретрай не назначаем: деградация

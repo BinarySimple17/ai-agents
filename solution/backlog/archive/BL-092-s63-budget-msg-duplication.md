@@ -1,6 +1,6 @@
 # BL-092 — Minor ревью S63: дубль текста `_BUDGET_STOP_MESSAGE` и двойной `round(spent_rub)`
 
-- **Статус:** открыт
+- **Статус:** закрыт (2026-12-05, S66: текст вынесен в `s9_messages`, лишние round сняты)
 - **Дата:** 2026-12-05
 - **Сессия-источник:** S63 (ревью `code-reviewer`, диапазон 2629639..1dc73a0)
 - **Приоритет:** P3 (чистота кода, поведения не меняет)
@@ -20,7 +20,11 @@
 оттуда, дубль удаляется. Второй `round` снять, оставив один источник округления
 в `BudgetGuard`.
 
-## Почему вне скоупа S63
+## Закрытие
 
-Обе находки — Minor ревью: на поведение прогона и контракты не влияют, правка
-не требует регресс-тестов (текст покрыт существующими тестами узлов).
+S66: `BUDGET_STOP_MESSAGE` — единый источник в
+`application/services/s9_messages.py` (рядом с `ACL_DENIED_MESSAGE`/`NO_MATCH_MESSAGE`);
+`clarify_node`/`plan_joins_node` импортируют текст, локальные копии удалены.
+Внешний `round(..., 6)` снят во всех узлах — `TokenBudgetGuard.spent_rub`
+(`token_budget.py:30`) уже округляет: `clarify`, `plan_joins`, `generate_sql`,
+`diagnose_error`, `interpret_result` (2 места), `degrade`. Тесты узлов: 313 passed.

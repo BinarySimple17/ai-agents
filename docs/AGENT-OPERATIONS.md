@@ -23,7 +23,7 @@
 (clean-state — его pre-flight, рестартуемость — его итог). Скрипт не пишет
 содержание: пустой нарратив = отказ закрытия (fail-closed).
 
-1. **Нарратив-артефакты:** `progress.md` (Current State, Notes for Next Session), `feature_list.json`
+1. **Нарратив-артефакты:** `progress.md` (все 4 секции: Current State, Blockers / Risks, Decisions Made, Notes for Next Session), `feature_list.json`
    (state + evidence: фича-«закрывает» — `make verify-feature F=<id>` до закрытия;
    промежуточная сессия оставляет фичу `active` с allowlist), `docs/quality-document.md`
    (A/B/C/D per dimension), отчёт в файле сессии («Отчёт по сессии»: Сделано /
@@ -162,7 +162,8 @@ Pre-flight — ВСЕ проверки до первой мутации (fail-cl
 рабочее дерево чистое вне allowlist коммита (`solution/`, `progress.md`,
 `feature_list.json`, `DECISIONS.md`, `docs/quality-document.md` + сам MSG) — код и
 прочее закоммичены ДО close-session; clean-state protocol (полный `./init.sh`
-внутри; self-test hook `CLOSE_SESSION_CLEANSTATE=0` — только для
+при зелёных проверках 1–5; при `FAIL > 0` шаг 6 пропускается — `CLEAN_STATE_FULL=1`
+возвращает полный прогон; self-test hook `CLOSE_SESSION_CLEANSTATE=0` — только для
 `scripts/tests/test-ritual-scripts.sh`).
 
 Мутации (атомарны в памяти; концы строк правимых файлов сохраняются): статус шапки →

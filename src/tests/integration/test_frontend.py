@@ -48,7 +48,6 @@ from apps.frontend_view import (
     stage_rows,
     stage_text,
 )
-from text_to_sql_agent.composition.answer_contract import API_FAIL_CLASS
 from text_to_sql_agent.composition.frontend_runtime import (
     FrontendRuntime,
     SessionStore,
@@ -475,12 +474,24 @@ def test_terminal_guard_in_stream_transport() -> None:
     assert r"split(/\r?\n/)" in script
 
 
-def test_fail_outcome_uses_contract_error_message() -> None:
-    """M9 ревью: безопасное `error.message` контракта (`API_FAIL_CLASS`) не выбрасывается."""
-    error = {"class": API_FAIL_CLASS, "message": "прогон прерван на границе API"}
-    assert outcome_text("fail", None, error) == error["message"]
-    assert outcome_text("fail", {"text": ""}, error) == error["message"]
+def test_fail_outcome_never_shows_error_message() -> None:
+    """BL-075: `error.message` не показывается и для `fail` — только фолбэк.
+
+    Продюсеры передают технический текст (`agent_api` — имя исключения),
+    поэтому безопасного класса в allowlist не существует; проверяем реальный
+    путь, а не синтетический `api_boundary_error`.
+    """
+    technical = {
+        "class": "RuntimeError",
+        "message": "шлюз LLM недоступен: SDK-ошибка шлюза: http://127.0.0.1:1234/v1",
+    }
+    assert outcome_text("fail", None, technical) == OUTCOME_FALLBACKS["fail"]
+    assert outcome_text("fail", {"text": ""}, technical) == OUTCOME_FALLBACKS["fail"]
     assert outcome_text("fail", None, None) == OUTCOME_FALLBACKS["fail"]
+    # bite: на до-фиксовом коде allowlist показывал message именно для этого
+    # класса — регрессия ловит возврат удалённой ветки.
+    boundary = {"class": "api_boundary_error", "message": "технический текст границы"}
+    assert outcome_text("fail", None, boundary) == OUTCOME_FALLBACKS["fail"]
 
 
 def test_technical_error_message_is_not_shown_to_user() -> None:

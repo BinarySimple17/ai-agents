@@ -144,7 +144,7 @@ The repo is in a consistent state when `make check` exits 0.
 
 Код-архитектура — по `code-architecture-draft.md` §2 (вне гита) с поправкой D-009 (весь код в `src/`); см. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):
 
-- `src/text_to_sql_agent/domain/` — сущности (AgentState, JoinPlan), value objects, ошибки: без внешних зависимостей, без IO, без LLM;
+- `src/text_to_sql_agent/domain/` — сущности (AgentState, JoinPlan), value objects, ошибки: без IO, без LLM, без инфраструктурных зависимостей (pydantic для VO допущен — модель данных, не инфраструктура);
 - `src/text_to_sql_agent/application/ports/` — Protocol-интерфейсы стыков (LLMProvider, VectorStore, SchemaGraphStore, SQLExecutor, SemanticCache (целевой, S16 — порт не создан), Tracer, BudgetGuard);
 - `src/text_to_sql_agent/application/services/` — по одному классу на узел графа;
 - `src/text_to_sql_agent/infrastructure/` — адаптеры портов (openai_provider, pgvector_store, neo4j_graph_store, postgres_executor, jsonl_tracer; guardrails — `InputGuard`/`UserRateLimiter`, S51; auth — `JwtAuthProvider`/`AuthService`, S53; valkey_cache — целевой, S16);
@@ -177,7 +177,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) и ADR-реестр ([docs/adr/
 
 Before ending a session (session end / clock-out) — нарратив делает агент, механику делает скрипт:
 
-1. Нарратив: обнови `progress.md` (Current State, Notes for Next Session), `feature_list.json` (state + evidence: фича-«закрывает» — `make verify-feature F=<id>`; промежуточная — фича остаётся `active`), `docs/quality-document.md`, отчёт в файле сессии («Отчёт по сессии» + строка REVIEW-GATE: вердикт ревью + диапазон `BASE7..HEAD7`). Диспетчеризация `code-reviewer` — после зелёного `make check` по диапазону (BASE = merge-base с `main` или последний отревьюенный коммит); каждый Critical закрывается регрессионным тестом (падает на до-фиксовом коде и остаётся в наборе), Minor → `solution/backlog/`; отчёт ревью — по формату из определения агента (`~/.zcode/agents/code-reviewer.md`, вне репо).
+1. Нарратив: обнови `progress.md` (все 4 секции: Current State, Blockers / Risks, Decisions Made, Notes for Next Session), `feature_list.json` (state + evidence: фича-«закрывает» — `make verify-feature F=<id>`; промежуточная — фича остаётся `active`), `docs/quality-document.md`, отчёт в файле сессии («Отчёт по сессии» + строка REVIEW-GATE: вердикт ревью + диапазон `BASE7..HEAD7`). Диспетчеризация `code-reviewer` — после зелёного `make check` по диапазону (BASE = merge-base с `main` или последний отревьюенный коммит); каждый Critical закрывается регрессионным тестом (падает на до-фиксовом коде и остаётся в наборе), Minor → `solution/backlog/`; отчёт ревью — по формату из определения агента (`~/.zcode/agents/code-reviewer.md`, вне репо).
 2. Риски/блокеры → `progress.md` и `DECISIONS.md`; вне скоупа → `solution/backlog/` (BL-NN files)
 3. Механика: запусти `make close-session S=<ID> MSG=<файл-сообщение-коммита>` — скрипт проверит гейты, отчёт, фичи и чистоту дерева вне allowlist (весь КОД закоммичен до запуска; грязь = отказ), перевернёт статус шапки `◐ → ✅ дата`, обновит строку реестра и «Текущее состояние» (только последняя закрытая сессия, одна строка), прогонит clean-state protocol + `make archive` и закоммитит из MSG-файла
 4. Leave the repo clean and restartable: next session runs `./init.sh` immediately

@@ -37,6 +37,7 @@ from text_to_sql_agent.application.services.plan_joins_service import (
     PlanJoinsService,
     PlanOutcome,
 )
+from text_to_sql_agent.application.services.s9_messages import BUDGET_STOP_MESSAGE
 from text_to_sql_agent.domain.entities import RunContext, Trace
 
 # application не импортирует orchestration — имена флагов дублируются из
@@ -66,10 +67,6 @@ _EMPTY_QUESTION_MESSAGE = "вопрос пуст — сформулируйте 
 # Повтор провалившегося плана (S34): пользовательский текст — шаблон деградации
 # («план исчерпан»), деталь — оператору в трейс (S9)
 _PLAN_REPEAT_MESSAGE = "не удалось построить корректный запрос к данным — переформулируйте вопрос"
-# Бюджетный терминал (BL-082): честный текст исчерпания ₽-капа
-_BUDGET_STOP_MESSAGE = (
-    "бюджет запроса исчерпан — ответ не может быть построен полностью; повторите запрос позже"
-)
 
 State = dict[str, Any]
 
@@ -174,14 +171,14 @@ def make_plan_joins_node(
         budget["llm_calls"] = (budget.get("llm_calls") or 0) + result.llm_calls
         if budget_guard is not None:
             # R6 S15: ₽ — снапшот фактического расхода (не пересчёт матрицей)
-            budget["rub"] = round(budget_guard.spent_rub(), 6)
+            budget["rub"] = budget_guard.spent_rub()
 
         if result.outcome == PlanOutcome.BUDGET_STOP:
             # BL-082: кап сработал внутри узла — terminal_budget_stop, не
             # terminal_fail с «переформулируйте» (исчерпан не вопрос, а ₽)
             return {
                 "route_flags": {**flags, **_ZONE_FLAGS, BUDGET_EXCEEDED_FLAG: True},
-                "error": {"class": "budget_stop", "message": _BUDGET_STOP_MESSAGE},
+                "error": {"class": "budget_stop", "message": BUDGET_STOP_MESSAGE},
                 "budget_used": budget,
             }
 
