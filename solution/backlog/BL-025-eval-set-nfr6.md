@@ -37,3 +37,8 @@ ACL-leak/инъекции/fan-out), детерминированный вери�
 раннер `python -m apps.eval_run` (метрики из `query_trace` через `v_eval_runs`),
 отчёт Markdown+JSON с diff «починено/сломано» и health-гейтом > 5 %. Остаток BL-025:
 CI-гейт N4 (живой прогон не в CI) и «две руки» (baseline schema-only) — выпускная (V6).
+
+## Триаж 2026-12-05
+
+Датасет-часть и раннер исполнены S55 (см. выше); остаток — только CI-гейт N4:
+в `.github/workflows/ci.yml` job eval/порогов нет (прогон — `make check` + gitleaks).
