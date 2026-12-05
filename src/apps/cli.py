@@ -149,6 +149,8 @@ SYSTEM_PROMPT = (
     "order_items(order_item_id, order_id, product_id, quantity, unit_price); "
     "employees(employee_id, name, department, salary); "
     "bonuses(bonus_id, employee_id, period, amount).\n"
+    # Коды справочников — из сида (миграция 0003). Без подсказки модель угадывала
+    # литерал ('Россия'/'Russia' при сиде 'RU'), уверенно отвечала «0 заказов» при 100
     "Значения справочников в демо-данных — кодами: country = 'RU'/'KZ'/'DE'/'BY' "
     "(не «Россия»/«Russia»/«Казахстан»), status = 'paid'/'shipped'/'cancelled'. "
     "Если фильтр по справочнику вернул 0 строк — проверь фактические значения "
