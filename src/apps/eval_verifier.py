@@ -19,7 +19,7 @@ SQL агента НЕ переисполняется — строки берут
 import math
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import MAX_PREC, Decimal, localcontext
 from typing import Any, Literal
 
 from text_to_sql_agent.application.ports.sql_executor import (
@@ -130,8 +130,13 @@ def _numeric_token(value: int | float | Decimal) -> str:
     if number.is_finite():
         if number == 0:
             return "0"
-        # normalize убирает хвостовые нули; :f — без экспоненциальной формы
-        return f"{number.normalize():f}"
+        # normalize убирает хвостовые нули, но округляет по context.prec (28):
+        # >28 значащих цифр коллапсировали в один токен. Точный контекст
+        # сохраняет порядок (S63 review I-2); :f — без экспоненциальной формы.
+        with localcontext() as ctx:
+            ctx.prec = MAX_PREC
+            normalized = number.normalize()
+        return f"{normalized:f}"
     return str(number)  # inf/-inf/NaN — стабильная строка категории num
 
 

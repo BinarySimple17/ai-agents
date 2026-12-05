@@ -197,6 +197,15 @@ def test_sort_token_does_not_collapse_huge_decimals_to_inf() -> None:
     assert "inf" not in left[1].lower() and "inf" not in right[1].lower()
 
 
+def test_sort_token_keeps_30_digit_numbers_exact() -> None:
+    # S63 I-2: normalize() округлял по context.prec (28) — 10^30+1 и 10^30+2
+    # давали один токен 1E+30. Точный контекст сохраняет порядок.
+    first = Decimal("1000000000000000000000000000001")
+    second = Decimal("1000000000000000000000000000002")
+    assert _sort_token(first) != _sort_token(second)
+    assert _sort_token(10**30 + 1) != _sort_token(10**30 + 2)
+
+
 def test_sort_token_is_same_for_equal_numbers_of_any_type() -> None:
     token = _sort_token(1)
     assert _sort_token(1.0) == token
