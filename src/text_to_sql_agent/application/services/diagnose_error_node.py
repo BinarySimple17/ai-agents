@@ -283,4 +283,4 @@ def _unavailable(
                 payload={"class": defect_class, "detail": detail},
             )
         )
-    return {"route_flags": passthrough_flags}
+    return {"route_flags": _without_retry_flag(passthrough_flags)}

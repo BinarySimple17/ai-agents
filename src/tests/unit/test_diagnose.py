@@ -605,6 +605,29 @@ def test_node_missing_identity_is_fail_closed() -> None:
     assert "retry_generate_sql" not in updated["route_flags"]
 
 
+def test_node_missing_identity_drops_stale_retry_flag() -> None:
+    """S62 re-review: дефект каркаса — fail-closed без ретрая даже при стейл-флаге.
+
+    ``_unavailable`` не назначает ретрай; оставленный True флаг прошлого визита
+    увёл бы route_diagnose_error в повтор вопреки контракту узла.
+    """
+    from text_to_sql_agent.orchestration.routing import route_diagnose_error
+
+    service = DiagnoseService(llm=ScriptedLLM([]))
+    node = make_diagnose_error_node(service)
+    state = _base_state(
+        user_id="",
+        retry_count=1,
+        route_flags={
+            RETRY_GENERATE_SQL_FLAG: True,
+            RETRY_TARGET_FLAG: RETRY_TARGET_GENERATE_SQL,
+        },
+    )
+    updated = node(state)
+    assert RETRY_GENERATE_SQL_FLAG not in updated["route_flags"]
+    assert route_diagnose_error(_merge(state, updated)) == "degrade"
+
+
 def test_node_probe_empty_class_diagnosed_with_hint() -> None:
     """Проба (0 строк, потерянный джойн): класс empty — ретрай с подсказкой (state-agent v1.5)."""
     service = DiagnoseService(llm=ScriptedLLM([_tool_response("empty", "проверь условие джойна")]))
