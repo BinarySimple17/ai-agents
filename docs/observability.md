@@ -1,6 +1,10 @@
 # Observability — наблюдаемость Text-to-SQL Agent
 
-- **Статус:** Принято v1.12 (2026-12-04 — S56: S55/feat-032 — представление
+- **Статус:** Принято v1.13 (2026-12-05 — S62/BL-086: `degrade.verdict{cause}` —
+  `generator` при исчерпании fuse генератора в цикле validate→diagnose→retry
+  (ранее такой исход маркировался `technical`); список cause дополнен
+  `plan_exhausted` (S34) — реестр событий синхронизирован с кодом).
+  v1.12 (2026-12-04 — S56: S55/feat-032 — представление
   `v_eval_runs` (миграция 0015) как не-PII подмножество `query_trace` для eval-отчёта;
   читает `agent_analytics`; вопрос/SQL/допущения остаются в базовой таблице).
   v1.11 (2026-12-03 — S54/feat-031: Prometheus скрейбит
@@ -229,7 +233,7 @@ best-effort — сбой приёмника не рвёт запрос). Сбо�
 | `execute.unavailable` | user_id или class, detail | FSM (S14/feat-014): fail-closed дефект каркаса (identity/sql/скелет отсутствуют — подмена, маршрут degrade без diagnose — FLAG_EXECUTE_DEFECT, дефект не чинится разбором) либо сбой самой COUNT-пробы (вердикта нет, пустой ответ остаётся валидным — S00-8); деталь оператору в JSONL, не пользователю (S9); константа — порт Tracer (EVENT_EXECUTE_UNAVAILABLE) |
 | `interpret.verdict` | outcome, incomplete, llm_calls, row_count, cost_rub, truncated, approximate | FSM (S15/feat-015): вердикт финального объяснения (strong, glm — ADR-007 §4.2); БЕЗ текста ответа и БЕЗ строк данных (JSONL-приватность, R7 ARCH-GATE S15); incomplete=true — finish_reason=length (тихая усечённость шлюза, S19-хвост); константа — порт Tracer (EVENT_INTERPRET_VERDICT) |
 | `interpret.unavailable` | reason | FSM (S15/feat-015): объяснение не собрано (M1 исчерпан / шлюз / BudgetExceededError адаптера — «последняя миля не пробивает кап») — узел пишет шаблонный отказ с row_count + state.incomplete (честный частичный ответ, R3); деталь оператору (S9); константа — порт Tracer (EVENT_INTERPRET_UNAVAILABLE) |
-| `degrade.verdict` | cause, has_variant, used_llm, llm_calls | FSM (S15/feat-015): отказ сформулирован (mid + тул report_refusal, одна попытка — ADR-007 v1.3); cause — rights/no_path/generator/technical (верdict-причина собирает код — R8 ARCH-GATE S15); текст отказа в JSONL НЕ дублируется (он в state.final_answer пользователю); константа — порт Tracer (EVENT_DEGRADE_VERDICT) |
+| `degrade.verdict` | cause, has_variant, used_llm, llm_calls | FSM (S15/feat-015): отказ сформулирован (mid + тул report_refusal, одна попытка — ADR-007 v1.3); cause — rights/no_path/plan_exhausted/generator/technical (вердикт-причину собирает код — R8 ARCH-GATE S15; S62: generator — исчерпание fuse генератора в цикле validate→diagnose→retry, plan_exhausted — fuse планёра S34; список v1.13 дополнен); текст отказа в JSONL НЕ дублируется (он в state.final_answer пользователю); константа — порт Tracer (EVENT_DEGRADE_VERDICT) |
 | `degrade.unavailable` | reason | FSM (S15/feat-015): текст модели отклонён санитайзером S9 (чужая тема/подтверждение существования — runtime-гарантия R1) или шлюз/бюджет недоступны — шаблон-fallback (0–1 вызовов); reason — оператору (S9); константа — порт Tracer (EVENT_DEGRADE_UNAVAILABLE) |
 | `session.owner_rejected` | user_id, thread_id | HTTP-граница agent-api (S50/feat-027, ADR-012 R3): попытка resume чужого `thread_id` — клиенту `404` (существование не раскрывается, security §3), оператору — факт отказа; константа — порт Tracer (EVENT_SESSION_OWNER_REJECTED) |
 | `api.boundary_fail` | error_class, thread_id | HTTP-граница agent-api (S50/feat-027, BL-047): непойманное исключение вне FSM на границе API — catch-all отдаёт `result{fail}` с фиксированным текстом, оператору — класс ошибки и `thread_id` (без message/PII); константа — порт Tracer (EVENT_API_BOUNDARY_FAIL) |
@@ -332,5 +336,5 @@ cause-сигналы — дашборд/тикет, разбор на вехе. 
 
 ## Трассировка
 
-Ревизии: v1.11 (S54: скрейп `agent-api:8000`, дверь не публикует `/metrics`) · v1.10 (S18: live-стек ADR-010 v1.4 — OTLP→Jaeger, метрики §2.3 на `agent-api`, JSON-логи, профиль observability, BL-023) · v1.9 (S36: источник /metrics — целевой agent-api, BL-047) · v1.8 (S35: graph.sync) · v1.7 (S33: diagnose.verdict/unavailable) · v1.6 (BL-048/D-041: agent.*/contour ретирены с тул-контуром) · Связанные ADR: ADR-002, ADR-007, **ADR-010** · Канон: hw-01/README.md §6 ·
+Ревизии: v1.13 (S62: `degrade.verdict` cause `generator` при исчерпании fuse; список cause +`plan_exhausted`) · v1.11 (S54: скрейп `agent-api:8000`, дверь не публикует `/metrics`) · v1.10 (S18: live-стек ADR-010 v1.4 — OTLP→Jaeger, метрики §2.3 на `agent-api`, JSON-логи, профиль observability, BL-023) · v1.9 (S36: источник /metrics — целевой agent-api, BL-047) · v1.8 (S35: graph.sync) · v1.7 (S33: diagnose.verdict/unavailable) · v1.6 (BL-048/D-041: agent.*/contour ретирены с тул-контуром) · Связанные ADR: ADR-002, ADR-007, **ADR-010** · Канон: hw-01/README.md §6 ·
 Хранилище бизнес-трейса: er-data-model.md (`query_trace`) · Аудит S8: er-data-model.md (`agent_audit`) · Пороги: prd.md (NFR-1/2/6/8)

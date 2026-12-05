@@ -729,6 +729,48 @@ class TestDegradeNode:
         node(self._state(route_flags={"generate_sql_failed": True}))
         assert service.kwargs["case"].cause is DegradationCause.GENERATOR
 
+    def test_generator_cause_from_exhausted_retry_flag(self) -> None:
+        # S62 (BL-086): исчерпание fuse генератора после цикла
+        # validate→diagnose→retry не ставит generate_sql_failed — cause обязан
+        # быть generator по флагу ретрая + исчерпанному счётчику (ruling R2)
+        service = self._service()
+        node = make_degrade_node(service)
+        node(
+            self._state(
+                retry_count=2,
+                route_flags={"retry_generate_sql": True, "retry_target": "generate_sql"},
+            )
+        )
+        assert service.kwargs["case"].cause is DegradationCause.GENERATOR
+
+    def test_retry_flag_without_exhaustion_stays_technical(self) -> None:
+        # решенческий retry-флаг не гасится биндером: без исчерпания счётчика
+        # (attempts < 3) неудачный degrade не приписывается генератору (R2)
+        service = self._service()
+        node = make_degrade_node(service)
+        node(
+            self._state(
+                retry_count=0,
+                route_flags={"retry_generate_sql": True, "retry_target": "generate_sql"},
+            )
+        )
+        assert service.kwargs["case"].cause is DegradationCause.TECHNICAL
+
+    def test_futile_diagnosis_with_stale_retry_flag_stays_technical(self) -> None:
+        # S62 I-1: страховка degrade — стейл retry-флаг при futile-диагнозе не
+        # делает инфраструктурный сбой «отказом генератора» (даже если узел
+        # диагноза флаг не погасил — источник ложного cause)
+        service = self._service()
+        node = make_degrade_node(service)
+        node(
+            self._state(
+                retry_count=2,
+                diagnosis={"retry_futile": True, "error_class": "connection"},
+                route_flags={"retry_generate_sql": True, "retry_target": "generate_sql"},
+            )
+        )
+        assert service.kwargs["case"].cause is DegradationCause.TECHNICAL
+
     def test_default_cause_is_technical(self) -> None:
         service = self._service()
         node = make_degrade_node(service)
@@ -764,18 +806,27 @@ class TestDegradeNode:
             _EXECUTE_DEFECT_FLAG,
             _GENERATOR_FAILED_FLAG,
             _NO_PATH_FLAG,
+            _RETRY_GENERATOR_FLAG,
+            _RETRY_TARGET_FLAG,
+            _RETRY_TARGET_GENERATE_SQL,
         )
         from text_to_sql_agent.domain.sql_validation import ValidationOutcome
         from text_to_sql_agent.orchestration.routing import (
             FLAG_EXECUTE_DEFECT,
             FLAG_GENERATE_SQL_FAILED,
             FLAG_PLAN_JOINS_NO_PATH,
+            FLAG_RETRY_GENERATE_SQL,
+            FLAG_RETRY_TARGET,
         )
 
         assert _EXECUTE_DEFECT_FLAG == FLAG_EXECUTE_DEFECT
         assert _NO_PATH_FLAG == FLAG_PLAN_JOINS_NO_PATH
         assert _GENERATOR_FAILED_FLAG == FLAG_GENERATE_SQL_FAILED
         assert _DENIED_OUTCOME == ValidationOutcome.DENIED.value
+        # S62: исчерпание генератора определяется по паре флаг ретрая + цель
+        assert _RETRY_GENERATOR_FLAG == FLAG_RETRY_GENERATE_SQL
+        assert _RETRY_TARGET_FLAG == FLAG_RETRY_TARGET
+        assert _RETRY_TARGET_GENERATE_SQL == "generate_sql"
 
     def test_llm_unavailable_still_answers_by_template(self) -> None:
         # NFR-8: degrade не падает — шаблон без LLM, событие unavailable

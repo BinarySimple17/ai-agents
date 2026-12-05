@@ -345,6 +345,16 @@ class TestHintQuality:
         for unavailable in ("products", "customers"):
             assert unavailable not in hint
 
+    def test_hint_names_side_n_measure(self):
+        # S62 (BL-086): текст подсказки называет выразимый правильный ход —
+        # агрегат меры стороны «n», а не атрибута стороны «1»; guard остаётся жёстким
+        result = _validate(
+            "SELECT SUM(o.total) FROM orders o "
+            "INNER JOIN order_items oi ON o.order_id = oi.order_id"
+        )
+        hint = _hint_issues(result)[0]
+        assert "«n»" in hint and "мер" in hint
+
     def test_hint_deterministic(self):
         sql = (
             "SELECT SUM(o.total) FROM orders o "

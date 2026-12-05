@@ -168,6 +168,24 @@ _NODE_WHITELIST: frozenset[type[exp.Expression]] = frozenset(
     }
 )
 
+# Диалектные формы, которые sqlglot (read="postgres") разбирает в собственные
+# узлы, хотя PostgreSQL такие функции не исполняет (S62, BL-086: YEAR/MONTH/DATE
+# в q09). Это НЕ расширение whitelist'а (ADR-005 §4: узел вне whitelist → отказ):
+# carve-out нужен, чтобы отказ дошёл до domain и получил actionable-текст
+# (EXTRACT/CAST) — политика и сообщение живут в sql_validation._check_functions
+# (ruling R1 ARCH-GATE S62, прецедент has_into: детекция — here, решение — domain).
+_DIALECT_REJECT_NODES: tuple[type[exp.Expression], ...] = (
+    exp.Year,
+    exp.Month,
+    exp.Day,
+    exp.Hour,
+    exp.Minute,
+    exp.Second,
+    exp.Week,
+    exp.Quarter,
+    exp.Date,
+)
+
 # Структурные наследники exp.Func, которые функциями по смыслу не являются
 # (имя попало бы в allow-list-проверку ложно): CASE/WHEN, EXISTS, конструктор
 # массива, логические коннекторы (And/Or — наследники Func в sqlglot 30.x).
@@ -227,9 +245,15 @@ def _parse_tree(sql: str) -> exp.Expression:
     if not isinstance(tree, _ROOT_TYPES):
         raise SqlAuditError("корень запроса — только SELECT (DML/DDL/SET/COPY/CALL/DO отвергаются)")
     for node in tree.walk():
-        if type(node) not in _NODE_WHITELIST:
+        node_type = type(node)
+        if node_type in _DIALECT_REJECT_NODES:
+            # Диалектная форма (YEAR/DATE(...)): доходит до IR (functions), домен
+            # отклоняет её с подсказкой EXTRACT/CAST (S62, ruling R1) — отказ,
+            # не «тихий ремонт» и не allow.
+            continue
+        if node_type not in _NODE_WHITELIST:
             raise SqlAuditError(
-                f"конструкция {type(node).__name__} вне whitelist'а валидатора — "
+                f"конструкция {node_type.__name__} вне whitelist'а валидатора — "
                 "deny-by-default: неизвестное не пропускается"
             )
     return tree
@@ -520,7 +544,11 @@ def _resolve_qualifier(qualifier: str, maps: list[dict[str, _Source]]) -> _Sourc
         source = mapping.get(qualifier)
         if source is not None:
             return source
-    raise SqlAuditError(f"квалификатор {qualifier!r} не резолвится к источнику запроса")
+    raise SqlAuditError(
+        f"квалификатор {qualifier!r} не входит в источники FROM/JOIN запроса — "
+        "используйте полное имя таблицы из скелета (table.column); "
+        "псевдонимы таблиц скелетом не объявляются"
+    )
 
 
 def _resolve_candidates(

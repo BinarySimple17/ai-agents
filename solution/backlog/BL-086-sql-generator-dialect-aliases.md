@@ -39,6 +39,36 @@
 3. Cause исхода: исчерпание генератора → `generator`/`plan_exhausted` (не `technical`).
 4. Layer 3: q09 — `done` с корректной выручкой; q03/q16 без регресса.
 
-## Закрытие (заполняется при закрытии)
+## Промежуточный итог S62 (2026-12-05) — пункты 1–3 закрыты, пункт 4 не подтверждён
 
-[Evidence: q09 живой прогон `done`, тесты диалекта, cause отказа.]
+Закрыто кодом + тестами (коммиты ветки `harness/sql-generator-fixes`):
+
+1. **Диалект.** `YEAR/MONTH/DATE(...)` — actionable-отказ до execute (подсказки
+   `EXTRACT(...)`/`CAST(... AS date)`); исход — `hallucination`, как и прежде.
+   Тесты ассертят новый текст.
+2. **Псевдонимы/метрика стороны «n».** Подсказка валидатора при fan-out называет
+   выразимый фикс (агрегат стороны «n»); неизвестный квалификатор — подсказка
+   «полные имена table.column»; промпт генератора — постгрес-диалект, правило
+   стороны «n», пересчёт метрики родителя на уровень позиций при 1:n и
+   полнота GROUP BY; фейк-LLM-тест: сгенерированный SQL проходит валидатор.
+3. **Cause.** Исчерпание fuse генератора в цикле validate→diagnose→retry →
+   `generate_sql_failed` → degrade `cause=generator` (не `technical`); живой q09
+   подтвердил `cause=generator`. `plan_exhausted` остаётся за fuse планёра S34.
+
+Не подтверждено живым прогоном:
+
+- **q09 → `done`**: шлюз routerai.ru отдавал `503` на `/embeddings`
+  (retrieval/clarify падали — `clarify_unavailable`). В окне доступности
+  gpt-oss-20b с новым промптом выдал **корректную метрику и диалект**:
+  `SUM(order_items.quantity * order_items.unit_price)` +
+  `EXTRACT(YEAR FROM orders.order_date) = 2025`; единственный дефект —
+  отсутствующий `GROUP BY` для `products.category`. `validate_sql` вернул `ok`
+  (пробел — BL-089), `execute_sql` упал по syntax 3 раза → degrade
+  `cause=generator`. Gold-выручка: books 40059.00, electronics 39056.00,
+  home 42263.00, sports 44328.00 (agent_ro+RLS, u_logist).
+- Сопутствующие находки вынесены: BL-089 (валидатор не проверяет полноту
+  GROUP BY — q16/q09), BL-088 (clarify-парафраз схемного вопроса), BL-087
+  (degrade-текст называет таблицы).
+
+**BL остаётся открытым** до q09 → `done` на стабильном шлюзе или решения
+владельца о достаточности фиксов (тесты + cause + actionable-отказы).
