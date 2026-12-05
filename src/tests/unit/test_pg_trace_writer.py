@@ -314,6 +314,23 @@ class TestTraceFinalizerRunner:
         runner.resume("поздний ответ", thread_id="unknown-thread", question="q")
         assert writer.calls == []
 
+    def test_paused_memory_is_swept_after_ttl(self) -> None:
+        """BL-073.4: брошенная clarify-пауза не копится в долгоживущем процессе."""
+        writer = _FakeWriter()
+        paused = {"interrupted": True, "trace_id": _TRACE_ID, "user_id": "u"}
+        expired = {"outcome": "clarification", "question": "q"}
+        runner = TraceFinalizerRunner(
+            _FakeRunner(paused, resume_result=expired),  # type: ignore[arg-type]
+            writer,
+            pause_ttl_s=0.0,  # любая пауза считается истёкшей на следующем вызове
+        )
+        runner.run({"question": "q"}, thread_id="thread-1")
+        assert "thread-1" in runner._paused_runs  # noqa: SLF001 — инвариант паузы
+        runner.run({"question": "q2"}, thread_id="thread-2")  # sweep перед прогоном
+        assert "thread-1" not in runner._paused_runs  # noqa: SLF001 — TTL снял
+        runner.resume("поздний ответ", thread_id="thread-1", question="q")
+        assert writer.calls == []  # identity не восстановлена — строку не пишем
+
     def test_failing_finalizer_is_fail_open(self) -> None:
         """Регресс I4: сбой одного финализатора не рвёт прогон и не глушит второй."""
         good = _FakeWriter()

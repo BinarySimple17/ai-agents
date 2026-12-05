@@ -61,7 +61,12 @@ def _reachable(port: int) -> bool:
 def observability_available() -> None:
     missing = [name for name, port in _TELEMETRY_PORTS.items() if not _reachable(port)]
     if missing:
-        pytest.skip(f"плоскость телеметрии не поднята ({', '.join(missing)}) — make infra-obs-up")
+        message = f"плоскость телеметрии не поднята ({', '.join(missing)}) — make infra-obs-up"
+        # BL-073.5: enforced-флаг обещает полный контур — отсутствие базы = fail,
+        # иначе гейт «молча зеленеет» (skip маскирует красный)
+        if _ALERTS_ENFORCED:
+            pytest.fail(f"OBSERVABILITY_ALERTS=1, но {message}")
+        pytest.skip(message)
 
 
 @pytest.fixture(scope="module")

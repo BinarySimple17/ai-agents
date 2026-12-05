@@ -155,7 +155,10 @@ OTel trace id текущего прогона (у `llm.*`/`graph.node` его в
 `/metrics` (prometheus-экспортёр OTel
 SDK — тот же крошечный HTTP-сервер, что `/livez`/`/readyz`); Prometheus скрейбит
 напрямую, без коллектора (**S54:** из compose — `agent-api:8000` по сети `telemetry`;
-через Envoy `/metrics` не публикуется — 404). CLI-прогон живёт
+через Envoy `/metrics` не публикуется — 404). Порт 8000 внутри контейнера —
+**инвариант топологии** compose (S63/BL-073.1: `agent-api.API_PORT` закреплён
+вместе с healthcheck), а не копия настройки: `API_PORT` из `.env` действует
+только при локальном запуске вне compose. CLI-прогон живёт
 секунды и не скрейбится: его телеметрия — OTLP-спаны (async-batch) и `query_trace`;
 вклад CLI-прогонов в счётчики — аналитическим слоем (`v_metrics_*`), не live-сериями
 (ADR-010 v1.2).
@@ -336,5 +339,5 @@ cause-сигналы — дашборд/тикет, разбор на вехе. 
 
 ## Трассировка
 
-Ревизии: v1.13 (S62: `degrade.verdict` cause `generator` при исчерпании fuse; список cause +`plan_exhausted`) · v1.11 (S54: скрейп `agent-api:8000`, дверь не публикует `/metrics`) · v1.10 (S18: live-стек ADR-010 v1.4 — OTLP→Jaeger, метрики §2.3 на `agent-api`, JSON-логи, профиль observability, BL-023) · v1.9 (S36: источник /metrics — целевой agent-api, BL-047) · v1.8 (S35: graph.sync) · v1.7 (S33: diagnose.verdict/unavailable) · v1.6 (BL-048/D-041: agent.*/contour ретирены с тул-контуром) · Связанные ADR: ADR-002, ADR-007, **ADR-010** · Канон: hw-01/README.md §6 ·
+Ревизии: v1.14 (S63: порт скрейпа `agent-api:8000` — инвариант топологии compose, BL-073.1; серии без эмитентов сверены — эмитентов нет до feat-016/кэша) · v1.13 (S62: `degrade.verdict` cause `generator` при исчерпании fuse; список cause +`plan_exhausted`) · v1.11 (S54: скрейп `agent-api:8000`, дверь не публикует `/metrics`) · v1.10 (S18: live-стек ADR-010 v1.4 — OTLP→Jaeger, метрики §2.3 на `agent-api`, JSON-логи, профиль observability, BL-023) · v1.9 (S36: источник /metrics — целевой agent-api, BL-047) · v1.8 (S35: graph.sync) · v1.7 (S33: diagnose.verdict/unavailable) · v1.6 (BL-048/D-041: agent.*/contour ретирены с тул-контуром) · Связанные ADR: ADR-002, ADR-007, **ADR-010** · Канон: hw-01/README.md §6 ·
 Хранилище бизнес-трейса: er-data-model.md (`query_trace`) · Аудит S8: er-data-model.md (`agent_audit`) · Пороги: prd.md (NFR-1/2/6/8)

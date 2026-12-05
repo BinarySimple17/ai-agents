@@ -123,6 +123,8 @@ class _RunState:
     root: Span
     node_span: Span | None = None
     node_name: str | None = None
+    # Используется только тест-сценарием «долгий прогон» (test_otel_tracer):
+    # TTL паузы считается от paused_monotonic, в проде поле не читается.
     started_monotonic: float = field(default_factory=time.monotonic)
     # Пауза clarify: корень остаётся открытым, прогон ждёт resume — новый
     # `agent.start` не должен его закрывать/вытеснять (ревью S18 I6).
