@@ -74,6 +74,24 @@ class JoinPlan(BaseModel):
     mandatory_predicates: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
+def plan_rel_ids(plan: Mapping[str, Any] | None) -> frozenset[str]:
+    """Множество rel_id плана из dict-state (``model_dump``) — анти-повтор S34.
+
+    План в state несёт dict; битая/отсутствующая структура — пустое множество
+    (анти-повтор не срабатывает; полный ограничитель цикла — fuse ≤ 3, S34).
+    Один источник для узла plan_joins (сравнение с непосредственно провалившимся
+    планом) и сервиса (retry-контекст провалившегося плана, BL-066.4).
+    """
+    if not isinstance(plan, Mapping):
+        return frozenset()
+    edges = plan.get("edges")
+    if not isinstance(edges, (list, tuple)):
+        return frozenset()
+    return frozenset(
+        str(edge["rel_id"]) for edge in edges if isinstance(edge, Mapping) and edge.get("rel_id")
+    )
+
+
 def validate_join_plan(
     plan: JoinPlan,
     *,

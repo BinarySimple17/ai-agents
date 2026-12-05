@@ -39,6 +39,7 @@ from text_to_sql_agent.application.services.plan_joins_service import (
 )
 from text_to_sql_agent.application.services.s9_messages import BUDGET_STOP_MESSAGE
 from text_to_sql_agent.domain.entities import RunContext, Trace
+from text_to_sql_agent.domain.join_plan import plan_rel_ids
 
 # application не импортирует orchestration — имена флагов дублируются из
 # routing.FLAG_*; совпадение строк гвардят тесты (прецедент S05/S08)
@@ -65,7 +66,9 @@ _PLAN_UNAVAILABLE_MESSAGE = (
 _IDENTITY_MISSING_MESSAGE = "идентификация не пройдена — запрос отклонён (fail-closed)"
 _EMPTY_QUESTION_MESSAGE = "вопрос пуст — сформулируйте его подробнее"
 # Повтор провалившегося плана (S34): пользовательский текст — шаблон деградации
-# («план исчерпан»), деталь — оператору в трейс (S9)
+# («план исчерпан»), деталь — оператору в трейс (S9). Текст — внутреннее
+# сообщение трейса, не user-facing: канонический пользовательский шаблон живёт
+# в domain.degradation._PLAN_EXHAUSTED_TEMPLATE (BL-066.3 — дубль осознан)
 _PLAN_REPEAT_MESSAGE = "не удалось построить корректный запрос к данным — переформулируйте вопрос"
 
 State = dict[str, Any]
@@ -96,18 +99,6 @@ def _retry_context(state: State) -> dict[str, Any] | None:
     diagnosis = state.get("diagnosis")
     hint = diagnosis.get("hint") if isinstance(diagnosis, dict) else None
     return {"failed_plan": raw_plan, "hint": str(hint) if hint else None}
-
-
-def _plan_rel_ids(raw: Any) -> frozenset[str]:
-    """Множество rel_id плана из dict-state (анти-повтор — по множеству, не тексту:
-    планёр недетерминирован — Ловушка 5 плана S34/S27)."""
-    if not isinstance(raw, dict) or not isinstance(raw.get("edges"), (list, tuple)):
-        return frozenset()
-    return frozenset(
-        str(edge.get("rel_id"))
-        for edge in raw["edges"]
-        if isinstance(edge, dict) and edge.get("rel_id")
-    )
 
 
 def make_plan_joins_node(
@@ -187,7 +178,7 @@ def make_plan_joins_node(
             # НЕПОСРЕДСТВЕННО провалившегося плана, — деградация, а не повторный
             # круг; сравнение по множеству
             # rel_id, не по тексту (планёр недетерминирован)
-            old_rel_ids = _plan_rel_ids(state.get("join_plan"))
+            old_rel_ids = plan_rel_ids(state.get("join_plan"))
             new_rel_ids = (
                 frozenset(edge.rel_id for edge in result.plan.edges)
                 if result.plan is not None

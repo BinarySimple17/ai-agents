@@ -223,7 +223,11 @@ _REPLAN_HINT_TABLE = (
 _VALIDATOR_TABLE_OUTSIDE_PLAN_RE = re.compile(r"таблица\s+(\S+)\s+вне плана")
 _VALIDATOR_COLUMN_MISSING_RE = re.compile(r"колонка\s+(\S+)\s+отсутствует в мире агента")
 _PG_RELATION_MISSING_RE = re.compile(r'relation\s+"?([A-Za-z_][\w.]*)"?\s+does not exist')
-_PG_COLUMN_MISSING_RE = re.compile(r'column\s+"?([A-Za-z_][\w.]*)"?\s+does not exist')
+_PG_COLUMN_MISSING_RE = re.compile(
+    r'column\s+"?([A-Za-z_][\w.]*)"?\s+'
+    r'(?:of relation\s+"?[A-Za-z_][\w.]*"?\s+)?'
+    r"does not exist"
+)
 
 
 class ReplanDecision(BaseModel):
@@ -242,9 +246,10 @@ class ReplanDecision(BaseModel):
     reason: str = ""
 
 
-def _bare_name(name: str) -> str:
+def bare_name(name: str) -> str:
     """Bare-имя объекта: квалификатор схемы/алиаса срезается (план несёт bare-имена —
-    единая нормализация с валидатором: sql_validation._check_skeleton)."""
+    единая нормализация с валидатором: sql_validation._check_skeleton). Публичная:
+    ту же нормализацию применяет узел (`_plan_tables`, BL-066.1) — один источник."""
     return name.split(".")[-1].strip().lower()
 
 
@@ -264,12 +269,15 @@ def extract_missing_object(
         if match:
             return "column", match.group(1)
     if error_detail:
-        match = _PG_RELATION_MISSING_RE.search(error_detail)
-        if match:
-            return "table", match.group(1)
+        # Колонка проверяется ПЕРВОЙ (BL-066.2): PG-форма `column "x" of
+        # relation "y" does not exist` содержит и relation-фразу — relation-
+        # правило, будучи первым, вернуло бы таблицу и потеряло объект-колонку.
         match = _PG_COLUMN_MISSING_RE.search(error_detail)
         if match:
             return "column", match.group(1)
+        match = _PG_RELATION_MISSING_RE.search(error_detail)
+        if match:
+            return "table", match.group(1)
     return None
 
 
@@ -286,7 +294,7 @@ def _column_in_tables(
     не нашлась, квалификатор мог быть алиасом генератора — bare-поиск по всем
     таблицам (алиасы SQL резолвятся к реальным именам — S10).
     """
-    scoped = [t for t in tables if qualifier is None or _bare_name(t) == qualifier]
+    scoped = [t for t in tables if qualifier is None or bare_name(t) == qualifier]
     if scoped and any(column in _granted_columns(permissions, t, catalog) for t in scoped):
         return True
     if qualifier is None:
@@ -305,14 +313,15 @@ def _classify_missing_object(
 
     «В мире» — права пользователя (S00 контракт 3, deny-by-default) + каталог
     по '*'-таблицам; «в плане» — таблицы скелета. Объект в таблицах плана —
-    ошибка генератора (retry); объекта нет нигде — галлюцинация (как сейчас).
+    ошибка генератора (перепланирование не назначается: попытки исчерпаны,
+    исход прежний); объекта нет нигде — галлюцинация (как прежде).
     """
-    bare = _bare_name(name)
+    bare = bare_name(name)
     qualifier = name.split(".")[0].strip().lower() if "." in name else None
     world_tables = tuple(permissions)
     if kind == "table":
         in_plan = bare in plan_tables
-        in_world = any(_bare_name(t) == bare for t in world_tables)
+        in_world = any(bare_name(t) == bare for t in world_tables)
     else:
         in_plan = _column_in_tables(bare, qualifier, plan_tables, permissions, catalog)
         in_world = _column_in_tables(bare, qualifier, world_tables, permissions, catalog)
@@ -327,7 +336,7 @@ def _classify_missing_object(
         return ReplanDecision(
             object_kind=kind,
             missing_object=bare,
-            reason="объект в таблицах плана — ошибка генератора (retry как сейчас)",
+            reason="объект в таблицах плана — перепланирование не назначается (исход прежний)",
         )
     return ReplanDecision(
         object_kind=kind,
@@ -628,7 +637,7 @@ class DiagnoseService:
             except RightsUnavailableError:
                 return ReplanDecision(
                     object_kind=kind,
-                    missing_object=_bare_name(name),
+                    missing_object=bare_name(name),
                     reason="каталог колонок недоступен — fail-closed без перепланирования",
                 )
         return _classify_missing_object(kind, name, plan_tables, permissions, catalog)

@@ -50,6 +50,7 @@ from text_to_sql_agent.domain.join_plan import (
     MAX_JOIN_PLAN_TABLES,
     JoinPlan,
     JoinPlanEdge,
+    plan_rel_ids,
     validate_join_plan,
 )
 
@@ -350,6 +351,18 @@ def _demo_plan(**overrides: Any) -> JoinPlan:
     }
     fields.update(overrides)
     return JoinPlan(**fields)
+
+
+def test_plan_rel_ids_single_source_for_state_and_retry_context() -> None:
+    """BL-066.4: один хелпер rel_id-набора — dict-state (node) и retry-контекст (сервис)."""
+    plan = _demo_plan()
+    dumped = plan.model_dump()
+    assert plan_rel_ids(dumped) == frozenset(edge.rel_id for edge in plan.edges)
+    # Битые входы — пустое множество: анти-повтор не срабатывает (fail-open),
+    # полный ограничитель цикла — fuse ≤ 3 (S34)
+    assert plan_rel_ids(None) == frozenset()
+    assert plan_rel_ids({"edges": "мусор"}) == frozenset()
+    assert plan_rel_ids({"edges": [{"rel_id": ""}, "мусор"]}) == frozenset()
 
 
 def test_validator_accepts_consistent_plan() -> None:

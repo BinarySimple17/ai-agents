@@ -31,6 +31,7 @@ from text_to_sql_agent.application.services.diagnose_error_service import (
     DiagnoseClass,
     DiagnoseResult,
     DiagnoseService,
+    bare_name,
     replan_hint,
 )
 from text_to_sql_agent.application.services.m1_policy import MAX_ATTEMPTS
@@ -85,11 +86,15 @@ def _plan_tables(state: State) -> frozenset[str] | None:
     diagnose_error — не владелец skeleton: отсутствие/мусор не дефект (план
     проверяет validate_sql на своём ребре) — подсказка просто без раздела
     «доступные колонки» (fallback сервиса).
+
+    Нормализация до bare-имён (BL-066.1): классификатор правила v1 трактует
+    ``plan_tables`` как bare (S34) — schema-qualified таблица скелета иначе
+    выглядела бы «вне плана» и давала ложное перепланирование.
     """
     raw = state.get("skeleton")
     if not isinstance(raw, dict) or not isinstance(raw.get("tables"), (list, tuple)):
         return None
-    names = frozenset(str(t).strip().lower() for t in raw["tables"] if str(t).strip())
+    names = frozenset(bare_name(str(t)) for t in raw["tables"] if str(t).strip())
     return names or None
 
 
@@ -196,8 +201,9 @@ def make_diagnose_error_node(
             "route_flags": passthrough_flags,
         }
         attempts = _attempts_used(state)
-        # Правило v1 (S34): исход узла — генератор (retry как сейчас), планёр
-        # (перепланирование) или «как сейчас» (галлюцинация/исчерпание без фактуры)
+        # Правило v1 (S34): исход узла — генератор (ретрай по fuse), планёр
+        # (перепланирование) или исход «как прежде» (галлюцинация/исчерпание
+        # без фактуры; при исчерпании ретрай не назначается — см. BL-066.5)
         replan_trace: dict[str, Any] | None = None
         assigned_retry = False
         if not result.verdict.retry_futile and attempts < MAX_ATTEMPTS:
