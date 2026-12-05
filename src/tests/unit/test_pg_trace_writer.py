@@ -271,6 +271,16 @@ class _FakeRunner:
         return self._resume_result
 
 
+class _FakeClock:
+    """Модульные часы обёртки: только monotonic (S63 I-1)."""
+
+    def __init__(self, now: float = 100.0) -> None:
+        self.t = now
+
+    def monotonic(self) -> float:
+        return self.t
+
+
 class TestTraceFinalizerRunner:
     def test_interrupt_does_not_write(self) -> None:
         writer = _FakeWriter()
@@ -314,20 +324,45 @@ class TestTraceFinalizerRunner:
         runner.resume("поздний ответ", thread_id="unknown-thread", question="q")
         assert writer.calls == []
 
-    def test_paused_memory_is_swept_after_ttl(self) -> None:
-        """BL-073.4: брошенная clarify-пауза не копится в долгоживущем процессе."""
+    def test_late_resume_after_checkpoint_ttl_keeps_trace_id(self, monkeypatch) -> None:
+        # S63 I-1: память паузы нужна именно для resume ПОСЛЕ истечения чекпоинта
+        # (state синтезируется без trace_id, S49 I2) — retention обязан быть шире TTL.
         writer = _FakeWriter()
-        paused = {"interrupted": True, "trace_id": _TRACE_ID, "user_id": "u"}
+        paused = {"interrupted": True, "trace_id": _TRACE_ID, "user_id": "u_analyst"}
         expired = {"outcome": "clarification", "question": "q"}
+        clock = _FakeClock()
+        monkeypatch.setattr("text_to_sql_agent.composition.trace_finalizer_runner.time", clock)
+        checkpoint_ttl_s = 10.0
         runner = TraceFinalizerRunner(
             _FakeRunner(paused, resume_result=expired),  # type: ignore[arg-type]
             writer,
-            pause_ttl_s=0.0,  # любая пауза считается истёкшей на следующем вызове
+            checkpoint_ttl_s=checkpoint_ttl_s,
+        )
+        runner.run({"question": "q"}, thread_id="thread-1")
+        clock.t += checkpoint_ttl_s + 1  # чекпоинта уже нет, память — ещё жива
+        runner.resume("поздний ответ", thread_id="thread-1", question="q")
+        assert len(writer.calls) == 1
+        assert writer.calls[0][0]["trace_id"] == _TRACE_ID
+        assert writer.calls[0][0]["user_id"] == "u_analyst"
+
+    def test_paused_memory_is_swept_after_retention(self, monkeypatch) -> None:
+        """BL-073.4: брошенная clarify-пауза не копится дольше retention."""
+        writer = _FakeWriter()
+        paused = {"interrupted": True, "trace_id": _TRACE_ID, "user_id": "u"}
+        expired = {"outcome": "clarification", "question": "q"}
+        clock = _FakeClock()
+        monkeypatch.setattr("text_to_sql_agent.composition.trace_finalizer_runner.time", clock)
+        checkpoint_ttl_s = 10.0
+        runner = TraceFinalizerRunner(
+            _FakeRunner(paused, resume_result=expired),  # type: ignore[arg-type]
+            writer,
+            checkpoint_ttl_s=checkpoint_ttl_s,
         )
         runner.run({"question": "q"}, thread_id="thread-1")
         assert "thread-1" in runner._paused_runs  # noqa: SLF001 — инвариант паузы
+        clock.t += checkpoint_ttl_s * 2 + 1  # retention (2×TTL) истёк
         runner.run({"question": "q2"}, thread_id="thread-2")  # sweep перед прогоном
-        assert "thread-1" not in runner._paused_runs  # noqa: SLF001 — TTL снял
+        assert "thread-1" not in runner._paused_runs  # noqa: SLF001 — retention снял
         runner.resume("поздний ответ", thread_id="thread-1", question="q")
         assert writer.calls == []  # identity не восстановлена — строку не пишем
 

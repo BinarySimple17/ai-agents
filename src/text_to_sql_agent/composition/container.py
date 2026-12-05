@@ -397,9 +397,10 @@ def build_container(
     if trace_writer is not None:
         finalizers.insert(0, trace_writer)
     if finalizers:
-        # BL-073.4: память пауз ограничена тем же TTL, что и чекпоинт clarify
+        # BL-073.4/S63 I-1: retention памяти пауз = 2× TTL чекпоинта — identity
+        # нужна позднему resume уже ПОСЛЕ истечения чекпоинта (S49 I2).
         graph_runner = TraceFinalizerRunner(
-            graph_runner, *finalizers, pause_ttl_s=float(settings.clarify_session_ttl_s)
+            graph_runner, *finalizers, checkpoint_ttl_s=float(settings.clarify_session_ttl_s)
         )
     answer_question = AnswerQuestion(runner=graph_runner, llm=llm)
     return Container(
