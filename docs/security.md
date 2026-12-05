@@ -1,6 +1,6 @@
 # Security-документация — Text-to-SQL Agent
 
-- **Статус:** Принято v1.6 (2026-11-18 — отработка ревью-03 S1–S9: рубеж 2 расширен — одна инструкция, запрет `SET/COPY/CALL/DO` и функций deny-list, `LIMIT` к внешнему запросу, проверка скелета `skeleton_hash`; deny-list схем; рубеж 4 — ACL колонок соединения; рубеж 5 — RLS + `SET LOCAL app.user_id`, раздельные коннекты планировщик/исполнитель; аудит append-only с полями S8; отказ без раскрытия существования данных (S9); инъекции второго порядка (S6); кэш не обходит гейт (S7). v1.5 — Neo4j в контуре: сеть, секрет, модель угроз; v1.4 — `agent_ro` без SELECT на `query_trace`; v1.3 — QuerySpec; v1.2 — граница SAP; v1.1 — ревизия 02)
+- **Статус:** Принято v1.8 (2026-11-19 — S21/D-022: телеметрия §3.3 п.3 — явное исключение dev-sink `.harness/traces/` (rows_preview ≤5 строк; provisional — решение исполнителя в dev-контуре, триггер пересмотра: реальные данные/прод). v1.7 — 2026-11-18 — D-020: исходящие — облако routerai.ru или локальный LM Studio (dev-дефолт, `127.0.0.1:1234/v1`); ключ шлюза — непустой ASCII, значение не печатается в ValidationError. v1.6 — отработка ревью-03 S1–S9: рубеж 2 расширен — одна инструкция, запрет `SET/COPY/CALL/DO` и функций deny-list, `LIMIT` к внешнему запросу, проверка скелета `skeleton_hash`; deny-list схем; рубеж 4 — ACL колонок соединения; рубеж 5 — RLS + `SET LOCAL app.user_id`, раздельные коннекты планировщик/исполнитель; аудит append-only с полями S8; отказ без раскрытия существования данных (S9); инъекции второго порядка (S6); кэш не обходит гейт (S7). v1.5 — Neo4j в контуре: сеть, секрет, модель угроз; v1.4 — `agent_ro` без SELECT на `query_trace`; v1.3 — QuerySpec; v1.2 — граница SAP; v1.1 — ревизия 02)
 - **Назначение:** операционный уровень поверх архитектурных решений: что именно проверяется, как реагируем, где лежат ключи, как аудируем. Архитектурная мотивация — в ADR-005 (RBAC) и ADR-002 (валидатор на единственном ребре); здесь её нет.
 - **Связанные документы:** ADR-005 (владеющее решение по правам), ADR-002, ADR-004 (guardrails шагов), ADR-009 (кэш), prd.md (FR-4…FR-6, NFR-3/4), RISKS.md
 
@@ -56,17 +56,18 @@ SQL к PostgreSQL уходит **только** через сервисный а
 на scope, не на креды). Соединение держит приложение (порт `SQLExecutor`) — единственный
 клиент data plane; креды — `.env` (дев) / Vault (прод); порты БД наружу не публикуются.
 
-Настройка — один раз в `init.sql`:
+Настройка — миграцией Alembic (`src/migrations/versions/`, прогон `make infra-migrate`;
+S00 правило 5, FIX-007 — не `init.sql`):
 
 ```sql
 CREATE ROLE agent_ro LOGIN PASSWORD '...';
 ALTER ROLE agent_ro SET default_transaction_read_only = on;  -- DML/DDL отклонены на уровне сессии
 ALTER ROLE agent_ro SET statement_timeout = '30s';
 GRANT USAGE ON SCHEMA public TO agent_ro;
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO agent_ro;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO agent_ro;
-REVOKE SELECT ON query_trace FROM agent_ro;  -- трейсы (вопросы всех пользователей)
--- не читаются каналом исполнения: defense-in-depth к рубежу 2 (FIX-005)
+GRANT SELECT ON customers, campaigns, orders, order_items, products, employees, bonuses TO agent_ro;
+-- whitelist, deny-by-default (FIX-007): гранта «по умолчанию» нет —
+-- query_trace (вопросы всех пользователей) и agent_* нечитаемы, потому что грант
+-- не выдавался (defense-in-depth к рубежу 2, FIX-005; ALTER DEFAULT PRIVILEGES исключён)
 -- dblink / file_fdw в демо-БД не устанавливаются вовсе:
 -- иначе FROM dblink(...) обошёл бы табличный whitelist валидатора
 ```
@@ -141,7 +142,12 @@ GRANT INSERT ON query_trace TO agent_trace;
    корпоративный контур — revisit ADR-007, локальные модели).
 3. **Телеметрия (логи/спаны/метрики):** PII не содержит по построению — только
    идентификаторы, счётчики, латентности (observability.md §2.2); текст вопроса и
-   результаты — только в `query_trace` (внутри контура).
+   результаты — только в `query_trace` (внутри контура). Единственное исключение —
+   dev-sink `.harness/traces/` (S21/BL-004, D-022): локальный JSONL вне git
+   (`.gitignore`), демо-синтетика; `agent.observation` несёт `rows_preview` (≤5
+   строк) — область/основание/триггер пересмотра: observability §2.2. Статус —
+   provisional (решение исполнителя сессии в dev-контуре, владелец может
+   переиграть); реальные данные или прод — маскирование до записи (выше).
 
 Маскирование «и вопрос, и salary» осознанно не делается: LLM не объяснил бы цифры,
 которые не видит, — продукт ломается при нулевом выигрыше (допуск R-S4 уже
@@ -155,7 +161,7 @@ GRANT INSERT ON query_trace TO agent_trace;
 
 | Секрет | Дев | Прод | Ротация |
 |---|---|---|---|
-| API-ключ routerai.ru | `.env` (в gitignore) | Vault / секрет-хранилище | 90 дней / по инциденту |
+| API-ключ LLM-шлюза (routerai.ru; локальный LM Studio ключ не проверяет — непустой плейсхолдер) | `.env` (в gitignore) | Vault / секрет-хранилище | 90 дней / по инциденту |
 | POSTGRES_PASSWORD | `.env` (генерация при первом старте) | Vault | 180 дней |
 | Valkey (ACL, если включён) | `.env` | Vault | 180 дней |
 | Neo4j (community, локальный контур — ADR-003 v2.0) | `.env` (`NEO4J_PASSWORD`) | Vault | 180 дней |
@@ -166,9 +172,10 @@ GRANT INSERT ON query_trace TO agent_trace;
   (gitignore + gitleaks).
 - **Данные у LLM-провайдера — осознанный допуск** (C4 L1): промпты содержат текст
   вопроса и DDL разрешённых таблиц. Результаты SQL к провайдеру уходят только на
-  `interpret_result` (агрегированный итог). Для контура с локализацией — локальные
-  модели за тем же `LLMProvider`-портом (revisit ADR-007); пароль БД и секреты в
-  промпты не попадают никогда.
+  `interpret_result` (агрегированный итог). Локальные модели за тем же
+  `LLMProvider`-портом уже являются dev-дефолтом (D-020, LM Studio); revisit
+  ADR-007 — при переносе в корпоративный контур; пароль БД и секреты в промпты
+  не попадают никогда.
 - **Граница контура с SAP (ADR-011 v1.1):** в SAP-ручку уходит формализованная спека
   запроса (`QuerySpec`, не SQL-текст — sqlglot-валидация для Open SQL неприменима;
   спека проверяется структурно: deny-by-default по схеме IR, операторы из whitelist,
@@ -182,7 +189,7 @@ GRANT INSERT ON query_trace TO agent_trace;
 - **docker-compose, внутренняя сеть:** PostgreSQL, Neo4j и Valkey порты наружу не
   публикуют (localhost-bind); единственный клиент — `app`. Публикация портов БД
   для отладки — только профилем `debug` с явным флагом.
-- **Исходящие:** только к routerai.ru (LLM-вызовы). IdP — дев — мок, прод —
+- **Исходящие:** только к LLM-шлюзу — routerai.ru (облако) или локальный LM Studio `127.0.0.1:1234/v1` (dev-дефолт D-020, наружу не публикуется). IdP — дев — мок, прод —
   корпоративный.
 - **`agent_ro` — coarse-рубеж:** read-only, timeout, hardening запретом опасных
   функций; per-user изоляция на уровне БД сознательно не держится (ADR-005, трейд

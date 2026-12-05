@@ -12,7 +12,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S20 — 2026-11-18: канон docs/ сведён к ревизии hw-01 по ревью-03 (ADR-002 v1.2/003 v2.1/004 v1.2/005 v1.2/006 v1.3/007 v1.2, prd v1.8, security v1.6, диаграммы v1.2–v1.8, model-card v1.1, RISKS v1.1, observability v1.4, S00, feature_list, arch-package v1.8); BL-002 закрыт; `make check` EXIT=0, validate 100/100
+- Последняя ✅: S22 — 2026-11-19: неизбежные гейты сессии (D-023) — guard-subagents.sh двухфазный: start-фаза в make check/init.sh (ARCH-GATE до старта работ, самовосстановление чекбоксов [FIX], REVIEW-GATE мягкий WARN, без активной сессии — WARN exit 0) + end-фаза как раньше; self-test 53 assert-а в init.sh; REVIEW-GATE «Принято» (75f297f..34bd05c: 0C/2I/9M → fix-волна → re-review); BL-006 (связка коммит↔сессия); ДЗ-02 по-прежнему собрана — сдача PR dev→main + тег по команде
 ## Владельцы треков
 
 | Трек | Владелец | Зона |
@@ -36,8 +36,8 @@
 | S00 | [sessions/S00_session.md](sessions/S00_session.md) | Канон: стек, порты, контракты стыка, запреты, процесс | общий | — | — | 0.5 | P0 | ✅ 2026-11-15 |
 | TPL | [sessions/TEMPLATE_session.md](sessions/TEMPLATE_session.md) | Шаблон сессии (образец оформления) | — | — | — | — | — | Справочник |
 | S01 | sessions/S01_session.md | Скелет проекта + harness-проверки | агент | S00 | feat-001 — закрывает | 1 | P0 | ✅ 2026-11-15 (закрыта harness-сессией: feat-001 → passing) |
-| S02 | sessions/S02_session.md | Инфра: compose (postgres+pgvector, neo4j, valkey), миграции Alembic (схема v1.4 + демо-данные + роли) | агент | S01 | feat-002 — закрывает | 1.5 | P0 | ⬜ |
-| S03 | sessions/S03_session.md | Конфиг + LLM-клиент шлюза (роли, backoff, breaker, бюджет) | агент | S01 | feat-003 — закрывает | 1 | P0 | ⬜ |
+| S02 | [sessions/S02_session.md](sessions/S02_session.md) | Инфра: compose (postgres+pgvector, neo4j, valkey), миграции Alembic (схема v1.5 + демо-данные + роли) | агент | S01 | feat-002 — закрывает | 1.5 | P0 | ✅ 2026-11-18 (feat-002 passing; тесты 13; ARCH-GATE + REVIEW-GATE пройдены, FIX-007) |
+| S03 | sessions/S03_session.md | Конфиг + LLM-клиент шлюза (роли, backoff, breaker, бюджет) | агент | S01 | feat-003 — закрывает | 1 | P0 | ✅ 2026-11-18 (feat-003 passing; 32 unit на моках; ARCH-GATE violations→rulings: jitter/timeout≠breaker; REVIEW-GATE 1C+5I+6M → fix-волна → re-review «С оговорками») |
 | S04 | sessions/S04_session.md | State machine LangGraph: каркас графа, CLI e2e на заглушках | агент | S01, S03 | feat-004 — закрывает | 1.5 | P0 | ⬜ |
 | S05 | sessions/S05_session.md | resolve_access: права из таблиц настроек | агент | S02, S04 | feat-005 — закрывает | 1 | P0 | ⬜ |
 | S06 | sessions/S06_session.md | Векторная память pgvector + фильтр прав | агент | S02 | feat-006 — закрывает | 1.5 | P0 | ⬜ |
@@ -47,7 +47,7 @@
 | S10 | sessions/S10_session.md | generate_sql: наполнение скелета (build_skeleton — код, skeleton_hash) по JoinPlan; ретраи M1: попытка 2 — та же модель + текст ошибки, попытка 3 — эскалация на флагман | агент | S09 | feat-010 — закрывает | 1 | P0 | ⬜ |
 | S11 | sessions/S11_session.md | validate_sql: sqlglot AST + ACL + джойны по графу | агент | S05, S07, S10 | feat-011 — закрывает | 1.5 | P0 | ⬜ |
 | S12 | sessions/S12_session.md | check_cost: EXPLAIN-порог T2 → async / matview / approximate / отказ с рекомендацией (не декомпозиция, ADR-004 v1.2) | агент | S11, S02 | feat-012 — закрывает | 0.5 | P1 | ⬜ |
-| S13 | sessions/S13_session.md | SQLExecutor: тул run_sql (ДЗ-02) + узел execute_sql — agent_ro, LIMIT 1000, timeout 30s | агент | S02 | feat-013 — закрывает | 1 | P0 | ⬜ |
+| S13 | sessions/S13_session.md | SQLExecutor: тул run_sql (ДЗ-02) + узел execute_sql — agent_ro, LIMIT 1000, timeout 30s | агент | S02 | feat-013 — закрывает | 1 | P0 | ✅ 2026-11-18 |
 | S14 | sessions/S14_session.md | diagnose_error + ретраи M1 (≤ 3 на узел; попытка 2 — та же модель + ошибка, попытка 3 — эскалация после проверки бюджета с резервом 0,6 ₽) | агент | S13, S04 | feat-014 — закрывает | 1 | P0 | ⬜ |
 | S15 | sessions/S15_session.md | interpret_result + degrade + incomplete-флаг | агент | S05, S14 | feat-015 — закрывает | 1 | P0 | ⬜ |
 | S16 | sessions/S16_session.md | Кэш вопросов Valkey (точное совпадение): допущения-сверка, ключ с правами | агент | S05, S10 | feat-016 — закрывает | 1 | P1 | ⬜ |
@@ -55,6 +55,8 @@
 | S18 | sessions/S18_session.md | Observability Plane live: Jaeger + Prometheus + Grafana, дашборды (ADR-010) | агент | S15 | feat-018 — закрывает | 1.5 | P1 | ⬜ |
 | S19 | sessions/S19_session.md | Стриминг объяснения в CLI/Streamlit | агент | S03, S06 | feat-019 — закрывает | 0.5 | P0 | ⬜ |
 | S20 | sessions/S20_session.md | Синхронизация архпакета docs/ с ревью-03 + addition (Python-стек): ADR-004/005/006/007 v+1, prd, диаграммы, model-card, RISKS, S00, провода feature_list (BL-002, FIX-006, D-015…017) | агент | S00, S01 | — (док-сессия, states фич не меняются) | 1.5 | P1 | ✅ 2026-11-18 (BL-002 закрыт, пакет v1.8) |
+| S21 | [sessions/S21_session.md](sessions/S21_session.md) | Консольная наблюдаемость CLI: этапы агента (модель/тул/результат ≤5 строк/ретраи/деградация) через порт Tracer — ConsoleTracer + TeeTracer + agent.* (BL-004) | агент | S03, S13 | — (сессия без фичи, states не меняются) | 0.5 | P1 | ✅ 2026-11-19 (BL-004 закрыт, D-022; REVIEW-GATE «Принято» 200ed11..7385012; 145 passed) |
+| S22 | [sessions/S22_session.md](sessions/S22_session.md) | Харнесс: неизбежные гейты сессии — start-фаза guard-subagents.sh в init.sh/make session-start (консистентность файла сессии + автодобавление чекбоксов + красный make check без ARCH-GATE), self-test гварда (D-023) | агент | S00 | — (harness-сессия, states не меняются) | 0.5 | P1 | ✅ 2026-11-19 (D-023; self-test 53 assert-а; REVIEW-GATE «Принято» после fix-волны 2I+minors; BL-006) |
 
 Статусы: ⬜ не начата · ◐ в работе · ✅ завершена (+дата). Статус обновляется в этой таблице и в шапке файла сессии; при закрытии файл сессии переносится в [sessions/archive/](sessions/archive/) скриптом `make archive` (строка в таблице остаётся как история).
 Колонка «Фичи» — фичи из `feature_list.json`, с которыми работает сессия; в ячейке — роль сессии по фиче: **«закрывает»** (финальная сессия фичи, доводит до `passing` через `make verify-feature`) или **«продолжает»** (промежуточная; фича остаётся `active`). Одна фича может занимать несколько сессий — закрывает ровно одна; зависимости фич согласованы с графом зависимостей сессий. Порядок исполнения задаётся вехами V1–V6 (порядок ДЗ, FIX-003), а не нумерацией S-NN; приоритет P0 — сессии ближайшей вехи (например, S19 — P0: дедлайн ДЗ-03 07.12 раньше P0-сессий вехи V4).
@@ -85,7 +87,8 @@ V6 (main):  S12 → S17; S16 — независимо (после S05/S10)
 
 S02←S01 · S03←S01 · S04←S01,S03 · S05←S02,S04 · S06←S02 · S07←S02 · S08←S03,S04 ·
 S09←S06,S07 · S10←S09 · S11←S05,S07,S10 · S12←S02,S11 · S13←S02 · S14←S04,S13 ·
-S15←S05,S14 · S16←S05,S10 · S17←S11,S12 · S18←S15 · S19←S03,S06
+S15←S05,S14 · S16←S05,S10 · S17←S11,S12 · S18←S15 · S19←S03,S06 · S21←S03,S13
+(вне вех: S21 — консольная наблюдаемость, BL-004; порядок с вехами не конфликтует)
 
 Межвеховых блокировок нет: зависимости каждой фичи/сессии лежат в её вехе или раньше
 (проверено скриптом по feature_list.json; FIX-004).

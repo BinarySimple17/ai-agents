@@ -11,11 +11,11 @@ work, and resume cleanly.
 полные исторические спецификации (вне гита, **READ ONLY** — D-011). Полная историческая
 спецификация ДЗ-1 — `.docs/hw-01/README.md` (≈89 КБ, только чтение); живые прикладные
 требования — [docs/prd.md](docs/prd.md); `hw-01/README.md` — решение ДЗ-1 (≈30 КБ).
-Архитектурный пакет v1.7 (11 ADR, C4 L1–L3, FSM, ER, prd, security) — [docs/arch-package.md](docs/arch-package.md);
+Архитектурный пакет v1.8 (11 ADR, C4 L1–L3, FSM, ER, prd, security) — [docs/arch-package.md](docs/arch-package.md);
 краткие свёртки — [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PRODUCT.md](docs/PRODUCT.md).
 
 **Стек:** Python 3.13 · LangGraph · PostgreSQL (pgvector) · Neo4j (граф связей) · Valkey ·
-OpenAI-совместимый шлюз routerai.ru. Зависимости — uv. **Весь код — в `src/`:**
+OpenAI-совместимый шлюз (облако routerai.ru или локальный LM Studio — D-020). Зависимости — uv. **Весь код — в `src/`:**
 пакет `src/text_to_sql_agent/` (domain/application/infrastructure/orchestration/config/composition),
 презентационный слой `src/apps/`, миграции Alembic `src/migrations/` (инициализация БД —
 только миграциями), тесты `src/tests/`.
@@ -27,11 +27,11 @@ Before writing code (session start / clock-in):
 1. Confirm working directory with `pwd`
 2. Read this file completely
 3. Read project docs if present: [архитектурный пакет](docs/arch-package.md) (порядок чтения и матрица «вопрос → документ»), [Architecture](docs/ARCHITECTURE.md), [Product](docs/PRODUCT.md), канон — [solution/sessions/S00_session.md](solution/sessions/S00_session.md)
-4. Run `./init.sh` to verify the environment is healthy
+4. Create/verify the session file first (copy of `solution/sessions/TEMPLATE_session.md` under the session ID, per `solution/README.md` lifecycle), then run `./init.sh` to verify the environment is healthy — it includes the session-start gate (`scripts/guard-subagents.sh --phase start`, D-023): missing checkboxes are auto-added (`[FIX]`), and `make check` stays RED until the ARCH-GATE line is `✅ + evidence` or `N/A — reason`
 5. Read `feature_list.json` to see current feature state
 6. Review recent commits with `git log --oneline -5`
 7. Read `progress.md` and `session-handoff.md` if present
-8. Architectural gate: if this session touches architecture (feature crossing module boundaries, new dependency, schema/ER change, unresolved design question) — dispatch the `architect` subagent in `canon-check` mode on the session plan before any code; compact dispatch only (plan path + question + canon pointers, no file dumps — it reads on demand); findings fixed or explicitly ruled before implementation starts; record the verdict in the session file's ARCH-GATE line (guard-enforced: `scripts/guard-subagents.sh`)
+8. Architectural gate: if this session touches architecture (feature crossing module boundaries, new dependency, schema/ER change, unresolved design question) — dispatch the `architect` subagent in `canon-check` mode on the session plan before any code; compact dispatch only (plan path + question + canon pointers, no file dumps — it reads on demand); findings fixed or explicitly ruled before implementation starts; record the verdict in the session file's ARCH-GATE line (guard-enforced: `scripts/guard-subagents.sh` — start phase red-lines `make check` until the line is filled)
 
 If baseline verification is failing, repair that first — do not add new scope on a broken baseline.
 
@@ -41,6 +41,7 @@ If baseline verification is failing, repair that first — do not add new scope 
 - **Verification required**: run verification commands before claiming any work done
 - **Update artifacts**: before ending session, update `progress.md` and `feature_list.json`
 - **Stay in scope**: do not modify files unrelated to the current feature
+- **Принципы кода**: SOLID/DRY/KISS — разумно, не в ущерб простоте и здравому смыслу (ясность важнее модности паттернов; преждевременная абстракция — не лучше дубля). Магические цифры и литералы в логике — именованные константы или Settings с комментарием «почему такое значение»; пороги, таймауты, лимиты, повторяющиеся литералы (ключи, URL, имена событий) — обязательно. why: код правится после того, как контекст сессии забыт, — имя и комментарий несут смысл, голое число нет; литерал в двух местах разъедется при правке.
 - **Leave clean state**: the repo must remain restartable — next session runs `./init.sh` immediately
 
 ## Branch Hygiene
@@ -148,7 +149,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) и ADR-реестр ([docs/adr/
 - File edits: allowed inside project scope only (`src/`, `tests/`, `docs/`, `solution/`, инфра-файлы корня)
 - Shell: read/debug commands freely; destructive commands require explicit user approval
 - Docker: `make infra-up` / `make infra-down` разрешены без подтверждения (локальные контейнеры проекта); команды с удалением томов — по согласованию
-- Сеть: LLM-вызовы — только к OpenAI-совместимому шлюзу из `.env` (`LLM_BASE_URL`); из тестов — только моки, реальный шлюз в тестах не вызывается
+- Сеть: LLM-вызовы — только к OpenAI-совместимому шлюзу: `LLM_BASE_URL` из `.env` или проектный дефолт (локальный LM Studio, D-020); произвольные адреса запрещены; из тестов — только моки, реальный шлюз в тестах не вызывается
 - MCP/integrations: document here when added
 
 ## Observability
@@ -168,7 +169,7 @@ Before ending a session (session end / clock-out):
 5. Record unresolved risks or blockers in `progress.md` and `DECISIONS.md`; out-of-scope findings → `solution/backlog/` (BL-NN files)
 6. Run the clean-state protocol: `make clean-check` + [templates/clean-state-checklist.md](templates/clean-state-checklist.md) — no debug artifacts remain; the protocol includes the subagent-gate guard (`scripts/guard-subagents.sh`: ARCH-GATE/REVIEW-GATE lines in the session file must be ✅+evidence or N/A+reason)
 7. Update `docs/quality-document.md` for the module you touched (A/B/C/D per dimension)
-8. Commit once work is in a safe state — commit messages explain WHY, not just what changed. Before committing a feature (after `make check` is green): dispatch the `code-reviewer` subagent on the change range (BASE = merge-base with `main` or the last reviewed commit, HEAD = `HEAD`), fix Critical/Important findings, re-run tests, then commit; Minor → `solution/backlog/`; record the verdict + range in the session file's REVIEW-GATE line (guard-enforced)
+8. Commit once work is in a safe state — commit messages explain WHY, not just what changed. Before committing a feature (after `make check` is green): dispatch the `code-reviewer` subagent on the change range (BASE = merge-base with `main` or the last reviewed commit, HEAD = `HEAD`), fix Critical/Important findings — **каждый Critical закрывается регрессионным тестом** (тест, который падает на до-фиксовом коде и остаётся в наборе), re-run tests, then commit; Minor → `solution/backlog/`; record the verdict + range in the session file's REVIEW-GATE line (guard-enforced)
 9. Leave the repo clean and restartable: next session runs `./init.sh` immediately
 
 If running low on context, do not rush to finish — stop, update `progress.md`, and commit a clean checkpoint.

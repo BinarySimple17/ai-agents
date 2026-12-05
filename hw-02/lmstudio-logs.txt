@@ -1,0 +1,437 @@
+LM Studio server log — штатный прогон (2 вопроса), 2026-11-24; промпт с кодами стран ('RU'/'KZ'/'DE'/'BY')
+ Received request: POST to /v1/chat/completions with body  {
+  "model": "qwen3.8-9b",
+  "messages": [
+    {
+      "role": "system",
+      "content": "Ты — аналитик данных демо-схемы. Отвечай на бизнес... <Truncated in logs> ...'KZ'/'DE'/'BY' (не «Россия»/«Russia»/«Казахстан»)."
+    },
+    {
+      "role": "user",
+      "content": "Сколько заказов у клиентов из РФ?"
+    }
+  ],
+  "temperature": 0,
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "run_sql",
+        "description": "Выполнить ОДИН SELECT-запрос к демо-схеме (read-on... <Truncated in logs> ...ользуй её для исправления SQL и повторного вызова.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "sql": {
+              "type": "string",
+              "description": "Один SELECT-запрос на PostgreSQL. Свои LIMIT/OFFSET разрешены; итог всё равно капится 1000 строками."
+            }
+          },
+          "required": [
+            "sql"
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  ]
+}
+2026-11-24 20:06:30  [INFO]
+ [qwen3.8-9b] Running chat completion on conversation with 2 messages.
+2026-11-24 20:06:30 [DEBUG]
+ 34.53.199.598 I slot get_availabl: id  1 | task -1 | selected slot by LCP similarity, f_sim_best = 0.987 (> 0.100 thold), f_keep = 0.720
+2026-11-24 20:06:30 [DEBUG]
+ 34.53.199.931 I slot launch_slot_: id  1 | task 4451 | processing task, is_child = 0
+2026-11-24 20:06:30  [INFO]
+ [qwen3.8-9b] Prompt processing progress: 0.0%
+2026-11-24 20:06:30  [INFO]
+ [qwen3.8-9b] Prompt processing progress: 78.9%
+2026-11-24 20:06:30  [INFO]
+ [qwen3.8-9b] Prompt processing progress: 100.0%
+2026-11-24 20:06:32  [INFO]
+ [qwen3.8-9b] Start to generate a tool call...
+2026-11-24 20:06:32  [INFO]
+ [qwen3.8-9b] Tool name generated:  run_sql
+2026-11-24 20:06:32 [DEBUG]
+ 34.55.457.528 I slot print_timing: id  1 | task 4451 | prompt eval time =     120.99 ms /    19 tokens (    6.37 ms per token,   157.04 tokens per second)
+34.55.457.532 I slot print_timing: id  1 | task 4451 |        eval time =    2136.41 ms /   137 tokens (   15.71 ms per token,    63.66 tokens per second)
+34.55.457.533 I slot print_timing: id  1 | task 4451 |       total time =    2257.40 ms /   156 tokens
+34.55.457.534 I slot print_timing: id  1 | task 4451 |    graphs reused =       3975
+34.55.457.538 I slot print_timing: id  1 | task 4451 | draft acceptance = 0.63830 (   90 accepted /   141 generated), mean len =  2.91
+34.55.457.594 I slot      release: id  1 | task 4451 | stop processing: n_tokens = 809, truncated = 0
+2026-11-24 20:06:32  [INFO]
+ [qwen3.8-9b] Model generated a tool call.
+2026-11-24 20:06:32  [INFO]
+ [qwen3.8-9b] Model generated tool calls:  [run_sql(sql="SELECT COUNT(*) AS total_orde...")]
+2026-11-24 20:06:32  [INFO]
+ [qwen3.8-9b] Generated prediction:  {
+  "id": "chatcmpl-90vxkdt98j5ka3ncuyx5o",
+  "object": "chat.completion",
+  "created": 1795539990,
+  "model": "qwen3.8-9b",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "Пользователь спрашивает о количестве заказов у клиентов из России. В демо-схеме страна хранится в таблице customers с кодом 'RU' для России. Нужно выполнить SELECT запрос, который посчитает количество заказов (orders) для клиентов, у которых country = 'RU'.\n\nЗапрос: SELECT COUNT(*) FROM orders WHERE customer_id IN (SELECT customer_id FROM customers WHERE country = 'RU');\n",
+        "tool_calls": [
+          {
+            "type": "function",
+            "id": "wBHCexhiH2wLsd2jiJyhRcmoMmlzaOWQ",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"sql\":\"SELECT COUNT(*) AS total_orders FROM orders WHERE customer_id IN (SELECT customer_id FROM customers WHERE country = 'RU');\"}"
+            }
+          }
+        ]
+      },
+      "logprobs": null,
+      "finish_reason": "tool_calls"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 672,
+    "completion_tokens": 137,
+    "total_tokens": 809,
+    "completion_tokens_details": {
+      "reasoning_tokens": 85
+    }
+  },
+  "stats": {
+    "total_draft_tokens_count": 141,
+    "accepted_draft_tokens_count": 90,
+    "rejected_draft_tokens_count": 51
+  },
+  "system_fingerprint": "qwen3.8-9b"
+}
+2026-11-24 20:06:32 [DEBUG]
+ Received request: POST to /v1/chat/completions with body  {
+  "model": "qwen3.8-9b",
+  "messages": [
+    {
+      "role": "system",
+      "content": "Ты — аналитик данных демо-схемы. Отвечай на бизнес... <Truncated in logs> ...'KZ'/'DE'/'BY' (не «Россия»/«Russia»/«Казахстан»)."
+    },
+    {
+      "role": "user",
+      "content": "Сколько заказов у клиентов из РФ?"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "wBHCexhiH2wLsd2jiJyhRcmoMmlzaOWQ",
+          "type": "function",
+          "function": {
+            "name": "run_sql",
+            "arguments": "{\"sql\":\"SELECT COUNT(*) AS total_orders FROM order... <Truncated in logs> ...ustomer_id FROM customers WHERE country = 'RU');\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "wBHCexhiH2wLsd2jiJyhRcmoMmlzaOWQ",
+      "content": "[Observation: данные БД (результат тулa run_sql)]\n... <Truncated in logs> ... \"shown_rows\": 1, \"rows\": [{\"total_orders\": 100}]}"
+    }
+  ],
+  "temperature": 0,
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "run_sql",
+        "description": "Выполнить ОДИН SELECT-запрос к демо-схеме (read-on... <Truncated in logs> ...ользуй её для исправления SQL и повторного вызова.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "sql": {
+              "type": "string",
+              "description": "Один SELECT-запрос на PostgreSQL. Свои LIMIT/OFFSET разрешены; итог всё равно капится 1000 строками."
+            }
+          },
+          "required": [
+            "sql"
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  ]
+}
+2026-11-24 20:06:32  [INFO]
+ [qwen3.8-9b] Running chat completion on conversation with 4 messages.
+2026-11-24 20:06:32 [DEBUG]
+ 34.55.483.906 I slot get_availabl: id  1 | task -1 | selected slot by LCP similarity, f_sim_best = 0.842 (> 0.100 thold), f_keep = 0.829
+2026-11-24 20:06:32 [DEBUG]
+ 34.55.484.233 I slot launch_slot_: id  1 | task 4501 | processing task, is_child = 0
+2026-11-24 20:06:32  [INFO]
+ [qwen3.8-9b] Prompt processing progress: 0.0%
+2026-11-24 20:06:32  [INFO]
+ [qwen3.8-9b] Prompt processing progress: 96.9%
+2026-11-24 20:06:32  [INFO]
+ [qwen3.8-9b] Prompt processing progress: 100.0%
+2026-11-24 20:06:34 [DEBUG]
+ 34.56.947.367 I slot print_timing: id  1 | task 4501 | prompt eval time =     189.40 ms /   129 tokens (    1.47 ms per token,   681.10 tokens per second)
+34.56.947.372 I slot print_timing: id  1 | task 4501 |        eval time =    1273.53 ms /    70 tokens (   18.46 ms per token,    54.18 tokens per second)
+34.56.947.373 I slot print_timing: id  1 | task 4501 |       total time =    1462.93 ms /   199 tokens
+34.56.947.375 I slot print_timing: id  1 | task 4501 |    graphs reused =       4002
+34.56.947.380 I slot print_timing: id  1 | task 4501 | draft acceptance = 0.48810 (   41 accepted /    84 generated), mean len =  2.46
+34.56.947.440 I slot      release: id  1 | task 4501 | stop processing: n_tokens = 866, truncated = 0
+2026-11-24 20:06:34  [INFO]
+ [qwen3.8-9b] Model generated tool calls:  []
+2026-11-24 20:06:34  [INFO]
+ [qwen3.8-9b] Generated prediction:  {
+  "id": "chatcmpl-g8z2w0u963s3yvjelrtjm",
+  "object": "chat.completion",
+  "created": 1795539992,
+  "model": "qwen3.8-9b",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "У клиентов из РФ (**RU**) всего **100** заказов.",
+        "reasoning_content": "В результате запроса видно: total_orders = 100. Это число строк в таблице результатов (row_count=1), а значение — 100 заказов у клиентов из РФ.\n\nФинальный ответ: 100.\n",
+        "tool_calls": []
+      },
+      "logprobs": null,
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 797,
+    "completion_tokens": 70,
+    "total_tokens": 867,
+    "completion_tokens_details": {
+      "reasoning_tokens": 52
+    }
+  },
+  "stats": {
+    "total_draft_tokens_count": 84,
+    "accepted_draft_tokens_count": 41,
+    "rejected_draft_tokens_count": 43
+  },
+  "system_fingerprint": "qwen3.8-9b"
+}
+2026-11-24 20:06:34 [DEBUG]
+ Received request: POST to /v1/chat/completions with body  {
+  "model": "qwen3.8-9b",
+  "messages": [
+    {
+      "role": "system",
+      "content": "Ты — аналитик данных демо-схемы. Отвечай на бизнес... <Truncated in logs> ...'KZ'/'DE'/'BY' (не «Россия»/«Russia»/«Казахстан»)."
+    },
+    {
+      "role": "user",
+      "content": "Сколько заказов у клиентов из России?"
+    }
+  ],
+  "temperature": 0,
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "run_sql",
+        "description": "Выполнить ОДИН SELECT-запрос к демо-схеме (read-on... <Truncated in logs> ...ользуй её для исправления SQL и повторного вызова.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "sql": {
+              "type": "string",
+              "description": "Один SELECT-запрос на PostgreSQL. Свои LIMIT/OFFSET разрешены; итог всё равно капится 1000 строками."
+            }
+          },
+          "required": [
+            "sql"
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  ]
+}
+2026-11-24 20:06:34  [INFO]
+ [qwen3.8-9b] Running chat completion on conversation with 2 messages.
+2026-11-24 20:06:34 [DEBUG]
+ 34.56.960.037 I slot get_availabl: id  1 | task -1 | selected slot by LCP similarity, f_sim_best = 0.987 (> 0.100 thold), f_keep = 0.766
+2026-11-24 20:06:34 [DEBUG]
+ 34.56.960.365 I slot launch_slot_: id  1 | task 4532 | processing task, is_child = 0
+2026-11-24 20:06:34  [INFO]
+ [qwen3.8-9b] Prompt processing progress: 0.0%
+2026-11-24 20:06:34  [INFO]
+ [qwen3.8-9b] Prompt processing progress: 78.9%
+2026-11-24 20:06:34  [INFO]
+ [qwen3.8-9b] Prompt processing progress: 100.0%
+2026-11-24 20:06:35  [INFO]
+ [qwen3.8-9b] Start to generate a tool call...
+2026-11-24 20:06:35  [INFO]
+ [qwen3.8-9b] Tool name generated:  run_sql
+2026-11-24 20:06:36 [DEBUG]
+ 34.59.107.834 I slot print_timing: id  1 | task 4532 | prompt eval time =     116.82 ms /    19 tokens (    6.15 ms per token,   162.65 tokens per second)
+34.59.107.838 I slot print_timing: id  1 | task 4532 |        eval time =    2030.45 ms /   132 tokens (   15.50 ms per token,    64.52 tokens per second)
+34.59.107.839 I slot print_timing: id  1 | task 4532 |       total time =    2147.26 ms /   151 tokens
+34.59.107.840 I slot print_timing: id  1 | task 4532 |    graphs reused =       4045
+34.59.107.844 I slot print_timing: id  1 | task 4532 | draft acceptance = 0.66667 (   88 accepted /   132 generated), mean len =  3.00
+34.59.107.900 I slot      release: id  1 | task 4532 | stop processing: n_tokens = 804, truncated = 0
+2026-11-24 20:06:36  [INFO]
+ [qwen3.8-9b] Model generated a tool call.
+2026-11-24 20:06:36  [INFO]
+ [qwen3.8-9b] Model generated tool calls:  [run_sql(sql="SELECT COUNT(*) AS total_orde...")]
+2026-11-24 20:06:36  [INFO]
+ [qwen3.8-9b] Generated prediction:  {
+  "id": "chatcmpl-hvtau8i3r1k7tysgxnahki",
+  "object": "chat.completion",
+  "created": 1795539994,
+  "model": "qwen3.8-9b",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "Пользователь спрашивает о количестве заказов у клиентов из России. В демо-схеме страна хранится в таблице customers с кодом 'RU' для России. Нужно выполнить SELECT запрос, который посчитает количество заказов (orders) для клиентов из России.\n\nЗапрос: SELECT COUNT(*) FROM orders WHERE customer_id IN (SELECT customer_id FROM customers WHERE country = 'RU');\n",
+        "tool_calls": [
+          {
+            "type": "function",
+            "id": "AyB4VlHlcIn7zoOgTT3MRAqWnaJ5iSVD",
+            "function": {
+              "name": "run_sql",
+              "arguments": "{\"sql\":\"SELECT COUNT(*) AS total_orders FROM orders WHERE customer_id IN (SELECT customer_id FROM customers WHERE country = 'RU');\"}"
+            }
+          }
+        ]
+      },
+      "logprobs": null,
+      "finish_reason": "tool_calls"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 672,
+    "completion_tokens": 132,
+    "total_tokens": 804,
+    "completion_tokens_details": {
+      "reasoning_tokens": 80
+    }
+  },
+  "stats": {
+    "total_draft_tokens_count": 132,
+    "accepted_draft_tokens_count": 88,
+    "rejected_draft_tokens_count": 44
+  },
+  "system_fingerprint": "qwen3.8-9b"
+}
+2026-11-24 20:06:36 [DEBUG]
+ Received request: POST to /v1/chat/completions with body  {
+  "model": "qwen3.8-9b",
+  "messages": [
+    {
+      "role": "system",
+      "content": "Ты — аналитик данных демо-схемы. Отвечай на бизнес... <Truncated in logs> ...'KZ'/'DE'/'BY' (не «Россия»/«Russia»/«Казахстан»)."
+    },
+    {
+      "role": "user",
+      "content": "Сколько заказов у клиентов из России?"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "id": "AyB4VlHlcIn7zoOgTT3MRAqWnaJ5iSVD",
+          "type": "function",
+          "function": {
+            "name": "run_sql",
+            "arguments": "{\"sql\":\"SELECT COUNT(*) AS total_orders FROM order... <Truncated in logs> ...ustomer_id FROM customers WHERE country = 'RU');\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "AyB4VlHlcIn7zoOgTT3MRAqWnaJ5iSVD",
+      "content": "[Observation: данные БД (результат тулa run_sql)]\n... <Truncated in logs> ... \"shown_rows\": 1, \"rows\": [{\"total_orders\": 100}]}"
+    }
+  ],
+  "temperature": 0,
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "run_sql",
+        "description": "Выполнить ОДИН SELECT-запрос к демо-схеме (read-on... <Truncated in logs> ...ользуй её для исправления SQL и повторного вызова.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "sql": {
+              "type": "string",
+              "description": "Один SELECT-запрос на PostgreSQL. Свои LIMIT/OFFSET разрешены; итог всё равно капится 1000 строками."
+            }
+          },
+          "required": [
+            "sql"
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  ]
+}
+2026-11-24 20:06:36  [INFO]
+ [qwen3.8-9b] Running chat completion on conversation with 4 messages.
+2026-11-24 20:06:36 [DEBUG]
+ 34.59.133.965 I slot get_availabl: id  1 | task -1 | selected slot by LCP similarity, f_sim_best = 0.842 (> 0.100 thold), f_keep = 0.835
+2026-11-24 20:06:36 [DEBUG]
+ 34.59.134.291 I slot launch_slot_: id  1 | task 4579 | processing task, is_child = 0
+2026-11-24 20:06:36  [INFO]
+ [qwen3.8-9b] Prompt processing progress: 0.0%
+2026-11-24 20:06:36  [INFO]
+ [qwen3.8-9b] Prompt processing progress: 96.9%
+2026-11-24 20:06:36  [INFO]
+ [qwen3.8-9b] Prompt processing progress: 100.0%
+2026-11-24 20:06:38 [DEBUG]
+ 35.00.864.692 I slot print_timing: id  1 | task 4579 | prompt eval time =     188.42 ms /   129 tokens (    1.46 ms per token,   684.63 tokens per second)
+35.00.864.696 I slot print_timing: id  1 | task 4579 |        eval time =    1541.78 ms /    86 tokens (   18.14 ms per token,    55.13 tokens per second)
+35.00.864.698 I slot print_timing: id  1 | task 4579 |       total time =    1730.20 ms /   215 tokens
+35.00.864.698 I slot print_timing: id  1 | task 4579 |    graphs reused =       4078
+35.00.864.703 I slot print_timing: id  1 | task 4579 | draft acceptance = 0.50980 (   52 accepted /   102 generated), mean len =  2.53
+35.00.864.764 I slot      release: id  1 | task 4579 | stop processing: n_tokens = 884, truncated = 0
+2026-11-24 20:06:38  [INFO]
+ [qwen3.8-9b] Model generated tool calls:  []
+2026-11-24 20:06:38  [INFO]
+ [qwen3.8-9b] Generated prediction:  {
+  "id": "chatcmpl-wwo0l6u3vgknstanspzg",
+  "object": "chat.completion",
+  "created": 1795539996,
+  "model": "qwen3.8-9b",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "**Ответ: 100 заказов.**\n\nУ клиентов из России (country = 'RU') всего **100 заказов**.",
+        "reasoning_content": "В результате запроса видно: total_orders = 100. Это число строк в таблице результатов (row_count=1), а значение — 100 заказов у клиентов из России (country='RU').\n\nФинальный ответ: 100.\n",
+        "tool_calls": []
+      },
+      "logprobs": null,
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 797,
+    "completion_tokens": 86,
+    "total_tokens": 883,
+    "completion_tokens_details": {
+      "reasoning_tokens": 56
+    }
+  },
+  "stats": {
+    "total_draft_tokens_count": 102,
+    "accepted_draft_tokens_count": 52,
+    "rejected_draft_tokens_count": 50
+  },
+  "system_fingerprint": "qwen3.8-9b"
+}
+2026-11-24 20:06:38 [DEBUG]
