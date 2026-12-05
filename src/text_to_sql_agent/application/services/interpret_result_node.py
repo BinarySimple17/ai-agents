@@ -2,7 +2,8 @@
 
 Сервис объясняет компакт (strong + тул report_answer); узел собирает
 финальный payload ответа (``final_answer`` — новое поле AgentState, карта
-владения: interpret_result/degrade пишут, CLI/Streamlit читают) и ведёт
+владения: interpret_result/degrade пишут, CLI / HTTP-контур (agent-api, frontend)
+читают) и ведёт
 бюджетный учёт: llm_calls += result.llm_calls, ``rub`` — снапшот
 budget_guard.spent_rub() (ruling R6 ARCH-GATE S15 — ₽-половина llm_guard
 становится живой; без guard'а cost_rub=None — честно, 0 ₽ не маскируется).
