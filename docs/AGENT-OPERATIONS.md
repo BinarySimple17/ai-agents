@@ -23,7 +23,7 @@
 (clean-state — его pre-flight, рестартуемость — его итог). Скрипт не пишет
 содержание: пустой нарратив = отказ закрытия (fail-closed).
 
-1. **Нарратив-артефакты:** `progress.md` (Current State, Notes for Next Session), `feature_list.json`
+1. **Нарратив-артефакты:** `progress.md` (все 4 секции: Current State, Blockers / Risks, Decisions Made, Notes for Next Session), `feature_list.json`
    (state + evidence: фича-«закрывает» — `make verify-feature F=<id>` до закрытия;
    промежуточная сессия оставляет фичу `active` с allowlist), `docs/quality-document.md`
    (A/B/C/D per dimension), отчёт в файле сессии («Отчёт по сессии»: Сделано /
