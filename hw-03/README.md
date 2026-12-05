@@ -175,9 +175,9 @@ LM Studio отдаёт его терминальным чанком, поэто�
 обойти лимит бюджета стримом нельзя. Шлюз без поддержки параметра фиксируется в
 трейсе как `usage_missing=true`: нулевая стоимость не маскируется.
 
-## Почему ответ правильный
+## Выполненный SQL, например
 
-Выполненный SQL (полная версия — в [stream-timeline.txt](stream-timeline.txt)):
+(полная версия — в [stream-timeline.txt](stream-timeline.txt)):
 
 ```sql
 SELECT COUNT(DISTINCT c.customer_id) AS clients_count
