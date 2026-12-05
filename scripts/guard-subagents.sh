@@ -424,14 +424,18 @@ fi
 # закрытая (✅) в корне (по AGENTS.md clock-out к clean-check сессия уже «✅»/в archive —
 # молча скипать её = байпас REVIEW-GATE); иначе — последняя в archive/ (legacy). Только
 # когда проверять нечего вовсе — WARN exit 0. Запланированные («не начата») не кусаются.
+# BL-008: «последняя закрытая» — по ID (sort -V), не по mtime (git checkout/archive
+# переписывают mtime — порядок закрытия недоказуем); несколько ✅ в корне — WARN о
+# непроверенных (симметрично I3 «несколько ◐»), а не тихий выбор одной.
 if [ "$PHASE" = "end" ] && [ -z "$SESSION" ] && [ -z "$FEATURE" ]; then
   STARTED_LIST=""
   CLOSED_LAST=""
+  CLOSED_LIST=""
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     case "$(classify_session "$f")" in
       started) STARTED_LIST="${STARTED_LIST}${f}\n" ;;
-      closed)  CLOSED_LAST="$f" ;;
+      closed)  CLOSED_LAST="$f"; CLOSED_LIST="${CLOSED_LIST}${f}\n" ;;
     esac
   done <<EOF
 $SESSION_LIST
@@ -445,6 +449,11 @@ EOF
     fi
   elif [ -n "$CLOSED_LAST" ]; then
     SESSION_LIST="$CLOSED_LAST"
+    OTHER_CLOSED="$(printf '%b' "$CLOSED_LIST" | head -n -1 | tr '\n' ' ')"
+    if [ -n "$(printf '%s' "$OTHER_CLOSED" | tr -d '[:space:]')" ]; then
+      echo "  [WARN] закрытых (✅) в корне несколько: $OTHER_CLOSED— end-фаза проверяет последнюю по ID ($(basename "$SESSION_LIST"));"
+      echo "         прочие уже закрыты (их REVIEW-GATE проверен при закрытии); выполните make archive"
+    fi
   else
     SESSION_LIST="$(find "$SESSIONS_DIR/archive" -name '*_session.md' 2>/dev/null | sort -V | tail -1)"
     if [ -z "$SESSION_LIST" ]; then

@@ -68,6 +68,7 @@ from text_to_sql_agent.domain.join_plan import (
     MAX_JOIN_PLAN_TABLES,
     JoinPlan,
     JoinPlanEdge,
+    plan_rel_ids,
     validate_join_plan,
 )
 
@@ -214,16 +215,14 @@ class PathRanking(BaseModel):
 
 
 def _failed_rel_ids(retry_context: Mapping[str, Any] | None) -> frozenset[str]:
-    """Множество rel_id провалившегося плана из retry-контекста (S34; пусто — нет)."""
+    """Множество rel_id провалившегося плана из retry-контекста (S34; пусто — нет).
+
+    Извлечение плана — зона сервиса; набор rel_id — общий ``plan_rel_ids``
+    (BL-066.4: один хелпер с узлом plan_joins).
+    """
     if not retry_context:
         return frozenset()
-    raw = retry_context.get("failed_plan")
-    edges = raw.get("edges") if isinstance(raw, dict) else None
-    if not isinstance(edges, (list, tuple)):
-        return frozenset()
-    return frozenset(
-        str(edge.get("rel_id")) for edge in edges if isinstance(edge, dict) and edge.get("rel_id")
-    )
+    return plan_rel_ids(retry_context.get("failed_plan"))
 
 
 def _replan_hint(retry_context: Mapping[str, Any] | None) -> str | None:

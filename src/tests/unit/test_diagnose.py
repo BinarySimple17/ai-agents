@@ -773,6 +773,16 @@ def test_extract_missing_object_from_pg_detail() -> None:
         "column",
         "customers.name",
     )
+    # BL-066.2: типовая PG-форма с `of relation` — распознаётся как колонка
+    # (до фикса regex требовал `does not exist` сразу после имени)
+    assert extract_missing_object('column "name" of relation "customers" does not exist', ()) == (
+        "column",
+        "name",
+    )
+    assert extract_missing_object("column name of relation customers does not exist", ()) == (
+        "column",
+        "name",
+    )
 
 
 def test_extract_missing_object_unrecognized_is_none() -> None:
@@ -836,7 +846,7 @@ def test_replan_decision_table_in_world_not_in_plan() -> None:
 
 
 def test_replan_decision_object_in_plan_is_generator_error() -> None:
-    """Объект есть в таблице плана — ошибка генератора (retry), не перепланирование."""
+    """Объект есть в таблице плана: ретрай/перепланирование не назначаются (исход прежний)."""
     service = _replan_service({"orders": frozenset({"order_id", "customer_id", "total"})})
     decision = service.replan_decision(
         plan_tables=frozenset({"orders"}),
@@ -904,6 +914,29 @@ def test_node_sets_replan_flag_when_generator_exhausted_and_object_outside_plan(
     # Подсказка планёра: провалившийся план не покрывает объект (S34 Task 3)
     assert "в плане нет таблицы с колонкой name" in updated["diagnosis"]["hint"]
     assert updated["diagnosis"]["error_class"] == "semantics"
+
+
+def test_node_schema_qualified_plan_table_is_not_outside_plan() -> None:
+    """BL-066.1: schema-qualified таблица плана нормализуется — ложного replan нет."""
+    service = _replan_service(_catalog_of(frozenset({"orders", "customers"})))
+    node = make_diagnose_error_node(service)
+    updated = node(
+        _base_state(
+            error={
+                "class": "semantics",
+                "message": "ошибка выполнения",
+                "detail": 'relation "orders" does not exist',
+            },
+            skeleton={"tables": ["public.orders"]},
+            permissions={"orders": ["*"], "customers": ["*"]},
+            retry_count=2,
+            route_flags={"retry_target": "generate_sql"},
+        )
+    )
+    # orders — таблица плана (bare-нормализация): replan не назначается,
+    # исход прежний — отказ генератора
+    assert "retry_plan_joins" not in updated["route_flags"]
+    assert updated["route_flags"].get("generate_sql_failed") is True
 
 
 def test_node_no_replan_flag_when_object_inside_plan() -> None:
