@@ -42,7 +42,7 @@ if [ -f pyproject.toml ]; then
   uv run ruff check src
   uv run ruff format --check src
 
-  # Layer 2 — тесты. Тесты, требующие PostgreSQL/Valkey, скипаются,
+  # Layer 2 — тесты. Тесты, требующие PostgreSQL, скипаются,
   # если инфра не поднята (см. src/tests/conftest.py) — make check остаётся зелёным.
   # pytest exits 5 when no tests are collected — not a failure for a fresh project.
   uv run pytest -q || [ $? -eq 5 ]

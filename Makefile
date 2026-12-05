@@ -1,5 +1,5 @@
 # Makefile — все операции репозитория одной командой (см. AGENTS.md).
-# Стек: Python 3.13 + uv; инфраструктура — docker compose (PostgreSQL pgvector+AGE, Valkey).
+# Стек: Python 3.13 + uv; инфраструктура — docker compose (PostgreSQL + pgvector).
 
 SHELL := /bin/bash
 
@@ -39,7 +39,7 @@ dev:
 index-knowledge:
 	uv run --env-file .env python -m apps.index_knowledge
 
-# --- Инфраструктура (PostgreSQL pgvector+AGE, Valkey) ---
+# --- Инфраструктура (PostgreSQL + pgvector) ---
 
 infra-up:
 	docker compose up -d --build

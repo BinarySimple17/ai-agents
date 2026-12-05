@@ -48,8 +48,7 @@
    SQL без самопроверки — компенсирована guardrail'ом в системном промпте:
    считай сущности `COUNT(DISTINCT <id>)`, каждый фильтр из вопроса обязан
    попасть в WHERE.
-2. **Поднять инфраструктуру**: `make infra-up` — контейнеры PostgreSQL (образ
-   с pgvector), Neo4j и Valkey; для этого ДЗ работает PostgreSQL.
+2. **Поднять инфраструктуру**: `make infra-up` — контейнер PostgreSQL (образ с pgvector).
 3. **Создать схему**: `make infra-migrate` — миграции Alembic 0001–0007:
    демо-таблицы с данными, роли БД (read-only `agent_ro` и другие), RLS на
    чувствительных таблицах, таблица знаний `agent_knowledge`.
