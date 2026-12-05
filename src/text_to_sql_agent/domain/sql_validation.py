@@ -207,6 +207,11 @@ class SqlAggregate(BaseModel):
     проверяется). ``distinct`` — аргумент дистинктен (COUNT(DISTINCT …)/
     SUM(DISTINCT …)). Пустой ``columns`` = агрегат без колонки (COUNT(*),
     ловушка 3 плана S32 — вне правила fan-out).
+    ``window`` — агрегат является функцией окна (непосредственно обёрнут
+    ``exp.Window``; вложенный обычный агрегат ``SUM(SUM(x)) OVER`` — не оконный,
+    S65/BL-089, ревью I-1): правило полноты GROUP BY смотрит только не-оконные
+    агрегаты; чисто оконный запрос GROUP BY не требует. Fan-out guard
+    продолжает видеть все агрегаты — поведение не меняется.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -214,6 +219,7 @@ class SqlAggregate(BaseModel):
     func: str = Field(min_length=1)
     columns: tuple[SqlColumn, ...] = ()
     distinct: bool = False
+    window: bool = False
 
 
 class SqlAudit(BaseModel):
@@ -247,6 +253,16 @@ class SqlAudit(BaseModel):
     # (_check_fanout); извлечение — services (ruling R4, прецедент has_into)
     aggregates: tuple[SqlAggregate, ...] = ()
     group_columns: tuple[SqlColumn, ...] = ()
+    # BL-089 (S65): колонки корневой проекции ВНЕ поддеревьев не-оконных
+    # агрегатов (рекурсивно сквозь CASE/выражения; звёзды и вложенные скоупы
+    # исключены; колонки оконной формы собираются — при не-оконном агрегате они
+    # тоже обязаны входить в GROUP BY, ревью I-1) и признак «GROUP BY
+    # отсутствует или состоит только из голых колонок» (выражения/позиции →
+    # False: правило полноты fail-open — отказ PostgreSQL лучше ложного отказа
+    # валидатора, ruling R2 canon-check). Извлечение — services (ruling R4),
+    # политика — domain (_check_group_by_completeness).
+    projection_columns: tuple[SqlColumn, ...] = ()
+    group_by_bare_only: bool = False
 
 
 class ValidationVerdict(BaseModel):
@@ -293,6 +309,9 @@ def validate_sql(
     плана с fanout_guard=true (инвариант ADR-006 §4.6/ADR-004, prd §6 «0
     случаев»); детекция — services (``aggregates``/``group_columns``), решение
     — здесь (``_check_fanout``), исход — hallucination (retry оправдан).
+    BL-089 (S65): полнота GROUP BY — не-оконный агрегат + неагрегированная
+    колонка проекции вне GROUP BY → hallucination до execute
+    (``_check_group_by_completeness``).
     S33 (аудит A5): ``columns_catalog`` — фактические колонки мира
     (information_schema под agent_planner, параметром — domain без IO, ruling
     R2 S33): '*' больше не пропускает несуществующую колонку (hallucination с
@@ -313,6 +332,9 @@ def validate_sql(
     _check_stars(audit, permissions, issues_denied)
     _check_skeleton(audit, skeleton, join_plan, skeleton_hash, issues_hallucination)
     _check_fanout(audit, join_plan, issues_hallucination)
+    # BL-089 (S65): полнота GROUP BY — после fan-out (ruling R5: отказы аддитивны,
+    # fan-out первым; _check_fanout не трогается и оконные агрегаты не фильтрует)
+    _check_group_by_completeness(audit, issues_hallucination)
     enforced = _enforced_limit(audit.outer_limit, row_limit)
     return ValidationVerdict(
         outcome=_merge_outcome(issues_denied, issues_hallucination),
@@ -790,6 +812,75 @@ def _group_key_present(
         ):
             return False
     return True
+
+
+def _check_group_by_completeness(audit: SqlAudit, issues: list[str]) -> None:
+    """BL-089 (S65): полнота GROUP BY — базовый инвариант PostgreSQL.
+
+    Агрегат + неагрегированная колонка проекции без GROUP BY — SQL, который
+    PostgreSQL отвергает на execute (`column must appear in the GROUP BY
+    clause`); валидатор пропускал его, и невалидный SQL жёг попытки retry
+    (живой q09/q16, S61/S62). Исход — hallucination: ошибка содержания SQL,
+    retry оправдан (прецедент `_check_fanout`/`_check_skeleton`).
+
+    Правило применяется только когда GROUP BY отсутствует или состоит из
+    голых колонок (`group_by_bare_only`): выражения/позиции `group_columns`
+    не видит, наивная проверка отвергла бы валидный SQL — fail-open residual
+    (ruling R2 canon-check: status quo = отказ PostgreSQL, не тихая ошибка).
+    Триггер — не-оконный агрегат: чисто оконный запрос GROUP BY не требует;
+    при наличии не-оконного агрегата колонки оконной формы (аргумент/PARTITION
+    BY/ORDER BY) тоже обязаны входить в GROUP BY (ревью I-1: PostgreSQL
+    отвергает `COUNT(*) OVER (PARTITION BY c.region)` рядом с `COUNT(*)`, если
+    region не сгруппирован); вложенный обычный агрегат `SUM(SUM(x)) OVER`
+    агрегирует x — для x группа не нужна.
+
+    Матчинг — lenient: имя + ПЕРЕСЕЧЕНИЕ кандидатов (ruling R9, прецедент
+    `_group_key_present`): точное равенство множеств ложно отвергло бы
+    валидные unqualified-формы (`SELECT region … GROUP BY c.region`);
+    неоднозначность unqualified уже ловит ACL (`_check_columns`).
+
+    Подсказка — только выразимый фикс «добавьте в GROUP BY» (ruling R3:
+    «оберни агрегатом» отброшено — `MAX(category)` даёт одну строку и тихо
+    неверный ответ). Колонка вне прав даёт denied раньше (ACL доминирует),
+    пользовательский текст фиксирован — фильтр по permissions не нужен
+    (ruling R6). Residual: FD-от-PK (GROUP BY по PK + выбор не-PK колонки —
+    ложный отказ, фикс выразим, ruling R7) и output-алиас в GROUP BY
+    (pre-existing, уже отвергается ACL, ruling R8).
+    """
+    if not audit.group_by_bare_only:
+        return
+    if not any(not aggregate.window for aggregate in audit.aggregates):
+        return
+    reported: set[str] = set()
+    for column in audit.projection_columns:
+        if _group_column_covered(audit.group_columns, column):
+            continue
+        label = _projection_column_label(column)
+        if label in reported:
+            continue
+        reported.add(label)
+        issues.append(
+            f"колонка {label} в проекции не входит в GROUP BY при агрегате — добавьте её в GROUP BY"
+        )
+
+
+def _group_column_covered(group_columns: tuple[SqlColumn, ...], column: SqlColumn) -> bool:
+    """Колонка проекции покрыта GROUP BY (ruling R9): имя и общий кандидат-
+    источник. Пересечение, не равенство множеств: unqualified-проекция несёт
+    всех источников скоупа, квалифицированный GROUP BY — одного; PG читает
+    единственную таблицу с такой колонкой — это валидный SQL."""
+    candidates = {source.name for source in column.candidates}
+    return any(
+        grouped.name == column.name and candidates & {source.name for source in grouped.candidates}
+        for grouped in group_columns
+    )
+
+
+def _projection_column_label(column: SqlColumn) -> str:
+    """``table.column`` для квалифицированной ссылки, иначе имя колонки."""
+    if len(column.candidates) == 1:
+        return f"{column.candidates[0].name}.{column.name}"
+    return column.name
 
 
 def _enforced_limit(original: int | None, row_limit: int) -> int:

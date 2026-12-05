@@ -246,7 +246,7 @@ class TestStatementForm:
         # (приоритет имени вывода в PostgreSQL); ложный denied = degrade без retry
         result = _validate(
             "SELECT o.status AS st, count(*) FROM orders o INNER JOIN customers c "
-            "ON o.customer_id = c.id GROUP BY c.name ORDER BY st LIMIT 10"
+            "ON o.customer_id = c.id GROUP BY o.status ORDER BY st LIMIT 10"
         )
         assert result.verdict.outcome is ValidationOutcome.OK
 
@@ -409,7 +409,8 @@ class TestFunctionAllowList:
         result = _validate(
             "SELECT count(o.id), sum(o.total), lower(c.name), coalesce(o.status, 'none'), "
             "date_trunc('day', o.created_at) FROM orders o "
-            "INNER JOIN customers c ON o.customer_id = c.id GROUP BY c.name LIMIT 10"
+            "INNER JOIN customers c ON o.customer_id = c.id "
+            "GROUP BY c.name, o.status, o.created_at LIMIT 10"
         )
         assert result.verdict.outcome is ValidationOutcome.OK
 
@@ -1419,7 +1420,12 @@ class TestAuditAggregates:
         # через оконную форму невозможен — IR обязан её видеть
         audit = build_sql_audit("SELECT o.order_id, SUM(o.total) OVER () FROM orders o")
         assert audit.aggregates == (
-            SqlAggregate(func="sum", columns=(self._col("total", "orders"),), distinct=False),
+            SqlAggregate(
+                func="sum",
+                columns=(self._col("total", "orders"),),
+                distinct=False,
+                window=True,
+            ),
         )
 
     def test_subquery_aggregate_excluded_from_root(self):
@@ -1482,3 +1488,188 @@ class TestAuditAggregates:
         audit = build_sql_audit("SELECT o.id FROM orders o UNION SELECT c.id FROM customers c")
         assert audit.aggregates == ()
         assert audit.group_columns == ()
+
+
+class TestAuditGroupByCompleteness:
+    """IR для правила полноты GROUP BY (BL-089, S65).
+
+    ``projection_columns`` — колонки корневой проекции ВНЕ поддеревьев
+    агрегатов/окон, рекурсивно (ruling R1 canon-check: не «элементы без
+    агрегатов» — `p.category || MAX(…)` обязан дать category); звёзды и
+    вложенные скоупы исключаются. ``group_by_bare_only`` — GROUP BY отсутствует
+    или состоит только из голых колонок; выражения/позиции → False = правило
+    не применяется (fail-open residual, ruling R2). ``SqlAggregate.window`` —
+    узел под exp.Window (правило полноты смотрит только не-оконные агрегаты;
+    fan-out продолжает видеть все — поведение не меняется).
+    """
+
+    def test_projection_columns_collected_recursively_outside_aggregates(self):
+        audit = build_sql_audit(
+            "SELECT upper(c.name) AS n, SUM(o.total), "
+            "CASE WHEN o.status = 'paid' THEN o.total END "
+            "FROM orders o INNER JOIN customers c ON o.customer_id = c.id"
+        )
+        assert {column.name for column in audit.projection_columns} == {
+            "name",
+            "status",
+            "total",
+        }
+
+    def test_projection_columns_exclude_aggregate_subtree(self):
+        audit = build_sql_audit("SELECT SUM(o.total) FROM orders o")
+        assert audit.projection_columns == ()
+
+    def test_projection_columns_include_window_columns(self):
+        # ревью I-1: колонки оконной формы собираются — при не-оконном агрегате
+        # они тоже обязаны входить в GROUP BY (PG: partition/arg вне группы — ошибка);
+        # для чисто оконного запроса правило не срабатывает (нет не-оконного агрегата)
+        audit = build_sql_audit(
+            "SELECT o.id, SUM(o.total) OVER (PARTITION BY o.status) FROM orders o"
+        )
+        assert {column.name for column in audit.projection_columns} == {"id", "total", "status"}
+        assert audit.aggregates[0].window is True
+
+    def test_window_root_aggregate_flag_only_for_window_function(self):
+        # window=True — агрегат, ЯВЛЯЮЩИЙСЯ функцией окна; внутренний агрегат
+        # SUM(SUM(x)) OVER — обычный (агрегирует x, GROUP BY для x не нужен)
+        audit = build_sql_audit("SELECT SUM(SUM(o.total)) OVER () FROM orders o")
+        assert [(a.func, a.window) for a in audit.aggregates] == [("sum", True), ("sum", False)]
+
+    def test_projection_columns_exclude_stars_and_subqueries(self):
+        audit = build_sql_audit(
+            "SELECT o.*, (SELECT c.name FROM customers c WHERE c.id = o.customer_id) AS fn "
+            "FROM orders o"
+        )
+        assert audit.projection_columns == ()
+
+    def test_group_by_bare_only_absent(self):
+        audit = build_sql_audit("SELECT o.id FROM orders o")
+        assert audit.group_by_bare_only is True
+
+    def test_group_by_bare_only_true_for_bare_columns(self):
+        audit = build_sql_audit("SELECT o.id FROM orders o GROUP BY o.id")
+        assert audit.group_by_bare_only is True
+
+    def test_group_by_bare_only_false_for_expression(self):
+        audit = build_sql_audit(
+            "SELECT date_trunc('day', o.created_at) FROM orders o "
+            "GROUP BY date_trunc('day', o.created_at)"
+        )
+        assert audit.group_by_bare_only is False
+
+    def test_group_by_bare_only_false_for_positional(self):
+        audit = build_sql_audit("SELECT o.id FROM orders o GROUP BY 1")
+        assert audit.group_by_bare_only is False
+
+    def test_set_operation_root_rule_off(self):
+        # UNION-корень: root_select нет — правило полноты не применяется
+        audit = build_sql_audit("SELECT o.id FROM orders o UNION SELECT c.id FROM customers c")
+        assert audit.group_by_bare_only is False
+
+
+class TestGroupByCompleteness:
+    """BL-089 (S65): полнота GROUP BY — при не-оконном агрегате каждая
+    неагрегированная колонка проекции обязана входить в GROUP BY.
+
+    q09/q16-формы — живой сигнал S61/S62: PostgreSQL отвергал SQL на execute,
+    валидатор пропускал (невалидный SQL жёг попытки retry). Исход —
+    hallucination (retry оправдан), подсказка называет ``table.column`` и
+    выразимый фикс «добавьте в GROUP BY» (ruling R3 canon-check: ветка «оберни
+    агрегатом» отброшена — ``MAX(category)`` даёт тихо неверный ответ).
+    """
+
+    JOIN = "FROM orders o INNER JOIN customers c ON o.customer_id = c.id"
+
+    def test_q09_form_aggregate_without_group_by_rejected(self):
+        result = _validate(f"SELECT c.region, SUM(o.total) {self.JOIN}")
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        issues = " ".join(result.verdict.issues)
+        assert "customers.region" in issues
+        assert "group by" in issues.lower()
+
+    def test_q16_form_count_without_group_by_rejected(self):
+        result = _validate(f"SELECT c.name, COUNT(*) {self.JOIN}")
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "customers.name" in " ".join(result.verdict.issues)
+
+    def test_projection_valid_with_group_by(self):
+        result = _validate(f"SELECT c.region, SUM(o.total) {self.JOIN} GROUP BY c.region")
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_group_by_expression_skips_rule(self):
+        # ловушка 1: GROUP BY выражением не собирается — правило fail-open
+        result = _validate(
+            "SELECT date_trunc('day', o.created_at), SUM(o.total) "
+            f"{self.JOIN} GROUP BY date_trunc('day', o.created_at)"
+        )
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_group_by_positional_skips_rule(self):
+        result = _validate(f"SELECT c.region, SUM(o.total) {self.JOIN} GROUP BY 1")
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_group_by_mixed_expression_skips_rule(self):
+        result = _validate(
+            f"SELECT c.region, SUM(o.total) {self.JOIN} "
+            "GROUP BY c.region, date_trunc('day', o.created_at)"
+        )
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_no_aggregate_ok(self):
+        result = _validate(f"SELECT c.region {self.JOIN}")
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_count_star_only_ok(self):
+        result = _validate(f"SELECT COUNT(*) {self.JOIN}")
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_window_aggregate_without_group_by_ok(self):
+        # ловушка 3: SUM(…) OVER не требует GROUP BY
+        result = _validate(
+            f"SELECT c.region, SUM(o.total) OVER (PARTITION BY c.region) {self.JOIN}"
+        )
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_having_without_group_by_ok(self):
+        # ловушка 4: неявная группа — проекция без колонок, проверять нечего
+        result = _validate(f"SELECT 1 {self.JOIN} HAVING SUM(o.total) > 0")
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_window_partition_column_with_plain_aggregate_rejected(self):
+        # ревью I-1: при не-оконном агрегате колонка PARTITION BY обязана быть
+        # в GROUP BY (проверено на PostgreSQL: «must appear in the GROUP BY clause»)
+        result = _validate(
+            f"SELECT c.name, COUNT(*) OVER (PARTITION BY c.region), COUNT(*) "
+            f"{self.JOIN} GROUP BY c.name"
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "customers.region" in " ".join(result.verdict.issues)
+
+    def test_window_aggregate_argument_with_plain_aggregate_rejected(self):
+        # ревью I-1: аргумент оконного агрегата при не-оконном агрегате — тоже
+        # неагрегированная колонка (PG: total must appear in the GROUP BY clause)
+        result = _validate(f"SELECT COUNT(*), SUM(o.total) OVER () {self.JOIN}")
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "orders.total" in " ".join(result.verdict.issues)
+
+    def test_nested_plain_aggregate_in_window_ok(self):
+        # SUM(SUM(x)) OVER — внутренний агрегат агрегирует total; GROUP BY нужен
+        # только для name (PG: валидный запрос)
+        result = _validate(f"SELECT c.name, SUM(SUM(o.total)) OVER () {self.JOIN} GROUP BY c.name")
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_unqualified_projection_matches_unqualified_group(self):
+        # ruling R9: матчинг lenient по пересечению кандидатов
+        result = _validate(f"SELECT region, SUM(o.total) {self.JOIN} GROUP BY region")
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_qualified_projection_matches_unqualified_group(self):
+        result = _validate(f"SELECT c.region, SUM(o.total) {self.JOIN} GROUP BY region")
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_pk_functional_dependency_false_reject_residual(self):
+        # ловушка 2 / ruling R7: GROUP BY по PK валиден в PG (FD), но валидатор
+        # schema-blind — консервативный отказ; выразимый фикс — добавить ключ в GROUP BY
+        result = _validate(f"SELECT o.id, o.customer_id, SUM(o.total) {self.JOIN} GROUP BY o.id")
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "orders.customer_id" in " ".join(result.verdict.issues)

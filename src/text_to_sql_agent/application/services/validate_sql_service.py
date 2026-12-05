@@ -388,6 +388,8 @@ def _build_audit(tree: exp.Expression) -> SqlAudit:
         has_into=_detect_into(tree),
         aggregates=_collect_aggregates(root_select, root_maps, root_sources),
         group_columns=_collect_group_columns(root_select, root_maps, root_sources),
+        projection_columns=_collect_projection_columns(root_select, root_maps, root_sources),
+        group_by_bare_only=_group_by_bare_only(root_select),
     )
 
 
@@ -799,6 +801,9 @@ def _collect_aggregates(
                 # sqlglot 30.x: DISTINCT-аргумент — this=exp.Distinct(expressions)
                 # (не arg «distinct»); колонки внутри Distinct доходит find_all сам
                 distinct=isinstance(node.this, exp.Distinct),
+                # BL-089/S65: оконная форма (узел под exp.Window) — правило
+                # полноты GROUP BY смотрит только не-оконные агрегаты
+                window=_is_window_aggregate(node),
             )
         )
     return tuple(aggregates)
@@ -827,6 +832,91 @@ def _collect_group_columns(
         for item in group.expressions
         if isinstance(item, exp.Column) and not isinstance(item.this, exp.Star)
     )
+
+
+def _collect_projection_columns(
+    root_select: exp.Select | None,
+    maps: list[dict[str, _Source]],
+    local_sources: list[_Source],
+) -> tuple[SqlColumn, ...]:
+    """Колонки корневой проекции вне поддеревьев НЕ-оконных агрегатов (BL-089).
+
+    Собираются рекурсивно сквозь CASE/выражения (ruling R1 canon-check: не
+    «элементы без агрегатов» — `p.category || MAX(…)` обязан дать category).
+    Колонки под обычным агрегатом уже агрегированы; колонки оконной формы
+    (аргумент/PARTITION BY/ORDER BY) собираются: при наличии не-оконного
+    агрегата PostgreSQL требует их в GROUP BY (ревью I-1: `COUNT(*) OVER
+    (PARTITION BY c.region)` + `COUNT(*)` — ошибка без региона в группе).
+    Исключение — вложенный обычный агрегат внутри окна (`SUM(SUM(x)) OVER`):
+    x агрегирован внутренним SUM, GROUP BY для x не нужен. Звёзды и вложенные
+    скоупы исключаются (своя забота своего скоупа; литеральная звезда
+    разворачивается на ok-вердикте). Резолюция — единая `_column_ir`; дубли
+    схлопываются. Носитель политики — domain `_check_group_by_completeness`."""
+    if root_select is None:
+        return ()
+    local_refs = {src.ref for src in local_sources}
+    nested = {id(s) for s in root_select.find_all(exp.Select) if s is not root_select}
+    columns: list[SqlColumn] = []
+    seen: set[SqlColumn] = set()
+    for item in root_select.args.get("expressions") or []:
+        target = item.this if isinstance(item, exp.Alias) else item
+        if isinstance(target, _AGGREGATE_NODES) and not _is_window_aggregate(target):
+            # элемент целиком — обычный агрегат: колонки агрегированы
+            continue
+        for column in target.find_all(exp.Column):
+            if isinstance(column.this, exp.Star):
+                continue
+            if _inside_nested(column, target, nested):
+                continue
+            if _under_plain_aggregate(column, target):
+                continue
+            ir = _column_ir(column, maps, local_sources, local_refs)
+            if ir not in seen:
+                seen.add(ir)
+                columns.append(ir)
+    return tuple(columns)
+
+
+def _under_plain_aggregate(column: exp.Column, boundary: exp.Expression) -> bool:
+    """Колонка агрегирована обычным (не-оконным) агрегатом на пути к проекции.
+
+    Оконный агрегат колонку НЕ агрегирует: при наличии не-оконного агрегата она
+    обязана входить в GROUP BY (ревью I-1, проверено на PostgreSQL). Вложенный
+    обычный агрегат внутри окна (`SUM(SUM(x)) OVER`) — наоборот, агрегирует:
+    GROUP BY для x не нужен."""
+    parent = column.parent
+    while parent is not None and parent is not boundary:
+        if isinstance(parent, _AGGREGATE_NODES) and not _is_window_aggregate(parent):
+            return True
+        parent = parent.parent
+    return False
+
+
+def _group_by_bare_only(root_select: exp.Select | None) -> bool:
+    """GROUP BY отсутствует или состоит только из голых колонок (BL-089, S65).
+
+    Выражения и позиционные элементы → False: правило полноты не применяется —
+    `group_columns` их не собирает (ruling R4 S32), и наивная проверка
+    отвергла бы валидный SQL (`date_trunc`, `GROUP BY 1`). Fail-open residual:
+    status quo — отказ PostgreSQL, не тихая ошибка (ruling R2 canon-check).
+    Union-корень → False (у set-операций нет собственного GROUP BY)."""
+    if root_select is None:
+        return False
+    group = root_select.args.get("group")
+    if group is None:
+        return True
+    return all(
+        isinstance(item, exp.Column) and not isinstance(item.this, exp.Star)
+        for item in group.expressions
+    )
+
+
+def _is_window_aggregate(node: exp.Expression) -> bool:
+    """Агрегат — функция окна (непосредственно обёрнут ``exp.Window``).
+
+    ``find_ancestor(exp.Window)`` не годится: вложенный обычный агрегат
+    ``SUM(SUM(x)) OVER`` тоже лежит под Window, но агрегирует x (ревью I-1)."""
+    return isinstance(node.parent, exp.Window)
 
 
 def _inside_nested(column: exp.Column, boundary: exp.Expression, nested: set[int]) -> bool:

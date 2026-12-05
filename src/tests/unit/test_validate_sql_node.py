@@ -314,3 +314,36 @@ class TestTraceAndCatalog:
         node(_state())
         node(_state())
         assert calls == 2
+
+
+class TestGroupByCompletenessNode:
+    """BL-089 (S65): полнота GROUP BY на уровне узла FSM — hallucination
+    уходит в diagnose_error (retry оправдан), колонка вне прав остаётся
+    denied без retry и без утечки имён в пользовательский текст."""
+
+    def test_missing_group_by_routes_to_diagnose_error(self):
+        update = _node()(
+            _state(
+                sql="SELECT c.region, SUM(o.total) FROM orders o "
+                "INNER JOIN customers c ON o.customer_id = c.id"
+            )
+        )
+        assert update["validation"]["outcome"] == "hallucination"
+        merged = {**_state(), **update}
+        assert routing.route_validate_sql(merged) == "diagnose_error"
+
+    def test_out_of_rights_projection_column_denied_without_retry(self):
+        perms = {"orders": ["id", "customer_id", "total"], "customers": ["id", "name"]}
+        update = _node()(
+            _state(
+                sql="SELECT o.region, SUM(o.total) FROM orders o "
+                "INNER JOIN customers c ON o.customer_id = c.id",
+                permissions=perms,
+            )
+        )
+        assert update["validation"]["outcome"] == "denied"
+        assert update["route_flags"][ACL_DENIED_FLAG] is True
+        assert update["route_flags"][VALIDATE_HALLUCINATION_FLAG] is False
+        assert "region" not in update["error"]["message"]
+        merged = {**_state(permissions=perms), **update}
+        assert routing.route_validate_sql(merged) == "degrade"
