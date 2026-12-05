@@ -40,6 +40,7 @@
   пары «таблица, колонка» до выполнения (ADR-005, единый рубеж — ребро FSM); различение
   галлюцинация/права → FSM retry через `diagnose_error` (denied — degrade без ретрая);
   few-shot и глоссарий в контексте.
+- **Residual v1 (S65/BL-089):** полнота GROUP BY проверяется только когда GROUP BY отсутствует или состоит из голых колонок — выражения/позиции (`date_trunc`, `GROUP BY 1`) fail-open (SQL отвергнет PostgreSQL, тихой ошибки нет); FD-от-PK (`GROUP BY orders.order_id` + выбор `orders.customer_id`) — ложный отказ (валидатор schema-blind, retry выразим добавлением ключа); output-алиас в GROUP BY — pre-existing ложный denied (ACL видит alias-имя как колонку).
 - **Ранний индикатор:** рост `validator_reject`-статистики; success rate < 80% на eval-сете.
 
 ### R-Q2. Неверное бизнес-ребро / атрибуция (any-touch вместо first-touch)

@@ -388,6 +388,8 @@ def _build_audit(tree: exp.Expression) -> SqlAudit:
         has_into=_detect_into(tree),
         aggregates=_collect_aggregates(root_select, root_maps, root_sources),
         group_columns=_collect_group_columns(root_select, root_maps, root_sources),
+        projection_columns=_collect_projection_columns(root_select, root_maps, root_sources),
+        group_by_bare_only=_group_by_bare_only(root_select),
     )
 
 
@@ -799,6 +801,9 @@ def _collect_aggregates(
                 # sqlglot 30.x: DISTINCT-аргумент — this=exp.Distinct(expressions)
                 # (не arg «distinct»); колонки внутри Distinct доходит find_all сам
                 distinct=isinstance(node.this, exp.Distinct),
+                # BL-089/S65: оконная форма (узел под exp.Window) — правило
+                # полноты GROUP BY смотрит только не-оконные агрегаты
+                window=_is_window_aggregate(node),
             )
         )
     return tuple(aggregates)
@@ -827,6 +832,80 @@ def _collect_group_columns(
         for item in group.expressions
         if isinstance(item, exp.Column) and not isinstance(item.this, exp.Star)
     )
+
+
+def _collect_projection_columns(
+    root_select: exp.Select | None,
+    maps: list[dict[str, _Source]],
+    local_sources: list[_Source],
+) -> tuple[SqlColumn, ...]:
+    """Колонки корневой проекции вне поддеревьев агрегатов/окон (BL-089, S65).
+
+    Собираются рекурсивно сквозь CASE/выражения (ruling R1 canon-check: не
+    «элементы без агрегатов» — `p.category || MAX(…)` обязан дать category).
+    Колонки под агрегатом уже агрегированы, под окном — оконная форма GROUP BY
+    не требует; звёзды и вложенные скоупы исключаются (своя забота своего
+    скоупа; литеральная звезда разворачивается на ok-вердикте). Резолюция —
+    единая `_column_ir`; дубли по резолюции схлопываются. Носитель политики —
+    domain `_check_group_by_completeness` (ruling R4: механика здесь)."""
+    if root_select is None:
+        return ()
+    local_refs = {src.ref for src in local_sources}
+    nested = {id(s) for s in root_select.find_all(exp.Select) if s is not root_select}
+    columns: list[SqlColumn] = []
+    seen: set[SqlColumn] = set()
+    for item in root_select.args.get("expressions") or []:
+        target = item.this if isinstance(item, exp.Alias) else item
+        if isinstance(target, exp.Window) or isinstance(target, _AGGREGATE_NODES):
+            # элемент целиком — агрегат/окно: колонки агрегированы, GROUP BY не нужен
+            continue
+        for column in target.find_all(exp.Column):
+            if isinstance(column.this, exp.Star):
+                continue
+            if _inside_nested(column, target, nested):
+                continue
+            if _under_aggregate_or_window(column, target):
+                continue
+            ir = _column_ir(column, maps, local_sources, local_refs)
+            if ir not in seen:
+                seen.add(ir)
+                columns.append(ir)
+    return tuple(columns)
+
+
+def _under_aggregate_or_window(column: exp.Column, boundary: exp.Expression) -> bool:
+    """Колонка под не-оконным агрегатом или внутри оконной формы (граница —
+    элемент проекции): в правиле полноты GROUP BY не участвует (ловушка 3)."""
+    parent = column.parent
+    while parent is not None and parent is not boundary:
+        if isinstance(parent, exp.Window) or isinstance(parent, _AGGREGATE_NODES):
+            return True
+        parent = parent.parent
+    return False
+
+
+def _group_by_bare_only(root_select: exp.Select | None) -> bool:
+    """GROUP BY отсутствует или состоит только из голых колонок (BL-089, S65).
+
+    Выражения и позиционные элементы → False: правило полноты не применяется —
+    `group_columns` их не собирает (ruling R4 S32), и наивная проверка
+    отвергла бы валидный SQL (`date_trunc`, `GROUP BY 1`). Fail-open residual:
+    status quo — отказ PostgreSQL, не тихая ошибка (ruling R2 canon-check).
+    Union-корень → False (у set-операций нет собственного GROUP BY)."""
+    if root_select is None:
+        return False
+    group = root_select.args.get("group")
+    if group is None:
+        return True
+    return all(
+        isinstance(item, exp.Column) and not isinstance(item.this, exp.Star)
+        for item in group.expressions
+    )
+
+
+def _is_window_aggregate(node: exp.Expression) -> bool:
+    """Агрегат лежит под exp.Window (`SUM(…) OVER …`) — оконная форма."""
+    return node.find_ancestor(exp.Window) is not None
 
 
 def _inside_nested(column: exp.Column, boundary: exp.Expression, nested: set[int]) -> bool:
