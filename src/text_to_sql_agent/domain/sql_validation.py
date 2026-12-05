@@ -207,10 +207,11 @@ class SqlAggregate(BaseModel):
     проверяется). ``distinct`` — аргумент дистинктен (COUNT(DISTINCT …)/
     SUM(DISTINCT …)). Пустой ``columns`` = агрегат без колонки (COUNT(*),
     ловушка 3 плана S32 — вне правила fan-out).
-    ``window`` — агрегат в оконной форме (узел под ``exp.Window``, S65/BL-089):
-    правило полноты GROUP BY смотрит только не-оконные агрегаты (``SUM(…) OVER``
-    не требует GROUP BY); fan-out guard продолжает видеть все агрегаты —
-    поведение не меняется (ruling R2 canon-check S65).
+    ``window`` — агрегат является функцией окна (непосредственно обёрнут
+    ``exp.Window``; вложенный обычный агрегат ``SUM(SUM(x)) OVER`` — не оконный,
+    S65/BL-089, ревью I-1): правило полноты GROUP BY смотрит только не-оконные
+    агрегаты; чисто оконный запрос GROUP BY не требует. Fan-out guard
+    продолжает видеть все агрегаты — поведение не меняется.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -252,12 +253,14 @@ class SqlAudit(BaseModel):
     # (_check_fanout); извлечение — services (ruling R4, прецедент has_into)
     aggregates: tuple[SqlAggregate, ...] = ()
     group_columns: tuple[SqlColumn, ...] = ()
-    # BL-089 (S65): колонки корневой проекции ВНЕ поддеревьев агрегатов/окон
-    # (рекурсивно сквозь CASE/выражения; звёзды и вложенные скоупы исключены)
-    # и признак «GROUP BY отсутствует или состоит только из голых колонок»
-    # (выражения/позиции → False: правило полноты fail-open — отказ PostgreSQL
-    # лучше ложного отказа валидатора, ruling R2 canon-check). Извлечение —
-    # services (ruling R4), политика — domain (_check_group_by_completeness).
+    # BL-089 (S65): колонки корневой проекции ВНЕ поддеревьев не-оконных
+    # агрегатов (рекурсивно сквозь CASE/выражения; звёзды и вложенные скоупы
+    # исключены; колонки оконной формы собираются — при не-оконном агрегате они
+    # тоже обязаны входить в GROUP BY, ревью I-1) и признак «GROUP BY
+    # отсутствует или состоит только из голых колонок» (выражения/позиции →
+    # False: правило полноты fail-open — отказ PostgreSQL лучше ложного отказа
+    # валидатора, ruling R2 canon-check). Извлечение — services (ruling R4),
+    # политика — domain (_check_group_by_completeness).
     projection_columns: tuple[SqlColumn, ...] = ()
     group_by_bare_only: bool = False
 
@@ -824,8 +827,12 @@ def _check_group_by_completeness(audit: SqlAudit, issues: list[str]) -> None:
     голых колонок (`group_by_bare_only`): выражения/позиции `group_columns`
     не видит, наивная проверка отвергла бы валидный SQL — fail-open residual
     (ruling R2 canon-check: status quo = отказ PostgreSQL, не тихая ошибка).
-    Триггер — не-оконный агрегат: `SUM(…) OVER` GROUP BY не требует, колонки
-    оконной формы в `projection_columns` не попадают (ловушка 3).
+    Триггер — не-оконный агрегат: чисто оконный запрос GROUP BY не требует;
+    при наличии не-оконного агрегата колонки оконной формы (аргумент/PARTITION
+    BY/ORDER BY) тоже обязаны входить в GROUP BY (ревью I-1: PostgreSQL
+    отвергает `COUNT(*) OVER (PARTITION BY c.region)` рядом с `COUNT(*)`, если
+    region не сгруппирован); вложенный обычный агрегат `SUM(SUM(x)) OVER`
+    агрегирует x — для x группа не нужна.
 
     Матчинг — lenient: имя + ПЕРЕСЕЧЕНИЕ кандидатов (ruling R9, прецедент
     `_group_key_present`): точное равенство множеств ложно отвергло бы

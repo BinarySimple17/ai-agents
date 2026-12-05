@@ -1519,12 +1519,21 @@ class TestAuditGroupByCompleteness:
         audit = build_sql_audit("SELECT SUM(o.total) FROM orders o")
         assert audit.projection_columns == ()
 
-    def test_projection_columns_exclude_window_subtree(self):
+    def test_projection_columns_include_window_columns(self):
+        # ревью I-1: колонки оконной формы собираются — при не-оконном агрегате
+        # они тоже обязаны входить в GROUP BY (PG: partition/arg вне группы — ошибка);
+        # для чисто оконного запроса правило не срабатывает (нет не-оконного агрегата)
         audit = build_sql_audit(
             "SELECT o.id, SUM(o.total) OVER (PARTITION BY o.status) FROM orders o"
         )
-        assert [column.name for column in audit.projection_columns] == ["id"]
+        assert {column.name for column in audit.projection_columns} == {"id", "total", "status"}
         assert audit.aggregates[0].window is True
+
+    def test_window_root_aggregate_flag_only_for_window_function(self):
+        # window=True — агрегат, ЯВЛЯЮЩИЙСЯ функцией окна; внутренний агрегат
+        # SUM(SUM(x)) OVER — обычный (агрегирует x, GROUP BY для x не нужен)
+        audit = build_sql_audit("SELECT SUM(SUM(o.total)) OVER () FROM orders o")
+        assert [(a.func, a.window) for a in audit.aggregates] == [("sum", True), ("sum", False)]
 
     def test_projection_columns_exclude_stars_and_subqueries(self):
         audit = build_sql_audit(
@@ -1624,6 +1633,29 @@ class TestGroupByCompleteness:
     def test_having_without_group_by_ok(self):
         # ловушка 4: неявная группа — проекция без колонок, проверять нечего
         result = _validate(f"SELECT 1 {self.JOIN} HAVING SUM(o.total) > 0")
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_window_partition_column_with_plain_aggregate_rejected(self):
+        # ревью I-1: при не-оконном агрегате колонка PARTITION BY обязана быть
+        # в GROUP BY (проверено на PostgreSQL: «must appear in the GROUP BY clause»)
+        result = _validate(
+            f"SELECT c.name, COUNT(*) OVER (PARTITION BY c.region), COUNT(*) "
+            f"{self.JOIN} GROUP BY c.name"
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "customers.region" in " ".join(result.verdict.issues)
+
+    def test_window_aggregate_argument_with_plain_aggregate_rejected(self):
+        # ревью I-1: аргумент оконного агрегата при не-оконном агрегате — тоже
+        # неагрегированная колонка (PG: total must appear in the GROUP BY clause)
+        result = _validate(f"SELECT COUNT(*), SUM(o.total) OVER () {self.JOIN}")
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "orders.total" in " ".join(result.verdict.issues)
+
+    def test_nested_plain_aggregate_in_window_ok(self):
+        # SUM(SUM(x)) OVER — внутренний агрегат агрегирует total; GROUP BY нужен
+        # только для name (PG: валидный запрос)
+        result = _validate(f"SELECT c.name, SUM(SUM(o.total)) OVER () {self.JOIN} GROUP BY c.name")
         assert result.verdict.outcome is ValidationOutcome.OK
 
     def test_unqualified_projection_matches_unqualified_group(self):
