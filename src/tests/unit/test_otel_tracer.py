@@ -215,8 +215,11 @@ def test_abandoned_paused_run_swept_after_ttl(
     _record(telemetry, EVENT_AGENT_START, trace_id=_TRACE_ID, user_id="u")
     _record(telemetry, EVENT_GRAPH_NODE, node="clarify")
     telemetry.pause_run(_TRACE_ID)
-    # Имитируем истечение TTL чекпоинта: окно считается от момента паузы.
-    telemetry._runs[_TRACE_ID].paused_monotonic -= (  # noqa: SLF001 — TTL-сценарий
+    # Имитируем истечение TTL чекпоинта: окно считается от момента паузы
+    # (BL-073.6: Optional проверяется до арифметики — задел под type-check).
+    paused_at = telemetry._runs[_TRACE_ID].paused_monotonic  # noqa: SLF001
+    assert paused_at is not None
+    telemetry._runs[_TRACE_ID].paused_monotonic = paused_at - (  # noqa: SLF001 — TTL
         telemetry._paused_run_ttl_s + 1  # noqa: SLF001
     )
 

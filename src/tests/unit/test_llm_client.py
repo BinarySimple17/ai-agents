@@ -689,3 +689,65 @@ def test_provider_writes_trace_on_success(tmp_path: Path) -> None:
     assert record["payload"]["model"] == "cheap-1"
     assert record["payload"]["tokens_in"] == 100
     assert record["payload"]["cost_rub"] == pytest.approx(0.00058, abs=1e-6)
+
+
+# --- BL-072.4: close — владение клиентами (инъецированный не закрывается) ---
+
+
+class _ClosableClient:
+    """Двойник SDK-клиента: фиксирует close (и может падать)."""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.closed = 0
+        self._fail = fail
+
+    def close(self) -> None:
+        self.closed += 1
+        if self._fail:
+            raise RuntimeError("close failed")
+
+
+def test_close_leaves_injected_clients_open() -> None:
+    main = _ClosableClient()
+    embed = _ClosableClient()
+    provider = OpenAIProvider(
+        _settings(),
+        client=main,  # type: ignore[arg-type] — двойник SDK-клиента
+        embedding_client=embed,  # type: ignore[arg-type]
+    )
+    provider.close()
+    provider.close()
+    assert (main.closed, embed.closed) == (0, 0)  # чужие пулы не наша зона
+
+
+def test_close_closes_owned_clients_and_repeat_is_safe(monkeypatch: pytest.MonkeyPatch) -> None:
+    created: list[_ClosableClient] = []
+
+    def _factory(**_kwargs: Any) -> _ClosableClient:
+        client = _ClosableClient()
+        created.append(client)
+        return client
+
+    monkeypatch.setattr(openai, "OpenAI", _factory)
+    provider = OpenAIProvider(_settings())
+    provider._embedding_client()  # noqa: SLF001 — ленивый второй клиент
+    provider.close()
+    assert [client.closed for client in created] == [1, 1]
+    provider.close()  # повторный close безопасен (best-effort)
+    assert created[0].closed == 2
+
+
+def test_close_one_failure_does_not_block_the_other(monkeypatch: pytest.MonkeyPatch) -> None:
+    created: list[_ClosableClient] = []
+
+    def _factory(**_kwargs: Any) -> _ClosableClient:
+        client = _ClosableClient(fail=not created)  # основной — падает
+        created.append(client)
+        return client
+
+    monkeypatch.setattr(openai, "OpenAI", _factory)
+    provider = OpenAIProvider(_settings())
+    provider._embedding_client()  # noqa: SLF001
+    provider.close()
+    assert created[0].closed == 1  # сбой основного перехвачен
+    assert created[1].closed == 1  # второй клиент всё равно закрыт

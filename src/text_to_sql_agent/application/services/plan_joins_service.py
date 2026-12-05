@@ -36,6 +36,7 @@ from text_to_sql_agent.application.ports.edge_proposal_store import (
     EdgeProposalStore,
 )
 from text_to_sql_agent.application.ports.llm_provider import (
+    BudgetExceededError,
     LLMProvider,
     LLMProviderError,
     LLMResponse,
@@ -163,6 +164,10 @@ class PlanOutcome(StrEnum):
     NO_PATH = "no_path"  # чистое «нет активного пути» → degrade + заявка (Task 4)
     CLARIFY = "clarify"  # уточнение контентом узла (interrupt — V4/S08)
     FAIL = "fail"  # исчерпание ретраев / сбой инфраструктуры — честный отказ
+    # Бюджетный отказ адаптера (₽-кап) — типизированный исход: узел ставит
+    # флаг budget_exceeded → terminal_budget_stop (BL-082, ruling R1 S63),
+    # не terminal_fail с «переформулируйте» при исчерпанном ₽.
+    BUDGET_STOP = "budget_stop"
 
 
 class PlanJoinsResult(BaseModel):
@@ -279,6 +284,9 @@ class PlanJoinsService:
             documents = self._vector_store.search(
                 question, query_embedding, ctx=ctx, top_k=_RETRIEVAL_TOP_K
             )
+        except BudgetExceededError as exc:
+            # Кап сработал ДО вызова — бюджетный терминал, не «retrieval сбой»
+            return self._fail(f"бюджет прогона исчерпан: {exc}", outcome=PlanOutcome.BUDGET_STOP)
         except (LLMProviderError, VectorStoreError) as exc:
             return self._fail(f"retrieval недоступен: {exc}")
 
@@ -634,8 +642,21 @@ class PlanJoinsService:
             )
             try:
                 response = self._llm.complete(role, messages, tools=[_RANK_TOOL_SPEC])
+            except BudgetExceededError as exc:
+                # ₽-кап сработал ДО вызова (S03-адаптер): вызов не засчитывается
+                # (note canon-check S63), отказ — типизированный budget_stop
+                # (BL-082); M1-ретрай поверх исчерпанного бюджета бессмыслен
+                return (
+                    self._fail(
+                        f"бюджет прогона исчерпан: {exc}",
+                        llm_calls=calls,
+                        outcome=PlanOutcome.BUDGET_STOP,
+                    ),
+                    None,
+                    calls,
+                )
             except LLMProviderError as exc:
-                # Политика провайдера исчерпана (backoff/breaker/бюджет) — ретрай
+                # Политика провайдера исчерпана (backoff/breaker) — ретрай
                 # M1 поверх неё бессмыслен: честный отказ (S00 правило 8)
                 return self._fail(f"шлюз недоступен: {exc}", llm_calls=calls + 1), None, calls + 1
             calls += 1
@@ -838,10 +859,16 @@ class PlanJoinsService:
     # --- Вспомогательное ---
 
     @staticmethod
-    def _fail(error: str, *, llm_calls: int = 0) -> PlanJoinsResult:
-        """Честный отказ: fail с уточняющим вопросом, НЕ выдуманный план (Task 3)."""
+    def _fail(
+        error: str, *, llm_calls: int = 0, outcome: PlanOutcome = PlanOutcome.FAIL
+    ) -> PlanJoinsResult:
+        """Честный отказ: fail с уточняющим вопросом, НЕ выдуманный план (Task 3).
+
+        ``outcome`` — FAIL или типизированный BUDGET_STOP (BL-082, ruling R1 S63):
+        бюджетный отказ узел проводит в terminal_budget_stop, не в fail.
+        """
         return PlanJoinsResult(
-            outcome=PlanOutcome.FAIL,
+            outcome=outcome,
             error=error,
             clarifying_question=_FAIL_CLARIFY_QUESTION,
             llm_calls=llm_calls,

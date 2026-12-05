@@ -33,6 +33,10 @@ RATE_LIMITED_EVENT = EVENT_RATE_LIMITED
 # деталей инфраструктуры; технический класс — отдельным полем error.class)
 API_FAIL_MESSAGE = "прогон прерван на границе API — повторите запрос позже"
 API_FAIL_CLASS = "api_boundary_error"
+# Служебный error-кадр SSE, когда контракт result собрать нельзя (BL-072.5):
+# единый источник с примером `ErrorEvent` в openapi (code/message).
+API_BOUNDARY_ERROR_CODE = "internal_error"
+API_BOUNDARY_ERROR_MESSAGE = "прогон прерван на границе API"
 
 
 def build_answer_contract(result: FSMResult) -> dict[str, Any]:

@@ -45,6 +45,7 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_TRACE_WRITE_FAILED,
     EVENT_VALIDATE_SQL_VERDICT,
     OBSERVATION_PREVIEW_ROWS,
+    PAYLOAD_CANDIDATE_TABLES,
 )
 from text_to_sql_agent.domain.entities import Trace
 
@@ -233,7 +234,9 @@ def _render_fsm(event: str, payload: dict[str, Any]) -> str | None:
         question = _one_line(payload.get("question") or "", _MESSAGE_MAX_CHARS)
         return f"  ⏸ interrupt — ждёт ответа: {question}"
     if event == EVENT_PLAN_JOINS_VERDICT:
-        candidates = ", ".join(str(table) for table in (payload.get("candidate_tables") or []))
+        candidates = ", ".join(
+            str(table) for table in (payload.get(PAYLOAD_CANDIDATE_TABLES) or [])
+        )
         return (
             f"  · plan_joins: исход {payload.get('outcome', '?')}, "
             f"gv {payload.get('graph_version', '?')}, кандидаты: {candidates or '—'}"

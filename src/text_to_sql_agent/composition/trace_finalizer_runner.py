@@ -29,6 +29,10 @@ from typing import Any, Protocol, runtime_checkable
 from text_to_sql_agent.application.ports.graph_runner import GraphRunner
 
 _MS_PER_S = 1000.0
+# Память паузы живёт ДОЛЬШЕ TTL чекпоинта: она нужна именно для resume ПОСЛЕ
+# истечения чекпоинта (S49 I2 — TTL-ветка синтезирует state без trace_id).
+# Двукратный запас покрывает окно позднего resume; рост памяти ограничен 2×TTL.
+_PAUSE_RETENTION_FACTOR = 2.0
 # Хуки жизненного цикла (pause/resume) — необязательные методы финализатора
 # (ревью S18 I6): `OtelTelemetry` перепривязывает спаны к прогону.
 _HOOK_PAUSE = "pause_run"
@@ -45,21 +49,34 @@ class RunFinalizer(Protocol):
 class TraceFinalizerRunner:
     """GraphRunner-обёртка: финализаторы получают снимок на терминальном исходе."""
 
-    def __init__(self, runner: GraphRunner, *finalizers: RunFinalizer) -> None:
+    def __init__(
+        self,
+        runner: GraphRunner,
+        *finalizers: RunFinalizer,
+        checkpoint_ttl_s: float | None = None,
+    ) -> None:
         self._runner = runner
         self._finalizers = finalizers
         # Пауза → терминал: TTL-ветка resume синтезирует state только из question
         # (чекпоинта нет), теряя identity прогона — помним её по thread_id, чтобы
         # строка clarification осталась в том же trace_id/user_id (S49 review I2).
-        self._paused_runs: dict[str, tuple[str, str]] = {}
+        # BL-073.4/S63 I-1: retention строго больше TTL чекпоинта — иначе sweep
+        # снимает identity ровно в окне позднего resume, ради которого память и
+        # заведена; брошенные сессии всё равно не копятся (2×TTL — верхняя граница).
+        self._paused_runs: dict[str, tuple[str, str, float]] = {}
+        self._pause_retention_s = (
+            checkpoint_ttl_s * _PAUSE_RETENTION_FACTOR if checkpoint_ttl_s is not None else None
+        )
 
     def run(self, state: Mapping[str, Any], *, thread_id: str | None = None) -> dict[str, Any]:
+        self._sweep_paused(time.monotonic())
         started = time.monotonic()
         result = self._runner.run(state, thread_id=thread_id)
         self._track_and_finalize(result, started, thread_id)
         return result
 
     def resume(self, answer: str, *, thread_id: str, question: str | None = None) -> dict[str, Any]:
+        self._sweep_paused(time.monotonic())
         remembered = self._paused_runs.get(thread_id)
         if remembered is not None:
             # До первых событий resume: финализаторы (OTel) возвращают прогон
@@ -69,9 +86,21 @@ class TraceFinalizerRunner:
         result = self._runner.resume(answer, thread_id=thread_id, question=question)
         if result.get("trace_id") is None:
             if remembered is not None:
-                result["trace_id"], result["user_id"] = remembered
+                result["trace_id"], result["user_id"], _paused_at = remembered
         self._track_and_finalize(result, started, thread_id)
         return result
+
+    def _sweep_paused(self, now: float) -> None:
+        """Снять память брошенных пауз старше retention (2×TTL чекпоинта; None — выкл.)."""
+        if self._pause_retention_s is None:
+            return
+        expired = [
+            thread_id
+            for thread_id, (_, _, paused_at) in self._paused_runs.items()
+            if now - paused_at >= self._pause_retention_s
+        ]
+        for thread_id in expired:
+            self._paused_runs.pop(thread_id, None)
 
     def _track_and_finalize(
         self, result: dict[str, Any], started: float, thread_id: str | None
@@ -80,7 +109,11 @@ class TraceFinalizerRunner:
         if paused:
             trace_id = result.get("trace_id")
             if thread_id and trace_id:
-                self._paused_runs[thread_id] = (trace_id, result.get("user_id") or "")
+                self._paused_runs[thread_id] = (
+                    trace_id,
+                    result.get("user_id") or "",
+                    time.monotonic(),
+                )
                 self._notify(_HOOK_PAUSE, trace_id)
             return
         if not result.get("trace_id"):

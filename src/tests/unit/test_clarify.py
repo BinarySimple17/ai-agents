@@ -16,11 +16,13 @@ LLM в тестах — только моки (S00 правило 7). checkpoint
 """
 
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from text_to_sql_agent.application.ports.llm_provider import (
+    BudgetExceededError,
     LLMProviderError,
     LLMResponse,
     ToolCall,
@@ -36,6 +38,7 @@ from text_to_sql_agent.application.ports.vector_store import (
     VectorStoreError,
 )
 from text_to_sql_agent.application.services.clarify_node import (
+    BUDGET_EXCEEDED_FLAG,
     CLARIFICATION_NEEDED_FLAG,
     make_clarify_node,
 )
@@ -63,7 +66,7 @@ def _tool_response(payload: dict[str, Any]) -> LLMResponse:
 class _ScriptedLLM:
     """Скриптовый шлюз: ответы по очереди; пишет роли/сообщения для проверок M1."""
 
-    def __init__(self, responses: list[LLMResponse], embed_fail: bool = False) -> None:
+    def __init__(self, responses: list[LLMResponse | Exception], embed_fail: bool = False) -> None:
         self.responses = list(responses)
         self.calls: list[dict[str, Any]] = []
         self.embed_fail = embed_fail
@@ -72,7 +75,10 @@ class _ScriptedLLM:
         self.calls.append({"role": role, "messages": list(messages), "tools": tools})
         if not self.responses:
             raise AssertionError("скриптовый шлюз исчерпан — вызовов больше, чем ответов")
-        return self.responses.pop(0)
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):  # BL-082: отказ адаптера в середине узла
+            raise item
+        return item
 
     def embed(self, texts: Any) -> list[list[float]]:
         if self.embed_fail:
@@ -549,6 +555,8 @@ def test_clarify_rejects_schema_question_and_retries() -> None:
 
 
 def test_clarify_schema_questions_exhaust_retries_to_fail() -> None:
+    # BL-082 негатив: исчерпание M1 без срабатывания ₽-капа — по-прежнему fail
+    # (два терминала не смешиваются: budget_stop ставит только отказ адаптера)
     llm = _ScriptedLLM(
         [
             _tool_response(
@@ -566,4 +574,69 @@ def test_clarify_schema_questions_exhaust_retries_to_fail() -> None:
         TestClarifyService()._service(llm).clarify("Сколько?", ctx=_CTX, permissions=_PERMISSIONS)
     )
     assert result.outcome == ClarifyOutcome.FAIL
+    assert result.outcome.value == "fail"
     assert len(llm.calls) == 3
+
+
+# --- BL-082: ₽-кап внутри узла — типизированный budget_stop, не fail ---
+
+
+def test_cap_before_first_call_is_budget_stop() -> None:
+    """Адаптер отказал ДО вызова — budget_stop, вызов не засчитывается (BL-082)."""
+    llm = _ScriptedLLM([BudgetExceededError("кап бюджета запроса исчерпан")])
+    result = TestClarifyService()._service(llm).clarify("Сколько?", ctx=_CTX)
+    assert result.outcome.value == "budget_stop"
+    assert result.llm_calls == 0  # отказ до шлюза — не вызов (note canon-check)
+
+
+def test_cap_between_m1_attempts_is_budget_stop() -> None:
+    """Первый выход модели невалиден, второй вызов отклонён капом (BL-082)."""
+    llm = _ScriptedLLM(
+        [
+            LLMResponse(text="не тул-вызов", usage=Usage(), model="cheap"),
+            BudgetExceededError("кап бюджета запроса исчерпан"),
+        ]
+    )
+    result = TestClarifyService()._service(llm).clarify("Сколько?", ctx=_CTX)
+    assert result.outcome.value == "budget_stop"
+    assert result.llm_calls == 1  # первый вызов состоялся, второй — отказ до шлюза
+
+
+class _StubClarifyService:
+    """Фейковый сервис: вернуть заготовленный результат узла."""
+
+    def __init__(self, result: Any) -> None:
+        self._result = result
+
+    def clarify(self, question: str, *, ctx: Any, permissions: Any = None) -> Any:
+        return self._result
+
+
+class _SpentGuard:
+    """BudgetGuard-снапшот: фиксированный расход ₽ (R6 S15 — read-side)."""
+
+    def __init__(self, spent: float) -> None:
+        self._spent = spent
+
+    def spent_rub(self) -> float:
+        return self._spent
+
+    def remaining_rub(self) -> float:  # pragma: no cover — узлу не нужен
+        return 0.0
+
+    def reset(self) -> None:  # pragma: no cover — сброс на старте прогона
+        return None
+
+
+def test_node_maps_budget_stop_to_flag_and_rub_snapshot() -> None:
+    """Узел: budget_stop сервиса → флаг budget_exceeded + снапшот ₽ в state."""
+    result = SimpleNamespace(
+        outcome="budget_stop", assumptions=[], question=None, error="кап", llm_calls=0
+    )
+    node = make_clarify_node(
+        _StubClarifyService(result), _RecordingGate(""), budget_guard=_SpentGuard(0.42)
+    )
+    update = node({"route_flags": {}, "user_id": "u_analyst", "question": "Сколько?"})
+    assert update["route_flags"][BUDGET_EXCEEDED_FLAG] is True
+    assert update["budget_used"]["rub"] == 0.42
+    assert update["error"]["class"] == "budget_stop"

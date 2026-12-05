@@ -19,6 +19,7 @@ import pytest
 
 from text_to_sql_agent.application.ports.edge_proposal_store import EdgeProposalError
 from text_to_sql_agent.application.ports.llm_provider import (
+    BudgetExceededError,
     LLMRequestError,
     LLMResponse,
     Role,
@@ -153,7 +154,10 @@ class ScriptedLLM:
     """Fake LLMProvider: embed возвращает константу, complete — сценарий ответов."""
 
     def __init__(
-        self, *, embedding: list[float] | None = None, results: list[LLMResponse] | None = None
+        self,
+        *,
+        embedding: list[float] | None = None,
+        results: list[LLMResponse | Exception] | None = None,
     ) -> None:
         self.embed_calls: list[Sequence[str]] = []
         self.complete_calls: list[tuple[Role, list[dict[str, str]], Any]] = []
@@ -168,7 +172,10 @@ class ScriptedLLM:
         self.complete_calls.append((role, list(messages), tools))
         if not self._results:
             raise AssertionError("complete вызван чаще, чем сценарий")
-        return self._results.pop(0)
+        item = self._results.pop(0)
+        if isinstance(item, Exception):  # BL-082: отказ адаптера в середине узла
+            raise item
+        return item
 
 
 class StaticVectorStore:
@@ -1546,3 +1553,53 @@ def test_model_tie_question_with_allowed_non_candidate_table_falls_back() -> Non
     question = result.clarifying_question or ""
     assert "payments" not in question
     assert "смысл связи" in question
+
+
+# --- BL-082: ₽-кап внутри узла — budget_stop, не fail (ARCH-GATE R1 S63) ---
+
+
+def _multi_candidate_graph() -> ScriptedGraphStore:
+    """Три кандидата — ранжирование зовёт LLM (сценарий M1-попыток)."""
+    path_a = _path(("e_campaigns_orders", "orders", "campaigns", 1.2), total=1.2)
+    path_b = _path(("e_customers_orders", "orders", "customers", 1.0), total=1.0)
+    path_c = _path(
+        ("e_customers_orders", "customers", "orders", 1.0),
+        ("e_campaigns_orders", "orders", "campaigns", 1.2),
+        total=2.2,
+    )
+    return ScriptedGraphStore(
+        {
+            ("orders", "campaigns"): [path_a],
+            ("orders", "customers"): [path_b],
+            ("campaigns", "customers"): [path_c],
+        }
+    )
+
+
+def test_cap_between_m1_attempts_is_budget_stop() -> None:
+    """Кап сработал перед второй попыткой M1 — типизированный budget_stop.
+
+    До фикса LLMProviderError-ветка ловила подкласс BudgetExceededError и узел
+    уходил в terminal_fail («переформулируйте») вместо budget_stop (BL-082).
+    """
+    llm = ScriptedLLM(
+        results=[
+            _text_response("не JSON-ранжирование"),
+            BudgetExceededError("кап бюджета запроса исчерпан"),
+        ]
+    )
+    result = _service(
+        llm, StaticVectorStore(_demo_docs()), _multi_candidate_graph(), RecordingProposals()
+    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
+    assert result.outcome.value == "budget_stop"
+    assert result.llm_calls == 1  # первый вызов состоялся, второй — отказ до шлюза
+
+
+def test_m1_exhaustion_without_cap_stays_fail() -> None:
+    """Негатив BL-082: исчерпание M1 без капа — по-прежнему fail, не budget_stop."""
+    llm = ScriptedLLM(results=[_text_response("не JSON-ранжирование") for _ in range(3)])
+    result = _service(
+        llm, StaticVectorStore(_demo_docs()), _multi_candidate_graph(), RecordingProposals()
+    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
+    assert result.outcome is PlanOutcome.FAIL
+    assert result.outcome.value == "fail"

@@ -21,6 +21,7 @@
 from collections.abc import Mapping
 from typing import Any
 
+from text_to_sql_agent.application.ports.budget_guard import BudgetGuard
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_DIAGNOSE_UNAVAILABLE,
     EVENT_DIAGNOSE_VERDICT,
@@ -95,9 +96,10 @@ def _plan_tables(state: State) -> frozenset[str] | None:
 def make_diagnose_error_node(
     service: DiagnoseService,
     *,
+    budget_guard: BudgetGuard | None = None,
     tracer: Tracer | None = None,
 ) -> Any:
-    """Фабрика узла diagnose_error: разбор + назначение ретрая генератору."""
+    """Фабрика узла diagnose_error: разбор + ₽-снапшот (BL-082) + ретрай генератору."""
 
     def node(state: State) -> dict[str, Any]:
         passthrough_flags = dict(state.get("route_flags") or {})
@@ -160,6 +162,9 @@ def make_diagnose_error_node(
         )
         budget = dict(state.get("budget_used") or {})
         budget["llm_calls"] = (budget.get("llm_calls") or 0) + result.llm_calls
+        if budget_guard is not None:
+            # R6 S15/BL-082: ₽ — снапшот факта для llm_guard следующего узла
+            budget["rub"] = round(budget_guard.spent_rub(), 6)
 
         if result.verdict is None:
             # Разбор не удался (шлюз/M1) — ретрай не назначаем: деградация

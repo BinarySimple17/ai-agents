@@ -40,6 +40,7 @@ from text_to_sql_agent.domain.entities import (
 )
 from text_to_sql_agent.orchestration.routing import (
     CONDITIONAL_ROUTES,
+    FLAG_RETRY_MARKER,
     FLAG_RETRY_TARGET,
     LLM_NODES,
     TRANSITION_FLAGS,
@@ -72,6 +73,10 @@ def make_retry_gate(target: str) -> Callable[[State], dict[str, Any]]:
         if flags.get(FLAG_RETRY_TARGET) != target:
             count = 0  # сброс при смене ретрауемого узла
         flags[FLAG_RETRY_TARGET] = target
+        # BL-083.2: счётчик принадлежит конкретному визиту — на новом шаге
+        # декомпозиции (тот же узел-цель) маркер не совпадёт, «повтор N» не
+        # прилипает (retry_count — единственный писатель гейт, routing.attempts_used)
+        flags[FLAG_RETRY_MARKER] = len(state.get("visited_nodes") or [])
         return {"retry_count": count + 1, "route_flags": flags}
 
     return gate
@@ -163,11 +168,15 @@ def _content_binder(
             raise
         finally:
             # retry_count валиден только для активной цели ретрая (routing.
-            # attempts_used): после успешного цикла счётчик остаётся в state и
-            # прилип бы к последующим узлам как «повтор N».
+            # attempts_used) И её текущего визита (BL-083.2): после успешного
+            # цикла счётчик остаётся в state и прилип бы к последующим узлам
+            # как «повтор N»; маркер гейта отличает новый шаг/цикл того же узла.
             flags = state.get("route_flags") or {}
             retry_count = (
-                (state.get("retry_count") or 0) if flags.get(FLAG_RETRY_TARGET) == name else 0
+                (state.get("retry_count") or 0)
+                if flags.get(FLAG_RETRY_TARGET) == name
+                and flags.get(FLAG_RETRY_MARKER) == len(state.get("visited_nodes") or [])
+                else 0
             )
             _trace(
                 tracer,

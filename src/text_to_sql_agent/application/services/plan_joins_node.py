@@ -26,6 +26,7 @@ clarify_node); событие вердикта — узел, деталь сбо
 from typing import Any
 from uuid import uuid4
 
+from text_to_sql_agent.application.ports.budget_guard import BudgetGuard
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_PLAN_JOINS_UNAVAILABLE,
     EVENT_PLAN_JOINS_VERDICT,
@@ -45,6 +46,10 @@ PLAN_JOINS_EXHAUSTED_FLAG = "plan_joins_exhausted"
 PLAN_JOINS_NO_PATH_FLAG = "plan_joins_no_path"
 PLAN_JOINS_CLARIFY_FLAG = "plan_joins_clarify"
 PLAN_JOINS_REPEAT_FLAG = "plan_joins_repeat"  # S34: повтор провалившегося плана
+# BL-082 (ruling R1 S63): ₽-кап сработал внутри узла — флаг ведёт в
+# terminal_budget_stop (одна ветка make_guarded_route); дублирует
+# routing.FLAG_BUDGET_EXCEEDED, совпадение строк гвардит тест.
+BUDGET_EXCEEDED_FLAG = "budget_exceeded"
 T1_DECOMPOSE_FLAG = "t1_decompose"
 # Гейт ребра перепланирования (S34) пишет цель в route_flags (S00 стык 2);
 # TRANSITION-флаг retry_plan_joins на ре-входе узла погашен биндером
@@ -61,6 +66,10 @@ _EMPTY_QUESTION_MESSAGE = "вопрос пуст — сформулируйте 
 # Повтор провалившегося плана (S34): пользовательский текст — шаблон деградации
 # («план исчерпан»), деталь — оператору в трейс (S9)
 _PLAN_REPEAT_MESSAGE = "не удалось построить корректный запрос к данным — переформулируйте вопрос"
+# Бюджетный терминал (BL-082): честный текст исчерпания ₽-капа
+_BUDGET_STOP_MESSAGE = (
+    "бюджет запроса исчерпан — ответ не может быть построен полностью; повторите запрос позже"
+)
 
 State = dict[str, Any]
 
@@ -107,9 +116,15 @@ def _plan_rel_ids(raw: Any) -> frozenset[str]:
 def make_plan_joins_node(
     service: PlanJoinsService,
     *,
+    budget_guard: BudgetGuard | None = None,
     tracer: Tracer | None = None,
 ) -> Any:
-    """Фабрика узла plan_joins: сервис S09 + опциональный трейс."""
+    """Фабрика узла plan_joins: сервис S09 + ₽-снапшот (BL-082) + трейс.
+
+    ``budget_guard`` (R6 S15) — read-side снапшот: узел пишет
+    ``budget_used.rub`` фактом адаптера; бюджетный отказ сервиса →
+    флаг budget_exceeded → terminal_budget_stop (ruling R1 S63).
+    """
 
     def node(state: State) -> dict[str, Any]:
         flags = dict(state.get("route_flags") or {})
@@ -157,6 +172,18 @@ def make_plan_joins_node(
             )
         budget = dict(state.get("budget_used") or {})
         budget["llm_calls"] = (budget.get("llm_calls") or 0) + result.llm_calls
+        if budget_guard is not None:
+            # R6 S15: ₽ — снапшот фактического расхода (не пересчёт матрицей)
+            budget["rub"] = round(budget_guard.spent_rub(), 6)
+
+        if result.outcome == PlanOutcome.BUDGET_STOP:
+            # BL-082: кап сработал внутри узла — terminal_budget_stop, не
+            # terminal_fail с «переформулируйте» (исчерпан не вопрос, а ₽)
+            return {
+                "route_flags": {**flags, **_ZONE_FLAGS, BUDGET_EXCEEDED_FLAG: True},
+                "error": {"class": "budget_stop", "message": _BUDGET_STOP_MESSAGE},
+                "budget_used": budget,
+            }
 
         if result.outcome == PlanOutcome.PLAN:
             # Анти-повтор (S34 Task 3, ревью I3): тот же rel_id-набор, что у

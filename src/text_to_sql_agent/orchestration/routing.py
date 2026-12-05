@@ -57,6 +57,9 @@ FLAG_RETRY_PLAN_JOINS = "retry_plan_joins"  # diagnose (S34): переплани
 # ставит только код в детерминированном контуре semantics при исчерпании fuse
 # генератора (правило v1 — diagnose_error_service.replan_decision)
 FLAG_RETRY_TARGET = "retry_target"  # гейт: чей счётчик ретраев активен
+FLAG_RETRY_MARKER = "retry_marker"  # гейт: индекс визита, к которому относится
+# retry_count (BL-083.2): счётчик валиден только для СВОЕГО визита — на новом
+# шаге/цикле того же узла индекс не совпадает, UI не показывает стейл «повтор N»
 FLAG_GENERATE_SQL_FAILED = "generate_sql_failed"  # генерация невозможна (исчерпание
 # генератора / дефект скелета) → degrade (S10, ruling R2 ARCH-GATE)
 FLAG_GENERATE_SQL_RETRYABLE = "generate_sql_retryable"  # generate_sql (S14, ruling R3
@@ -398,6 +401,12 @@ def make_guarded_route(
     """
 
     def guarded(state: State) -> str:
+        # BL-082 (ruling R1 S63): отказ ₽-капа ВНУТРИ узла — флаг budget_exceeded
+        # от узла (clarify/plan_joins/check_cost) — всегда терминал budget_stop,
+        # на любом ребре: без этой ветки plan_joins-отказ уходил в terminal_fail,
+        # clarify — в terminal_clarification («переформулируйте» при пустом ₽).
+        if (state.get("route_flags") or {}).get(FLAG_BUDGET_EXCEEDED):
+            return "terminal_budget_stop"
         decision = route(state)
         if decision in llm_targets:
             stop = llm_guard(state, caps)

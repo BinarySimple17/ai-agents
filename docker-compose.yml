@@ -183,6 +183,9 @@ services:
     profiles: ["observability"]
     environment:
       # R4: администратор — из .env, анонимный доступ выключен (security §5).
+      # BL-073.2 ruling (S63): fallback сохранён — стенд loopback-only, внешнего
+      # доступа нет (security §5). При публикации дашборда/двери наружу (BL-047)
+      # перейти на `${GRAFANA_ADMIN_PASSWORD:?}` — обязательная переменная.
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-local-dev-only-change-me}
       GF_AUTH_ANONYMOUS_ENABLED: "false"
       GF_USERS_ALLOW_SIGN_UP: "false"
@@ -297,6 +300,11 @@ services:
     command: ["python", "-m", "apps.agent_api"]
     environment:
       <<: *app-env
+      # BL-073.1: внутренний порт контейнера — часть контракта топологии
+      # (скрейп Prometheus `agent-api:8000` и healthcheck ниже). Внешний
+      # API_PORT из .env — для локального запуска вне compose; внутрь не
+      # протекает, иначе смена порта молча ломала бы скрейп.
+      API_PORT: "8000"
     volumes:
       # Публичный ключ — только проверка подписи (приватный остаётся в auth).
       - ./.secrets/auth-jwt.pub.pem:/app/.secrets/auth-jwt.pub.pem:ro

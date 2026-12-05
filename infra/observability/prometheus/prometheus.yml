@@ -4,6 +4,9 @@
 # telemetry (порт наружу не публикуется). Если профиль gateway не поднят,
 # target down — это ожидаемо (alerts.yml TelemetryTargetDown для app-таргета
 # не заведён, проверяются бэкенды плоскости).
+# BL-073.1: 8000 — инвариант топологии compose (agent-api.API_PORT закреплён
+# в docker-compose.yml вместе с healthcheck), не копия настройки: API_PORT из
+# .env действует только при локальном запуске вне compose.
 
 global:
   scrape_interval: 15s
