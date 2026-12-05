@@ -1832,7 +1832,7 @@ class _Panels:
                         )
 
     def reset(self, tree: _StageTree) -> None:
-        """Новый прогон: все панели (включая «Поля») — снова пустые."""
+        """Новый прогон: все панели (включая «Смысл связей») — снова пустые."""
         self.refresh(tree)
         self._fill("fields", [])
 
@@ -1843,7 +1843,7 @@ class _Panels:
         *,
         outcome: str | None = None,
     ) -> None:
-        """Итог: обновить факты и «Поля» — смысл связей из контракта ответа."""
+        """Итог: обновить факты и «Смысл связей» — смысл рёбер плана из контракта."""
         self.refresh(tree, outcome=outcome)
         notes = [
             line.strip()
