@@ -84,7 +84,7 @@ git worktree add --detach "$WORK" HEAD >/dev/null 2>&1 || {
   exit 1
 }
 echo "=== Ritual Scripts Self-Test (worktree: $WORK) ==="
-cp "$ROOT/scripts/new-session.sh" "$ROOT/scripts/close-session.sh" "$WORK/scripts/"
+cp "$ROOT/scripts/new-session.sh" "$ROOT/scripts/close-session.sh" "$ROOT/scripts/archive.sh" "$WORK/scripts/"
 cp "$ROOT/Makefile" "$WORK/Makefile"
 # Гейт должен тестировать ТЕКУЩИЙ код, а dirty-check close-session честно отказывает
 # на untracked-скриптах вне allowlist — фиксируем копии setup-коммитом в песочнице
@@ -236,6 +236,15 @@ assert_grep "реестр: строка → ✅" '| S99C |.*✅' solution/sessio
 assert_grep "«Текущее состояние» → строка последней закрытой" \
   '^[- ]*Последняя ✅: S99C — ' solution/sessions.md
 assert_grep "коммит из MSG-файла создан" 'механика закрытия сессий' <(git log -1 --format=%s)
+# BL-017: пересборка «Текущего состояния» не смешивает концы строк (CRLF-фикстура
+# на Windows-чекахауте; на LF-раннере проверка тривиально зелёная)
+node -e '
+const raw = require("fs").readFileSync("solution/sessions.md", "utf8");
+const crlf = (raw.match(/\r\n/g) || []).length;
+const lf = (raw.match(/(?<!\r)\n/g) || []).length;
+if (crlf > 0 && lf > 0) { console.error("смешанные EOL: CRLF=" + crlf + ", LF=" + lf); process.exit(1); }
+' && ok "archive.sh: «Текущее состояние» не смешал EOL (BL-017)" \
+  || bad "archive.sh: смешанные EOL в sessions.md (BL-017)"
 
 echo ""
 echo "Ritual scripts self-test: $PASS passed, $FAIL failed."

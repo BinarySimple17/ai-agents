@@ -51,26 +51,32 @@ for f in "$BACKLOG"/BL-*.md; do
 done
 
 # ── 3. «Текущее состояние» — только последняя закрытая сессия ─────────────────
+# EOL-preserving (BL-017): файл на Windows-чекахауте — CRLF; секция пересобирается
+# построчно и пишется тем же EOL, что и остальной файл (образец — close-session.sh).
 command -v node >/dev/null 2>&1 || { echo "ERROR: node required (see verify-feature.sh)" >&2; exit 2; }
 node -e '
 const fs = require("fs");
 const p = process.argv[1];
-let md = fs.readFileSync(p, "utf8");
-const start = md.indexOf("## Текущее состояние");
+const raw = fs.readFileSync(p, "utf8");
+const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+const lines = raw.split(/\r?\n/);
+const start = lines.findIndex((l) => l.trim() === "## Текущее состояние");
 if (start === -1) { console.log("sessions.md: section not found — skip"); process.exit(0); }
-const next = md.indexOf("\n## ", start + 1);
-const end = next === -1 ? md.length : next + 1;
-const section = md.slice(start, end);
-const keep = (section.match(/^[- ]*Последняя ✅.*$/gm) || []).slice(-1);
-const rebuilt =
-  "## Текущее состояние\n\n" +
-  "> Обновляется при закрытии сессии (clock-out — `AGENTS.md`); проверка — `make check`.\n" +
-  "> В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —\n" +
-  "> в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).\n" +
-  (keep.length ? "\n" + keep[0] + "\n" : "\n");
-md = md.slice(0, start) + rebuilt + md.slice(end).replace(/^\n/, "");
-fs.writeFileSync(p, md);
-console.log("sessions.md: «Текущее состояние» → " + (keep.length ? "1 строка (последняя закрытая)" : "пусто (нет закрытых сессий)") + (keep.length > 1 ? " (удалено старых строк: " + (keep.length - 1) + ")" : ""));
+let end = lines.findIndex((l, i) => i > start && /^## /.test(l));
+if (end === -1) end = lines.length;
+const keep = lines.slice(start, end).filter((l) => /^[- ]*Последняя ✅/.test(l)).pop();
+const rebuilt = [
+  "## Текущее состояние",
+  "",
+  "> Обновляется при закрытии сессии (clock-out — `AGENTS.md`); проверка — `make check`.",
+  "> В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —",
+  "> в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).",
+];
+if (keep) { rebuilt.push("", keep); }
+rebuilt.push("");
+lines.splice(start, end - start, ...rebuilt);
+fs.writeFileSync(p, lines.join(eol));
+console.log("sessions.md: «Текущее состояние» → " + (keep ? "1 строка (последняя закрытая)" : "пусто (нет закрытых сессий)") + (keep ? "" : ""));
 ' "$SESSIONS_MD"
 
 echo ""
