@@ -558,6 +558,11 @@ class TestGenerateSqlService:
         assert "SUM(" in system
         assert "table.column" in system or "полное имя" in system
         assert "позиц" in system  # пример пары «родитель–позиция» переносим на fan-out
+        # глоссарий определяет «выручку» через сумму родителя — промпт объясняет
+        # пересчёт на уровень позиций (конфликт БЗ ↔ fan-out, q09 live S62)
+        assert "на уровне позиций" in system
+        # PostgreSQL: неагрегированные колонки при агрегате обязаны быть в GROUP BY
+        assert "group_by" in system and "обязаны" in system
 
     def test_full_names_and_side_n_aggregate_pass_validator(self) -> None:
         # S62 (BL-086): фейк-генерация с полными именами и агрегатом стороны «n»
