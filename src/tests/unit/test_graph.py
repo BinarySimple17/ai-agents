@@ -32,6 +32,7 @@ from text_to_sql_agent.orchestration.routing import (
     FLAG_CLARIFICATION_NEEDED,
     FLAG_PLAN_JOINS_CLARIFY,
     FLAG_PLAN_JOINS_INVALID,
+    FLAG_RETRY_MARKER,
     FLAG_RETRY_PLAN_JOINS,
     FLAG_RETRY_TARGET,
     LLM_NODES,
@@ -200,6 +201,41 @@ class TestPerNodeFuse:
         state.update(gate_step(state))
         assert state["retry_count"] == 1
         assert state["route_flags"]["retry_target"] == "generate_step_sql"
+
+    def test_gate_marks_visit_for_attempt_validity(self) -> None:
+        # BL-083.2: гейт пишет индекс визита — счётчик принадлежит этому визиту
+        from text_to_sql_agent.orchestration.graph import make_retry_gate
+
+        gate = make_retry_gate("generate_step_sql")
+        state: dict[str, Any] = {"route_flags": {}, "retry_count": 0, "visited_nodes": ["a", "b"]}
+        state.update(gate(state))
+        assert state["route_flags"]["retry_marker"] == 2
+
+    def test_exit_attempt_is_zero_when_retry_belongs_to_previous_step(self) -> None:
+        # BL-083.2: тот же узел-цель на новом шаге декомпозиции — маркер гейта
+        # не совпадает с индексом визита, «повтор N» не прилипает (retry_count
+        # остаётся единственным писателем гейта — canon-check S63 warning)
+        tracer = _RecordingTracer()
+        binder = _content_binder("generate_step_sql", lambda _s: {}, tracer)
+        binder(
+            {
+                "route_flags": {"retry_target": "generate_step_sql", "retry_marker": 2},
+                "retry_count": 2,
+                "visited_nodes": ["a", "b"],
+            }
+        )
+        binder(
+            {
+                "route_flags": {"retry_target": "generate_step_sql", "retry_marker": 2},
+                "retry_count": 2,
+                "visited_nodes": ["a", "b", "generate_step_sql", "merge_results"],
+            }
+        )
+        exits = [
+            record.payload for record in tracer.records if record.event == EVENT_GRAPH_NODE_EXIT
+        ]
+        assert exits[-2]["retry_count"] == 2  # свой визит — счётчик валиден
+        assert exits[-1]["retry_count"] == 0  # новый шаг того же узла — не «повтор»
 
     def test_attempts_used_ignores_foreign_counter(self) -> None:
         state: dict[str, Any] = {"retry_count": 3, "route_flags": {"retry_target": "generate_sql"}}
@@ -1660,7 +1696,13 @@ class TestNodeExitTrace:
     def test_entry_is_minimal_and_exit_carries_facts(self) -> None:
         tracer = _RecordingTracer()
         binder = _content_binder("plan_joins", lambda state: {"outcome": None}, tracer)
-        binder({"retry_count": 2, "route_flags": {FLAG_RETRY_TARGET: "plan_joins"}})
+        # маркер гейта = индекс текущего визита (BL-083.2; visited_nodes пуст)
+        binder(
+            {
+                "retry_count": 2,
+                "route_flags": {FLAG_RETRY_TARGET: "plan_joins", FLAG_RETRY_MARKER: 0},
+            }
+        )
         entry, exit_ = tracer.records
         assert entry.event == EVENT_GRAPH_NODE
         assert entry.payload == {"node": "plan_joins"}  # вход не расширен

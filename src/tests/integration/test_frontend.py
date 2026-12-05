@@ -848,6 +848,24 @@ def test_terminal_fail_marks_last_visited_node(api) -> None:
     assert page.tree.counter.text == f"0 / {len(STAGE_ORDER)}"
 
 
+def test_start_run_clears_usage_notes_panel(api) -> None:
+    """BL-083.3: result с usage_notes заполняет «Поля»; start_run снова пустой."""
+    _, page_client, page, dispatch = _open_page(api)
+    dispatch(
+        {
+            "type": "result",
+            "payload": {
+                "outcome": "done",
+                "answer": {"text": "ответ", "usage_notes": ["orders → customers"]},
+            },
+        }
+    )
+    assert _panel_texts(page.panels.bodies["fields"]) == ["orders → customers"]
+    with page_client.layout:
+        page.start_run()
+    assert _panel_texts(page.panels.bodies["fields"]) == ["—"]
+
+
 def _collect(element: object) -> list[object]:
     found: list[object] = []
 
