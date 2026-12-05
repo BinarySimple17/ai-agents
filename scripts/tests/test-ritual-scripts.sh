@@ -84,7 +84,7 @@ git worktree add --detach "$WORK" HEAD >/dev/null 2>&1 || {
   exit 1
 }
 echo "=== Ritual Scripts Self-Test (worktree: $WORK) ==="
-cp "$ROOT/scripts/new-session.sh" "$ROOT/scripts/close-session.sh" "$ROOT/scripts/archive.sh" "$WORK/scripts/"
+cp "$ROOT/scripts/new-session.sh" "$ROOT/scripts/close-session.sh" "$ROOT/scripts/archive.sh" "$ROOT/scripts/clean-state-check.sh" "$WORK/scripts/"
 cp "$ROOT/Makefile" "$WORK/Makefile"
 # Гейт должен тестировать ТЕКУЩИЙ код, а dirty-check close-session честно отказывает
 # на untracked-скриптах вне allowlist — фиксируем копии setup-коммитом в песочнице
@@ -204,6 +204,12 @@ if grep -q "progress.md has been updated" <<<"$I1_OUT"; then
   ok "причина отказа — clean-state по progress.md (I1, bite-доказуемо)"
 else
   bad "в выводе нет отказа по progress.md — причина отказа не доказана (I1)"
+fi
+# BL-039: при красных проверках 1–5 init.sh не гоняется (short-circuit)
+if grep -q "\[SKIP\] ./init.sh" <<<"$I1_OUT" && ! grep -q "running ./init.sh" <<<"$I1_OUT"; then
+  ok "clean-state: init.sh пропущен при FAIL>0 (BL-039, short-circuit)"
+else
+  bad "clean-state прогнал init.sh при красных проверках (BL-039)"
 fi
 assert_grep "после clean-state-отказа мутаций нет — шапка ◐ (I1)" 'Статус: ◐ в работе' solution/sessions/${FIX_S}_session.md
 git checkout -- progress.md
