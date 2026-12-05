@@ -1,6 +1,6 @@
 # BL-019 — Step-флаги: продакшен-guard и тест держат независимые литералы
 
-- **Статус:** открыт
+- **Статус:** закрыт (2026-12-05, S66: единый источник имён)
 - **Дата:** 2026-11-22
 - **Сессия-источник:** re-review fix-волны S14 (2026-11-22, «Ready to merge: Yes», Minor)
 - **Приоритет:** P3 (косметика robustness; не блокер)
@@ -17,10 +17,9 @@ Guard probe `_STEP_LOOP_FLAGS` (application/services/execute_sql_node.py:58-60) 
 переименовании значения в routing dev обновит тест-кортёж, тест позеленеет,
 а продакшен-frozenset молча разойдётся — probe сработает в шаговом контуре S17.
 
-## Решение (за S17 — когда флаги шагового контура станут живыми)
+## Закрытие
 
-Имена объявить в application (кортёж/константы в execute_sql_node или
-общем месте), вывести `_STEP_LOOP_FLAGS = frozenset(...)`, тест импортирует из
-модуля и сверяет с routing.FLAG_STEP_*. Следствие application-слоя без импорта
-orchestration (прецедент дублирования имён с parity-тестом) — сейчас осознанное
-упрощение, безопасное пока флаги каркасные (никто их не пишет до S17).
+S66: `execute_sql_node.STEP_FLAG_NAMES` — единственный источник имён в application,
+`_STEP_LOOP_FLAGS = frozenset(STEP_FLAG_NAMES)`; тест импортирует кортёж и сверяет
+его с `routing.FLAG_STEP_*` (импорт orchestration в application не добавлен —
+граница слоёв, `lint-imports`: 10 kept / 0 broken). Тест узла: 21 passed.

@@ -19,14 +19,13 @@ from text_to_sql_agent.application.ports.sql_executor import (
 from text_to_sql_agent.application.services.execute_sql_node import (
     EXECUTE_DEFECT_FLAG,
     PROBE_LOST_JOIN_FLAG,
+    STEP_FLAG_NAMES,
     ExecuteSqlNode,
     make_execute_sql_node,
 )
 from text_to_sql_agent.domain.entities import RunContext
 
 UNIT_CTX = RunContext(trace_id="unit-s14", user_id="tester")
-
-_STEP_FLAG_NAMES = ("step_done", "steps_pending", "step_empty_keyset", "step_keyset_overflow")
 
 _SKELETON = {
     "tables": ("orders", "customers"),
@@ -301,10 +300,11 @@ def test_flag_names_parity_with_routing() -> None:
 
     assert PROBE_LOST_JOIN_FLAG == FLAG_PROBE_LOST_JOIN
     assert EXECUTE_DEFECT_FLAG == FLAG_EXECUTE_DEFECT
-    # Ревью S14 Minor-1: шаговые флаги — честный parity с routing-константами
+    # Ревью S14 Minor-1 / BL-019: шаговые флаги — честный parity с routing-константами
     # (источник имён), а не литералы с литералами — переименование в routing
-    # не разойдётся молча с guard'ом probe
-    assert _STEP_FLAG_NAMES == (
+    # не разойдётся молча с guard'ом probe; кортёж — единственный источник
+    # в application (frozenset выводится из него).
+    assert STEP_FLAG_NAMES == (
         FLAG_STEP_DONE,
         FLAG_STEPS_PENDING,
         FLAG_STEP_EMPTY_KEYSET,
