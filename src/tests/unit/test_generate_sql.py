@@ -547,6 +547,72 @@ class TestGenerateSqlService:
         )
         assert "период — 2026" in llm.calls[0][1][1]["content"]
 
+    def test_system_prompt_carries_abstract_fanout_example(self) -> None:
+        # S62 (BL-086): правило «сторона «n», полные имена» подкреплено примером
+        # на абстрактных ролях (не демо-таблицы) — текст модели не единственный
+        # носитель правила
+        llm = _ScriptedLLM([_tool_response(select="count(*)")])
+        _service(llm).generate(skeleton=build_skeleton(_plan()), question=QUESTION, ctx=CTX)
+        system = llm.calls[0][1][0]["content"]
+        assert "«n»" in system and "«1»" in system
+        assert "SUM(" in system
+        assert "table.column" in system or "полное имя" in system
+        assert "позиц" in system  # пример пары «родитель–позиция» переносим на fan-out
+
+    def test_full_names_and_side_n_aggregate_pass_validator(self) -> None:
+        # S62 (BL-086): фейк-генерация с полными именами и агрегатом стороны «n»
+        # проходит валидатор на fan-out-плане — гарантия держится тестом, не LLM
+        from text_to_sql_agent.application.ports.sql_executor import ROW_LIMIT
+        from text_to_sql_agent.application.services.validate_sql_service import (
+            ValidateSqlService,
+        )
+        from text_to_sql_agent.domain.sql_validation import ValidationOutcome
+
+        plan = _plan(
+            edges=[
+                JoinPlanEdge(
+                    rel_id="e_orders_items",
+                    from_table="orders",
+                    to_table="order_items",
+                    from_columns=("order_id",),
+                    to_columns=("order_id",),
+                    join_type="inner",
+                    fanout_guard=True,
+                    fanout_one_side="orders",
+                )
+            ]
+        )
+        skeleton = build_skeleton(plan)
+        permissions = {
+            "orders": ["order_id", "customer_id", "total"],
+            "order_items": ["item_id", "order_id", "quantity", "amount"],
+        }
+        llm = _ScriptedLLM(
+            [
+                _tool_response(
+                    select=("order_items.quantity, SUM(order_items.quantity * order_items.amount)"),
+                    group_by="order_items.quantity",
+                )
+            ]
+        )
+        result = _service(llm).generate(
+            skeleton=skeleton,
+            question=QUESTION,
+            ctx=CTX,
+            permissions=permissions,
+        )
+        assert result.outcome == GenerateSqlOutcome.SQL
+        validated = ValidateSqlService().validate(
+            result.sql,
+            skeleton=skeleton,
+            join_plan=plan,
+            skeleton_hash=skeleton.skeleton_hash,
+            permissions=permissions,
+            data_catalog=frozenset({"orders", "order_items"}),
+            row_limit=ROW_LIMIT,
+        )
+        assert validated.verdict.outcome is ValidationOutcome.OK, validated.verdict.issues
+
     def test_retry_attempt2_same_role_with_error_and_last_output_only(self) -> None:
         # Контракт 2 S00 (D-016): попытка 2 — та же модель + текст ошибки; в
         # контексте — ТОЛЬКО последний выход + ошибка, не цепочка попыток
