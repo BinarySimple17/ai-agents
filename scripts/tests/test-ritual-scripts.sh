@@ -245,6 +245,27 @@ const lf = (raw.match(/(?<!\r)\n/g) || []).length;
 if (crlf > 0 && lf > 0) { console.error("смешанные EOL: CRLF=" + crlf + ", LF=" + lf); process.exit(1); }
 ' && ok "archive.sh: «Текущее состояние» не смешал EOL (BL-017)" \
   || bad "archive.sh: смешанные EOL в sessions.md (BL-017)"
+# BL-068: строка реестра закрытой сессии после archive ведёт в sessions/archive/
+assert_grep "реестр: href закрытой сессии → archive/ (BL-068)" \
+  '| S99C | \[sessions/archive/S99C_session\.md\](sessions/archive/S99C_session\.md) |' solution/sessions.md
+# ...и КАЖДАЯ ✅-строка реестра ссылается на существующий файл (0 битых href)
+node -e '
+const fs = require("fs");
+const path = require("path");
+const md = fs.readFileSync("solution/sessions.md", "utf8");
+const bad = [];
+for (const line of md.split(/\r?\n/)) {
+  if (!line.startsWith("| ") || !/\|\s*✅/.test(line)) continue;
+  const id = line.split("|")[1].trim();
+  const cell = (line.split("|")[2] || "").trim();
+  const link = cell.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+  const target = link ? link[2] : (/^sessions\/[^/]+_session\.md$/.test(cell) ? cell : null);
+  if (!target) continue;
+  if (!fs.existsSync(path.join("solution", target))) bad.push(id + " → " + target);
+}
+if (bad.length) { console.error("битые href: " + bad.join("; ")); process.exit(1); }
+' && ok "реестр: все ✅-строки ссылаются на существующий файл (BL-068)" \
+  || bad "реестр: битые href у ✅-строк (BL-068)"
 
 echo ""
 echo "Ritual scripts self-test: $PASS passed, $FAIL failed."

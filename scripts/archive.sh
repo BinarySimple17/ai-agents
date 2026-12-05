@@ -9,6 +9,8 @@
 #      solution/backlog/BL-*.md → solution/backlog/archive/.
 #   3. Анти-раздувание: раздел «Текущее состояние» в solution/sessions.md приводится
 #      к ОДНОЙ строке статуса последней закрытой сессии (подробности — в файле сессии).
+#   4. Ретаргет ссылок реестра: ✅-строка закрытой сессии ведёт на
+#      sessions/archive/SNN_session.md; битая цель — fail-closed ошибка (BL-068).
 #
 # Скрипт идемпотентен: повторный запуск ничего не ломает. Требуется node.
 
@@ -49,6 +51,51 @@ for f in "$BACKLOG"/BL-*.md; do
     moved=$((moved + 1))
   fi
 done
+
+# ── 2b. Ретаргет ссылок реестра (BL-068): закрытая сессия уехала в archive/ ─────
+# Строка реестра после переноса файла должна вести на sessions/archive/SNN_session.md;
+# fail-closed: ✅-строка, чей файл не найден ни в корне, ни в archive/, — ошибка.
+node -e '
+const fs = require("fs");
+const path = require("path");
+const p = process.argv[1];
+const raw = fs.readFileSync(p, "utf8");
+const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+const lines = raw.split(/\r?\n/);
+const missing = [];
+let fixed = 0;
+for (let i = 0; i < lines.length; i++) {
+  const line = lines[i];
+  if (!line.startsWith("| ") || !/\|\s*✅/.test(line)) continue;
+  const id = line.split("|")[1].trim();
+  const cells = line.split("|");
+  const cell = (cells[2] || "").trim();
+  const link = cell.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+  const target = link ? link[2] : (/^sessions\/[^/]+_session\.md$/.test(cell) ? cell : null);
+  if (!target) continue;
+  const name = path.basename(target);
+  const rootRel = "sessions/" + name;
+  const archRel = "sessions/archive/" + name;
+  if (target === archRel) continue;
+  if (!fs.existsSync(path.join("solution", rootRel)) && fs.existsSync(path.join("solution", archRel))) {
+    cells[2] = " " + (link ? "[" + archRel + "](" + archRel + ")" : archRel) + " ";
+    lines[i] = cells.join("|");
+    fixed++;
+  } else if (!fs.existsSync(path.join("solution", rootRel)) && !fs.existsSync(path.join("solution", archRel))) {
+    missing.push(id + " → " + target);
+  }
+}
+if (missing.length) {
+  console.error("ERROR: реестр sessions.md: ✅-строки ссылаются на несуществующие файлы: " + missing.join("; "));
+  process.exit(1);
+}
+if (fixed) {
+  fs.writeFileSync(p, lines.join(eol));
+  console.log("sessions.md: href закрытых сессий → archive/: исправлено " + fixed);
+} else {
+  console.log("sessions.md: href закрытых сессий — все корректны");
+}
+' "$SESSIONS_MD"
 
 # ── 3. «Текущее состояние» — только последняя закрытая сессия ─────────────────
 # EOL-preserving (BL-017): файл на Windows-чекахауте — CRLF; секция пересобирается
