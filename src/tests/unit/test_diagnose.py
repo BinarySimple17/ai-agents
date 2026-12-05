@@ -18,6 +18,7 @@ from text_to_sql_agent.application.ports.llm_provider import (
 )
 from text_to_sql_agent.application.ports.permission_store import RightsUnavailableError
 from text_to_sql_agent.application.services.diagnose_error_node import (
+    GENERATE_SQL_FAILED_FLAG,
     RETRY_GENERATE_SQL_FLAG,
     RETRY_TARGET_FLAG,
     RETRY_TARGET_GENERATE_SQL,
@@ -458,6 +459,43 @@ def test_node_no_retry_flag_when_attempts_exhausted() -> None:
     assert "retry_generate_sql" not in updated["route_flags"]
 
 
+def test_node_marks_generator_exhaustion_for_degrade_cause() -> None:
+    """S62 (BL-086): fuse исчерпан — носитель cause generator в degrade (R2).
+
+    Флаг ретрая не назначается; вместо TECHNICAL degrade_node обязан увидеть
+    детерминированное исчерпание генератора (generate_sql_failed).
+    """
+    service = DiagnoseService(llm=ScriptedLLM([_tool_response("timeout", "подсказка")]))
+    node = make_diagnose_error_node(service)
+    updated = node(
+        _base_state(
+            retry_count=2,
+            route_flags={"retry_target": "generate_sql"},  # гейт уже дважды провёл ретрай
+        )
+    )
+    assert "retry_generate_sql" not in updated["route_flags"]
+    assert updated["route_flags"][GENERATE_SQL_FAILED_FLAG] is True
+
+
+def test_node_futile_at_exhaustion_does_not_mark_generator() -> None:
+    """S62 (BL-086): futile-класс (хранилище недоступно) — не отказ генератора.
+
+    При исчерпанном fuse флаг generate_sql_failed НЕ ставится: «переформулируйте»
+    было бы ложью, сбой инфраструктурный (S00-8).
+    """
+    service = DiagnoseService(llm=ScriptedLLM([]))
+    node = make_diagnose_error_node(service)
+    updated = node(
+        _base_state(
+            error={"class": "connection", "message": "хранилище недоступно"},
+            retry_count=2,
+            route_flags={"retry_target": "generate_sql"},
+        )
+    )
+    assert updated["diagnosis"]["retry_futile"] is True
+    assert GENERATE_SQL_FAILED_FLAG not in updated["route_flags"]
+
+
 def test_node_retry_target_counter_reset_via_other_target() -> None:
     """Чужой счётчик (ретраился другой узел) не ограничивает генератор — попытка 2."""
     service = DiagnoseService(llm=ScriptedLLM([_tool_response("timeout", "подсказка")]))
@@ -517,6 +555,7 @@ def test_node_probe_empty_class_diagnosed_with_hint() -> None:
 
 def test_flag_names_parity_with_routing() -> None:
     from text_to_sql_agent.orchestration.routing import (  # noqa: PLC0415 — только тест
+        FLAG_GENERATE_SQL_FAILED,
         FLAG_RETRY_GENERATE_SQL,
         FLAG_RETRY_TARGET,
     )
@@ -524,6 +563,7 @@ def test_flag_names_parity_with_routing() -> None:
     assert RETRY_GENERATE_SQL_FLAG == FLAG_RETRY_GENERATE_SQL
     assert RETRY_TARGET_FLAG == FLAG_RETRY_TARGET
     assert RETRY_TARGET_GENERATE_SQL == "generate_sql"
+    assert GENERATE_SQL_FAILED_FLAG == FLAG_GENERATE_SQL_FAILED
 
 
 # --- Подсказка доходит до retry-контекста generate_sql (Task 1) ---

@@ -44,6 +44,10 @@ RETRY_TARGET_GENERATE_SQL = "generate_sql"
 # Ребро перепланирования (S34): объект семантики вне таблиц плана, но в мире
 # пользователя — план не может дать нужное; флаг ставит только код (правило v1)
 RETRY_PLAN_JOINS_FLAG = "retry_plan_joins"
+# S62 (BL-086, ruling R2 ARCH-GATE): fuse генератора исчерпан, ретрай/переплан
+# не назначены — детерминированный отказ генератора. Носитель cause generator
+# в degrade (иначе _compose_case падал в TECHNICAL — «техническая неполадка»).
+GENERATE_SQL_FAILED_FLAG = "generate_sql_failed"
 
 # Валидатор S11 пишет исход в state.validation["outcome"] (ADR-005 §4)
 _VALIDATION_HALLUCINATION = "hallucination"
@@ -178,11 +182,13 @@ def make_diagnose_error_node(
         # Правило v1 (S34): исход узла — генератор (retry как сейчас), планёр
         # (перепланирование) или «как сейчас» (галлюцинация/исчерпание без фактуры)
         replan_trace: dict[str, Any] | None = None
+        assigned_retry = False
         if not result.verdict.retry_futile and attempts < MAX_ATTEMPTS:
             update["route_flags"] = {
                 **passthrough_flags,
                 RETRY_GENERATE_SQL_FLAG: True,
             }
+            assigned_retry = True
         elif (
             not result.verdict.retry_futile
             and result.verdict.error_class is DiagnoseClass.SEMANTICS
@@ -218,6 +224,17 @@ def make_diagnose_error_node(
                 # Подсказка планёра: провалившийся план не покрывает объект
                 # (S34 Task 3) — diagnosis читает планёр на повторном входе
                 update["diagnosis"] = {**diagnosis, "hint": replan_hint(decision)}
+                assigned_retry = True
+        # S62 (BL-086): ни ретрай, ни переплан не назначены, а fuse исчерпан —
+        # отказ детерминирован (валидатор/исполнитель снова отвергли SQL):
+        # honest degrade с cause generator, не «техническая неполадка» (R2).
+        # Futile-классы (права/недоступное хранилище) — не отказ генератора:
+        # cause остаётся за прежним техническим контуром (S9/S00-8).
+        if attempts >= MAX_ATTEMPTS and not assigned_retry and not result.verdict.retry_futile:
+            update["route_flags"] = {
+                **update["route_flags"],
+                GENERATE_SQL_FAILED_FLAG: True,
+            }
         if tracer is not None:
             tracer.record(
                 Trace(

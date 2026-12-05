@@ -729,6 +729,33 @@ class TestDegradeNode:
         node(self._state(route_flags={"generate_sql_failed": True}))
         assert service.kwargs["case"].cause is DegradationCause.GENERATOR
 
+    def test_generator_cause_from_exhausted_retry_flag(self) -> None:
+        # S62 (BL-086): исчерпание fuse генератора после цикла
+        # validate→diagnose→retry не ставит generate_sql_failed — cause обязан
+        # быть generator по флагу ретрая + исчерпанному счётчику (ruling R2)
+        service = self._service()
+        node = make_degrade_node(service)
+        node(
+            self._state(
+                retry_count=2,
+                route_flags={"retry_generate_sql": True, "retry_target": "generate_sql"},
+            )
+        )
+        assert service.kwargs["case"].cause is DegradationCause.GENERATOR
+
+    def test_retry_flag_without_exhaustion_stays_technical(self) -> None:
+        # решенческий retry-флаг не гасится биндером: без исчерпания счётчика
+        # (attempts < 3) неудачный degrade не приписывается генератору (R2)
+        service = self._service()
+        node = make_degrade_node(service)
+        node(
+            self._state(
+                retry_count=0,
+                route_flags={"retry_generate_sql": True, "retry_target": "generate_sql"},
+            )
+        )
+        assert service.kwargs["case"].cause is DegradationCause.TECHNICAL
+
     def test_default_cause_is_technical(self) -> None:
         service = self._service()
         node = make_degrade_node(service)

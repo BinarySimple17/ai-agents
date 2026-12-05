@@ -7,9 +7,10 @@ validation.outcome — S11, route_flags — routing, план/права) → с
 (llm_calls + ₽-снапшот guard'а, ruling R6).
 
 Приоритет причин (вершина = дефект каркаса): execute_defect → rights
-(denied — сигнал безопасности, ADR-005) → no_path → generator → technical
-(futile-разбор diagnose / лимит / дедлайн). SQL недоступной выборки в
-final_answer не попадает (S9: текст SQL содержит чужие имена).
+(denied — сигнал безопасности, ADR-005) → no_path → plan_exhausted (fuse
+планёра S34) → generator (флаг исчерпания/счётчик fuse генератора, S62) →
+technical (futile-разбор diagnose / лимит / дедлайн). SQL недоступной выборки
+в final_answer не попадает (S9: текст SQL содержит чужие имена).
 
 События (R7): degrade.verdict {cause, has_variant, used_llm} /
 degrade.unavailable {reason} — причина отклонения текста модели (санитайзер/
@@ -25,6 +26,7 @@ from text_to_sql_agent.application.ports.tracer import (
     Tracer,
 )
 from text_to_sql_agent.application.services.degrade_service import DegradeService
+from text_to_sql_agent.application.services.m1_policy import MAX_ATTEMPTS
 from text_to_sql_agent.domain.degradation import (
     DegradationCase,
     DegradationCause,
@@ -39,6 +41,11 @@ _NO_PATH_FLAG = "plan_joins_no_path"
 _PLAN_REPEAT_FLAG = "plan_joins_repeat"  # S34: повтор провалившегося плана
 _REPLAN_FLAG = "retry_plan_joins"  # S34: fuse перепланирований исчерпан (degrade-ветка)
 _GENERATOR_FAILED_FLAG = "generate_sql_failed"
+# S62 (BL-086): решенческий флаг ретрая генератора биндером не гасится — сам
+# по себе он не признак исчерпания, cause generator решает счётчик fuse (R2)
+_RETRY_GENERATOR_FLAG = "retry_generate_sql"
+_RETRY_TARGET_FLAG = "retry_target"
+_RETRY_TARGET_GENERATE_SQL = "generate_sql"
 _DENIED_OUTCOME = "denied"
 
 # Бизнес-формулировки ситуаций (код, без имён недоступных таблиц — S9; в промпт
@@ -54,6 +61,19 @@ _SITUATIONS: dict[DegradationCause, str] = {
 }
 
 State = dict[str, Any]
+
+
+def _generator_fuse_exhausted(state: State) -> bool:
+    """Fuse генератора исчерпан: активный ретрай — генератор и счётчик ≥ MAX.
+
+    Зеркало ``routing.attempts_used`` (application не импортирует orchestration):
+    счётчик retry_count валиден только для активной цели ретрая; начальная
+    попытка в счётчик не входит.
+    """
+    flags = state.get("route_flags") or {}
+    if flags.get(_RETRY_TARGET_FLAG) != _RETRY_TARGET_GENERATE_SQL:
+        return False
+    return (state.get("retry_count") or 0) + 1 >= MAX_ATTEMPTS
 
 
 def _compose_case(state: State) -> DegradationCase:
@@ -81,7 +101,11 @@ def _compose_case(state: State) -> DegradationCase:
         # планёра флаг гасится биндером — TRANSITION_FLAGS)
         cause = DegradationCause.PLAN_EXHAUSTED
         forbidden = ()
-    elif flags.get(_GENERATOR_FAILED_FLAG):
+    elif flags.get(_GENERATOR_FAILED_FLAG) or (
+        flags.get(_RETRY_GENERATOR_FLAG) and _generator_fuse_exhausted(state)
+    ):
+        # S62 (BL-086): исчерпание fuse генератора в цикле
+        # validate→diagnose→retry — детерминированный отказ, честный исход
         cause = DegradationCause.GENERATOR
         forbidden = ()
     else:
