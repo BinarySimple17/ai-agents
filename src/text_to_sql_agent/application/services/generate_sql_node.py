@@ -149,7 +149,7 @@ def make_generate_sql_node(
         if budget_guard is not None:
             # R6 S15/BL-082: ₽ — снапшот факта; fail генератора ведёт в degrade
             # (LLM-узел) — гвард ребра увидит кап и даст budget_stop
-            budget["rub"] = round(budget_guard.spent_rub(), 6)
+            budget["rub"] = budget_guard.spent_rub()
 
         if result.outcome == GenerateSqlOutcome.SQL:
             # Симметричная очистка (ревью S14 Minor-2): RETRYABLE не остаётся

@@ -138,7 +138,7 @@ def make_degrade_node(
         budget["llm_calls"] = (budget.get("llm_calls") or 0) + result.llm_calls
         cost_rub = None
         if budget_guard is not None:
-            cost_rub = round(budget_guard.spent_rub(), 6)
+            cost_rub = budget_guard.spent_rub()
             budget["rub"] = cost_rub
 
         answer = {

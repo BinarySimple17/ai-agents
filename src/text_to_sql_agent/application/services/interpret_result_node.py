@@ -70,7 +70,7 @@ def make_interpret_result_node(
         # Стоимость в промпт — снапшот ДО вызова (цена на момент объяснения);
         # payload/трейс — ПОСЛЕ (пользовательский контракт включает стоимость
         # самого дорогого вызова — ревью S15 I1: разница ~0,58 ₽ из капа 2 ₽)
-        prompt_cost = round(budget_guard.spent_rub(), 6) if budget_guard is not None else None
+        prompt_cost = budget_guard.spent_rub() if budget_guard is not None else None
 
         result = service.interpret(
             question=(state.get("question") or "").strip(),
@@ -89,7 +89,7 @@ def make_interpret_result_node(
         cost_rub = prompt_cost
         if budget_guard is not None:
             # Снапшот ПОСЛЕ вызова сервиса — факт прогона по usage (R6), не 0 ₽
-            cost_rub = round(budget_guard.spent_rub(), 6)
+            cost_rub = budget_guard.spent_rub()
             budget["rub"] = cost_rub
 
         incomplete = (

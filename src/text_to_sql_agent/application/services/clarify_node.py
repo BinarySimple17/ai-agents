@@ -37,6 +37,7 @@ from text_to_sql_agent.application.services.clarify_service import (
     ClarifyOutcome,
     ClarifyService,
 )
+from text_to_sql_agent.application.services.s9_messages import BUDGET_STOP_MESSAGE
 from text_to_sql_agent.domain.entities import Assumption, RunContext, Trace
 
 # application не импортирует orchestration — имя флага дублируется из
@@ -55,11 +56,6 @@ _CLARIFY_UNAVAILABLE_MESSAGE = (
     "не удалось оценить однозначность вопроса — переформулируйте его подробнее"
 )
 _EMPTY_ANSWER_MESSAGE = "ответ на уточняющий вопрос пуст — запрос отклонён (fail-closed)"
-# Бюджетный терминал (BL-082): пользователь получает честный текст исчерпания
-# ₽-капа — не предложение переформулировать
-_BUDGET_STOP_MESSAGE = (
-    "бюджет запроса исчерпан — ответ не может быть построен полностью; повторите запрос позже"
-)
 _IDENTITY_MISSING_MESSAGE = "идентификация не пройдена — запрос отклонён (fail-closed)"
 _EMPTY_QUESTION_MESSAGE = "вопрос пуст — сформулируйте его подробнее"
 
@@ -153,7 +149,7 @@ def make_clarify_node(
         budget["llm_calls"] = (budget.get("llm_calls") or 0) + result.llm_calls
         if budget_guard is not None:
             # R6 S15: ₽ — снапшот фактического расхода (не пересчёт матрицей)
-            budget["rub"] = round(budget_guard.spent_rub(), 6)
+            budget["rub"] = budget_guard.spent_rub()
 
         if result.outcome == ClarifyOutcome.BUDGET_STOP:
             # BL-082: кап сработал внутри узла — честный бюджетный терминал,
@@ -165,7 +161,7 @@ def make_clarify_node(
                     CLARIFICATION_NEEDED_FLAG: False,
                     BUDGET_EXCEEDED_FLAG: True,
                 },
-                "error": {"class": "budget_stop", "message": _BUDGET_STOP_MESSAGE},
+                "error": {"class": "budget_stop", "message": BUDGET_STOP_MESSAGE},
                 "budget_used": budget,
             }
 
