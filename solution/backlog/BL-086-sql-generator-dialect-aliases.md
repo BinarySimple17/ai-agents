@@ -72,3 +72,20 @@
 
 **BL остаётся открытым** до q09 → `done` на стабильном шлюзе или решения
 владельца о достаточности фиксов (тесты + cause + actionable-отказы).
+
+## S64 (2026-12-05) — причина 503 устранена: эмбеддер переключён на LM Studio
+
+`503 /embeddings` был не дефектом кода и не сбоем routerai «на удачу»: `.env`
+явно вёл эмбеддер в облако (`EMBEDDING_BASE_URL=https://routerai.ru`,
+`EMBEDDING_MODEL=cohere/embed-multilingual-v3.0`), тогда как локальный LM Studio
+отдавал `text-embedding-bge-m3` (1024 измерения — совпадает с `vector(1024)`).
+
+Сделано (S64, конфигурация вне git + данные индекса):
+`EMBEDDING_BASE_URL=http://127.0.0.1:1234/v1`, `EMBEDDING_MODEL=text-embedding-bge-m3`;
+`make index-knowledge` — 325 документов (ddl 7, relationship 5, glossary 8,
+few_shot 5, noise 300); `make bench-retrieval` — hit@5 dense 14/14, гибрид 14/14
+(инвариант D-026 выполнен); живой q01 → `done` (retrieval/clarify-нога без 503).
+
+**Остаток BL-086 сужается до BL-089:** q09 после переключения доходит до
+execute, но валидатор по-прежнему не проверяет полноту GROUP BY — это
+единственный известный блокер q09 → `done`.
