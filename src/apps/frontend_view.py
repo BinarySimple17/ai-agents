@@ -24,7 +24,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from text_to_sql_agent.composition.answer_contract import API_FAIL_CLASS
 
 # Узлы FSM (state-agent.md, «Содержательные узлы») → бизнес-этап для строки
 # прогресса. Неизвестный узел показываем как есть: выдумывать текст нельзя.
@@ -186,36 +185,21 @@ def duration_text(seconds: float | None) -> str:
     return f"{seconds:.1f} с"
 
 
-# Классы ошибок контракта, чьё `message` — фиксированный пользовательский текст
-# (`build_fail_contract` границы API). Сообщения прочих классов — технические
-# (напр. «шлюз LLM недоступен: SDK-ошибка...»), в браузер не идут (I-new ревью);
-# корень — продюсеры `error.message` (BL-074). Литерал класса не дублируем:
-# источник — `composition.answer_contract.API_FAIL_CLASS`.
-USER_SAFE_ERROR_CLASSES = frozenset({API_FAIL_CLASS})
-
-
 def outcome_text(
     outcome: str | None,
     answer: dict[str, Any] | None,
     error: dict[str, Any] | None = None,
 ) -> str | None:
-    """Текст исхода: `answer.text` → безопасный `error.message` → фолбэк.
+    """Текст исхода: `answer.text` → фиксированный фолбэк по исходу.
 
     `answer.text` — бизнес-текст от `interpret_result`/degrade. `error.message`
-    берётся только для исхода `fail` и класса из `USER_SAFE_ERROR_CLASSES`:
-    остальные сообщения — техническая диагностика для оператора (openapi:
-    «без деталей инфраструктуры»), пользователю — фиксированный фолбэк.
+    — техническая диагностика оператора (BL-074): в браузер не идёт даже для
+    `fail`, пользователь получает фиксированный текст `OUTCOME_FALLBACKS`.
     """
     text = (answer or {}).get("text")
     if isinstance(text, str) and text.strip():
         return text
-    if outcome == "fail" and (error or {}).get("class") in USER_SAFE_ERROR_CLASSES:
-        message = error.get("message")  # type: ignore[union-attr]
-        if isinstance(message, str) and message.strip():
-            return message
-    if outcome is None:
-        return OUTCOME_FALLBACKS["fail"]
-    return OUTCOME_FALLBACKS.get(outcome, OUTCOME_FALLBACKS["fail"])
+    return OUTCOME_FALLBACKS.get(outcome or "fail", OUTCOME_FALLBACKS["fail"])
 
 
 def answer_blocks(answer: dict[str, Any] | None) -> list[Block]:
