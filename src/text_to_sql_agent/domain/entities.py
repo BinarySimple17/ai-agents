@@ -113,8 +113,8 @@ class AgentState(TypedDict, total=False):
     """State между узлами FSM — контракт стыка 1 (S00; решение D-004, ADR-002).
 
     Стандартный ``typing.TypedDict``: LangGraph потребляет его нативно (канон S00
-    «typed dict LangGraph»), при этом domain остаётся без внешних зависимостей —
-    импорт langgraph сюда запрещён (ARCH-GATE S04, вопрос Q1).
+    «typed dict LangGraph»), при этом domain остаётся без инфраструктурных
+    зависимостей (импорт langgraph сюда запрещён; ARCH-GATE S04, вопрос Q1).
 
     Инвариант «узел читает только свои поля и пишет только свои» (S00 стык 1) —
     карта владения полей:

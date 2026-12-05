@@ -270,22 +270,25 @@ const path = require("path");
 const md = fs.readFileSync("solution/sessions.md", "utf8");
 const bad = [];
 for (const line of md.split(/\r?\n/)) {
-  if (!line.startsWith("| ") || !/\|\s*✅/.test(line)) continue;
+  if (!line.startsWith("| ")) continue;
+  const closed = /\|\s*✅/.test(line);
   const id = line.split("|")[1].trim();
   const cell = (line.split("|")[2] || "").trim();
   const link = cell.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
   const target = link ? link[2] : (/^sessions\/[^/]+_session\.md$/.test(cell) ? cell : null);
   if (!target) continue;
-  if (!fs.existsSync(path.join("solution", target))) bad.push(id + " → " + target);
-  // Строка со «стале»-размещением: корневого файла нет, а архивный есть —
-  // битое состояние независимо от статуса (BL-068 I-1: ⬜-строка закрытой сессии).
   const name = path.basename(target);
   const rootRel = "sessions/" + name;
   const archRel = "sessions/archive/" + name;
-  if (!fs.existsSync(path.join("solution", rootRel)) && fs.existsSync(path.join("solution", archRel))
-      && target !== archRel) {
+  const rootExists = fs.existsSync(path.join("solution", rootRel));
+  const archExists = fs.existsSync(path.join("solution", archRel));
+  // Строка со «стале»-размещением: корневого файла нет, а архивный есть —
+  // битое состояние независимо от статуса (BL-068 I-1: ⬜-строка закрытой сессии).
+  if (target !== archRel && !rootExists && archExists) {
     bad.push(id + " stale: root missing, archive exists");
+    continue;
   }
+  if (closed && !fs.existsSync(path.join("solution", target))) bad.push(id + " → " + target);
 }
 if (bad.length) { console.error("битые href: " + bad.join("; ")); process.exit(1); }
 ' && ok "реестр: все ✅-строки ссылаются на существующий файл (BL-068)" \
