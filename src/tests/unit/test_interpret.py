@@ -756,6 +756,21 @@ class TestDegradeNode:
         )
         assert service.kwargs["case"].cause is DegradationCause.TECHNICAL
 
+    def test_futile_diagnosis_with_stale_retry_flag_stays_technical(self) -> None:
+        # S62 I-1: страховка degrade — стейл retry-флаг при futile-диагнозе не
+        # делает инфраструктурный сбой «отказом генератора» (даже если узел
+        # диагноза флаг не погасил — источник ложного cause)
+        service = self._service()
+        node = make_degrade_node(service)
+        node(
+            self._state(
+                retry_count=2,
+                diagnosis={"retry_futile": True, "error_class": "connection"},
+                route_flags={"retry_generate_sql": True, "retry_target": "generate_sql"},
+            )
+        )
+        assert service.kwargs["case"].cause is DegradationCause.TECHNICAL
+
     def test_default_cause_is_technical(self) -> None:
         service = self._service()
         node = make_degrade_node(service)

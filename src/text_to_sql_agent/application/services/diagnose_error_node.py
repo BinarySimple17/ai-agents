@@ -55,6 +55,16 @@ _VALIDATION_HALLUCINATION = "hallucination"
 State = dict[str, Any]
 
 
+def _without_retry_flag(flags: Mapping[str, Any]) -> dict[str, Any]:
+    """Свежий вердикт «ретрая нет» гасит стейл-флаг прошлого визита (S62 I-1).
+
+    ``retry_generate_sql`` — решенческий флаг, биндер его не чистит; если узел
+    ретрай не назначил (futile-класс или исчерпание fuse), оставленный True
+    увёл бы routing в лишний ретрай, а degrade — в ложный cause generator.
+    """
+    return {key: value for key, value in flags.items() if key != RETRY_GENERATE_SQL_FLAG}
+
+
 def _attempts_used(state: State) -> int:
     """Попытки генератора по счётчику гейта (зеркало routing.attempts_used).
 
@@ -163,7 +173,9 @@ def make_diagnose_error_node(
                 )
             return {
                 "budget_used": budget,
-                "route_flags": passthrough_flags,
+                # Вердикта нет — ретрай не назначается: стейл-флаг не должен
+                # увести routing в повтор (S62 I-1)
+                "route_flags": _without_retry_flag(passthrough_flags),
                 "error": raw_error,
             }
 
@@ -225,16 +237,16 @@ def make_diagnose_error_node(
                 # (S34 Task 3) — diagnosis читает планёр на повторном входе
                 update["diagnosis"] = {**diagnosis, "hint": replan_hint(decision)}
                 assigned_retry = True
-        # S62 (BL-086): ни ретрай, ни переплан не назначены, а fuse исчерпан —
-        # отказ детерминирован (валидатор/исполнитель снова отвергли SQL):
-        # honest degrade с cause generator, не «техническая неполадка» (R2).
-        # Futile-классы (права/недоступное хранилище) — не отказ генератора:
-        # cause остаётся за прежним техническим контуром (S9/S00-8).
-        if attempts >= MAX_ATTEMPTS and not assigned_retry and not result.verdict.retry_futile:
-            update["route_flags"] = {
-                **update["route_flags"],
-                GENERATE_SQL_FAILED_FLAG: True,
-            }
+        # S62 (BL-086): ни ретрай, ни переплан не назначены — свежий вердикт
+        # «ретрая нет»: стейл-флаг генератора гасится (S62 I-1). Fuse исчерпан
+        # и класс не futile — отказ детерминирован (валидатор/исполнитель снова
+        # отвергли SQL): honest degrade с cause generator, не «техническая
+        # неполадка» (R2). Futile-классы (права/недоступное хранилище) — не
+        # отказ генератора: cause остаётся за прежним техническим контуром (S9/S00-8).
+        if not assigned_retry:
+            update["route_flags"] = _without_retry_flag(update["route_flags"])
+            if attempts >= MAX_ATTEMPTS and not result.verdict.retry_futile:
+                update["route_flags"][GENERATE_SQL_FAILED_FLAG] = True
         if tracer is not None:
             tracer.record(
                 Trace(

@@ -73,6 +73,9 @@ def _generator_fuse_exhausted(state: State) -> bool:
     flags = state.get("route_flags") or {}
     if flags.get(_RETRY_TARGET_FLAG) != _RETRY_TARGET_GENERATE_SQL:
         return False
+    if (state.get("diagnosis") or {}).get("retry_futile"):
+        # Права/хранилище — инфраструктурный сбой, не отказ генератора (S62 I-1)
+        return False
     return (state.get("retry_count") or 0) + 1 >= MAX_ATTEMPTS
 
 
