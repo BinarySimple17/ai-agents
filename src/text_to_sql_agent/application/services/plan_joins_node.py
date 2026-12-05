@@ -66,9 +66,10 @@ _PLAN_UNAVAILABLE_MESSAGE = (
 _IDENTITY_MISSING_MESSAGE = "идентификация не пройдена — запрос отклонён (fail-closed)"
 _EMPTY_QUESTION_MESSAGE = "вопрос пуст — сформулируйте его подробнее"
 # Повтор провалившегося плана (S34): пользовательский текст — шаблон деградации
-# («план исчерпан»), деталь — оператору в трейс (S9). Текст — внутреннее
-# сообщение трейса, не user-facing: канонический пользовательский шаблон живёт
-# в domain.degradation._PLAN_EXHAUSTED_TEMPLATE (BL-066.3 — дубль осознан)
+# («план исчерпан»), деталь — оператору в трейс (S9). Текст идёт в error-канал
+# state и достигает result.error.message (answer_contract); канонический
+# user-facing шаблон — domain.degradation._PLAN_EXHAUSTED_TEMPLATE; свести канал
+# и поле — BL-074 (осознанно отложен). BL-066.3 — дубль зафиксирован маркером.
 _PLAN_REPEAT_MESSAGE = "не удалось построить корректный запрос к данным — переформулируйте вопрос"
 
 State = dict[str, Any]

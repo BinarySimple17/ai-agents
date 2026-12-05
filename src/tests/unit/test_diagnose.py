@@ -846,7 +846,7 @@ def test_replan_decision_table_in_world_not_in_plan() -> None:
 
 
 def test_replan_decision_object_in_plan_is_generator_error() -> None:
-    """Объект есть в таблице плана — ошибка генератора (retry), не перепланирование."""
+    """Объект есть в таблице плана: ретрай/перепланирование не назначаются (исход прежний)."""
     service = _replan_service({"orders": frozenset({"order_id", "customer_id", "total"})})
     decision = service.replan_decision(
         plan_tables=frozenset({"orders"}),

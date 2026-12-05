@@ -43,10 +43,11 @@
    колонка проверяется раньше relation — иначе relation-фраза перехватывала
    и объект терялся. Кейсы в `test_extract_missing_object_from_pg_detail` —
    bite доказан (на до-фиксовом red).
-3. **Дубль шаблона отказа:** `_PLAN_REPEAT_MESSAGE` остаётся внутренним
-   сообщением трейса; комментарий-маркер фиксирует канонический user-facing
+3. **Дубль шаблона отказа:** `_PLAN_REPEAT_MESSAGE` остаётся текстом
+   error-канала (достигает `result.error.message` — сводить «поле vs канал» —
+   BL-074, отложен); комментарий-маркер фиксирует канонический user-facing
    шаблон `domain.degradation._PLAN_EXHAUSTED_TEMPLATE` (дубль осознан —
-   разные роли текста, BL допускает маркер вместо слияния).
+   BL допускает маркер вместо слияния; формулировка уточнена ревью S67).
 4. **Дубль rel_id-хелпера:** один `domain.join_plan.plan_rel_ids`; узел
    plan_joins и сервис (`_failed_rel_ids` → делегирование) используют его;
    тест `test_plan_rel_ids_single_source_for_state_and_retry_context` (битые

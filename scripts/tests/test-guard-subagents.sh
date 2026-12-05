@@ -442,21 +442,26 @@ assert_out "29: прочая ◐ упомянута WARN'ом (S98 с плейс
 assert_out "29: текст про непроверенный REVIEW-GATE" "их REVIEW-GATE проверится" "$out"
 
 # --- кейс 30 (BL-008): две закрытые (✅) в корне — end проверяет последнюю по ID, о прочей WARN ---
+# S99 пишется ПЕРВОЙ, S98 — второй: mtime S98 новее, а выбран должен быть S99
+# (ID, не mtime) — регрессия выбора по mtime уронит WARN-ассерт «несколько: S98».
 rm -f "$F" "$F2"
-make_session "$F2" "$SECTION
-
-$ARCH_NA
-$REV_OK"
-sed -i 's/Статус: ◐ в работе/Статус: [x] ✅ 2026-11-19/' "$F2"
 make_session "$F" "$SECTION
 
 $ARCH_NA
 $REV_OK"
 sed -i 's/Статус: ◐ в работе/Статус: [x] ✅ 2026-11-20/' "$F"
+make_session "$F2" "$SECTION
+
+$ARCH_NA
+$REV_OK"
+sed -i 's/Статус: ◐ в работе/Статус: [x] ✅ 2026-11-19/' "$F2"
+# mtime намеренно инвертирован: S99 старее, S98 новее — выбор по mtime уронит тест
+touch -t 202611191000 "$F"
+touch -t 202611201000 "$F2"
 out="$(run_end)"; rc=$?
 assert_rc "30: две ✅ в корне → проверена последняя по ID, exit 0" 0 "$rc"
-assert_out "30: прочая ✅ упомянута WARN'ом" "S98_session.md" "$out"
-assert_out "30: семантика «последняя по ID»" "последнюю по ID" "$out"
+assert_out "30: прочая ✅ (не последняя по ID, но новее по mtime) — WARN" "/S98_session.md — end-фаза проверяет последнюю по ID (S99_session.md)" "$out"
+assert_out "30: семантика «последняя по ID»" "последнюю по ID (S99_session.md)" "$out"
 assert_out "30: подсказка make archive" "выполните make archive" "$out"
 
 echo ""
