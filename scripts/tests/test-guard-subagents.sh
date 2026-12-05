@@ -26,6 +26,18 @@
 #   15 --phase bogus                          → exit 2 (ошибка вызова)
 #   16 start + feature без фичевой сессии     → WARN, exit 0 (без провала в auto-detect, ревью S22 I1)
 #   17 «<» в легально заполненной строке      → гейт не красят (плейсхолдер — только «[»-форма)
+#   18 start: две запланированные («[ ] не начата») → exit 0, [SKIP] с именами (D-027: гейт — по стартованным)
+#   19 start: ◐ настоящая + запланированная   → exit 0, «проверено: 1»
+#   20 start: ◐ с ARCH «не начата»            → exit 1 (стартовала — обязана резолвить; дыра владельца)
+#   21 start: только запланированные          → exit 0 («стартованных (◐) сессий нет»)
+#   22 end без фичи: ◐ с «не начата»          → exit 0 (совместимость; strict — только при feature)
+#   23 end: запланированная + ◐ заполненная   → exit 0, проверена только ◐
+#   24 end: только запланированные            → WARN exit 0 («гейту закрытия нечего проверять»)
+#   25 end: закрытая (✅) с плейсхолдером REVIEW → exit 1 (C1: закрываемая не скипается)
+#   26 end: закрываемая в archive/            → exit 1 (C1, archive-fallback)
+#   27 start: копия TEMPLATE (легенда)        → started fail-closed → exit 1 (I1)
+#   28 start: нестандартный статус            → started fail-closed → exit 1 (I1)
+#   29 end: две ◐                             → последняя проверена, прочие — WARN (I3)
 #
 # Запуск: bash scripts/tests/test-guard-subagents.sh   (без внешних зависимостей)
 # Exit: 0 — все кейсы зелёные, 1 — есть провалы.
@@ -106,10 +118,10 @@ REV_PH='- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> 
 
 echo "=== Self-test: guard-subagents.sh ==="
 
-# --- кейс 1: start, активной сессии нет → WARN, exit 0 (рестартуемость) ---
+# --- кейс 1: start, активных сессий нет → WARN, exit 0 (рестартуемость) ---
 out="$(run_start)"; rc=$?
-assert_rc "1: start без активной сессии → exit 0" 0 "$rc"
-assert_out "1: WARN о создании файла сессии" "[WARN] активная сессия не найдена" "$out"
+assert_rc "1: start без активных сессий → exit 0" 0 "$rc"
+assert_out "1: WARN о создании файла сессии" "[WARN] активные сессии не найдены" "$out"
 
 # --- кейс 2: start, файл без раздела → автодобавление + exit 1 (ARCH не заполнен) ---
 F="$SESS/S99_session.md"
@@ -211,7 +223,7 @@ out="$(SESSIONS_DIR="$SESS" bash "$GUARD" "" feat-099 2>&1)"; rc=$?
 assert_rc "9: strict N/A «не начата» → exit 1" 1 "$rc"
 assert_out "9: объяснение строгого режима" "гейты заполняются ПО ФАКТУ" "$out"
 
-# --- кейс 10: start, закрытая сессия в корне → WARN «make archive», exit 0 ---
+# --- кейс 10: start, закрытая сессия в корне → WARN «make archive», exit 0 (гейт её не кусает) ---
 make_session "$F" "$SECTION
 
 $ARCH_OK
@@ -286,6 +298,147 @@ make_session "$F" "$SECTION
 $REV_OK"
 out="$(run_start)"; rc=$?
 assert_rc "17: N/A с <в угловых скобках> → exit 0 (ложный плейсхолдер исключён)" 0 "$rc"
+
+# --- кейс 18: start, ДВЕ запланированные («[ ] не начата») → exit 0, гейт их скипает (D-027) ---
+F2="$SESS/S98_session.md"
+make_session "$F2" "$SECTION
+
+- ARCH-GATE: N/A — сессия не начата
+- REVIEW-GATE: N/A — сессия не начата"
+make_session "$F" "$SECTION
+
+- ARCH-GATE: N/A — сессия не начата
+- REVIEW-GATE: N/A — сессия не начата"
+sed -i 's/Статус: ◐ в работе/Статус: [ ] не начата/' "$F2" "$F"
+out="$(run_start)"; rc=$?
+assert_rc "18: две запланированные сессии → exit 0 (гейт — только для стартованных)" 0 "$rc"
+assert_out "18: запланированные перечислены в [SKIP]" "[SKIP] запланированы" "$out"
+assert_out "18: обе в списке SKIP" "S98_session.md" "$out"
+assert_out "18: и вторая" "S99_session.md" "$out"
+assert_out "18: стартованных нет — объяснение ритуала" "стартованных (◐) сессий нет" "$out"
+
+# --- кейс 19: start, одна ◐ настоящая N/A + одна запланированная → exit 0, проверена одна ---
+make_session "$F2" "$SECTION
+
+$ARCH_NA
+$REV_OK"
+make_session "$F" "$SECTION
+
+- ARCH-GATE: N/A — сессия не начата
+- REVIEW-GATE: N/A — сессия не начата"
+sed -i 's/Статус: ◐ в работе/Статус: [ ] не начата/' "$F"
+out="$(run_start)"; rc=$?
+assert_rc "19: ◐ настоящая + запланированная → exit 0" 0 "$rc"
+assert_out "19: настоящая проверена" "[PASS] ARCH-GATE: N/A — сессия не трогает архитектуру" "$out"
+assert_out "19: итог с числом проверенных" "сессий проверено: 1" "$out"
+assert_out "19: запланированная скипнута" "[SKIP] запланированы" "$out"
+
+# --- кейс 20: start, ◐ с ARCH «N/A — сессия не начата» → exit 1 (стартовала — обязана резолвить) ---
+make_session "$F" "$SECTION
+
+- ARCH-GATE: N/A — сессия не начата
+- REVIEW-GATE: N/A — сессия не начата"
+out="$(run_start)"; rc=$?
+assert_rc "20: ◐ с «не начата» в ARCH → exit 1 (дыра владельца закрыта)" 1 "$rc"
+assert_out "20: объяснение противоречия статусу" "уже стартовала" "$out"
+assert_out "20: сессия в списке провальных" "S99_session.md" "$out"
+if printf '%s' "$out" | grep -q 'FAIL (2)'; then
+  TESTS=$((TESTS + 1)); echo "  [FAIL] 20: двойной инкремент FAIL (одно нарушение посчитано дважды)"; FAILED=$((FAILED + 1))
+else
+  TESTS=$((TESTS + 1)); echo "  [PASS] 20: счётчик FAIL без задвоения"
+fi
+
+# --- кейс 21: start, только запланированные (◐ нет) → exit 0 с объяснением ---
+rm -f "$F"
+sed -i 's/Статус: ◐ в работе/Статус: [ ] не начата/' "$F2"
+out="$(run_start)"; rc=$?
+assert_rc "21: только запланированные → exit 0" 0 "$rc"
+assert_out "21: стартованных нет" "стартованных (◐) сессий нет" "$out"
+
+# --- кейс 22: end без фичи, ◐ с «не начата» → exit 0 (совместимость: strict только при feature) ---
+make_session "$F" "$SECTION
+
+- ARCH-GATE: N/A — сессия не начата
+- REVIEW-GATE: N/A — сессия не начата"
+out="$(run_end)"; rc=$?
+assert_rc "22: end без фичи «не начата» → exit 0" 0 "$rc"
+
+# --- кейс 23: end без фичи, одна запланированная + одна ◐ заполненная → exit 0 (проверена ◐) ---
+make_session "$F2" "$SECTION
+
+$ARCH_NA
+$REV_OK"
+make_session "$F" "$SECTION
+
+- ARCH-GATE: N/A — сессия не начата
+- REVIEW-GATE: N/A — сессия не начата"
+sed -i 's/Статус: ◐ в работе/Статус: [ ] не начата/' "$F"
+out="$(run_end)"; rc=$?
+assert_rc "23: end проверяет ◐, запланированная не блокирует → exit 0" 0 "$rc"
+assert_out "23: проверена стартованная" "S98_session.md" "$out"
+
+# --- кейс 24: end без фичи, только запланированные → WARN, exit 0 ---
+rm -f "$F2"
+out="$(run_end)"; rc=$?
+assert_rc "24: end только запланированные → WARN exit 0" 0 "$rc"
+assert_out "24: объяснение" "гейту закрытия нечего проверять" "$out"
+
+# --- кейс 25 (C1, ревью S23): end, закрытая (✅) в корне с плейсхолдером REVIEW + запланированная → exit 1 ---
+# Документированный clock-out: статус → ✅ → archive → clean-check; end обязан проверить
+# закрываемую сессию, а не скипать молча
+make_session "$F2" "$SECTION
+
+$ARCH_NA
+$REV_PH"
+sed -i 's/Статус: ◐ в работе/Статус: [x] ✅ 2026-11-19/' "$F2"
+make_session "$F" "$SECTION
+
+- ARCH-GATE: N/A — сессия не начата
+- REVIEW-GATE: N/A — сессия не начата"
+sed -i 's/Статус: ◐ в работе/Статус: [ ] не начата/' "$F"
+out="$(run_end)"; rc=$?
+assert_rc "25: end закрытая с плейсхолдером REVIEW → exit 1 (C1)" 1 "$rc"
+assert_out "25: закрываемая в списке провальных" "S98_session.md" "$out"
+assert_out "25: FAIL на плейсхолдере" "шаблонный плейсхолдер" "$out"
+
+# --- кейс 26 (C1): закрываемая уже в archive/, в корне только запланированная → exit 1 ---
+mv "$F2" "$SESS/archive/S98_session.md"
+out="$(run_end)"; rc=$?
+assert_rc "26: end архивная закрываемая с плейсхолдером → exit 1 (C1)" 1 "$rc"
+assert_out "26: архивная проверена" "archive/S98_session.md" "$out"
+mv "$SESS/archive/S98_session.md" "$F2"
+
+# --- кейс 27 (I1): свежая копия TEMPLATE (легенда со всеми маркерами) → started fail-closed → exit 1 ---
+rm -f "$F" "$F2"
+cp "$ROOT/solution/sessions/TEMPLATE_session.md" "$F"
+out="$(run_start)"; rc=$?
+assert_rc "27: копия TEMPLATE (легенда статуса) → не скипается, exit 1 на плейсхолдере (I1)" 1 "$rc"
+assert_out "27: плейсхолдер пойман" "шаблонный плейсхолдер" "$out"
+
+# --- кейс 28 (I1): нестандартный статус («на паузе») → started fail-closed → exit 1 ---
+ARCH_PH='- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]'
+make_session "$F" "$SECTION
+
+$ARCH_PH
+$REV_PH"
+sed -i 's/Статус: ◐ в работе/Статус: на паузе/' "$F"
+out="$(run_start)"; rc=$?
+assert_rc "28: нестандартный статус → fail-closed, exit 1 (I1)" 1 "$rc"
+assert_out "28: плейсхолдер пойман" "шаблонный плейсхолдер" "$out"
+
+# --- кейс 29 (I3): две ◐ — end проверяет последнюю, о прочих WARN (не тишина) ---
+make_session "$F2" "$SECTION
+
+$ARCH_NA
+$REV_PH"
+make_session "$F" "$SECTION
+
+$ARCH_NA
+$REV_OK"
+out="$(run_end)"; rc=$?
+assert_rc "29: две ◐ → проверена последняя (заполненная), exit 0" 0 "$rc"
+assert_out "29: прочая ◐ упомянута WARN'ом (S98 с плейсхолдером)" "S98_session.md" "$out"
+assert_out "29: текст про непроверенный REVIEW-GATE" "их REVIEW-GATE проверится" "$out"
 
 echo ""
 if [ "$FAILED" -eq 0 ]; then

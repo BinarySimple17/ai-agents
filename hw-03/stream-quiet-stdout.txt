@@ -1,0 +1,4 @@
+**Ответ: 5 клиентов из РФ пришло через рекламные кампании.**
+
+*   **SQL:** `SELECT COUNT(DISTINCT c.customer_id) FROM customers c JOIN orders o ON ... WHERE c.country = 'RU' AND o.campaign_id IS NOT NULL`
+*   **Результат:** 5 уникальных клиентов.

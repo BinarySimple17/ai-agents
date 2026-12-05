@@ -1,0 +1,20 @@
+Ошибка: `TOP` — это синтаксис T-SQL (SQL Server), а не PostgreSQL. В PostgreSQL используется `LIMIT`.
+
+Исправленный запрос:
+
+```sql
+SELECT name FROM customers WHERE country = 'RU' LIMIT 5;
+```
+
+
+**Результат:**
+
+| name |
+|------|
+| Customer 4 |
+| Customer 8 |
+| Customer 12 |
+| Customer 16 |
+| Customer 20 |
+
+Всего найдено: **5** клиентов из России (`country = 'RU'`).
