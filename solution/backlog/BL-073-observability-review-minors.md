@@ -59,8 +59,9 @@ S18, остаток вынесен сюда:
    доступа нет (security §5); при публикации наружу (BL-047) — `${…:?}`.
 3. Таблица §2.3 сверена: серии без эмитентов помечены (S18: `join|step`,
    `cache_hits` — до feat-016); эмитентов не появилось — изменений нет.
-4. `_paused_runs` получил TTL (`clarify_session_ttl_s`, сброс на старте
-   run/resume; тест «брошенная пауза снята»).
+4. `_paused_runs` — retention 2×`clarify_session_ttl_s` (больше TTL чекпойнта,
+   иначе sweep снимал identity в окне позднего resume — S63 review I-1), sweep
+   на старте run/resume; тесты «поздний resume», «снятие после retention».
 5. Integration alerts-гейт: при `OBSERVABILITY_ALERTS=1` отсутствие базовой
    плоскости — `pytest.fail`, не `skip` (skip остался только без флага).
 6. `test_otel_tracer`: `assert paused_at is not None` до арифметики.
