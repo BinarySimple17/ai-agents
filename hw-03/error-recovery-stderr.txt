@@ -1,19 +1,19 @@
-▶ Вопрос: Выполни в точности этот SQL-запрос: SELECT TOP 5 name FROM customers WHERE country = 'RU'. Если запрос упадёт с ошибкой…
+▶ Вопрос: Выполни дословно, ничего не исправляя заранее: SELECT customer_name FROM customers LIMIT 5. Если PostgreSQL вернёт ошиб…
   · agent.retrieve
 ─ Ход 1
-  · qwen3.8-9b · 1497→39 ток · 6.6с · 0.00₽ · первый чанк 6183мс
-  → run_sql: SELECT TOP 5 name FROM customers WHERE country = 'RU'
-  ← ОШИБКА syntax: БД отклонила запрос (syntax): syntax error at or near "5" LINE 1: SELECT * FROM (SELECT TOP 5 name FROM customers WHERE…
+  · qwen3.8-9b · 1359→35 ток · 0.7с · 0.00₽ · первый чанк 344мс
+  → run_sql: SELECT customer_name FROM customers LIMIT 5;
+  ← ОШИБКА syntax: БД отклонила запрос (syntax): column "customer_name" does not exist LINE 1: SELECT * FROM (SELECT customer_name FROM cu…
 ─ Ход 2
-  · qwen3.8-9b · 1614→95 ток · 1.5с · 0.00₽ · первый чанк 185мс
-  → run_sql: SELECT name FROM customers WHERE country = 'RU' LIMIT 5
+  · qwen3.8-9b · 1471→37 ток · 0.6с · 0.00₽ · первый чанк 257мс
+  → run_sql: SELECT name AS customer_name FROM customers LIMIT 5;
   ← 5 строк (усечён: нет)
-    │ name        │
-    │ Customer 4  │
-    │ Customer 8  │
-    │ Customer 12 │
-    │ Customer 16 │
-    │ Customer 20 │
+    │ customer_name │
+    │ Customer 1    │
+    │ Customer 2    │
+    │ Customer 3    │
+    │ Customer 4    │
+    │ Customer 5    │
 ─ Ход 3
-  · qwen3.8-9b · 1817→68 ток · 1.2с · 0.00₽ · первый чанк 199мс
+  · qwen3.8-9b · 1619→103 ток · 1.8с · 0.00₽ · первый чанк 215мс
 ✓ ответ (agent_stream)

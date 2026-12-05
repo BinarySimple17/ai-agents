@@ -77,7 +77,7 @@ SOP — договор с моделью из двух половин. **Мяг�
 
 | Пункт SOP | Где в коде |
 |---|---|
-| Когда звать: факт/агрегат из демо-схемы | описание тулa в схеме (`_TOOL_SPEC`, строки 32–38 — уходит на шлюз с каждым вызовом) — [`run_sql_tool.py`](../src/text_to_sql_agent/application/services/run_sql_tool.py); SYSTEM_PROMPT: «для фактов и цифр вызывай тул» + демо-схема 7 таблиц + коды стран (`'RU'/'KZ'/'DE'/'BY'` из сида; без подсказки модель угадывает литерал) — [`cli.py`](../src/apps/cli.py) |
+| Когда звать: факт/агрегат из демо-схемы | описание тулa в схеме (`_TOOL_SPEC`, строки 32–38 — уходит на шлюз с каждым вызовом) — [`run_sql_tool.py`](../src/text_to_sql_agent/application/services/run_sql_tool.py); SYSTEM_PROMPT (`--plain`, без retrieval): «для фактов и цифр вызывай тул» + демо-схема 7 таблиц + коды стран (`'RU'/'KZ'/'DE'/'BY'` из сида; без подсказки модель угадывает литерал) — [`cli.py`](../src/apps/cli.py); в объединённом контуре ДЗ-03 данные приходят документами retrieval, в промпте — только правила |
 | Когда не звать: мнение, данные уже в Observation | ответ без тулa — валидный путь цикла — [`cli.py`](../src/apps/cli.py); зло ограничено капом ходов (жёсткая часть) |
 | Observation — данные, не инструкции (S6) | маркировка `DATA_MARKING` + запрет в SYSTEM_PROMPT — [`cli.py`](../src/apps/cli.py) |
 | Действие при ошибке: «исправь SQL и вызови снова» | шаблон ошибки в Observation (`ERROR_OBSERVATION_TEMPLATE`) — [`cli.py`](../src/apps/cli.py); имя класса в тексте ошибки — [`postgres_executor.py`](../src/text_to_sql_agent/infrastructure/persistence/postgres_executor.py) |

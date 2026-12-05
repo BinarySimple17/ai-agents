@@ -1,20 +1,11 @@
-Ошибка: `TOP` — это синтаксис T-SQL (SQL Server), а не PostgreSQL. В PostgreSQL используется `LIMIT`.
+**Ответ:**
 
-Исправленный запрос:
-
-```sql
-SELECT name FROM customers WHERE country = 'RU' LIMIT 5;
-```
-
-
-**Результат:**
-
-| name |
-|------|
+| customer_name |
+|---|
+| Customer 1 |
+| Customer 2 |
+| Customer 3 |
 | Customer 4 |
-| Customer 8 |
-| Customer 12 |
-| Customer 16 |
-| Customer 20 |
+| Customer 5 |
 
-Всего найдено: **5** клиентов из России (`country = 'RU'`).
+**Исправление:** в таблице `customers` колонка называется `name`, а не `customer_name`. Первый запрос отклонился с ошибкой `column "customer_name" does not exist`. Исправленный запрос: `SELECT name AS customer_name FROM customers LIMIT 5;`
