@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
+from text_to_sql_agent.application.ports.budget_guard import BudgetGuard
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_GENERATE_SQL_UNAVAILABLE,
     EVENT_GENERATE_SQL_VERDICT,
@@ -59,9 +60,10 @@ State = dict[str, Any]
 def make_generate_sql_node(
     service: GenerateSqlService,
     *,
+    budget_guard: BudgetGuard | None = None,
     tracer: Tracer | None = None,
 ) -> Any:
-    """Фабрика узла generate_sql: сервис наполнения + опциональный трейс."""
+    """Фабрика узла generate_sql: сервис наполнения + ₽-снапшот (BL-082) + трейс."""
 
     def node(state: State) -> dict[str, Any]:
         flags = dict(state.get("route_flags") or {})
@@ -144,6 +146,10 @@ def make_generate_sql_node(
             )
         budget = dict(state.get("budget_used") or {})
         budget["llm_calls"] = (budget.get("llm_calls") or 0) + result.llm_calls
+        if budget_guard is not None:
+            # R6 S15/BL-082: ₽ — снапшот факта; fail генератора ведёт в degrade
+            # (LLM-узел) — гвард ребра увидит кап и даст budget_stop
+            budget["rub"] = round(budget_guard.spent_rub(), 6)
 
         if result.outcome == GenerateSqlOutcome.SQL:
             # Симметричная очистка (ревью S14 Minor-2): RETRYABLE не остаётся

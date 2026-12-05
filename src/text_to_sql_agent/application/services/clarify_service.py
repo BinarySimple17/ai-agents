@@ -30,6 +30,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from text_to_sql_agent.application.ports.llm_provider import (
+    BudgetExceededError,
     LLMProvider,
     LLMProviderError,
     LLMResponse,
@@ -137,6 +138,10 @@ class ClarifyOutcome(StrEnum):
     UNAMBIGUOUS = "unambiguous"  # допущения зафиксированы — дальше план_joins
     CLARIFY = "clarify"  # нужен уточняющий вопрос — interrupt-механика узла
     FAIL = "fail"  # LLM/retrieval недоступны, ретраи исчерпаны — отказ узла
+    # Бюджетный отказ адаптера (₽-кап) — типизированный исход: узел ставит
+    # флаг budget_exceeded → terminal_budget_stop (BL-082, ruling R1 S63).
+    # Не fail: «переформулируйте» вводило бы в заблуждение при исчерпанном ₽.
+    BUDGET_STOP = "budget_stop"
 
 
 class ClarifyVerdict(BaseModel):
@@ -276,6 +281,9 @@ class ClarifyService:
             documents = self._vector_store.search(
                 question, query_embedding, ctx=ctx, top_k=_RETRIEVAL_TOP_K
             )
+        except BudgetExceededError as exc:
+            # Кап сработал ДО вызова — бюджетный терминал, не «retrieval сбой»
+            return self._fail(f"бюджет прогона исчерпан: {exc}", outcome=ClarifyOutcome.BUDGET_STOP)
         except (LLMProviderError, VectorStoreError) as exc:
             return self._fail(f"retrieval недоступен: {exc}")
         context = _context_block(documents)
@@ -302,8 +310,17 @@ class ClarifyService:
             messages = self._messages(question, context, error_text, last_output)
             try:
                 response = self._llm.complete(role, messages, tools=[_CLARIFY_TOOL_SPEC])
+            except BudgetExceededError as exc:
+                # ₽-кап сработал ДО вызова (S03-адаптер): вызов не засчитывается,
+                # отказ — типизированный budget_stop (BL-082); M1-ретрай поверх
+                # исчерпанного бюджета бессмыслен
+                return self._fail(
+                    f"бюджет прогона исчерпан: {exc}",
+                    llm_calls=calls,
+                    outcome=ClarifyOutcome.BUDGET_STOP,
+                )
             except LLMProviderError as exc:
-                # Политика провайдера исчерпана (backoff/breaker/бюджет) — ретрай
+                # Политика провайдера исчерпана (backoff/breaker) — ретрай
                 # M1 поверх неё бессмыслен: честный отказ (S00 правило 8)
                 return self._fail(f"шлюз недоступен: {exc}", llm_calls=calls + 1)
             calls += 1
@@ -377,5 +394,8 @@ class ClarifyService:
         return messages
 
     @staticmethod
-    def _fail(error: str, *, llm_calls: int = 0) -> ClarifyResult:
-        return ClarifyResult(outcome=ClarifyOutcome.FAIL, error=error, llm_calls=llm_calls)
+    def _fail(
+        error: str, *, llm_calls: int = 0, outcome: ClarifyOutcome = ClarifyOutcome.FAIL
+    ) -> ClarifyResult:
+        """Отказ сервиса; ``outcome`` — FAIL или типизированный BUDGET_STOP (BL-082)."""
+        return ClarifyResult(outcome=outcome, error=error, llm_calls=llm_calls)

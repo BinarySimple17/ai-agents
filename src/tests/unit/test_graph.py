@@ -7,6 +7,7 @@ state СИМУЛИРУЮТ кодовое решение будущих сесс
 не ослабляется: routing читает только кодовые поля state.
 """
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -21,6 +22,7 @@ from text_to_sql_agent.application.services.clarify_service import (
     ClarifyOutcome,
     ClarifyResult,
 )
+from text_to_sql_agent.application.services.plan_joins_node import make_plan_joins_node
 from text_to_sql_agent.application.services.stub_nodes import initial_state
 from text_to_sql_agent.application.use_cases.answer_question import AnswerQuestion, FSMResult
 from text_to_sql_agent.domain.entities import TERMINAL_OUTCOMES, Assumption
@@ -333,6 +335,89 @@ class TestGlobalCaps:
         )
         assert final["outcome"] == "budget_stop"
         assert final["visited_nodes"].count("plan_joins") == 1
+
+
+class _BudgetStopClarifyService:
+    """Фейковый сервис clarify: отказ адаптера по ₽-капу (BL-082)."""
+
+    def clarify(self, question: str, *, ctx: Any, permissions: Any = None) -> Any:
+        return SimpleNamespace(
+            outcome="budget_stop", assumptions=[], question=None, error="кап", llm_calls=0
+        )
+
+
+class _BudgetStopPlanService:
+    """Фейковый сервис plan_joins: отказ адаптера по ₽-капу (BL-082)."""
+
+    def plan(
+        self, question: str, *, ctx: Any, permissions: Any = None, retry_context: Any = None
+    ) -> Any:
+        return SimpleNamespace(
+            outcome="budget_stop",
+            error="кап",
+            clarifying_question=None,
+            llm_calls=1,
+            candidate_tables=[],
+            hit_edge_ids=[],
+        )
+
+
+def _clarify_passthrough_node(state: dict[str, Any]) -> dict[str, Any]:
+    return {"clarify_question": None, "route_flags": {}, "error": None}
+
+
+def test_budget_flag_name_matches_routing() -> None:
+    """Дубли флага в application (границы слоёв) совпадают с routing (BL-082)."""
+    from text_to_sql_agent.application.services.clarify_node import (
+        BUDGET_EXCEEDED_FLAG as CLARIFY_BUDGET_FLAG,
+    )
+    from text_to_sql_agent.application.services.plan_joins_node import (
+        BUDGET_EXCEEDED_FLAG as PLAN_BUDGET_FLAG,
+    )
+    from text_to_sql_agent.orchestration.routing import FLAG_BUDGET_EXCEEDED
+
+    assert CLARIFY_BUDGET_FLAG == PLAN_BUDGET_FLAG == FLAG_BUDGET_EXCEEDED
+
+
+class TestBudgetStopInsideNode:
+    """BL-082 (ruling R1 S63): отказ ₽-капа ВНУТРИ узла — budget_stop, не fail.
+
+    До фикса clarify-отказ уходил в terminal_clarification, plan_joins — в
+    terminal_fail с пользовательским «переформулируйте» (вводящий в заблуждение
+    текст вместо честного бюджетного терминала).
+    """
+
+    def test_clarify_budget_stop_is_honest_terminal(self) -> None:
+        runner = build_fsm_runner(
+            caps=CAPS,
+            checkpointer=MemorySaver(),
+            deadline_s=90.0,
+            recursion_limit=50,
+            node_overrides={
+                "resolve_access": _rights_passing_node,
+                "clarify": make_clarify_node(_BudgetStopClarifyService(), LangGraphInterruptGate()),
+            },
+        )
+        final = runner.run(initial_state(QUESTION, user_id="u_analyst"), thread_id="t-cap-clarify")
+        assert final["outcome"] == "budget_stop"
+        assert final["incomplete"] is True
+
+    def test_plan_joins_budget_stop_is_honest_terminal(self) -> None:
+        runner = build_fsm_runner(
+            caps=CAPS,
+            checkpointer=MemorySaver(),
+            deadline_s=90.0,
+            recursion_limit=50,
+            node_overrides={
+                "resolve_access": _rights_passing_node,
+                "clarify": _clarify_passthrough_node,
+                "plan_joins": make_plan_joins_node(_BudgetStopPlanService()),
+            },
+        )
+        final = runner.run(initial_state(QUESTION, user_id="u_analyst"), thread_id="t-cap-plan")
+        assert final["outcome"] == "budget_stop"
+        assert final["incomplete"] is True
+        assert "plan_joins" in final["visited_nodes"]
 
 
 class TestProbeBranch:

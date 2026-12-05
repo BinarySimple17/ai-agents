@@ -346,10 +346,18 @@ def build_container(
         # заглушки остаются для юнит-тестов каркаса (test_graph строит граф сам)
         node_overrides={
             "resolve_access": make_resolve_access_node(resolve_access_service, tracer=tracer),
-            "clarify": make_clarify_node(clarify_service, LangGraphInterruptGate(), tracer=tracer),
-            "plan_joins": make_plan_joins_node(plan_joins_service, tracer=tracer),
+            # BL-082 (R6 S15): ₽-снапшот — во всех LLM-узлах: llm_guard ребра
+            # видит кап, сработавший внутри узла, и даёт terminal_budget_stop
+            "clarify": make_clarify_node(
+                clarify_service, LangGraphInterruptGate(), budget_guard=budget_guard, tracer=tracer
+            ),
+            "plan_joins": make_plan_joins_node(
+                plan_joins_service, budget_guard=budget_guard, tracer=tracer
+            ),
             "build_skeleton": make_build_skeleton_node(tracer=tracer),
-            "generate_sql": make_generate_sql_node(generate_sql_service, tracer=tracer),
+            "generate_sql": make_generate_sql_node(
+                generate_sql_service, budget_guard=budget_guard, tracer=tracer
+            ),
             # S14/feat-014: execute_sql — исполнение S13 + probe COUNT при 0 строк
             # (маршрут — routing.route_execute_sql: дефект → degrade, ошибка →
             # diagnose_error, потерянный джойн → diagnose_error, пусто → compact_result)
@@ -357,7 +365,9 @@ def build_container(
             # S14/feat-014: diagnose_error — разбор + назначение ретрая генератору
             # (диагноз qwen/cheap; futile-классы — код без LLM; замыкает цикл
             # самокоррекции ADR-002 §4: generate → validate → execute → diagnose → generate)
-            "diagnose_error": make_diagnose_error_node(diagnose_service, tracer=tracer),
+            "diagnose_error": make_diagnose_error_node(
+                diagnose_service, budget_guard=budget_guard, tracer=tracer
+            ),
             # S15/feat-015: компакт (код) → объяснение (strong) → done; отказ
             # правами — degrade (формулировка mid + шаблон-fallback) → degrade-
             # терминал; ₽-снапшот budget_guard (R6) в обоих узлах

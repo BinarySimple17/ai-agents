@@ -4,10 +4,13 @@
 LLM-концепций (S00 «Запрещено», самопроверка grep по `domain/`). pydantic в портах
 допустим — базовая лексика проекта (ARCH-GATE S03, note Q2).
 
-Ошибки стыка типизированы: оркестратор (S04+) матчит `CircuitOpenError` /
-`BudgetExceededError` на терминал `degrade` (ADR-007 §4.3, M6 — деградацию решает
-FSM, не провайдер). Бюджетный учёт — порт `BudgetGuard` (S15); до S15 кап-предохранитель
-резидент в адаптере `infrastructure/llm/openai_provider.py` (решение ARCH-GATE S03).
+Ошибки стыка типизированы: `CircuitOpenError`/прочие `LLMProviderError` →
+терминал `degrade`, а `BudgetExceededError` (₽-кап сработал ДО вызова) →
+терминал `budget_stop` (ADR-007 §4.1/§4.3; use case и узлы, BL-082): «неполное
+не выдаётся за полное», «переформулируйте» при пустом ₽ вводило бы в
+заблуждение. Деградацию решает FSM, не провайдер. Бюджетный учёт — порт
+`BudgetGuard` (S15); кап-предохранитель резидентно живёт в адаптере
+`infrastructure/llm/openai_provider.py` (решение ARCH-GATE S03).
 """
 
 from collections.abc import Iterator, Mapping, Sequence

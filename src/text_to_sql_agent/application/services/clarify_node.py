@@ -26,6 +26,7 @@ ARCH-GATE S08):
 from typing import Any
 from uuid import uuid4
 
+from text_to_sql_agent.application.ports.budget_guard import BudgetGuard
 from text_to_sql_agent.application.ports.interrupt_gate import InterruptGate
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_CLARIFY_UNAVAILABLE,
@@ -43,12 +44,22 @@ from text_to_sql_agent.domain.entities import Assumption, RunContext, Trace
 # (прецедент IDENTITY_FAILED_FLAG / FLAG_IDENTITY_FAILED S05)
 CLARIFICATION_NEEDED_FLAG = "clarification_needed"
 
+# BL-082 (ruling R1 S63): ₽-кап сработал внутри узла — флаг ведёт в
+# terminal_budget_stop (одна ветка make_guarded_route). Дублирует
+# routing.FLAG_BUDGET_EXCEEDED, совпадение строк гвардит тест.
+BUDGET_EXCEEDED_FLAG = "budget_exceeded"
+
 # Фиксированные сообщения отказов (S9-политика: пользовательский текст без
 # деталей инфраструктуры — host/роль БД/имена моделей; ревью S05 Important-1)
 _CLARIFY_UNAVAILABLE_MESSAGE = (
     "не удалось оценить однозначность вопроса — переформулируйте его подробнее"
 )
 _EMPTY_ANSWER_MESSAGE = "ответ на уточняющий вопрос пуст — запрос отклонён (fail-closed)"
+# Бюджетный терминал (BL-082): пользователь получает честный текст исчерпания
+# ₽-капа — не предложение переформулировать
+_BUDGET_STOP_MESSAGE = (
+    "бюджет запроса исчерпан — ответ не может быть построен полностью; повторите запрос позже"
+)
 _IDENTITY_MISSING_MESSAGE = "идентификация не пройдена — запрос отклонён (fail-closed)"
 _EMPTY_QUESTION_MESSAGE = "вопрос пуст — сформулируйте его подробнее"
 
@@ -59,9 +70,15 @@ def make_clarify_node(
     service: ClarifyService,
     gate: InterruptGate,
     *,
+    budget_guard: BudgetGuard | None = None,
     tracer: Tracer | None = None,
 ) -> Any:
-    """Фабрика узла clarify: сервис + InterruptGate (+ опциональный трейс)."""
+    """Фабрика узла clarify: сервис + InterruptGate (+ ₽-снапшот, трейс).
+
+    ``budget_guard`` (BL-082/R6 S15) — read-side снапшот расхода ₽: узел пишет
+    ``budget_used.rub`` фактом адаптера, чтобы llm_guard следующего узла видел
+    кап; бюджетный отказ сервиса → флаг budget_exceeded → terminal_budget_stop.
+    """
 
     def node(state: State) -> dict[str, Any]:
         flags = dict(state.get("route_flags") or {})
@@ -134,6 +151,23 @@ def make_clarify_node(
             )
         budget = dict(state.get("budget_used") or {})
         budget["llm_calls"] = (budget.get("llm_calls") or 0) + result.llm_calls
+        if budget_guard is not None:
+            # R6 S15: ₽ — снапшот фактического расхода (не пересчёт матрицей)
+            budget["rub"] = round(budget_guard.spent_rub(), 6)
+
+        if result.outcome == ClarifyOutcome.BUDGET_STOP:
+            # BL-082: кап сработал внутри узла — честный бюджетный терминал,
+            # не «переформулируйте» (fail) и не clarification
+            return {
+                "clarify_question": None,
+                "route_flags": {
+                    **flags,
+                    CLARIFICATION_NEEDED_FLAG: False,
+                    BUDGET_EXCEEDED_FLAG: True,
+                },
+                "error": {"class": "budget_stop", "message": _BUDGET_STOP_MESSAGE},
+                "budget_used": budget,
+            }
 
         if result.outcome == ClarifyOutcome.UNAMBIGUOUS:
             return {

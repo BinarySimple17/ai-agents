@@ -398,6 +398,12 @@ def make_guarded_route(
     """
 
     def guarded(state: State) -> str:
+        # BL-082 (ruling R1 S63): отказ ₽-капа ВНУТРИ узла — флаг budget_exceeded
+        # от узла (clarify/plan_joins/check_cost) — всегда терминал budget_stop,
+        # на любом ребре: без этой ветки plan_joins-отказ уходил в terminal_fail,
+        # clarify — в terminal_clarification («переформулируйте» при пустом ₽).
+        if (state.get("route_flags") or {}).get(FLAG_BUDGET_EXCEEDED):
+            return "terminal_budget_stop"
         decision = route(state)
         if decision in llm_targets:
             stop = llm_guard(state, caps)
