@@ -24,7 +24,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-
 # Узлы FSM (state-agent.md, «Содержательные узлы») → бизнес-этап для строки
 # прогресса. Неизвестный узел показываем как есть: выдумывать текст нельзя.
 STAGE_LABELS: dict[str, str] = {
