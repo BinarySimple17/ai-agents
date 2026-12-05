@@ -38,6 +38,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from text_to_sql_agent.composition.answer_contract import (
+    API_BOUNDARY_ERROR_CODE,
+    API_BOUNDARY_ERROR_MESSAGE,
     API_BOUNDARY_FAIL_EVENT,
     GRAPH_NODE_EVENT,
     GUARDRAIL_BLOCK_EVENT,
@@ -350,8 +352,9 @@ def _start_run(
                     outcome["result"] = runtime.resume(resume_answer, thread_id=thread_id)
         except BaseException as exc:  # noqa: BLE001 — catch-all границы API (BL-047)
             outcome["error"] = exc
-            # I2 ревью S50: операторский след — класс ошибки и thread_id, без
-            # message/PII; пользователю уйдёт фиксированный fail-контракт.
+            # I2 ревью S50 / BL-072.7: трейсбек — только операторский лог
+            # (arg-ы без вопроса/строк); событие — без message/PII
+            _LOGGER.exception("agent-api: прогон упал на границе API (thread_id=%s)", thread_id)
             _record_boundary_fail(runtime, thread_id, exc)
         finally:
             events.put(_SENTINEL)
@@ -362,6 +365,9 @@ def _start_run(
         thread.start()
     except Exception as exc:  # старт не удался — слот освободить, отдать fail
         outcome["error"] = exc
+        # BL-072.6: «след на любой границе» — сбой старта тоже операторское событие
+        _LOGGER.exception("agent-api: не удалось стартовать прогон (thread_id=%s)", thread_id)
+        _record_boundary_fail(runtime, thread_id, exc)
         events.put(_SENTINEL)
         runtime.release_run()
         thread = None
@@ -397,7 +403,7 @@ def _stream_run(handle: _RunHandle, runtime: AppRuntime, *, thread_id: str) -> I
         _LOGGER.exception("agent-api: не удалось собрать терминальный SSE-кадр")
         yield _sse_frame(
             EVENT_ERROR,
-            {"code": "internal_error", "message": "прогон прерван на границе API"},
+            {"code": API_BOUNDARY_ERROR_CODE, "message": API_BOUNDARY_ERROR_MESSAGE},
         )
 
 
@@ -454,8 +460,9 @@ def _terminal_frame(outcome: dict[str, Any], *, thread_id: str) -> str:
             },
         )
     if result.outcome is None:
-        # Контракт `ResultEvent.outcome` терминален и не-null: дефект use case —
-        # честный fail, а не кадр с outcome=null (минор ревью S50).
+        # Защита от будущих типов результата (BL-072.1): сегодня `paused` уже
+        # покрывает outcome=None, но `ResultEvent.outcome` контрактно терминален
+        # и не-null — ветка страхует инвариант честным fail, а не кадром null.
         return _sse_frame(
             EVENT_RESULT,
             build_fail_contract(thread_id=thread_id, error_class="missing_outcome"),

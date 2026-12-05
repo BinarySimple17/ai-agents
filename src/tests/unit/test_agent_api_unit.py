@@ -6,6 +6,7 @@
 """
 
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -412,6 +413,12 @@ def test_unhandled_run_exception_becomes_fail_contract(tmp_path: Path) -> None:
     assert "boom" not in contract["error"]["message"]
     # I2 ревью S50: оператору — событие границы с классом ошибки, без message.
     assert "api.boundary_fail" in container.tracer.names()
+    # BL-072.3: payload закреплён точно — {error_class, thread_id}, без текста
+    boundary = [t for t in container.tracer.events if t.event == "api.boundary_fail"]
+    assert boundary
+    assert set(boundary[-1].payload) == {"error_class", "thread_id"}
+    assert boundary[-1].payload["error_class"] == "RuntimeError"
+    assert "boom" not in json.dumps(boundary[-1].payload, ensure_ascii=False)
 
 
 def test_worker_releases_slot_without_stream_consumption(tmp_path: Path) -> None:
@@ -427,6 +434,54 @@ def test_worker_releases_slot_without_stream_consumption(tmp_path: Path) -> None
     assert handle.thread is not None
     assert _wait_for_slot(runtime), "прогон не освободил слот без чтения SSE"
     assert container.answer_question.calls[0][0] == "run"
+
+
+def test_ask_endpoint_starts_run_before_body_is_consumed(tmp_path: Path) -> None:
+    """BL-072.2: endpoint-level C1 — прогон стартует в хендлере, не в генераторе.
+
+    Тело SSE не итерируется вовсе: `answer_question.calls` уже содержит «run»,
+    слот освобождён. Откат проводки (старт внутри генератора) делает тест красным.
+    """
+    result = _result(
+        "done",
+        state={"final_answer": _DONE_ANSWER, "trace_id": "trace-1", "visited_nodes": []},
+    )
+    runtime, container = _runtime(tmp_path, [result], delay_s=0.05)
+    with TestClient(create_app(runtime=runtime)) as client:
+        with client.stream(
+            "POST", "/ask", json={"question": "вопрос"}, headers=_auth()
+        ) as response:
+            assert response.status_code == 200
+            # Тело не читаем: выходим из контекста сразу после заголовков.
+        assert _wait_for_slot(runtime), "слот не освобождён без чтения тела SSE"
+    assert container.answer_question.calls
+    assert container.answer_question.calls[0][0] == "run"
+
+
+def test_thread_start_failure_is_traced_and_slot_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BL-072.6: сбой старта потока — операторский след, слот освобождён, fail."""
+
+    runtime, container = _runtime(tmp_path, [_result("done")])
+
+    class _ExplodingThread:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            pass
+
+        def start(self) -> None:
+            raise RuntimeError("start failed")
+
+    # Патчим ПОСЛЕ сборки рантайма: OTel-экспортёр создаёт свои пулы на старте.
+    monkeypatch.setattr(threading, "Thread", _ExplodingThread)
+    assert runtime.try_acquire_run()
+    handle = _start_run(runtime, thread_id="thread-1", user_id=_USER, question="вопрос")
+    assert handle.thread is None
+    assert isinstance(handle.outcome["error"], RuntimeError)
+    assert _wait_for_slot(runtime), "слот не освобождён при сбое старта потока"
+    boundary = [t for t in container.tracer.events if t.event == "api.boundary_fail"]
+    assert boundary and boundary[-1].payload["thread_id"] == "thread-1"
+    assert "start failed" not in json.dumps(boundary[-1].payload, ensure_ascii=False)
 
 
 def test_heartbeat_frames_keep_stream_alive_during_slow_run(tmp_path: Path) -> None:
