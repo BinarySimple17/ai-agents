@@ -72,6 +72,22 @@ ALLOWED_FUNCTIONS: frozenset[str] = frozenset(
     }
 )
 
+# Подсказки PostgreSQL для диалектных форм, которые sqlglot-парсер (read="postgres")
+# принимает, а PostgreSQL не исполняет (S62, BL-086: YEAR(...) в q09). Сообщение
+# actionable: модель чинит SQL по нему в retry, а не угадывает (ruling R1).
+# Имена — канонические sqlglot (lowercase) из SqlAudit.functions.
+DIALECT_FUNCTION_HINTS: dict[str, str] = {
+    "year": "EXTRACT(YEAR FROM <дата>)",
+    "month": "EXTRACT(MONTH FROM <дата>)",
+    "day": "EXTRACT(DAY FROM <дата>)",
+    "hour": "EXTRACT(HOUR FROM <время>)",
+    "minute": "EXTRACT(MINUTE FROM <время>)",
+    "second": "EXTRACT(SECOND FROM <время>)",
+    "week": "EXTRACT(WEEK FROM <дата>)",
+    "quarter": "EXTRACT(QUARTER FROM <дата>)",
+    "date": "CAST(<значение> AS date)",
+}
+
 # Мир агента — публичная схема (ADR-005 рубеж 3: pg_catalog/information_schema/
 # agent_* и прочие — «не существуют для агента»; deny-by-default: квалификация
 # любой другой схемой — отказ, один SELECT не утаскивает топологию БД).
@@ -324,9 +340,19 @@ def _check_into(audit: SqlAudit, issues_denied: list[str]) -> None:
 
 
 def _check_functions(audit: SqlAudit, issues: list[str]) -> None:
-    """Allow-list функций (план правило 2): неизвестная — отказ, не «пропустили»."""
+    """Allow-list функций (план правило 2): неизвестная — отказ, не «пропустили».
+
+    S62 (BL-086): для известных не-Postgres форм (YEAR/MONTH/DATE(...)) сообщение
+    actionable — называет эквивалент PostgreSQL (EXTRACT/CAST), иначе retry
+    детерминированно повторяет ту же ошибку (ruling R1 ARCH-GATE S62).
+    """
     for name in audit.functions:
-        if name not in ALLOWED_FUNCTIONS:
+        if name in ALLOWED_FUNCTIONS:
+            continue
+        hint = DIALECT_FUNCTION_HINTS.get(name)
+        if hint is not None:
+            issues.append(f"функция {name}(…) не поддерживается PostgreSQL — используйте {hint}")
+        else:
             issues.append(
                 f"функция {name} вне allow-list — разрешены только аналитические "
                 "функции из фиксированного списка"
@@ -702,7 +728,9 @@ def _check_fanout(
                     "стороны, GROUP BY по ключу не спасает): посчитай агрегат "
                     "в подзапросе до джойна (предагрегация); если вопрос про "
                     "отдельные значения — верни колонку и ключ без агрегации, "
-                    "GROUP BY не нужен"
+                    "GROUP BY не нужен; если вопрос про меру позиций — агрегируй "
+                    "колонки стороны «n» (количество × цену позиции), а не "
+                    "атрибут стороны «1»"
                 )
             if message not in seen:
                 seen.add(message)

@@ -421,6 +421,50 @@ class TestFunctionAllowList:
         assert result.verdict.outcome is ValidationOutcome.OK
 
 
+class TestDialectFunctions:
+    """S62 (BL-086): не-Postgres формы дат отсекаются ДО execute с actionable-текстом.
+
+    Предпосылка S60 «validate_sql пропустил YEAR» на HEAD не воспроизводится —
+    форм-отказ уже есть; задача сессии — сообщение с подсказкой (ruling R1
+    canon-check S62), поэтому тест ассертит ТЕКСТ, а не только факт отказа.
+    """
+
+    @pytest.mark.parametrize(
+        ("call", "hint"),
+        [
+            ("YEAR(orders.created_at)", "EXTRACT(YEAR"),
+            ("MONTH(orders.created_at)", "EXTRACT(MONTH"),
+            ("DATE(orders.created_at)", "CAST("),
+        ],
+    )
+    def test_non_postgres_date_forms_get_actionable_hint(self, call: str, hint: str):
+        result = _validate(
+            f"SELECT {call} FROM orders INNER JOIN customers ON orders.customer_id = customers.id"
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        issues = result.verdict.issues
+        assert any(hint in issue for issue in issues), issues
+
+    def test_extract_form_stays_allowed(self):
+        result = _validate(
+            "SELECT extract(year FROM orders.created_at) FROM orders "
+            "INNER JOIN customers ON orders.customer_id = customers.id"
+        )
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+
+class TestAliasHint:
+    """S62: псевдоним, не объявленный скелетом, — отказ с подсказкой полного имени."""
+
+    def test_undeclared_alias_hint_names_full_table(self):
+        # q09-форма: модель пишет c.name, скелет объявляет customers.name без алиаса
+        result = _validate(
+            "SELECT c.name FROM orders INNER JOIN customers ON orders.customer_id = customers.id"
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert any("полное имя таблицы" in issue for issue in result.verdict.issues)
+
+
 class TestNestedTraversal:
     """Обход вложенности: CTE/UNION/подзапросы/LATERAL — те же правила (план Task 1)."""
 
