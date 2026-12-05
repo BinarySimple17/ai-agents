@@ -1,89 +1,89 @@
 ▶ вопрос: Сколько клиентов из РФ пришло из рекламных кампаний всего?
-t=   0.06s  agent.start mode=agent
-t=   0.11s  agent.retrieve docs=8 sources=['few_shot:заказы-из-РФ', 'glossary:справочник стран', 'few_shot:выручка-по-кампаниям', 'glossary:клиент из РФ', 'glossary:заказ вне кампании', 'few_shot:топ-клиентов', 'ddl:campaigns', 'ddl:customers']
-t=   0.11s  agent.round call=1
-t=   1.18s  agent.tool_call name=run_sql sql=SELECT COUNT(DISTINCT c.customer_id) AS clients_count
+t=   0.03s  agent.start mode=agent
+t=   2.60s  agent.retrieve docs=8 sources=['few_shot:заказы-из-РФ', 'glossary:справочник стран', 'few_shot:выручка-по-кампаниям', 'glossary:клиент из РФ', 'glossary:заказ вне кампании', 'few_shot:топ-клиентов', 'ddl:campaigns', 'ddl:customers']
+t=   2.60s  agent.round call=1
+t=   9.42s  agent.tool_call name=run_sql sql=SELECT COUNT(DISTINCT c.customer_id) AS clients_count
 FROM customers c
 JOIN orders o ON o.customer_id = c.customer_id
 WHERE c.country = 'RU'
   AND o.campaign_id IS NOT NULL;
-t=   1.19s  agent.observation ok=True row_count=1
-t=   1.19s  agent.round call=2
-t=   1.36s  chunk#   1: **
-t=   1.41s  chunk#   2: Ответ
-t=   1.41s  chunk#   3: :
-t=   1.46s  chunk#   4:  
-t=   1.46s  chunk#   5: 5
-t=   1.46s  chunk#   6:  клиентов
-t=   1.46s  chunk#   7:  из
-t=   1.51s  chunk#   8:  РФ
-t=   1.51s  chunk#   9:  при
-t=   1.56s  chunk#  10: шло
-t=   1.56s  chunk#  11:  через
-t=   1.61s  chunk#  12:  реклам
-t=   1.61s  chunk#  13: ные
-t=   1.61s  chunk#  14:  кампании
-t=   1.61s  chunk#  15: .**
-t=   1.66s  chunk#  16: 
+t=   9.43s  agent.observation ok=True row_count=1
+t=   9.43s  agent.round call=2
+t=   9.59s  chunk#   1: **
+t=   9.64s  chunk#   2: Ответ
+t=   9.64s  chunk#   3: :
+t=   9.68s  chunk#   4:  
+t=   9.68s  chunk#   5: 5
+t=   9.68s  chunk#   6:  клиентов
+t=   9.68s  chunk#   7:  из
+t=   9.72s  chunk#   8:  РФ
+t=   9.72s  chunk#   9:  при
+t=   9.77s  chunk#  10: шло
+t=   9.77s  chunk#  11:  через
+t=   9.81s  chunk#  12:  реклам
+t=   9.81s  chunk#  13: ные
+t=   9.81s  chunk#  14:  кампании
+t=   9.81s  chunk#  15: .**
+t=   9.85s  chunk#  16: 
 
 
-t=   1.66s  chunk#  17: *
-t=   1.70s  chunk#  18:   
-t=   1.75s  chunk#  19:  **
-t=   1.75s  chunk#  20: SQL
-t=   1.80s  chunk#  21: :**
-t=   1.80s  chunk#  22:  `
-t=   1.80s  chunk#  23: SELECT
-t=   1.80s  chunk#  24:  COUNT
-t=   1.85s  chunk#  25: (D
-t=   1.85s  chunk#  26: IST
-t=   1.85s  chunk#  27: INCT
-t=   1.85s  chunk#  28:  c
-t=   1.90s  chunk#  29: .customer
-t=   1.90s  chunk#  30: _id
-t=   1.90s  chunk#  31: )
-t=   1.90s  chunk#  32:  FROM
-t=   1.95s  chunk#  33:  customers
-t=   1.95s  chunk#  34:  c
-t=   1.95s  chunk#  35:  JOIN
-t=   1.95s  chunk#  36:  orders
-t=   2.00s  chunk#  37:  o
-t=   2.00s  chunk#  38:  ON
-t=   2.00s  chunk#  39:  ...
-t=   2.06s  chunk#  40:  WHERE
-t=   2.06s  chunk#  41:  c
-t=   2.06s  chunk#  42: .country
-t=   2.06s  chunk#  43:  =
-t=   2.11s  chunk#  44:  '
-t=   2.11s  chunk#  45: RU
-t=   2.11s  chunk#  46: '
-t=   2.11s  chunk#  47:  AND
-t=   2.16s  chunk#  48:  o
-t=   2.16s  chunk#  49: .c
-t=   2.16s  chunk#  50: ampaign
-t=   2.16s  chunk#  51: _id
-t=   2.21s  chunk#  52:  IS
-t=   2.21s  chunk#  53:  NOT
-t=   2.21s  chunk#  54:  NULL
-t=   2.21s  chunk#  55: `
-t=   2.26s  chunk#  56: 
+t=   9.85s  chunk#  17: *
+t=   9.89s  chunk#  18:   
+t=   9.94s  chunk#  19:  **
+t=   9.94s  chunk#  20: SQL
+t=   9.98s  chunk#  21: :**
+t=   9.98s  chunk#  22:  `
+t=   9.98s  chunk#  23: SELECT
+t=   9.98s  chunk#  24:  COUNT
+t=  10.02s  chunk#  25: (D
+t=  10.02s  chunk#  26: IST
+t=  10.02s  chunk#  27: INCT
+t=  10.02s  chunk#  28:  c
+t=  10.07s  chunk#  29: .customer
+t=  10.07s  chunk#  30: _id
+t=  10.07s  chunk#  31: )
+t=  10.07s  chunk#  32:  FROM
+t=  10.11s  chunk#  33:  customers
+t=  10.11s  chunk#  34:  c
+t=  10.11s  chunk#  35:  JOIN
+t=  10.11s  chunk#  36:  orders
+t=  10.15s  chunk#  37:  o
+t=  10.15s  chunk#  38:  ON
+t=  10.15s  chunk#  39:  ...
+t=  10.20s  chunk#  40:  WHERE
+t=  10.20s  chunk#  41:  c
+t=  10.20s  chunk#  42: .country
+t=  10.20s  chunk#  43:  =
+t=  10.24s  chunk#  44:  '
+t=  10.24s  chunk#  45: RU
+t=  10.24s  chunk#  46: '
+t=  10.24s  chunk#  47:  AND
+t=  10.28s  chunk#  48:  o
+t=  10.28s  chunk#  49: .c
+t=  10.28s  chunk#  50: ampaign
+t=  10.28s  chunk#  51: _id
+t=  10.33s  chunk#  52:  IS
+t=  10.33s  chunk#  53:  NOT
+t=  10.33s  chunk#  54:  NULL
+t=  10.33s  chunk#  55: `
+t=  10.37s  chunk#  56: 
 
-t=   2.26s  chunk#  57: *
-t=   2.26s  chunk#  58:   
-t=   2.26s  chunk#  59:  **
-t=   2.30s  chunk#  60: Р
-t=   2.35s  chunk#  61: ез
-t=   2.35s  chunk#  62: ульт
-t=   2.36s  chunk#  63: ат
-t=   2.36s  chunk#  64: :**
-t=   2.40s  chunk#  65:  
-t=   2.40s  chunk#  66: 5
-t=   2.40s  chunk#  67:  уника
-t=   2.46s  chunk#  68: льных
-t=   2.46s  chunk#  69:  клиентов
-t=   2.46s  chunk#  70: .
-t=   2.46s  agent.answer source=agent_stream
-t=   2.46s  chunk#  71: 
+t=  10.37s  chunk#  57: *
+t=  10.37s  chunk#  58:   
+t=  10.37s  chunk#  59:  **
+t=  10.41s  chunk#  60: Р
+t=  10.46s  chunk#  61: ез
+t=  10.46s  chunk#  62: ульт
+t=  10.46s  chunk#  63: ат
+t=  10.46s  chunk#  64: :**
+t=  10.50s  chunk#  65:  
+t=  10.50s  chunk#  66: 5
+t=  10.50s  chunk#  67:  уника
+t=  10.55s  chunk#  68: льных
+t=  10.55s  chunk#  69:  клиентов
+t=  10.55s  chunk#  70: .
+t=  10.55s  agent.answer source=agent_stream
+t=  10.55s  chunk#  71: 
 
-t=   2.46s  [ИТОГ] "**Ответ: 5 клиентов из РФ пришло через рекламные кампании.**\n\n*   **SQL:** `SELECT COUNT(DISTINCT c.customer_id) FROM customers c JOIN orders o ON ... WHERE c.country = 'RU' AND o.campaign_id IS NOT NULL`\n*   **Результат:** 5 уникальных клиентов."
-итого: 71 чанков за 2.5с
+t=  10.55s  [ИТОГ] "**Ответ: 5 клиентов из РФ пришло через рекламные кампании.**\n\n*   **SQL:** `SELECT COUNT(DISTINCT c.customer_id) FROM customers c JOIN orders o ON ... WHERE c.country = 'RU' AND o.campaign_id IS NOT NULL`\n*   **Результат:** 5 уникальных клиентов."
+итого: 71 чанков за 10.5с
