@@ -58,10 +58,13 @@
 Не подтверждено живым прогоном:
 
 - **q09 → `done`**: шлюз routerai.ru отдавал `503` на `/embeddings`
-  (retrieval/clarify падали — `clarify_unavailable`), в окнах доступности
-  gpt-oss-20b дважды выдал `SUM(orders.total)` поверх 1:n даже после
-  actionable-подсказки (дальше — `generate_sql_unavailable`/повторный отказ).
-  Live-проверка выручки: gold SQL — books 40059.00, electronics 39056.00,
+  (retrieval/clarify падали — `clarify_unavailable`). В окне доступности
+  gpt-oss-20b с новым промптом выдал **корректную метрику и диалект**:
+  `SUM(order_items.quantity * order_items.unit_price)` +
+  `EXTRACT(YEAR FROM orders.order_date) = 2025`; единственный дефект —
+  отсутствующий `GROUP BY` для `products.category`. `validate_sql` вернул `ok`
+  (пробел — BL-089), `execute_sql` упал по syntax 3 раза → degrade
+  `cause=generator`. Gold-выручка: books 40059.00, electronics 39056.00,
   home 42263.00, sports 44328.00 (agent_ro+RLS, u_logist).
 - Сопутствующие находки вынесены: BL-089 (валидатор не проверяет полноту
   GROUP BY — q16/q09), BL-088 (clarify-парафраз схемного вопроса), BL-087

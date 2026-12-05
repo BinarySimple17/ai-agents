@@ -46,8 +46,13 @@ WHERE …
 
 ## Evidence
 
-- S62: `state.validation.issues` живого q09 — только fan-out, GROUP BY-дефект
-  не отмечен; `state.sql` без GROUP BY.
+- S62 (live q09, окно доступности шлюза): SQL
+  `SELECT products.category, SUM(order_items.quantity * order_items.unit_price)
+  … WHERE … EXTRACT(YEAR FROM orders.order_date) = 2025` — `validation.outcome=ok`,
+  `issues=[]`; затем `execute_sql` → PG error `column "products.category" must
+  appear in the GROUP BY clause`; diagnose `syntax` ×3 → degrade `generator`.
+- S62 (первый q09 live): та же дыра при `SUM(orders.total)` — validator отметил
+  только fan-out, GROUP BY-дефект нет.
 
 ## Закрытие (заполняется при закрытии)
 
