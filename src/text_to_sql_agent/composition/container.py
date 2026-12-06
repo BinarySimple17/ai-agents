@@ -94,11 +94,11 @@ class Container:
     # Права как публичный доступ CLI (S31 Task 3): снапшот прав прогона для
     # схемы промпта — ТЕ ЖЕ экземпляр и канал, что у тула и resolve_access
     permission_store: PermissionStore
-    # Ревизия каталога мира (S70/BL-067 0.4): A′ под тем же planner-DSN и той же
-    # схемой Settings, что у permission_store; проба в '*'-сцене validate_sql
+    # Ревизия каталога мира (S70/BL-067 0.4): скоуп — planner/control, колонки —
+    # канал каталога (single: planner; split: AGENT_CATALOG_DSN); схема Settings
     catalog_revision: CatalogRevision
-    # Интроспекция колонок (S71/BL-067 0.3): отдельный порт data plane; тот же
-    # planner-DSN и схема — каталог колонок и ревизия из одного среза (R5)
+    # Интроспекция колонок (S71/BL-067 0.3): отдельный порт data plane; канал
+    # каталога и схема — каталог и ревизия читают один срез (R5/S75 R1)
     columns_catalog: ColumnsCatalog
     resolve_access_service: ResolveAccessService
     # Писатель трейса (S49/feat-026, BL-021): None — DB-канал выключен Settings;
@@ -190,10 +190,10 @@ def build_container(
     сервисы со швом бюджета Q7). `executor` — инъекция SQLExecutor (S14: узел
     execute_sql в FSM — юнит-тесты без БД; None → PostgresExecutor agent_ro).
     `catalog_revision` — инъекция фейка ревизии каталога (S70/BL-067 0.4; None →
-    PgCatalogRevision с ТЕМ ЖЕ planner-DSN и схемой, что у `permission_store` —
-    пин режима видимости R5). `columns_catalog` — инъекция фейка интроспекции
-    колонок (S71/BL-067 0.3; None → PgColumnsCatalog с тем же planner-DSN и
-    схемой — каталог колонок и ревизия читают один срез).
+    PgCatalogRevision: скоуп `agent_data_sources` — planner/control, колонки —
+    канал каталога (single: planner; split: `AGENT_CATALOG_DSN`), пин R5).
+    `columns_catalog` — инъекция фейка интроспекции колонок (S71/BL-067 0.3;
+    None → PgColumnsCatalog на том же канале каталога и схеме — один срез).
 
     `tracer_sinks` — дополнительные приёмники событий (S18: OTel-спаны и
     JSON-логи) в порядке цепочки; `run_finalizers` — приёмники снимка

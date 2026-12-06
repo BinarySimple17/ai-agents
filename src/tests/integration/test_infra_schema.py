@@ -15,6 +15,8 @@ from pathlib import Path
 import psycopg
 import pytest
 
+from tests.unit.test_role_planes import CONTROL_ROLES_AUTH_BOUNDARY
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -343,9 +345,12 @@ def test_auth_schema_closed_to_agent_roles(admin_conn, agent_ro_conn, topology):
     нет»; `has_schema_privilege` подтверждает отсутствие USAGE у остальных ролей.
     """
     # Роли проверяются на том инстансе, где они существуют (review I-1 S75):
-    # agent_ro создаёт business-история — в split его на control-PG нет, а его
-    # граница проверена на business через to_regnamespace('auth') IS NULL ниже.
-    control_roles = ("agent_planner", "agent_trace", "registry_writer", "agent_analytics")
+    # agent_ro создаёт business-история; в split-прогоне гейта он может остаться
+    # на control как остаток single-истории (штатно, ADR-013 §4a), поэтому здесь
+    # на control проверяются только control-роли, а граница agent_ro — на business
+    # (to_regnamespace('auth') IS NULL ниже) и в single-ноге. Список — из единого
+    # source of truth unit-пина (review M-2).
+    control_roles = CONTROL_ROLES_AUTH_BOUNDARY
     roles = ("agent_ro", *control_roles) if topology == "single" else control_roles
     with admin_conn.cursor() as cur:
         # Положительный контроль владельца схемы (иначе «нет прав» могло бы

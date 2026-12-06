@@ -69,6 +69,10 @@ CATALOG_CONTAINER_DSN="$(container_to_business "$PLANNER_CONTAINER_DSN")"
     echo "FAIL: AGENT_RO_CONTAINER_DSN не на postgres:5432 — split-перезапись endpoint'а не применилась" >&2
     exit 1
 }
+[ "$CATALOG_CONTAINER_DSN" = "$PLANNER_CONTAINER_DSN" ] && {
+    echo "FAIL: AGENT_PLANNER_CONTAINER_DSN не на postgres:5432 — канал каталога не переписан" >&2
+    exit 1
+}
 
 TMP="$(mktemp)"
 trap 'rm -f "$TMP"' EXIT
@@ -85,4 +89,4 @@ AGENT_RO_CONTAINER_DSN=${DATA_CONTAINER_DSN}
 AGENT_CATALOG_CONTAINER_DSN=${CATALOG_CONTAINER_DSN}
 EOF
 mv "$TMP" "$OUT"
-echo "OK: .env.split (DB_TOPOLOGY=split, data plane → 5433/business-postgres)"
+echo "OK: .env.split (DB_TOPOLOGY=split, data plane → ${DATA_PORT}/business-postgres)"
