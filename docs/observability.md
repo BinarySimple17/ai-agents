@@ -155,7 +155,7 @@ CLI); логи uvicorn идут в тот же root-handler (uvicorn запус�
   отправляет в Loki single-binary (filesystem/tsdb, retention 14 дней, compactor
   включён); ports Loki/Alloy наружу не публикуются, Grafana ходит по `loki:3100`.
   Stream-метки — только `project`/`service`/`container` (+ `job`, служебный
-  `service_name`, `filename`); `container_id`/`image`/`__meta_*` и содержимое логов
+  `service_name` от Alloy); `container_id`/`image`/`__meta_*` и содержимое логов
   не индексируются. Дашборд `app-logs` («Logs — все поды»): JSON-логи приложений с
   фильтром по `project/service/level/search`, raw-логи инфры, объём и ERROR/WARNING
   по сервисам. Корреляция: derived field `trace_id` в datasource Loki открывает

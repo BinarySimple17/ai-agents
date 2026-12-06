@@ -98,6 +98,21 @@ def test_dashboard_app_logs_exposes_filters_and_panels() -> None:
     variables = {item["name"] for item in dashboard["templating"]["list"]}
     assert variables == {"project", "service", "level", "search"}
     exprs = [target["expr"] for panel in dashboard["panels"] for target in panel["targets"]]
+    # Панель приложений обязана уважать фильтр сервиса дашборда (M3 ревью S68).
+    app_expr = next(
+        target["expr"]
+        for panel in dashboard["panels"]
+        if panel["title"] == "Приложения (JSON)"
+        for target in panel["targets"]
+    )
+    assert 'service=~"$service"' in app_expr
+    titles = {panel["title"] for panel in dashboard["panels"]}
+    assert "ERROR/WARNING по сервисам" in titles
     # Форматтер пишет record.levelname (WARNING), а LogQL-регэксп якорный.
     assert any('level=~"WARNING|ERROR"' in expr for expr in exprs)
     assert not any('level=~"WARN|ERROR"' in expr for expr in exprs)
+
+
+def test_compose_project_name_is_pinned() -> None:
+    # Метка project в Loki и фильтры теста/дашборда не зависят от имени каталога.
+    assert _compose()["name"] == "hw"

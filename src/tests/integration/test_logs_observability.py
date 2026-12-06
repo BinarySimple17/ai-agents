@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
 import time
@@ -34,9 +35,13 @@ _HTTP_NO_CONTENT = 204
 _GRAFANA_PORT = 3000
 _DEFAULT_GRAFANA_PASSWORD = "local-dev-only-change-me"
 _POLL_TIMEOUT_S = 60.0
+# Холодный старт Alloy/контейнеров — секунды; 15 с не тормозит `make check`.
 _STAND_WAIT_S = 15.0
 _TRACE_WAIT_S = 30.0
 _POLL_INTERVAL_S = 2.0
+# Явный opt-in (по образцу OBSERVABILITY_ALERTS): обещанный полный стенд без логов
+# app-сервисов — fail, а не «молча зелёный» skip (ре-ревью S68).
+_LOGS_ENFORCED = os.getenv("OBSERVABILITY_LOGS") == "1"
 _PROJECT = "hw"
 _RETENTION_PATTERN = re.compile(r"retention_period: (2w|336h)")
 _HEX32 = re.compile(r"^[0-9a-f]{32}$")
@@ -97,10 +102,13 @@ def observability_available(settings: Any, auth: tuple[str, str]) -> None:
         return response.status_code == _HTTP_OK and _APP_SERVICES <= set(response.json()["data"])
 
     if not _poll_until(services_ready, timeout=_STAND_WAIT_S):
-        pytest.skip(
+        message = (
             "в Loki нет всех app-сервисов — нужен полный стенд: "
             "make infra-up && make infra-gateway-up && make infra-obs-up"
         )
+        if _LOGS_ENFORCED:
+            pytest.fail(f"OBSERVABILITY_LOGS=1, но {message}")
+        pytest.skip(message)
 
 
 def _grafana_get(
