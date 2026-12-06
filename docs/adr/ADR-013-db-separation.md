@@ -122,6 +122,16 @@ GRANT — поправка владельца к R5), молчаливое ос�
    `s55_0015_eval_views`, каждая история независимо, `stamp` по ID baseline + `upgrade head`,
    решение — чистая функция (`apps/db_migrate.py`); R5 — legacy-цепочка 0001–0015 заморожена,
    но исполняема (`alembic-legacy.ini`) для догона и clean-room теста.
+   **Рулинги S74 (реализация 1.2):** R1 — формат схемы — скаляр `schema_name` (не `schema_scope`,
+   не CSV/массив): совпадает с `agent_permissions.schema_name` и `Settings.world_schema`,
+   CHECK `^[a-z_][a-z0-9_]*$`; R2 — `conn_ref` остаётся per-table на `agent_data_sources`
+   (отдельной таблицы подключений нет — ADR-011), CHECK `^[A-Z][A-Z0-9_]*$` — имя
+   env-переменной, URI-DSN и key=value-DSN невозможны по форме, а не по denylist'у;
+   R3 — до волны 2 реестр — декларация, runtime-истина схемы — `Settings.world_schema`,
+   читатель колонки (SourceCatalog) резолвит имя только через allowlist полей Settings
+   (fail-closed); R4 — миграция новой ревизией `ctrl_0002_registry_connections`
+   (`down_revision = ctrl_0001_baseline`), обратимый `downgrade`, backfill не нужен
+   (PG 17: `ADD COLUMN … NOT NULL DEFAULT` не переписывает таблицу).
 3. **Cutover** — отдельная сессия и только при: обе топологии зелёные (`make check` с инфрой,
    `make hw06-smoke`; полный критерий — с 2.6, после отзыва грантов), eval-baseline без регресса
    («сломано = ∅, unanswered ≤ baseline»), ДЗ-06 прогоняется из тега `hw-06`, docs-суперсессии

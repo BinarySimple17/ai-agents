@@ -249,23 +249,40 @@ def test_fresh_volume_upgrades_both_histories(postgres_available):
         assert _version(dsn, business_version_table) == business_head
 
 
-def test_legacy_volume_stamped_without_ddl(postgres_available):
-    """Legacy-том на terminal-ревизии: stamp обоих baseline без DDL и потери данных."""
+def test_legacy_volume_stamped_without_ddl(postgres_available, monkeypatch):
+    """Legacy-том на terminal-ревизии: stamp обоих baseline без потери данных.
+
+    Том строится реальной legacy-цепочкой (0001–0015): после S74 `upgrade head`
+    исполняет post-baseline ревизии, которым нужны реальные объекты. Успешный
+    `migrate` поверх существующей схемы сам доказывает stamp: исполнение baseline
+    упало бы на CREATE TABLE «already exists».
+    """
     control_version_table, control_head = _history_head("control")
     business_version_table, business_head = _history_head("business")
 
     with _scratch_database() as dsn:
+        # Реальный legacy-том: схема и демо-данные 0001–0015.
+        monkeypatch.setenv("POSTGRES_DSN", dsn)
+        _legacy_upgrade(dsn)
         with psycopg.connect(dsn) as conn:
-            conn.execute("CREATE TABLE alembic_version (version_num varchar(32) PRIMARY KEY)")
-            conn.execute("INSERT INTO alembic_version VALUES (%s)", (LEGACY_REVISION,))
-            conn.execute("CREATE TABLE legacy_sentinel AS SELECT 42 AS answer")
+            assert conn.execute("SELECT count(*) FROM orders").fetchone()[0] == 400
+            assert conn.execute("SELECT count(*) FROM agent_data_sources").fetchone()[0] == 7
 
         migrate(dsn)
 
         with psycopg.connect(dsn) as conn:
-            assert conn.execute("SELECT answer FROM legacy_sentinel").fetchone()[0] == 42
-            # DDL не исполнялся: бизнес-таблицы не созданы
-            assert conn.execute("SELECT to_regclass('public.customers') IS NULL").fetchone()[0]
+            # stamp не пересоздавал объекты: демо-данные и каталог на месте
+            assert conn.execute("SELECT count(*) FROM orders").fetchone()[0] == 400
+            assert conn.execute("SELECT count(*) FROM agent_data_sources").fetchone()[0] == 7
+            # post-baseline ревизия S74 доехала до legacy-тома
+            columns = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'agent_data_sources'"
+                ).fetchall()
+            }
+            assert {"conn_ref", "schema_name"} <= columns
             # legacy-таблица сохранена (R3) и не переписана
             assert (
                 conn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
@@ -346,6 +363,13 @@ def test_baseline_parity_with_legacy_chain(postgres_available, monkeypatch):
         monkeypatch.setenv("POSTGRES_DSN", _with_percent_param(legacy_dsn))
         _legacy_upgrade(legacy_dsn)
         migrate(_with_percent_param(two_history_dsn))
+
+        # Parity — только baseline: post-baseline ревизии (S74) законно добавляют
+        # объекты поверх final-state 0001–0015. Возврат control к base — штатным
+        # downgrade (заодно проверяет обратимость новых ревизий).
+        monkeypatch.setenv("POSTGRES_DSN", _with_percent_param(two_history_dsn))
+        control_config = Config(str(REPO_ROOT / "alembic.ini"))
+        command.downgrade(control_config, ScriptDirectory.from_config(control_config).get_base())
 
         legacy_snapshot = _schema_snapshot(legacy_dsn)
         fresh_snapshot = _schema_snapshot(two_history_dsn)
