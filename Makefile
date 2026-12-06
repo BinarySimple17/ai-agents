@@ -3,7 +3,7 @@
 
 SHELL := /bin/bash
 
-.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-gateway-up infra-gateway-down auth-keys index-knowledge sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
+.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-gateway-up infra-gateway-down hw06-smoke auth-keys index-knowledge sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
 
 # Полная установка + верификация с чистого состояния
 # (в Makefile — через `bash init.sh`: на Windows make гоняет рецепты через
@@ -110,6 +110,11 @@ infra-gateway-up: infra-up
 # Только сервисы двери (как infra-obs-down): базовая инфра остаётся поднятой.
 infra-gateway-down:
 	docker compose --profile gateway rm -sf envoy frontend auth agent-api
+
+# L3 smoke прогонов ДЗ-06 (S69/V6 P): single-стенд + Envoy + реальный LLM + guard-нога.
+# НЕ входит в make check/CI: нужен живой шлюз (D-020). Секреты — только из .env.
+hw06-smoke:
+	bash scripts/hw06-smoke.sh
 
 # --- Harness ---
 
