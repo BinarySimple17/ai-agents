@@ -5,6 +5,7 @@
 временную папку / явным `_env_file=None`.
 """
 
+import traceback
 from pathlib import Path
 
 import pytest
@@ -31,9 +32,13 @@ ENV_NAMES = (
     "MODEL_STRONG_PRICE_OUT",
     "EMBEDDING_MODEL",
     "WORLD_SCHEMA",
+    "DB_TOPOLOGY",
     "POSTGRES_DSN",
     "AGENT_RO_DSN",
+    "AGENT_PLANNER_DSN",
     "AGENT_TRACE_DSN",
+    "AGENT_ANALYTICS_DSN",
+    "AUTH_OWNER_DSN",
     "VALKEY_URL",
     "NEO4J_URI",
     "NEO4J_USER",
@@ -79,6 +84,7 @@ REQUIRED_ENV = {
     "EMBEDDING_MODEL": "embed-1",
     "POSTGRES_DSN": "postgresql://postgres:postgres@127.0.0.1:5432/agent",
     "AGENT_RO_DSN": "postgresql://agent_ro:agent_ro@127.0.0.1:5432/agent",
+    "AGENT_PLANNER_DSN": "postgresql://agent_planner:agent_planner@127.0.0.1:5432/agent",
     "AGENT_TRACE_DSN": "postgresql://agent_trace:agent_trace@127.0.0.1:5432/agent",
     "VALKEY_URL": "redis://127.0.0.1:6379/0",
     "NEO4J_URI": "bolt://127.0.0.1:7687",
@@ -176,17 +182,101 @@ def test_non_positive_budget_rejected(clean_env):
         load_settings()
 
 
-def test_agent_planner_dsn_swaps_credentials(clean_env):
-    # ruling W1 (S06): retrieval — под ролью agent_planner (c4-l2 v1.8);
-    # пароль — из Settings с URL-экранированием, сервисный пароль не утекает
+def test_agent_planner_dsn_is_explicit_field(clean_env):
+    """S72/BL-067 1.1: DSN канала — явное поле, значение берётся как есть.
+
+    Подстановки учётки/пароля из POSTGRES_DSN больше нет: planner-DSN не содержит
+    сервисный пароль и не собирается из другого DSN.
+    """
     _set_required(
         clean_env,
-        POSTGRES_DSN="postgresql://postgres:service-pw@dbhost:5433/agentdb",
-        AGENT_PLANNER_PASSWORD="pl@nner:pw",
+        POSTGRES_DSN="postgresql://postgres:service-pw@dbhost:5432/agentdb",
+        AGENT_PLANNER_DSN="postgresql://agent_planner:pl%40nner%3Apw@dbhost:5432/agentdb",
+        AGENT_RO_DSN="postgresql://agent_ro:agent_ro@dbhost:5432/agentdb",
+        AGENT_TRACE_DSN="postgresql://agent_trace:agent_trace@dbhost:5432/agentdb",
     )
-    dsn = load_settings().agent_planner_dsn
-    assert dsn == "postgresql://agent_planner:pl%40nner%3Apw@dbhost:5433/agentdb"
+    settings = load_settings()
+    dsn = settings.agent_planner_dsn.get_secret_value()
+    assert dsn == "postgresql://agent_planner:pl%40nner%3Apw@dbhost:5432/agentdb"
     assert "service-pw" not in dsn
+    assert settings.db_topology == "single"  # дефолт до cutover (S86)
+
+
+def test_empty_required_dsn_rejected(clean_env):
+    """Пустой обязательный DSN — отказ конфигурации, не дефолт с секретом."""
+    _set_required(clean_env, AGENT_PLANNER_DSN="   ")
+    with pytest.raises(ValidationError, match="agent_planner_dsn"):
+        load_settings()
+
+
+def test_single_topology_rejects_separate_endpoint(clean_env):
+    """single: data и control — один endpoint (host, port, db); иначе — ошибка."""
+    _set_required(
+        clean_env,
+        AGENT_RO_DSN="postgresql://agent_ro:agent_ro@127.0.0.1:5433/agent",
+    )
+    with pytest.raises(ValidationError, match="DB_TOPOLOGY=single"):
+        load_settings()
+
+
+def test_single_topology_rejects_control_group_divergence(clean_env):
+    """single: расхождение внутри control-группы — ошибка конфигурации."""
+    _set_required(
+        clean_env,
+        AGENT_TRACE_DSN="postgresql://agent_trace:agent_trace@127.0.0.1:5433/agent",
+    )
+    with pytest.raises(ValidationError, match="control-каналы"):
+        load_settings()
+
+
+def test_split_topology_requires_separate_data_plane(clean_env):
+    """split: data plane отличается endpoint'ом (порт входит в ключ, ADR-013 §4a.1)."""
+    _set_required(
+        clean_env,
+        DB_TOPOLOGY="split",
+        AGENT_RO_DSN="postgresql://agent_ro:agent_ro@127.0.0.1:5433/agent",
+    )
+    assert load_settings().db_topology == "split"
+    # co-located (тот же endpoint) в split — не топология разделения
+    _set_required(clean_env, DB_TOPOLOGY="split")
+    with pytest.raises(ValidationError, match="DB_TOPOLOGY=split"):
+        load_settings()
+
+
+def test_dsn_channels_must_not_share_role(clean_env):
+    """Один DSN допустим, одна учётка на двух каналах — нет (R2 canon-check S72)."""
+    _set_required(
+        clean_env,
+        AGENT_PLANNER_DSN="postgresql://postgres:agent_planner@127.0.0.1:5432/agent",
+    )
+    with pytest.raises(ValidationError, match="учётная запись 'postgres'"):
+        load_settings()
+
+
+def test_dsn_parse_error_never_echoes_secret(clean_env):
+    """R2 canon-check S72: сообщение разбора DSN не содержит фрагмент пароля.
+
+    Пин на будущее: правка `_dsn_endpoint`, интерполирующая сырой DSN в текст
+    ошибки, провалит тест — иначе секрет попал бы в fail-fast вывод старта.
+    Цепочка `from exc` здесь непроверяема: pydantic снимает cause/context
+    (`__cause__`/`__context__` = None) при обёртке ValueError в ValidationError.
+    """
+    _set_required(
+        clean_env,
+        AGENT_TRACE_DSN="postgresql://agent_trace:TOPSECRET@127.0.0.1:notaport/agent",
+    )
+    with pytest.raises(ValidationError) as exc:
+        load_settings()
+    rendered = str(exc.value) + repr(exc.value) + "".join(traceback.format_exception(exc.value))
+    assert "TOPSECRET" not in rendered
+
+
+def test_optional_dsn_channels_may_be_empty(clean_env):
+    """analytics/auth_owner опциональны: пусто ⇒ канал не собран, старт не падает."""
+    _set_required(clean_env, AGENT_ANALYTICS_DSN="", AUTH_OWNER_DSN="")
+    settings = load_settings()
+    assert settings.agent_analytics_dsn.get_secret_value() == ""
+    assert settings.auth_owner_dsn.get_secret_value() == ""
 
 
 def test_non_positive_timeout_rejected(clean_env):

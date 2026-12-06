@@ -130,7 +130,7 @@ def _cleanup(dsn: str) -> None:
 def store(postgres_available) -> PgVectorStore:
     settings = load_settings()
     return PgVectorStore(
-        settings.agent_planner_dsn,
+        settings.agent_planner_dsn.get_secret_value(),
         write_dsn=settings.postgres_dsn.get_secret_value(),
     )
 
@@ -198,7 +198,7 @@ def test_denied_table_never_surfaces_even_with_exact_match(seeded) -> None:
     # иначе живой корпус чужой модели (другой эмбеддер) меняет RRF-ранги теста.
     settings = load_settings()
     isolated = PgVectorStore(
-        settings.agent_planner_dsn,
+        settings.agent_planner_dsn.get_secret_value(),
         expected_model_version=_MODEL,
     )
     analyst_docs = isolated.search("премии bonuses", V_BONUSES, ctx=CTX_ANALYST, top_k=50)
@@ -218,7 +218,9 @@ def test_lexical_leg_surfaces_named_entity_first(seeded) -> None:
     кураторской строкой `Синонимы:` — поднимает документ на первое место.
     """
     settings = load_settings()
-    isolated = PgVectorStore(settings.agent_planner_dsn, expected_model_version=_MODEL)
+    isolated = PgVectorStore(
+        settings.agent_planner_dsn.get_secret_value(), expected_model_version=_MODEL
+    )
     docs = isolated.search(
         "Сколько единиц товаров купили клиенты из Германии?",
         V_ORDERS,
@@ -232,7 +234,9 @@ def test_lexical_leg_surfaces_named_entity_first(seeded) -> None:
 def test_lexical_leg_respects_rights_no_signal(seeded) -> None:
     """S61/R2: сущность вне прав сигнала не даёт — документа нет в выдаче (ACL)."""
     settings = load_settings()
-    isolated = PgVectorStore(settings.agent_planner_dsn, expected_model_version=_MODEL)
+    isolated = PgVectorStore(
+        settings.agent_planner_dsn.get_secret_value(), expected_model_version=_MODEL
+    )
     docs = isolated.search(
         "Сколько единиц товаров купили клиенты из Германии?",
         V_ORDERS,

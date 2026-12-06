@@ -15,7 +15,6 @@ from pathlib import Path
 
 import psycopg
 import pytest
-from psycopg.conninfo import make_conninfo
 from pydantic import SecretStr
 
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
@@ -38,13 +37,19 @@ def _dsn(env_var: str) -> str:
     return dsn
 
 
+def _required_dsn(env_var: str) -> str:
+    """Обязательный канал карты DSN: отсутствие — fail, не skip (canon-check S72 R4)."""
+    dsn = os.getenv(env_var)
+    if not dsn:
+        pytest.fail(f"{env_var} не задан — скопируйте .env.example в .env")
+    return dsn
+
+
 @pytest.fixture(scope="session")
 def planner_dsn(postgres_available) -> str:
-    # Канал чтения прав — agent_planner (миграция 0002:80-83; ruling R1 S05)
-    password = os.getenv("AGENT_PLANNER_PASSWORD")
-    if not password:
-        pytest.fail("AGENT_PLANNER_PASSWORD не задан — права agent_planner не проверяемы")
-    return make_conninfo(_dsn("POSTGRES_DSN"), user="agent_planner", password=password)
+    # Канал чтения прав — agent_planner (миграция 0002:80-83; ruling R1 S05).
+    # S72/BL-067 1.1: явный DSN канала — подстановка роли из POSTGRES_DSN не собирается.
+    return _required_dsn("AGENT_PLANNER_DSN")
 
 
 @pytest.fixture(scope="function")
@@ -71,6 +76,7 @@ def _settings(tmp_path: Path) -> Settings:
         embedding_model="embed-1",
         postgres_dsn=SecretStr(_dsn("POSTGRES_DSN")),
         agent_ro_dsn=SecretStr(_dsn("AGENT_RO_DSN")),
+        agent_planner_dsn=SecretStr(_required_dsn("AGENT_PLANNER_DSN")),
         agent_trace_dsn=SecretStr(_dsn("AGENT_TRACE_DSN")),
         valkey_url="redis://127.0.0.1:6379/0",
         neo4j_uri="bolt://127.0.0.1:7687",

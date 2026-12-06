@@ -33,7 +33,13 @@ x-app-env: &app-env
   WORLD_SCHEMA: ${WORLD_SCHEMA:-public}
   POSTGRES_DSN: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
   AGENT_RO_DSN: postgresql://agent_ro:${AGENT_RO_PASSWORD:?AGENT_RO_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
+  # Карта DSN (S72/BL-067 1.1): явный DSN каждой роли; подстановка паролей из
+  # compose — перенесённое исключение до S75 (split-профиль и явные переменные).
+  AGENT_PLANNER_DSN: postgresql://agent_planner:${AGENT_PLANNER_PASSWORD:?AGENT_PLANNER_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
   AGENT_TRACE_DSN: postgresql://agent_trace:${AGENT_TRACE_PASSWORD:?AGENT_TRACE_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
+  AGENT_ANALYTICS_DSN: postgresql://agent_analytics:${AGENT_ANALYTICS_PASSWORD:?AGENT_ANALYTICS_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
+  AUTH_OWNER_DSN: postgresql://auth_owner:${AUTH_OWNER_PASSWORD:?AUTH_OWNER_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
+  DB_TOPOLOGY: ${DB_TOPOLOGY:-single}
   VALKEY_URL: redis://valkey:6379/0
   NEO4J_URI: bolt://neo4j:7687
   NEO4J_USER: ${NEO4J_USER:-neo4j}

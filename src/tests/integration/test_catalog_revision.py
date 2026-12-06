@@ -10,7 +10,6 @@ import os
 
 import psycopg
 import pytest
-from psycopg.conninfo import make_conninfo
 
 from text_to_sql_agent.application.ports.permission_store import RightsUnavailableError
 from text_to_sql_agent.infrastructure.persistence.pg_catalog_revision import PgCatalogRevision
@@ -23,13 +22,19 @@ def _dsn(env_var: str) -> str:
     return dsn
 
 
+def _required_dsn(env_var: str) -> str:
+    """Обязательный канал карты DSN: отсутствие — fail, не skip (canon-check S72 R4)."""
+    dsn = os.getenv(env_var)
+    if not dsn:
+        pytest.fail(f"{env_var} не задан — скопируйте .env.example в .env")
+    return dsn
+
+
 @pytest.fixture(scope="session")
 def planner_dsn(postgres_available) -> str:
-    # Тот же канал и роль, что у PgPermissionStore (S05; пин режима видимости S70)
-    password = os.getenv("AGENT_PLANNER_PASSWORD")
-    if not password:
-        pytest.fail("AGENT_PLANNER_PASSWORD не задан — ревизия каталога не проверяема")
-    return make_conninfo(_dsn("POSTGRES_DSN"), user="agent_planner", password=password)
+    # Тот же канал и роль, что у PgPermissionStore (S05; пин режима видимости S70).
+    # S72/BL-067 1.1: явный DSN канала вместо подстановки роли.
+    return _required_dsn("AGENT_PLANNER_DSN")
 
 
 @pytest.fixture(scope="function")

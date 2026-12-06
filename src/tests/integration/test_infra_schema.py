@@ -71,6 +71,14 @@ def _dsn(env_var: str) -> str:
     return dsn
 
 
+def _required_dsn(env_var: str) -> str:
+    """Обязательный канал карты DSN: отсутствие — fail, не skip (canon-check S72 R4)."""
+    dsn = os.getenv(env_var)
+    if not dsn:
+        pytest.fail(f"{env_var} не задан — скопируйте .env.example в .env")
+    return dsn
+
+
 @pytest.fixture(scope="function")
 def admin_conn(postgres_available):
     with psycopg.connect(_dsn("POSTGRES_DSN")) as conn:
@@ -92,6 +100,10 @@ def trace_conn(postgres_available):
 @pytest.fixture(scope="function")
 def writer_conn(postgres_available):
     """Соединение под registry_writer; креды собираются через make_conninfo.
+
+    Исключение карты DSN (canon-check S72 R4): канала registry_writer в продукте
+    нет — это тест-роль правок настроек, объекты control plane; endpoint базы
+    POSTGRES_DSN верен в обеих топологиях (single/split).
 
     Пустой пароль при поднятой инфре — явный fail, а не skip: иначе зелёная
     верификация не отличает «граница проверена» от «граница пропущена» (ревью Minor-4).
@@ -295,12 +307,8 @@ def test_agent_planner_business_tables_default_deny(postgres_available):
     даёт планёру 0 строк — осознанная граница, не поломка. Каталог колонок
     (`information_schema`, S33 columns_catalog) RLS не фильтрует — жив.
     """
-    from psycopg.conninfo import make_conninfo
-
-    password = os.getenv("AGENT_PLANNER_PASSWORD")
-    if not password:
-        pytest.fail("AGENT_PLANNER_PASSWORD не задан — граница agent_planner не проверяема")
-    dsn = make_conninfo(_dsn("POSTGRES_DSN"), user="agent_planner", password=password)
+    # S72/BL-067 1.1: явный DSN канала — подстановка роли не собирается.
+    dsn = _required_dsn("AGENT_PLANNER_DSN")
     with psycopg.connect(dsn) as conn:
         assert conn.execute("SELECT count(*) FROM orders").fetchone()[0] == 0
         columns = conn.execute(

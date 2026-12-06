@@ -48,7 +48,10 @@ def _settings(tmp_path) -> Settings:
         embedding_model="embed-1",
         postgres_dsn="postgresql://postgres:pw@127.0.0.1:5432/agent",
         agent_ro_dsn="postgresql://agent_ro:pw@127.0.0.1:5432/agent",
+        agent_planner_dsn="postgresql://agent_planner:pw@127.0.0.1:5432/agent",
         agent_trace_dsn="postgresql://agent_trace:pw@127.0.0.1:5432/agent",
+        agent_analytics_dsn="",
+        auth_owner_dsn="",
         valkey_url="redis://127.0.0.1:6379/0",
         neo4j_uri="bolt://127.0.0.1:7687",
         neo4j_user="neo4j",
@@ -286,6 +289,7 @@ def test_fsm_runner_honors_caps_and_completes(tmp_path) -> None:
         _settings(tmp_path),
         permission_store=_FakePermissionStore(),
         columns_catalog=_columns_catalog(),
+        catalog_revision=FakeCatalogRevision(),
         checkpointer=_mem_ckpt(),
         clarify_service=_ScriptedClarify(),  # type: ignore[arg-type]
         plan_joins_service=_ScriptedPlanJoins(),  # type: ignore[arg-type]
@@ -420,6 +424,7 @@ def test_full_happy_path_yields_final_answer(tmp_path) -> None:
         _settings(tmp_path),
         permission_store=_FakePermissionStore(),
         columns_catalog=_columns_catalog(),
+        catalog_revision=FakeCatalogRevision(),
         checkpointer=_mem_ckpt(),
         clarify_service=_Clarify(),  # type: ignore[arg-type]
         plan_joins_service=_PlanJoins(),  # type: ignore[arg-type]
@@ -500,6 +505,7 @@ def test_acl_denied_ends_in_degrade_with_final_answer(tmp_path) -> None:
         _settings(tmp_path),
         permission_store=_FakePermissionStore(),
         columns_catalog=_columns_catalog(),
+        catalog_revision=FakeCatalogRevision(),
         checkpointer=_mem_ckpt(),
         clarify_service=_Clarify(),  # type: ignore[arg-type]
         plan_joins_service=_PlanJoins(),  # type: ignore[arg-type]

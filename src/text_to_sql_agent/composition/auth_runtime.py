@@ -59,10 +59,10 @@ class AuthRuntime:
                 "не-loopback допустим лишь флагом SERVICE_BIND_PRIVATE_NET=true "
                 "внутри internal-сети compose (порт не публикуется)"
             )
-        if not settings.auth_owner_password.get_secret_value():
+        if not settings.auth_owner_dsn.get_secret_value().strip():
             raise ValueError(
-                "AUTH_OWNER_PASSWORD не задан — сервис auth не стартует "
-                "(пароль роли — только из .env, S00 правило 4)"
+                "AUTH_OWNER_DSN не задан — сервис auth не стартует "
+                "(DSN роли-владельца схемы auth — только из .env, S00 правило 4)"
             )
         private_key_path = settings.auth_jwt_private_key_path
         if private_key_path is None:
@@ -78,7 +78,7 @@ class AuthRuntime:
         # Логи сервиса — тот же структурный JSON (observability §2.2).
         configure_logging(LOG_FORMAT_JSON)
         service = AuthService(
-            dsn=settings.auth_owner_dsn,
+            dsn=settings.auth_owner_dsn.get_secret_value(),
             private_key_pem=private_key,
             kid=settings.auth_jwt_kid,
             issuer=settings.auth_jwt_issuer,

@@ -54,9 +54,12 @@ def _settings(tmp_path: Path, **overrides: object) -> Settings:
         "model_strong_price_in": 0.0,
         "model_strong_price_out": 0.0,
         "embedding_model": "embed-1",
-        "postgres_dsn": SecretStr("postgresql://u:p@127.0.0.1:5432/db"),
-        "agent_ro_dsn": SecretStr("postgresql://u:p@127.0.0.1:5432/db"),
-        "agent_trace_dsn": SecretStr("postgresql://u:p@127.0.0.1:5432/db"),
+        "postgres_dsn": SecretStr("postgresql://postgres:p@127.0.0.1:5432/db"),
+        "agent_ro_dsn": SecretStr("postgresql://agent_ro:p@127.0.0.1:5432/db"),
+        "agent_planner_dsn": SecretStr("postgresql://agent_planner:p@127.0.0.1:5432/db"),
+        "agent_trace_dsn": SecretStr("postgresql://agent_trace:p@127.0.0.1:5432/db"),
+        "agent_analytics_dsn": SecretStr(""),
+        "auth_owner_dsn": SecretStr("postgresql://auth_owner:p@127.0.0.1:5432/db"),
         "valkey_url": "redis://127.0.0.1:6379/0",
         "neo4j_uri": "bolt://127.0.0.1:7687",
         "neo4j_user": "neo4j",
@@ -150,6 +153,13 @@ def test_livez(tmp_path) -> None:
         response = client.get("/auth/livez")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+def test_empty_auth_owner_dsn_is_refused(tmp_path) -> None:
+    """R1 canon-check S72: пусто ⇒ сервис auth не стартует (проверка по DSN)."""
+    settings = _settings(tmp_path, auth_owner_dsn=SecretStr(""))
+    with pytest.raises(ValueError, match="AUTH_OWNER_DSN"):
+        AuthRuntime.build(settings)
 
 
 def test_non_loopback_bind_is_refused(tmp_path) -> None:
@@ -246,7 +256,6 @@ def test_build_wires_bounded_login_buckets(tmp_path) -> None:
     settings = _settings(
         tmp_path,
         auth_jwt_private_key_path=private_path,
-        auth_owner_password=SecretStr("owner-pw"),
         auth_demo_users=SecretStr(""),  # без демо-паролей — БД не нужна
     )
     runtime = AuthRuntime.build(settings)
