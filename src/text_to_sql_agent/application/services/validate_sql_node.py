@@ -151,7 +151,9 @@ def make_validate_sql_node(
                             event=EVENT_CATALOG_REVISION,
                             payload={
                                 PAYLOAD_CATALOG_REVISION: revision,
-                                "tables_count": len(star_tables),
+                                # Счёт — таблицы '*'-прав (повод пробы), не весь
+                                # скоуп data_catalog(); имя ключа это и называет
+                                "star_tables_count": len(star_tables),
                             },
                         )
                     )

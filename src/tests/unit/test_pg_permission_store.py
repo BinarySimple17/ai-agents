@@ -9,7 +9,9 @@ CSV-парсинга и слияния ролей в рантайм-контур
 import pytest
 
 from text_to_sql_agent.application.ports.permission_store import RightsUnavailableError
+from text_to_sql_agent.infrastructure.persistence import pg_permission_store
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import (
+    PgPermissionStore,
     _merge_columns,
     _normalize_columns,
 )
@@ -79,3 +81,70 @@ class TestMergeColumns:
         _merge_columns(acc, "orders", ("*",))
         _merge_columns(acc, "orders", ("total",))
         assert acc["orders"] == ("*",)
+
+
+class _Result:
+    def __init__(self, rows) -> None:
+        self._rows = rows
+
+    def fetchall(self):
+        return self._rows
+
+
+class _RecordingConn:
+    """Двойник psycopg-соединения: пишет (sql, params), отдаёт строки по запросу."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, object]] = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info) -> bool:
+        return False
+
+    def execute(self, sql: str, params=None):
+        self.calls.append((sql, params))
+        if "settings_version" in sql:
+            return _Result([("permissions", 1), ("user_roles", 1)])
+        if "agent_user_roles" in sql:
+            return _Result([("analyst",)])
+        if "agent_permissions" in sql:
+            return _Result([("orders", "id,name")])
+        if "information_schema.columns" in sql:
+            return _Result([("orders", "id"), ("orders", "name")])
+        raise AssertionError(f"неожиданный SQL: {sql}")
+
+
+def _store(monkeypatch, conn: _RecordingConn, world_schema: str):
+    monkeypatch.setattr(pg_permission_store.psycopg, "connect", lambda dsn, **kwargs: conn)
+    return PgPermissionStore("postgresql://planner@db/agent", world_schema=world_schema)
+
+
+class TestWorldSchemaParameterization:
+    """S70/0.1 (review I-1): имя схемы — SQL-параметр, не литерал 'public'.
+
+    Регрессия обратно к литералу должна падать: единственный существующий
+    integration-тест строит стор с дефолтом public и такой разницы не видит.
+    """
+
+    def test_fetch_rights_passes_world_schema(self, monkeypatch) -> None:
+        conn = _RecordingConn()
+        rights = _store(monkeypatch, conn, "analytics").fetch_rights("u_analyst")
+        permissions_params = [params for sql, params in conn.calls if "agent_permissions" in sql]
+        assert permissions_params and permissions_params[0][0] == "analytics"
+        assert rights.tables == {"orders": ("id", "name")}
+
+    def test_columns_catalog_passes_world_schema(self, monkeypatch) -> None:
+        conn = _RecordingConn()
+        catalog = _store(monkeypatch, conn, "analytics").columns_catalog(frozenset({"orders"}))
+        sql, params = conn.calls[-1]
+        assert "table_schema = %s" in sql
+        assert params == ("analytics", ["orders"])
+        assert catalog == {"orders": frozenset({"id", "name"})}
+
+    def test_default_world_schema_is_public(self, monkeypatch) -> None:
+        conn = _RecordingConn()
+        monkeypatch.setattr(pg_permission_store.psycopg, "connect", lambda dsn, **kwargs: conn)
+        PgPermissionStore("postgresql://planner@db/agent").columns_catalog(frozenset({"orders"}))
+        assert conn.calls[-1][1] == ("public", ["orders"])

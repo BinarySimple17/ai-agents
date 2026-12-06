@@ -355,7 +355,7 @@ class TestCatalogRevisionProbe:
         revision_events = [event for event in events if event.event == EVENT_CATALOG_REVISION]
         assert len(revision_events) == 1
         assert revision_events[0].payload[PAYLOAD_CATALOG_REVISION] == "rev-42"
-        assert revision_events[0].payload["tables_count"] == 2
+        assert revision_events[0].payload["star_tables_count"] == 2
         assert "sql" not in revision_events[0].payload  # D-022-аналог: БЕЗ SQL
 
     def test_revision_not_probed_without_star_rights(self):
