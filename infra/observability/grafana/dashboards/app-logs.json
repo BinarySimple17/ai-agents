@@ -62,7 +62,7 @@
           "refId": "A",
           "datasource": {"type": "loki", "uid": "loki"},
           "queryType": "range",
-          "expr": "{project=~\"$project\", service=~\"agent-api|auth|frontend\"} | json | level=~\"$level\" |~ \"$search\""
+          "expr": "{project=~\"$project\", service=~\"$service\", service=~\"agent-api|auth|frontend\"} | json | level=~\"$level\" |~ \"$search\""
         }
       ],
       "options": {
@@ -128,7 +128,7 @@
     {
       "id": 4,
       "type": "timeseries",
-      "title": "ERROR/WARN по сервисам",
+      "title": "ERROR/WARNING по сервисам",
       "gridPos": {"h": 8, "w": 12, "x": 12, "y": 19},
       "datasource": {"type": "loki", "uid": "loki"},
       "targets": [

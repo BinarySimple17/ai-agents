@@ -115,8 +115,8 @@ observability.md v1.0 закрепил отчётный минимум: трей
 - компетенция стека наблюдаемости (OTel/Prometheus/Grafana/Jaeger) — курсовая ценность.
 
 **−**
-- compose растёт до 8–9 контейнеров плоскости (jaeger, prometheus, grafana, loki,
-  alloy, alertmanager опционально) — self-hosted сопровождение (обновления, диски,
+- compose растёт с 3 до 8–9 контейнеров (плоскость — jaeger, prometheus, grafana,
+  loki, alloy, alertmanager опционально) — self-hosted сопровождение (обновления, диски,
   «watch the watcher»: self-metrics Prometheus и up-таргеты, включая `/metrics`
   приложения, — в той же Grafana);
 - без коллектора: нет единой точки фильтрации/обогащения телеметрии и мульти-sink —

@@ -73,6 +73,10 @@ x-app-env: &app-env
   TRACE_DB_ENABLED: ${TRACE_DB_ENABLED:-true}
   TRACE_JSONL_PATH: /app/.harness/traces/trace.jsonl
 
+# Compose-проект закреплён: метка `project` в Loki и volume-имена не зависят от
+# имени каталога репозитория (S68: фильтры дашборда/тестов используют `hw`).
+name: hw
+
 services:
   postgres:
     image: pgvector/pgvector:0.8.0-pg17

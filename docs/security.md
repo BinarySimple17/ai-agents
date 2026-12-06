@@ -266,8 +266,8 @@ GRANT INSERT ON query_trace TO agent_trace;
   за «права как данные») — компенсация: обязательные adversarial-тесты валидатора
   в CI (UNION с чужой таблицей, подзапросы, EXISTS, CTE, `t.*`, каталоги, `dblink`).
 - **Плоскость телеметрии (ADR-010 v1.6, S18/S68):** jaeger/prometheus/grafana/
-  alertmanager/loki публикуют порты **только на `127.0.0.1`** (loopback-биндинг, не
-  «наружу»), alloy портов не публикует вовсе; все — в **отдельной compose-сети**
+  alertmanager публикуют порты **только на `127.0.0.1`** (loopback-биндинг, не
+  «наружу»), loki и alloy портов не публикуют вовсе; все — в **отдельной compose-сети**
   `hw-text2sql-telemetry` — не делят bridge с postgres/neo4j/valkey; пароль
   администратора Grafana — `.env` (`GRAFANA_ADMIN_PASSWORD`), анонимный доступ и
   регистрация выключены; секреты webhook Alertmanager — только `.env`

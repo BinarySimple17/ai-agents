@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -70,10 +71,11 @@ def test_loki_retention_is_fourteen_days_and_compactor_on() -> None:
 
 def test_alloy_keeps_only_project_containers_and_low_cardinality_labels() -> None:
     text = (_ROOT / "infra/observability/alloy/config.alloy").read_text(encoding="utf-8")
-    assert 'regex         = "/hw-text2sql-.*"' in text, "keep по имени контейнера проекта"
-    assert "forward_to" in text
+    # Пробелы не фиксируем: конфиг может быть переформатирован `alloy fmt`.
+    assert re.search(r'regex\s*=\s*"/hw-text2sql-\.\*"', text), "keep по имени контейнера проекта"
+    assert re.search(r"forward_to\s*=", text)
     # Высококардинальные метки в stream-метки не попадают (ловушка 3 S68).
-    assert 'target_label  = "container_id"' not in text
+    assert not re.search(r'target_label\s*=\s*"container_id"', text)
     assert "__meta_docker_container_id" not in text
 
 
