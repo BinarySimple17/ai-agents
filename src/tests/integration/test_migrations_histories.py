@@ -138,11 +138,27 @@ def _with_percent_param(dsn: str) -> str:
 def _legacy_upgrade(dsn: str) -> None:
     """Прогнать замороженную legacy-цепочку 0001–0015 на scratch-БД (R5).
 
-    env.py legacy-истории читает POSTGRES_DSN из окружения — тест выставляет
-    его (см. `test_baseline_parity_with_legacy_chain`).
+    Legacy env.py читает только POSTGRES_DSN — выставляем его локально на
+    scratch-DSN и восстанавливаем: экспортированный окружением адрес (в т.ч.
+    ALEMBIC_DSN split-стенда S75) не должен уводить прогон на живой том.
     """
-    config = Config(str(REPO_ROOT / "alembic-legacy.ini"))
-    command.upgrade(config, "head")
+    previous = os.environ.get("POSTGRES_DSN")
+    os.environ["POSTGRES_DSN"] = dsn
+    try:
+        config = Config(str(REPO_ROOT / "alembic-legacy.ini"))
+        command.upgrade(config, "head")
+    finally:
+        if previous is None:
+            os.environ.pop("POSTGRES_DSN", None)
+        else:
+            os.environ["POSTGRES_DSN"] = previous
+
+
+def _assert_scratch_db(dsn: str) -> None:
+    """Деструктивные шаги тестов — только на scratch-БД (живой том `agent` не трогается)."""
+    with psycopg.connect(dsn) as conn:
+        name = conn.execute("SELECT current_database()").fetchone()[0]
+    assert name.startswith(_SCRATCH_PREFIX), f"не scratch-БД: {name}"
 
 
 def _schema_snapshot(dsn: str) -> dict[str, object]:
@@ -249,7 +265,7 @@ def test_fresh_volume_upgrades_both_histories(postgres_available):
         assert _version(dsn, business_version_table) == business_head
 
 
-def test_legacy_volume_stamped_without_ddl(postgres_available, monkeypatch):
+def test_legacy_volume_stamped_without_ddl(postgres_available):
     """Legacy-том на terminal-ревизии: stamp обоих baseline без потери данных.
 
     Том строится реальной legacy-цепочкой (0001–0015): после S74 `upgrade head`
@@ -262,7 +278,6 @@ def test_legacy_volume_stamped_without_ddl(postgres_available, monkeypatch):
 
     with _scratch_database() as dsn:
         # Реальный legacy-том: схема и демо-данные 0001–0015.
-        monkeypatch.setenv("POSTGRES_DSN", dsn)
         _legacy_upgrade(dsn)
         with psycopg.connect(dsn) as conn:
             assert conn.execute("SELECT count(*) FROM orders").fetchone()[0] == 400
@@ -349,7 +364,7 @@ def test_role_attributes_pinned(postgres_available):
         assert inherit is False, f"{name}: rolinherit должен быть false"
 
 
-def test_baseline_parity_with_legacy_chain(postgres_available, monkeypatch):
+def test_baseline_parity_with_legacy_chain(postgres_available):
     """Parity (review I-2): fresh-том из двух baseline ≡ чистая legacy-цепочка.
 
     Главный риск ручных baseline — расхождение с final-state 0001–0015. Здесь
@@ -360,15 +375,19 @@ def test_baseline_parity_with_legacy_chain(postgres_available, monkeypatch):
     экранирование `%` в ConfigParser для обеих env (I-1).
     """
     with _scratch_database() as legacy_dsn, _scratch_database() as two_history_dsn:
-        monkeypatch.setenv("POSTGRES_DSN", _with_percent_param(legacy_dsn))
         _legacy_upgrade(legacy_dsn)
         migrate(_with_percent_param(two_history_dsn))
 
         # Parity — только baseline: post-baseline ревизии (S74) законно добавляют
-        # объекты поверх final-state 0001–0015. Возврат control к base — штатным
-        # downgrade (заодно проверяет обратимость новых ревизий).
-        monkeypatch.setenv("POSTGRES_DSN", _with_percent_param(two_history_dsn))
+        # объекты поверх final-state 0001–0015. Возврат control к baseline-ревизии
+        # (`get_base()` = ctrl_0001_baseline, не alembic-«base» — иначе parity
+        # потерял бы сам baseline) — штатным downgrade (заодно проверяет обратимость).
+        # DSN — явным url: окружение не должно уводить деструктивный шаг на живой том.
+        _assert_scratch_db(two_history_dsn)
         control_config = Config(str(REPO_ROOT / "alembic.ini"))
+        control_config.set_main_option(
+            "sqlalchemy.url", _with_percent_param(two_history_dsn).replace("%", "%%")
+        )
         command.downgrade(control_config, ScriptDirectory.from_config(control_config).get_base())
 
         legacy_snapshot = _schema_snapshot(legacy_dsn)
