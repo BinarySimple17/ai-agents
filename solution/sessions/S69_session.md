@@ -36,7 +36,7 @@
 - [x] Стенд поднят: `docker ps --format '{{.Names}}' | wc -l` → `≥ 10`
 - [x] LLM-шлюз доступен: `curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:1234/v1/models` → `200`
 - [x] `hw-06/` не изменяется: `git status --short -- hw-06` → пусто
-- [ ] ARCH-GATE резолвлен до кода (строка ниже)
+- [x] ARCH-GATE резолвлен до кода (строка ниже)
 - [x] Сессия СТАРТУЕТ: статус в шапке «◐ в работе» (старт-гейт D-027)
 
 ## Задачи
@@ -93,7 +93,7 @@ m = json.loads((b/'manifest.json').read_text(encoding='utf-8'))
 h = hashlib.sha256((b/'report.json').read_bytes()).hexdigest()
 assert m['report_sha256'] == h, 'hash mismatch'
 assert m['git_revision'] and m['models']['mid']
-print('baseline ok', m['git_revision'], m['model'])
+print('baseline ok', m['git_revision'][:7], m['models']['mid'])
 PY
 ```
 
@@ -191,6 +191,9 @@ make check                                          # exit 0
   - Инвентарь миграций 0001–0015 по плоскостям — приложение к плану (0011/0012 разобраны).
   - Eval-baseline с пином в `.harness/eval/baseline/` (rev `ca3a12e`, qwen3.8-9b, sha256 отчёта сверен).
   - `scripts/hw06-smoke.sh` + цель `make hw06-smoke`; живой прогон PASS: `/login` 200, ask `done` + `query_trace.status=ok`, guard-нога `clarify` без SQL.
+    Evidence L3 (`make hw06-smoke`, exit 0): `OK: login u_logist (HTTP 303)`; `OK: ask ok: outcome=done, trace_id=…`; `OK: query_trace: status=ok`; `OK: guard: outcome=clarify, class=—, SQL нет`; `PASS: hw06-smoke (single + Envoy + LLM + guard)`.
+    Evidence baseline: `baseline ok ca3a12e qwen3.8-9b`.
+    Evidence `make check`: `1396 passed, 1 skipped` (guard 89 assertions, ritual 38).
   - Теги `hw-03…hw-06` на ревизиях последней правки каталогов; `hw-06` = tip `milestone/v5` (`cfe5c9b`, 18 файлов); `hw-02` не ставится (D-041).
   - Планы перенумерованы: P = S69, волны BL-067 = S70–S86, P2 = S87+; S72→S73 для «двух историй» синхронизировано в ADR/DECISIONS/планах.
 - Отклонения от плана:

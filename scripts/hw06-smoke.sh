@@ -22,7 +22,11 @@ ASK_TIMEOUT_S="${HW06_SMOKE_ASK_TIMEOUT_S:-120}"
 # HW-06 снят на локальном LM Studio (qwen3.8-9b, D-020): по умолчанию smoke
 # воспроизводит именно эту конфигурацию, не подменяя .env. `env` — взять шлюз из .env.
 LLM_MODE="${HW06_SMOKE_LLM_MODE:-local}"
-LOCAL_LLM_URL="http://127.0.0.1:1234/v1"
+# Канон адреса — Settings.LOCAL_LLM_BASE_URL (src/text_to_sql_agent/config/settings.py);
+# env-override сохраняет совместимость, дефолт повторяет канон.
+LOCAL_LLM_URL="${LOCAL_LLM_BASE_URL:-http://127.0.0.1:1234/v1}"
+PG_USER="${POSTGRES_USER:-postgres}"
+PG_DB="${POSTGRES_DB:-agent}"
 COOKIE="$(mktemp)"
 LOGIN_BODY="$(mktemp)"
 ASK_OK="$(mktemp)"
@@ -41,7 +45,6 @@ if [ "$LLM_MODE" = "local" ]; then
   CODE="$(curl -s -o /dev/null -m 3 -w '%{http_code}' "$LOCAL_LLM_URL/models" || true)"
   [ "$CODE" = "200" ] || fail "LM Studio не отвечает на ${LOCAL_LLM_URL}/models (${CODE:-—}); запустите LM Studio или HW06_SMOKE_LLM_MODE=env"
   export GATEWAY_LLM_BASE_URL="http://host.docker.internal:1234/v1"
-  export EMBEDDING_BASE_URL="http://host.docker.internal:1234/v1"
   export MODEL_CHEAP="${HW06_SMOKE_MODEL:-qwen3.8-9b}"
   export MODEL_MID="${HW06_SMOKE_MODEL:-qwen3.8-9b}"
   export MODEL_STRONG="${HW06_SMOKE_MODEL:-qwen3.8-9b}"
@@ -68,11 +71,12 @@ done
 [ "$CODE" = "200" ] || fail "Envoy /login не отвечает 200 (получено: ${CODE:-—})"
 ok "Envoy /login = 200"
 
-LOGIN_CODE="$(curl -s -o "$LOGIN_BODY" -w '%{http_code}' -c "$COOKIE" -m 15 \
+# Пароль — через stdin (`password@-`), не в argv: не виден в списке процессов.
+LOGIN_CODE="$(printf '%s' "$DEMO_PASSWORD" | curl -s -o "$LOGIN_BODY" -w '%{http_code}' -c "$COOKIE" -m 15 \
   -X POST "$BASE/auth/login" \
   -H "Content-Type: application/x-www-form-urlencoded" \
   --data-urlencode "username=u_logist" \
-  --data-urlencode "password=${DEMO_PASSWORD}")"
+  --data-urlencode "password@-")"
 case "$LOGIN_CODE" in
   200|302|303) ;;
   *) fail "login HTTP ${LOGIN_CODE}" ;;
@@ -83,7 +87,7 @@ ok "login u_logist (HTTP ${LOGIN_CODE})"
 ask() {
   local question="$1" outfile="$2"
   # Тело — через stdin: Windows Python пишет UTF-8 в pipe, curl не парсит путь MSYS.
-  python -c 'import json,sys; print(json.dumps({"question": sys.argv[1]}, ensure_ascii=False), end="")' "$question" \
+  python -X utf8 -c 'import json,sys; print(json.dumps({"question": sys.argv[1]}, ensure_ascii=False), end="")' "$question" \
     | curl -s -N -m "$ASK_TIMEOUT_S" -b "$COOKIE" -X POST "$BASE/api/ask" \
         -H "Content-Type: application/json" --data-binary @- > "$outfile"
 }
@@ -119,7 +123,10 @@ SQL="$(result_field "$ASK_OK" answer.sql)"
 ok "ask ok: outcome=done, trace_id=${TRACE_ID}"
 
 echo "== query_trace =="
-TRACE_STATUS="$(docker compose exec -T postgres psql -U postgres -d agent -tAc \
+# trace_id — 32 hex (uuid4().hex) или канонический UUID с дефисами.
+printf '%s' "$TRACE_ID" | grep -Eq '^([0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' \
+  || fail "trace_id не UUID/hex32: ${TRACE_ID}"
+TRACE_STATUS="$(docker compose exec -T postgres psql -U "$PG_USER" -d "$PG_DB" -tAc \
   "SELECT status FROM query_trace WHERE trace_id = '${TRACE_ID}'" 2>/dev/null | tr -d '[:space:]')"
 [ "$TRACE_STATUS" = "ok" ] || fail "query_trace: status=${TRACE_STATUS:-нет строки} (ожидалось ok)"
 ok "query_trace: status=ok"
