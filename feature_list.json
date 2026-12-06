@@ -891,6 +891,37 @@
           "repair": "Проверить план/скелет в трейсе (tables, join_edges), ответ и метрику; при необходимости вернуться к pre-rank/промпту и повторить."
         }
       ]
+    },
+    {
+      "id": "feat-035",
+      "name": "Централизованные логи: Loki + Alloy и дашборд логов всех контейнеров",
+      "description": "FR-11 (структурные логи с trace_id) и docs/observability.md §6: Loki сознательно не ставился, триггер появления — «нужен корреляционный поиск по логам в UI» — наступил (стенд = 10 контейнеров compose, логи разбросаны по docker logs; frontend структурных логов не пишет). Решение (вариант A, S68): Loki + Grafana Alloy в профиле observability, сбор через Docker API (discovery.docker, /var/run/docker.sock ro), метки низкой кардинальности project/service/container; Grafana — datasource Loki, derived field trace_id → Jaeger и tracesToLogsV2 обратно; дашборд «Logs — все поды» (объём по сервисам, ERROR/WARN, JSON-логи приложений, raw-логи инфры). hw-06 и его ветка не трогаются (замороженный артефакт, D-037); работа — в ветке milestone/mvp (V6, выпускная).",
+      "behavior": "make infra-obs-up поднимает loki и alloy; Loki отвечает /ready (healthcheck), Alloy запущен; в Grafana datasource Loki отдаёт строки всех запущенных контейнеров проекта с метками project/service/container; JSON-логи agent-api/auth/frontend разбираются по полям (level/event/trace_id), trace_id из лога открывает спан в Jaeger, из спана Jaeger есть переход к логам; дашборд app-logs фильтрует по сервису/уровню/подстроке и показывает объём и ERROR/WARN по сервисам; infra-obs-down гасит loki/alloy, не трогая данные; retention 14 дней; порты Loki/Alloy наружу не публикуются.",
+      "verification": "make infra-up && make infra-obs-up && uv run pytest src/tests/integration/test_logs_observability.py -q",
+      "dependencies": [
+        "feat-018",
+        "feat-029"
+      ],
+      "state": "not_started",
+      "status": "not-started",
+      "evidence": "",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run lint-imports && docker compose --profile observability config -q",
+          "repair": "Fix lint/import boundaries and compose schema; re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "make infra-up && make infra-obs-up && uv run pytest src/tests/integration/test_logs_observability.py -q",
+          "repair": "Check loki/alloy health, Docker socket mount, relabeling and loki.write endpoint; re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "Grafana Explore: {project=\"hw\"} показывает логи всех контейнеров; прогон агента → JSON-событие с trace_id → переход в Jaeger и обратно; дашборд app-logs",
+          "repair": "Проверить provisioning datasource/derived fields и метки streams; повторить."
+        }
+      ]
     }
   ]
 }
