@@ -25,7 +25,7 @@
 | [ADR-010](ADR-010-observability-stack.md) | Live-наблюдаемость: OTel SDK → Jaeger + Prometheus (/metrics — `agent-api:8000` по сети `telemetry`) → Grafana (+Alertmanager); OTLP/HTTP, sink событий, compose-профили | Принято v1.5 |
 | [ADR-011](ADR-011-external-sap-datasource.md) | Внешний источник SAP: OAuth за AuthProvider; QuerySpec → ABAP-ручка строит Open SQL | Принято v1.2 |
 | [ADR-012](ADR-012-topology-entry-sync-api.md) | Топология входа: V5 — синхронный `agent-api` (SSE) + frontend (NiceGUI) + auth + Envoy как единственная дверь (S54; прокси `/api/*` снят) как этап; очередь с воркерами — целевая по триггерам роста; local-first | Принято v1.3 |
-| [ADR-013](ADR-013-db-separation.md) | Разделение control plane / data plane: топология двух БД принята (рулинги R1–R11 research S44 — решение владельца 2026-12-01); реализация волнами 0–3 — после заморозки ДЗ-06 (BL-067); до реализации ADR-003 §2/§4 в силе | Принято 2026-12-02 |
+| [ADR-013](ADR-013-db-separation.md) | Разделение control plane / data plane: топология двух БД принята (рулинги R1–R11 research S44 — решение владельца 2026-12-01); реализация волнами 0–3 — после заморозки ДЗ-06 (BL-067); §4a — переходный режим `DB_TOPOLOGY` и cutover; до реализации ADR-003 §2/§4 в силе | Принято v1.1 |
 
 Полный порядок чтения и матрица «вопрос → документ» — [arch-package.md](../arch-package.md).
 
