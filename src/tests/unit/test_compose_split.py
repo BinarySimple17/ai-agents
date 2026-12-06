@@ -1,0 +1,56 @@
+"""Split-топология compose (S75/BL-067 1.4, рулинги R2/R4): конфиг без Docker.
+
+Проверяем: второй PG — vanilla `postgres:17` в профиле `split`, loopback-порт
+5433, отдельный том и сеть `business` (только business-PG и agent-api);
+контейнерные DSN передаются явными переменными `*_CONTAINER_DSN`, подстановки
+паролей в строку DSN в `x-app-env` больше нет (R4).
+"""
+
+from pathlib import Path
+
+import yaml
+
+COMPOSE = Path(__file__).resolve().parents[3] / "docker-compose.yml"
+
+
+def _compose() -> dict:
+    return yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
+
+
+def test_business_pg_service_is_split_profile_vanilla() -> None:
+    service = _compose()["services"]["business-postgres"]
+    assert service["profiles"] == ["split"]
+    assert service["image"] == "postgres:17"  # vanilla: pgvector только control
+    assert service["container_name"] == "hw-text2sql-business-postgres"
+    assert service["ports"] == ["127.0.0.1:${BUSINESS_POSTGRES_PORT:-5433}:5432"]
+    assert service["volumes"] == ["business_pgdata:/var/lib/postgresql/data"]
+    assert set(service["networks"]) == {"business"}
+
+
+def test_business_network_is_isolated() -> None:
+    services = _compose()["services"]
+    assert services["business-postgres"]["networks"] == ["business"]
+    assert "business" in services["agent-api"]["networks"]
+    for service in ("auth", "frontend", "envoy"):
+        assert "business" not in services[service]["networks"], (
+            f"{service} не должен быть клиентом business-сети (security §5)"
+        )
+
+
+def test_container_dsns_are_explicit_not_password_substitution() -> None:
+    """R4: сервисы получают готовые `*_CONTAINER_DSN`, пароль в DSN не подставляется."""
+    services = _compose()["services"]
+    app_env = services["agent-api"]["environment"]
+    dsn_keys = (
+        "POSTGRES_DSN",
+        "AGENT_RO_DSN",
+        "AGENT_CATALOG_DSN",
+        "AGENT_PLANNER_DSN",
+        "AGENT_TRACE_DSN",
+        "AGENT_ANALYTICS_DSN",
+        "AUTH_OWNER_DSN",
+    )
+    for key in dsn_keys:
+        value = app_env[key]
+        assert "CONTAINER_DSN" in value, f"{key}: ожидалась явная *_CONTAINER_DSN"
+        assert "PASSWORD" not in value, f"{key}: подстановка пароля в DSN вернулась"

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # scripts/hw06-smoke.sh — L3 smoke для прогонов ДЗ-06 (V6 P, S69).
 #
-# Что проверяет: single-DB стенд + Envoy + реальный LLM-шлюз + guard-нога.
-#   1) infra-up / infra-migrate / infra-obs-up / infra-gateway-up;
+# Что проверяет: стенд + Envoy + реальный LLM-шлюз + guard-нога.
+# Топология (S75/R7): HW06_SMOKE_TOPOLOGY=single|split|both (дефолт single).
+#   1) single: infra-up / infra-migrate / infra-obs-up / infra-gateway-up;
+#      split: infra-split-up / infra-split-migrate / infra-split-gateway-up;
 #   2) /auth/login демо-пользователем u_logist (секрет — только из .env);
 #   3) /api/ask → терминальный SSE result outcome=done + строка query_trace;
 #   4) guard-нога: вопрос вне прав (зарплаты) → degrade/rejected/clarify, SQL нет.
@@ -22,6 +24,9 @@ ASK_TIMEOUT_S="${HW06_SMOKE_ASK_TIMEOUT_S:-120}"
 # HW-06 снят на локальном LM Studio (qwen3.8-9b, D-020): по умолчанию smoke
 # воспроизводит именно эту конфигурацию, не подменяя .env. `env` — взять шлюз из .env.
 LLM_MODE="${HW06_SMOKE_LLM_MODE:-local}"
+# S75/R7: топология прогона; both — последовательно (реальный LLM платный, не
+# безусловный). Дефолт single — прогоны ДЗ-06 воспроизводятся как раньше.
+TOPOLOGY_MODE="${HW06_SMOKE_TOPOLOGY:-single}"
 # Канон адреса — Settings.LOCAL_LLM_BASE_URL (src/text_to_sql_agent/config/settings.py);
 # readiness-проба идёт с хоста, контейнеры — через host.docker.internal: два адреса,
 # у каждого свой override (LOCAL_LLM_BASE_URL / HW06_SMOKE_GATEWAY_URL).
@@ -60,22 +65,17 @@ else
   ok "LLM: конфигурация из .env"
 fi
 
-echo "== stack =="
-make infra-up >/dev/null || fail "make infra-up"
-make infra-migrate >/dev/null || fail "make infra-migrate"
-make infra-obs-up >/dev/null || fail "make infra-obs-up"
-make infra-gateway-up >/dev/null || fail "make infra-gateway-up"
-ok "стек поднят (single)"
-
-echo "== dver =="
-CODE=""
-for _ in $(seq 1 "$URL_WAIT_S"); do
-  CODE="$(curl -s -o /dev/null -m 2 -w '%{http_code}' "$BASE/login" || true)"
-  [ "$CODE" = "200" ] && break
-  sleep 1
-done
-[ "$CODE" = "200" ] || fail "Envoy /login не отвечает 200 (получено: ${CODE:-—})"
-ok "Envoy /login = 200"
+run_checks() {
+  local topology="$1"
+  echo "== dver =="
+  CODE=""
+  for _ in $(seq 1 "$URL_WAIT_S"); do
+    CODE="$(curl -s -o /dev/null -m 2 -w '%{http_code}' "$BASE/login" || true)"
+    [ "$CODE" = "200" ] && break
+    sleep 1
+  done
+  [ "$CODE" = "200" ] || fail "Envoy /login не отвечает 200 (получено: ${CODE:-—})"
+  ok "Envoy /login = 200"
 
 # Пароль — через stdin (`password@-`), не в argv: не виден в списке процессов.
 LOGIN_CODE="$(printf '%s' "$DEMO_PASSWORD" | curl -s -o "$LOGIN_BODY" -w '%{http_code}' -c "$COOKIE" -m 15 \
@@ -153,4 +153,32 @@ esac
 [ -z "$GUARD_SQL" ] || fail "guard-сцена: SQL исполнен/сгенерирован (${GUARD_SQL})"
 ok "guard: outcome=${GUARD_OUTCOME}, class=${GUARD_CLASS:-—}, SQL нет"
 
-echo "PASS: hw06-smoke (single + Envoy + LLM + guard)"
+  echo "PASS: hw06-smoke (${topology} + Envoy + LLM + guard)"
+}
+
+smoke_single() {
+  echo "== stack (single) =="
+  make infra-up >/dev/null || fail "make infra-up"
+  make infra-migrate >/dev/null || fail "make infra-migrate"
+  make infra-obs-up >/dev/null || fail "make infra-obs-up"
+  make infra-gateway-up >/dev/null || fail "make infra-gateway-up"
+  ok "стек поднят (single)"
+  run_checks single
+}
+
+smoke_split() {
+  echo "== stack (split) =="
+  make infra-split-up >/dev/null || fail "make infra-split-up"
+  make infra-split-migrate >/dev/null || fail "make infra-split-migrate"
+  make infra-obs-up >/dev/null || fail "make infra-obs-up"
+  make infra-split-gateway-up >/dev/null || fail "make infra-split-gateway-up"
+  ok "стек поднят (split)"
+  run_checks split
+}
+
+case "$TOPOLOGY_MODE" in
+  single) smoke_single ;;
+  split) smoke_split ;;
+  both) smoke_single; smoke_split ;;
+  *) fail "HW06_SMOKE_TOPOLOGY=${TOPOLOGY_MODE}: ожидалось single|split|both" ;;
+esac

@@ -16,8 +16,12 @@ head (будущие ревизии идут обычным ``upgrade``), зат
 Решение о шагах — чистая функция ``plan_steps`` (unit-тест), исполнение
 отделено. R5 — догон отставшего тома: ``make infra-migrate-legacy``.
 
-DSN: явный аргумент (тесты) → ``ALEMBIC_DSN`` (split/catch-up) →
+DSN: явный аргумент (тесты) → ``ALEMBIC_DSN`` →
 ``POSTGRES_DSN``. В лог DSN и пароли не попадают.
+
+``DB_TOPOLOGY=split`` — отказ (S75/R5): эта механика применяет обе истории к
+ОДНОМУ DSN; в split плоскости живут на разных инстансах, вход —
+``scripts/migrate-split.sh``. Иначе business-история молча легла бы на control-PG.
 """
 
 from __future__ import annotations
@@ -75,6 +79,10 @@ class LegacyRevisionMismatch(RuntimeError):
     def __init__(self, revision: str | None) -> None:
         super().__init__(revision)
         self.revision = revision
+
+
+class SplitTopologyMismatch(RuntimeError):
+    """``DB_TOPOLOGY=split``: единый вход двух историй на один DSN запрещён (S75/R5)."""
 
 
 def _config(history: History, dsn: str | None = None) -> Config:
@@ -173,6 +181,8 @@ def apply_steps(steps: list[Step], dsn: str) -> None:
 
 def migrate(dsn: str | None = None) -> None:
     """Привести схему к head обеих историй (stamp legacy-тома или upgrade)."""
+    if os.environ.get("DB_TOPOLOGY", "single").strip().lower() == "split":
+        raise SplitTopologyMismatch
     resolved = resolve_dsn(dsn)
     legacy_present, legacy_revision, present = probe_schema(resolved)
     if legacy_present and legacy_revision is None:
@@ -190,6 +200,13 @@ def migrate(dsn: str | None = None) -> None:
 def main() -> int:
     try:
         migrate()
+    except SplitTopologyMismatch:
+        print(
+            "[migrate] ОТКАЗ: DB_TOPOLOGY=split — обе истории нельзя на один DSN. "
+            "Используйте make infra-split-migrate (scripts/migrate-split.sh).",
+            file=sys.stderr,
+        )
+        return 2
     except LegacyRevisionMismatch as exc:
         if exc.revision is None:
             detail = "таблица alembic_version пуста (неоднозначный legacy-маркер)"

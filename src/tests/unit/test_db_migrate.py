@@ -14,9 +14,21 @@ from apps.db_migrate import (
     STAMP_OPERATION,
     UPGRADE_OPERATION,
     LegacyRevisionMismatch,
+    SplitTopologyMismatch,
+    migrate,
     plan_steps,
     version_table,
 )
+
+
+def test_split_topology_refused_before_any_connection(monkeypatch):
+    """S75/R5: split — обе истории на один DSN запрещены; вход — migrate-split.sh.
+
+    Guard стоит до resolve/probe: DSN не нужен, соединение не открывается.
+    """
+    monkeypatch.setenv("DB_TOPOLOGY", "split")
+    with pytest.raises(SplitTopologyMismatch):
+        migrate("postgresql://unused@127.0.0.1:5432/agent")
 
 
 def _pairs(steps):

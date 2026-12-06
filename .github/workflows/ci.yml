@@ -95,6 +95,12 @@ jobs:
       - name: Verify (bash init.sh)
         run: bash init.sh
 
+      # S75/R3: split-топология — шаг этой же job (D-035: без второй job и её
+      # overhead). business-PG поднимается профилем split; `.env.split` генерится
+      # из `.env`; тот же subset, что у локального `make check-topologies`.
+      - name: Split topology (business PG 5433, both histories)
+        run: make check-topologies-split
+
   # BL-035: сканер секретов, заявленный security.md, но не существовавший
   # (canon-check F10 S30). gitleaks-action v3.0.0 (node24): на push — скан
   # истории (fetch-depth: 0), на PR — диф; находки роняют job (exit-код gitleaks).

@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# scripts/check-topologies.sh — гейт обеих топологий (S75/BL-067 1.4; R6).
+#
+# single (co-located, .env) → split (control-PG + business-PG, .env.split):
+# каждая топология поднимается, мигрирует и прогоняет общий интеграционный
+# subset (схема/права/каталог, executor, реестр источников). fail-closed:
+# любой шаг zero → exit != 0. Тома не удаляются (`down -v` запрещён, D-048).
+#
+# Режим: `both` (дефолт), `single`, `split` — для CI-шага и локальной отладки.
+# split-тесты не скипаются молча: conftest при DB_TOPOLOGY=split и недоступном
+# 5433 падает с причиной, а не пропускает набор.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+MODE="${1:-both}"
+SUBSET=(
+    src/tests/integration/test_infra_schema.py
+    src/tests/integration/test_resolve_access.py
+    src/tests/integration/test_execute_sql.py
+    src/tests/integration/test_source_registry.py
+    src/tests/integration/test_catalog_revision.py
+)
+
+run_single() {
+    echo "== single: up + migrate + pytest =="
+    make infra-up
+    make infra-migrate
+    DB_TOPOLOGY=single uv run --env-file .env pytest -q "${SUBSET[@]}"
+    echo "OK: single"
+}
+
+run_split() {
+    echo "== split: env + up + migrate + pytest =="
+    bash scripts/split-env.sh
+    make infra-split-up
+    make infra-split-migrate
+    DB_TOPOLOGY=split uv run --env-file .env.split pytest -q "${SUBSET[@]}"
+    echo "OK: split"
+}
+
+case "$MODE" in
+    single) run_single ;;
+    split) run_split ;;
+    both) run_single; run_split ;;
+    *) echo "Usage: $0 [both|single|split]" >&2; exit 2 ;;
+esac

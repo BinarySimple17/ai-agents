@@ -46,6 +46,10 @@ CONTROL_DSN_FIELDS = (
     "auth_owner_dsn",
 )
 DATA_DSN_FIELD = "agent_ro_dsn"
+# Канал интроспекции data plane (S75/R1): information_schema.columns бизнес-
+# таблиц. Пусто в single (fallback planner); в split обязателен и живёт на
+# business-PG — иначе каталог читает control и '*' падает fail-closed.
+CATALOG_DSN_FIELD = "agent_catalog_dsn"
 # Пустой обязательный DSN — отказ старта (не дефолт с секретом, S00 правило 4).
 REQUIRED_DSN_FIELDS = frozenset(
     {"postgres_dsn", "agent_ro_dsn", "agent_planner_dsn", "agent_trace_dsn"}
@@ -362,6 +366,9 @@ class Settings(BaseSettings):
     postgres_dsn: SecretStr
     agent_ro_dsn: SecretStr
     agent_planner_dsn: SecretStr
+    # Канал каталога колонок/ревизии (S75/R1): пусто в single — composition
+    # берёт planner-DSN (co-located); в split — planner@business-PG.
+    agent_catalog_dsn: SecretStr = SecretStr("")
     agent_trace_dsn: SecretStr
     # Пусто ⇒ аналитический канал отчёта eval не собран (S55: eval-раннер требует
     # читателя явно; остальной контур работает).
@@ -441,15 +448,17 @@ class Settings(BaseSettings):
     def _dsn_map_is_consistent(self) -> "Settings":
         """Карта DSN согласована с топологией (BL-067 1.1; ADR-013 §4a.1).
 
-        ``single``: все непустые каналы — один endpoint ``(host, port, db)``;
-        ``split``: control-группа равна между собой, ``agent_ro`` отличается.
-        Учётные записи непустых каналов попарно различны: один и тот же endpoint
-        допустим (роли различаются DSN), но не одна и та же роль на двух каналах —
+        ``single``: все непустые каналы — один endpoint ``(host, port, db)``,
+        канал каталога пуст (fallback planner); ``split``: control-группа равна
+        между собой, ``agent_ro`` и ``agent_catalog`` — на одном отдельном
+        data plane (R9: один инстанс, роли различаются DSN).
+        Учётные записи непустых каналов попарно различны в рамках endpoint'а:
+        одно имя роли на двух инстансах (planner control/business) легально —
         иначе канал прав или трейса тихо получил бы чужие привилегии (S72 R2).
         """
         endpoints: dict[str, tuple[str, int, str]] = {}
         accounts: dict[str, str] = {}
-        for name in (*CONTROL_DSN_FIELDS, DATA_DSN_FIELD):
+        for name in (*CONTROL_DSN_FIELDS, DATA_DSN_FIELD, CATALOG_DSN_FIELD):
             raw = getattr(self, name).get_secret_value().strip()
             if not raw:
                 if name in REQUIRED_DSN_FIELDS:
@@ -481,14 +490,36 @@ class Settings(BaseSettings):
                 "инстансом (ADR-013 §4a.1)"
             )
 
-        seen: dict[str, str] = {}
+        # Канал каталога (S75/R1): single — только fallback planner (пусто);
+        # split — обязательный второй читатель того же data plane.
+        catalog_endpoint = endpoints.get(CATALOG_DSN_FIELD)
+        if self.db_topology == "single":
+            if catalog_endpoint is not None:
+                raise ValueError(
+                    f"DB_TOPOLOGY=single: {CATALOG_DSN_FIELD} должен быть пуст — "
+                    "co-located каталог читается через planner-DSN"
+                )
+        elif catalog_endpoint is None:
+            raise ValueError(
+                f"DB_TOPOLOGY=split: {CATALOG_DSN_FIELD} обязателен — без него "
+                "каталог колонок читает control-PG и '*' падает fail-closed"
+            )
+        elif catalog_endpoint != data_endpoint:
+            raise ValueError(
+                f"DB_TOPOLOGY=split: {CATALOG_DSN_FIELD} должен указывать на тот же "
+                f"data plane, что {DATA_DSN_FIELD} (host, port, db) — один инстанс "
+                "бизнес-БД (R9)"
+            )
+
+        seen: dict[tuple[tuple[str, int, str], str], str] = {}
         for name, account in accounts.items():
-            if account in seen:
+            key = (endpoints[name], account)
+            if key in seen:
                 raise ValueError(
                     f"карта DSN: учётная запись '{account}' используется каналами "
-                    f"{seen[account]} и {name} — у каждого канала своя роль"
+                    f"{seen[key]} и {name} на одном endpoint'е — у каждого канала своя роль"
                 )
-            seen[account] = name
+            seen[key] = name
 
         return self
 

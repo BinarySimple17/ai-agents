@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S74 — 2026-12-06: feat-036: фича active, продолжение зафиксировано в progress.md
+- Последняя ✅: S75 — 2026-12-06: feat-036: фича active, продолжение зафиксировано в progress.md
 
 ## Владельцы треков
 
@@ -114,7 +114,7 @@
 | S72 | [sessions/archive/S72_session.md](sessions/archive/S72_session.md) | BL-067 1.1: явная карта DSN в Settings и .env.example | агент | S71 | feat-036 — продолжает | 2 | P1 | ✅ 2026-12-06 |
 | S73 | [sessions/archive/S73_session.md](sessions/archive/S73_session.md) | BL-067 1.3: две истории Alembic и stamp существующего тома | агент | S72 | feat-036 — продолжает | 3.5 | P1 | ✅ 2026-12-06 |
 | S74 | [sessions/archive/S74_session.md](sessions/archive/S74_session.md) | BL-067 1.2: реестр подключений (conn_ref/schema_name) и ER | агент | S73 | feat-036 — продолжает | 1 | P1 | ✅ 2026-12-06 |
-| S75 | [sessions/S75_session.md](sessions/S75_session.md) | BL-067 1.4: второй PG, split-профиль, обе топологии в тестах | агент | S74 | feat-036 — продолжает | 2.5 | P1 | ⬜ |
+| S75 | [sessions/archive/S75_session.md](sessions/archive/S75_session.md) | BL-067 1.4: второй PG, split-профиль, обе топологии в тестах | агент | S74 | feat-036 — продолжает | 2.5 | P1 | ✅ 2026-12-06 |
 | S76 | [sessions/S76_session.md](sessions/S76_session.md) | BL-067 1.5: capability-check источника с честным статусом | агент | S75 | feat-036 — закрывает | 1 | P1 | ⬜ |
 
 Статусы: ⬜ не начата · ◐ в работе · ✅ завершена (+дата). Статус обновляется в этой таблице и в шапке файла сессии; при закрытии файл сессии переносится в [sessions/archive/](sessions/archive/) скриптом `make archive` (строка в таблице остаётся как история).

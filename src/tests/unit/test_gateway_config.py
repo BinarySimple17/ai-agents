@@ -350,7 +350,18 @@ def test_compose_networks_and_xff_trust() -> None:
     assert set(services["envoy"]["networks"]) == {"internal", "edge"}
     assert set(services["frontend"]["networks"]) == {"internal"}
     assert set(services["auth"]["networks"]) == {"internal", "default"}
-    assert set(services["agent-api"]["networks"]) == {"internal", "default", "telemetry"}
+    assert set(services["agent-api"]["networks"]) == {
+        "internal",
+        "default",
+        "telemetry",
+        "business",
+    }
+    # S75/R2: data plane — отдельная сеть; клиент business-PG только agent-api,
+    # auth (владелец схемы auth) сетевого доступа к бизнес-БД не имеет.
+    assert set(services["business-postgres"]["networks"]) == {"business"}
+    assert "business" not in services["auth"]["networks"]
+    assert "business" not in services["frontend"]["networks"]
+    assert "business" not in services["envoy"]["networks"]
 
     internal_ip = services["envoy"]["networks"]["internal"]["ipv4_address"]
     assert services["auth"]["environment"]["FORWARDED_ALLOW_IPS"] == internal_ip

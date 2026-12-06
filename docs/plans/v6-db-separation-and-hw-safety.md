@@ -64,7 +64,7 @@
 - одноразовая конвертация существующего тома: `stamp` control baseline + business baseline; отзыв унаследованных грантов планёра на бизнес-таблицы — **не** в 1.3, а отдельной миграцией бизнес-истории в 2.6 (до каталога из снимка грант нужен `columns_catalog`, `pg_columns_catalog.py`); зафиксировать в отчёте сессии;
 - применённые миграции не правятся (D-028); новые — только новыми файлами;
 - `make infra-down`/`infra-obs-down` не удаляют volume; `down -v` запрещён;
-- с S75 `make check` с поднятой инфрой гоняет **обе топологии**; `make hw06-smoke` — тоже;
+- с S75 критерий обеих топологий — `make check-topologies` (single → split, fail-closed; `make check` остаётся быстрым однопроходным гейтом по env); `make hw06-smoke` — режимы `single|split|both`;
 - cutover — отдельная сессия S86 по runbook (§5).
 
 ## 3. Очередь работ
@@ -107,7 +107,7 @@
 ## 5. DoD и критерий cutover
 
 Общее для всех волн:
-- `make check` зелёный; с S75 — **обе топологии** (single co-located + split);
+- `make check` зелёный (single по env); с S75 критерий волны — `make check-topologies` зелёный: **обе топологии** (single co-located + split, fail-closed);
 - `make hw06-smoke` зелёный в обеих топологиях: подъём (`infra-up`/`infra-split-up`, `infra-migrate`, `infra-obs-up`, `infra-gateway-up`) → `/auth/login` → `/api/ask` → `done` + строка `query_trace` + guard-нога (ACL/degrade). Это **L3-инструмент с реальным шлюзом**, не CI;
 - eval-baseline: пин git-ревизии, модели, датасета **вне `hw-06/`**; критерий волны — «сломано = ∅, unanswered ≤ baseline», а не абсолютный health-гейт 5 % (на стенде 41 % без ответа, `hw-06/README.md:161`);
 - `hw-06/**` и `milestone/v5` не изменены; docs в том же коммите; code-reviewer после зелёного `make check`.

@@ -261,6 +261,11 @@ GRANT INSERT ON query_trace TO agent_trace;
   публикуют (localhost-bind); единственные клиенты — `app` и сервис `auth`
   (только схема `auth` под `auth_owner`). Публикация портов БД
   для отладки — только профилем `debug` с явным флагом.
+- **data plane split-топологии (S75/R2):** `business-postgres` (vanilla
+  `postgres:17`, `127.0.0.1:5433`) публикует порт только на loopback и живёт в
+  отдельной сети `hw-text2sql-business`; члены сети — только `business-postgres`
+  и `agent-api`. `auth`/`frontend`/`envoy` в неё не входят: сетевого клиента
+  бизнес-БД, кроме агента, нет (прецедент изоляции `telemetry`, S68).
 - **Исходящие:** только к LLM-шлюзу — routerai.ru (облако) или локальный LM Studio `127.0.0.1:1234/v1` (dev-дефолт D-020, наружу не публикуется). Из контейнера агента LM Studio на хосте — `GATEWAY_LLM_BASE_URL` (`host.docker.internal`), другой адрес — только явной настройкой. Внешний IdP/OIDC
   отклонён владельцем (S53): вход — свой сервис `auth` (RS256-JWT).
 - **`agent_ro` — coarse-рубеж:** read-only, timeout, hardening запретом опасных
