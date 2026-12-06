@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S70 — 2026-12-06: S70 — BL-067 волна 0.1+0.4 (feat-036 active)
+- Последняя ✅: S71 — 2026-12-06: feat-036: фича active, продолжение зафиксировано в progress.md
 
 ## Владельцы треков
 
@@ -110,7 +110,7 @@
 | S68 | [sessions/archive/S68_session.md](sessions/archive/S68_session.md) | Наблюдаемость: Loki + Alloy и дашборд логов всех контейнеров | агент | S67 | feat-035 — закрывает | 1 | P1 | ✅ 2026-12-06 |
 | S69 | [sessions/archive/S69_session.md](sessions/archive/S69_session.md) | V6 P: подготовка — якоря ДЗ, smoke, ADR-013, baseline | агент | S67 | — (сессия без фичи, states не меняются) | 0,5 | P1 | ✅ 2026-12-06 |
 | S70 | [sessions/archive/S70_session.md](sessions/archive/S70_session.md) | BL-067 0.1+0.4: scope схемы из конфига, проводка CatalogRevision | агент | S69 | feat-036 — продолжает | 1.5 | P1 | ✅ 2026-12-06 |
-| S71 | [sessions/S71_session.md](sessions/S71_session.md) | BL-067 0.2+0.3: ds_id/scope каталога, отдельный порт columns_catalog | агент | S70 | feat-036 — продолжает | 2 | P1 | ⬜ |
+| S71 | [sessions/archive/S71_session.md](sessions/archive/S71_session.md) | BL-067 0.2+0.3: ds_id/scope каталога, отдельный порт columns_catalog | агент | S70 | feat-036 — продолжает | 2 | P1 | ✅ 2026-12-06 |
 | S72 | [sessions/S72_session.md](sessions/S72_session.md) | BL-067 1.1: явная карта DSN в Settings и .env.example | агент | S71 | feat-036 — продолжает | 2 | P1 | ⬜ |
 | S73 | [sessions/S73_session.md](sessions/S73_session.md) | BL-067 1.3: две истории Alembic и stamp существующего тома | агент | S72 | feat-036 — продолжает | 3.5 | P1 | ⬜ |
 | S74 | [sessions/S74_session.md](sessions/S74_session.md) | BL-067 1.2: реестр подключений (conn_ref/schema_scope) и ER | агент | S73 | feat-036 — продолжает | 1 | P1 | ⬜ |
