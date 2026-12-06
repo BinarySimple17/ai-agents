@@ -68,6 +68,10 @@ ENV_NAMES = (
     "AUTH_LOGIN_RATE_PER_MIN_IP",
     "AUTH_LOGIN_RATE_PER_MIN_LOGIN",
     "AUTH_DEMO_USERS",
+    # S76: capability-check (иначе локальный .env уронит герметичные тесты)
+    "CAPABILITY_CHECK_ENABLED",
+    "CAPABILITY_CHECK_INTERVAL_S",
+    "CAPABILITY_CHECK_TIMEOUT_S",
 )
 
 REQUIRED_ENV = {

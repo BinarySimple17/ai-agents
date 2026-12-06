@@ -227,6 +227,7 @@ def test_unavailable_report_is_unknown_everywhere() -> None:
     assert {check.name for check in report.checks} == set(ALL_CHECKS)
     assert all(check.status is _UNKNOWN for check in report.checks)
     assert report.overall is _UNKNOWN
+    assert report.probe_failed is True
 
 
 def test_payload_has_no_probe_text_only_codes_and_counts() -> None:
@@ -264,6 +265,29 @@ def test_fail_blocks_run_and_emits_warning() -> None:
     assert monitor.blocks_run() is True
     assert EVENT_CAPABILITY_CHECK in tracer.names()
     assert EVENT_CAPABILITY_FAIL in tracer.names()
+
+
+def test_rls_fail_is_visible_in_trace_without_blocking() -> None:
+    # Important ревью S76: RLS вне overall (R7), но её дрейф не должен быть тихим.
+    tracer = RecordingTracer()
+    monitor = CapabilityMonitor(_FakeProbe(_report({CHECK_RLS: _FAIL})), tracer, interval_s=60)
+    report = monitor.refresh()
+    assert report.overall is _PASS
+    assert monitor.blocks_run() is False
+    assert EVENT_CAPABILITY_CHECK in tracer.names()
+    assert EVENT_CAPABILITY_FAIL in tracer.names()
+    fail_event = next(trace for trace in tracer.events if trace.event == EVENT_CAPABILITY_FAIL)
+    assert CHECK_RLS in fail_event.payload["failed"]
+
+
+def test_unavailable_report_emits_warning_once() -> None:
+    # Important ревью S76: сбой соединения адаптер отдаёт отчётом, не исключением.
+    tracer = RecordingTracer()
+    monitor = CapabilityMonitor(_FakeProbe(CapabilityReport.unavailable()), tracer, interval_s=60)
+    monitor.refresh()
+    monitor.refresh()
+    assert tracer.names().count(EVENT_CAPABILITY_UNAVAILABLE) == 1
+    assert monitor.blocks_run() is False
 
 
 def test_probe_exception_is_unknown_and_does_not_block() -> None:

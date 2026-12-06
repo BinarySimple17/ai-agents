@@ -388,13 +388,13 @@ def main(argv: list[str] | None = None) -> int:
     tokens = env.dev_tokens
     questions = _select_questions(dataset, args.ids)
     container = env.container
-    # Capability-check (S76/R3): FAIL источника — весь набор не прогоняется
-    # (источник не read-only/без timeout — исполнение небезопасно и бессмысленно).
-    monitor = getattr(container, "capability_monitor", None)
-    if monitor is not None and monitor.blocks_run():
-        print(CAPABILITY_FAILED_MESSAGE, file=sys.stderr)
-        return 2
     try:
+        # Capability-check (S76/R3): FAIL источника — весь набор не прогоняется
+        # (источник не read-only/без timeout — исполнение небезопасно и бессмысленно).
+        monitor = getattr(container, "capability_monitor", None)
+        if monitor is not None and monitor.blocks_run():
+            print(CAPABILITY_FAILED_MESSAGE, file=sys.stderr)
+            return 2
         if container.eval_metrics_reader is None:
             print("читатель метрик eval (agent_analytics) не собран", file=sys.stderr)
             return 2

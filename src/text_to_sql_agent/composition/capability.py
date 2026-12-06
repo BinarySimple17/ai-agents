@@ -17,13 +17,15 @@ composition/презентационный слой над одним адапт
 """
 
 import threading
-from typing import Any
+from typing import Protocol
 
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_CAPABILITY_CHECK,
     EVENT_CAPABILITY_FAIL,
     EVENT_CAPABILITY_UNAVAILABLE,
+    PAYLOAD_DETAILS,
     PAYLOAD_FAILED,
+    PAYLOAD_REASONS,
     Tracer,
 )
 from text_to_sql_agent.domain.entities import Trace
@@ -32,12 +34,19 @@ from text_to_sql_agent.infrastructure.persistence.pg_capability_probe import (
     CapabilityStatus,
 )
 
-__all__ = ["CapabilityMonitor"]
+__all__ = ["CapabilityMonitor", "CapabilityProbe"]
 
 # stop() ждёт поток не дольше, чем самый медленный проход пробы: connect_timeout
 # 10 s + statement bound (Settings, ≤ 30 s) — берём запас, чтобы close() не
-# зависал на дефекте адаптера.
+# зависал на дефекте адаптера. Это деградационный порог, а не гарантия остановки:
+# поток daemon, процесс завершится и с живым потоком.
 _SHUTDOWN_JOIN_TIMEOUT_S = 40.0
+
+
+class CapabilityProbe(Protocol):
+    """Шов адаптера пробы (R1): один потребитель — монитор в composition."""
+
+    def probe(self) -> CapabilityReport: ...
 
 
 class CapabilityMonitor:
@@ -45,7 +54,7 @@ class CapabilityMonitor:
 
     def __init__(
         self,
-        probe: Any,
+        probe: CapabilityProbe,
         tracer: Tracer,
         *,
         enabled: bool = True,
@@ -56,7 +65,9 @@ class CapabilityMonitor:
         self._enabled = enabled
         self._interval_s = float(interval_s)
         self._latest: CapabilityReport | None = None
-        self._last_overall: CapabilityStatus | None = None
+        self._last_signature: tuple[tuple[str, str, str], ...] | None = None
+        self._last_failed: tuple[str, ...] = ()
+        self._last_probe_failed = False
         self._state_lock = threading.Lock()
         self._refresh_lock = threading.Lock()
         self._stop = threading.Event()
@@ -84,28 +95,59 @@ class CapabilityMonitor:
     def refresh(self) -> CapabilityReport:
         """Выполнить пробу и опубликовать отчёт; сбой пробы — UNKNOWN-отчёт."""
         with self._refresh_lock:
-            probe_failed = False
             try:
                 report = self._probe.probe()
             except Exception:
                 report = CapabilityReport.unavailable()
-                probe_failed = True
+            signature = _signature(report)
+            failed = report.failed_checks()
             with self._state_lock:
-                previous = self._last_overall
+                previous_signature = self._last_signature
+                previous_failed = self._last_failed
+                previous_probe_failed = self._last_probe_failed
                 self._latest = report
-                self._last_overall = report.overall
-            changed = previous != report.overall
-        if changed:
-            self._tracer.record(Trace(event=EVENT_CAPABILITY_CHECK, payload=report.payload()))
-            if report.overall is CapabilityStatus.FAIL:
-                self._tracer.record(
-                    Trace(
-                        event=EVENT_CAPABILITY_FAIL,
-                        payload={PAYLOAD_FAILED: list(report.failed_checks())},
-                    )
-                )
-            elif probe_failed:
+                self._last_signature = signature
+                self._last_failed = failed
+                self._last_probe_failed = report.probe_failed
+            self._publish(report, signature, previous_signature, failed, previous_failed)
+            if report.probe_failed and not previous_probe_failed:
                 self._tracer.record(Trace(event=EVENT_CAPABILITY_UNAVAILABLE, payload={}))
+        return report
+
+    def _publish(
+        self,
+        report: CapabilityReport,
+        signature: tuple[tuple[str, str, str], ...],
+        previous_signature: tuple[tuple[str, str, str], ...] | None,
+        failed: tuple[str, ...],
+        previous_failed: tuple[str, ...],
+    ) -> None:
+        """События по смене полного снимка, а не только `overall` (R11).
+
+        RLS вне `overall` (R7), но её дрейф — операторский сигнал: снимок и
+        `capability.fail` эмитятся по изменению статусов/причин, гейт — по overall.
+        """
+        if signature != previous_signature:
+            self._tracer.record(Trace(event=EVENT_CAPABILITY_CHECK, payload=report.payload()))
+        if failed and failed != previous_failed:
+            self._tracer.record(
+                Trace(
+                    event=EVENT_CAPABILITY_FAIL,
+                    payload={
+                        PAYLOAD_FAILED: list(failed),
+                        PAYLOAD_REASONS: {
+                            check.name: check.reason
+                            for check in report.checks
+                            if check.name in failed
+                        },
+                        PAYLOAD_DETAILS: {
+                            check.name: check.detail
+                            for check in report.checks
+                            if check.name in failed and check.detail
+                        },
+                    },
+                )
+            )
         return report
 
     def refresh_if_enabled(self) -> CapabilityReport | None:
@@ -134,4 +176,14 @@ class CapabilityMonitor:
 
     def _loop(self) -> None:
         while not self._stop.wait(self._interval_s):
-            self.refresh()
+            try:
+                self.refresh()
+            except Exception:  # pragma: no cover - дефект координатора, не пробы
+                # refresh сам публикует UNKNOWN при сбое пробы; исключение здесь —
+                # дефект координатора, и молчаливая смерть цикла хуже пропуска.
+                continue
+
+
+def _signature(report: CapabilityReport) -> tuple[tuple[str, str, str], ...]:
+    """Полный снимок отчёта (имя, статус, причина) — база сравнения событий."""
+    return tuple(sorted((check.name, check.status.value, check.reason) for check in report.checks))

@@ -39,7 +39,7 @@ from text_to_sql_agent.application.services.resolve_access_service import Resolv
 from text_to_sql_agent.application.services.validate_sql_node import make_validate_sql_node
 from text_to_sql_agent.application.services.validate_sql_service import ValidateSqlService
 from text_to_sql_agent.application.use_cases.answer_question import AnswerQuestion
-from text_to_sql_agent.composition.capability import CapabilityMonitor
+from text_to_sql_agent.composition.capability import CapabilityMonitor, CapabilityProbe
 from text_to_sql_agent.composition.graph_sync_runner import GraphSyncRunner
 from text_to_sql_agent.composition.trace_finalizer_runner import (
     RunFinalizer,
@@ -104,7 +104,7 @@ class Container:
     columns_catalog: ColumnsCatalog
     # Capability-check источника (S76/BL-067 1.5, R1): проба — инфраструктурный
     # адаптер (data-канал), координатор — composition (поток/события/гейт)
-    capability_probe: Any
+    capability_probe: CapabilityProbe
     capability_monitor: CapabilityMonitor
     resolve_access_service: ResolveAccessService
     # Писатель трейса (S49/feat-026, BL-021): None — DB-канал выключен Settings;
@@ -168,7 +168,7 @@ def build_container(
     permission_store: PermissionStore | None = None,
     catalog_revision: CatalogRevision | None = None,
     columns_catalog: ColumnsCatalog | None = None,
-    capability_probe: Any | None = None,
+    capability_probe: CapabilityProbe | None = None,
     checkpointer: object | None = None,
     clarify_service: ClarifyService | None = None,
     diagnose_service: DiagnoseService | None = None,

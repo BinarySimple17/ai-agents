@@ -19,6 +19,7 @@ from tests.unit.fakes import RecordingTracer
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_CAPABILITY_CHECK,
     EVENT_CAPABILITY_FAIL,
+    EVENT_CAPABILITY_UNAVAILABLE,
 )
 from text_to_sql_agent.composition.capability import CapabilityMonitor
 from text_to_sql_agent.composition.runtime import AppRuntime
@@ -124,9 +125,14 @@ def test_failed_probe_does_not_leak_dsn_sentinel(postgres_available) -> None:
     report = monitor.refresh()
     assert report.overall is _UNKNOWN
     assert monitor.blocks_run() is False
+    assert EVENT_CAPABILITY_UNAVAILABLE in tracer.names()
     serialized = repr([(trace.event, trace.payload) for trace in tracer.events])
     assert sentinel not in serialized
     assert sentinel not in repr(report.payload())
+    settings = load_settings()
+    runtime = AppRuntime.from_parts(settings, _StubContainer(capability_monitor=monitor))
+    ready = TestClient(create_app(runtime=runtime)).get("/readyz")
+    assert sentinel not in ready.text
 
 
 class _Ping:

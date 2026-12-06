@@ -123,6 +123,9 @@ class CapabilityReport:
     """
 
     checks: tuple[CapabilityCheck, ...]
+    # Сбой самой пробы (соединение/DSN), а не наблюдённое свойство источника:
+    # монитор эмитит отдельное WARNING-событие `capability.unavailable` (R11).
+    probe_failed: bool = False
 
     @property
     def overall(self) -> CapabilityStatus:
@@ -155,7 +158,8 @@ class CapabilityReport:
     def unavailable(cls, reason: str = REASON_PROBE_ERROR) -> "CapabilityReport":
         """Сбой пробы/соединения — все проверки UNKNOWN (R3: прогон не валим)."""
         return cls(
-            tuple(CapabilityCheck(name, CapabilityStatus.UNKNOWN, reason) for name in ALL_CHECKS)
+            tuple(CapabilityCheck(name, CapabilityStatus.UNKNOWN, reason) for name in ALL_CHECKS),
+            probe_failed=True,
         )
 
 
@@ -297,7 +301,8 @@ _GRANTS_SQL = (
 _EXTRA_GRANTS_SQL = (
     "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
     "WHERE n.nspname = %s AND c.relkind IN ('r', 'p', 'v', 'm', 'f') "
-    "AND has_table_privilege(current_user, c.oid, 'SELECT') ORDER BY c.relname"
+    "AND (has_table_privilege(current_user, c.oid, 'SELECT') "
+    "OR has_any_column_privilege(current_user, c.oid, 'SELECT')) ORDER BY c.relname"
 )
 
 # Запись в данных недопустима даже при read_only=on: проверяем и права (R4) —
