@@ -10,7 +10,7 @@ import pytest
 from langgraph.checkpoint.memory import MemorySaver
 from pydantic import SecretStr
 
-from tests.unit.fakes import FakeExecutor
+from tests.unit.fakes import FakeCatalogRevision, FakeExecutor
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
 from text_to_sql_agent.application.ports.permission_store import UserRights
 from text_to_sql_agent.application.ports.vector_store import DocKind, KnowledgeDocument
@@ -124,6 +124,39 @@ def test_build_container_respects_rrf_alpha_dense(tmp_path) -> None:
     # ТОЛЬКО через build_container — сборка адаптера вне composition запрещена
     container = build_container(_settings(tmp_path), rrf_alpha_dense=1.0)
     assert container.vector_store._rrf_alpha_dense == 1.0  # noqa: SLF001 — инвариант сборки
+
+
+def test_catalog_revision_injected(tmp_path) -> None:
+    # S70/0.4: ревизия каталога — порт из composition (фейк для тестов wiring)
+    revision = FakeCatalogRevision()
+    container = build_container(
+        _settings(tmp_path), catalog_revision=revision, checkpointer=_mem_ckpt()
+    )
+    assert container.catalog_revision is revision
+
+
+def test_catalog_revision_pins_planner_dsn_and_world_schema(tmp_path) -> None:
+    # R5 (canon-check S70): ревизия и права читаются одним planner-DSN и одной
+    # схемой Settings — иначе хэш и каталог колонок из разных режимов видимости
+    settings = _settings(tmp_path)
+    container = build_container(settings, checkpointer=_mem_ckpt())
+    assert (
+        container.catalog_revision._planner_dsn  # noqa: SLF001 — инвариант сборки
+        == container.permission_store._planner_dsn  # noqa: SLF001
+    )
+    assert (
+        container.catalog_revision._world_schema  # noqa: SLF001
+        == container.permission_store._world_schema  # noqa: SLF001
+        == settings.world_schema
+    )
+
+
+def test_non_public_world_schema_fails_fast(tmp_path) -> None:
+    # canon-check S70 (blocker): исполнитель не квалифицирует таблицы/search_path —
+    # непубличная схема дала бы валидацию X.t при исполнении public.t; отказ сборки
+    settings = _settings(tmp_path).model_copy(update={"world_schema": "analytics"})
+    with pytest.raises(ValueError, match="WORLD_SCHEMA"):
+        build_container(settings, checkpointer=_mem_ckpt())
 
 
 class _FakePermissionStore:

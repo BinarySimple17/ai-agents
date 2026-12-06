@@ -100,6 +100,13 @@ EVENT_GENERATE_SQL_UNAVAILABLE = "generate_sql.unavailable"
 # SQL-текста (D-022-аналог)
 EVENT_VALIDATE_SQL_VERDICT = "validate_sql.verdict"
 EVENT_VALIDATE_SQL_UNAVAILABLE = "validate_sql.unavailable"
+# FSM validate_sql (S70/BL-067 0.4): ревизия каталога мира (fingerprint A′,
+# information_schema.columns под ролью планировщика в схеме мира) — проба в
+# '*'-сцене, где узел читает каталог колонок; результат — ключ кэша каталога
+# A-lite (волна 2) и сигнал GRANT-дрейфа. Вердикт валидатора не меняет.
+# payload: catalog_revision, tables_count; константа ключа — PAYLOAD_CATALOG_REVISION.
+EVENT_CATALOG_REVISION = "catalog.revision"
+PAYLOAD_CATALOG_REVISION = "catalog_revision"
 # FSM diagnose_error (S14): вердикт разбора (класс/подсказка в state.diagnosis,
 # futile → degrade без ретрая — ADR-005) + сбой разбора (шлюз/M1 — ретрай не
 # назначается, деталь оператору); payload факты (error_class/retry_futile/

@@ -98,11 +98,14 @@ def _validate(
     catalog: frozenset[str] = CATALOG,
     row_limit: int = ROW_LIMIT,
     columns_catalog: dict[str, frozenset[str]] | None = None,
+    allowed_schemas: tuple[str, ...] = ("public",),
 ) -> ValidateSqlResult:
     """Прогон через сервис с каноничными фикстурами (все входы обязательны — fail-closed).
 
     ``columns_catalog`` по умолчанию зеркален правам фикстур (S33 R2: узел
     доставляет каталог при '*'-правах; без явного аргумента каталог мира).
+    ``allowed_schemas`` — мир схем (S70/0.1): дефолт домена public; тесты
+    конфигурируемой схемы передают набор явно.
     """
     plan = plan or _plan()
     skeleton = skeleton if skeleton is not None else _skeleton(plan)
@@ -123,6 +126,7 @@ def _validate(
         skeleton_hash=skeleton_hash,
         permissions=effective_permissions,
         data_catalog=catalog,
+        allowed_schemas=allowed_schemas,
         row_limit=row_limit,
         columns_catalog=columns_catalog,
     )
@@ -1673,3 +1677,36 @@ class TestGroupByCompleteness:
         result = _validate(f"SELECT o.id, o.customer_id, SUM(o.total) {self.JOIN} GROUP BY o.id")
         assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
         assert "orders.customer_id" in " ".join(result.verdict.issues)
+
+
+class TestWorldSchemaScope:
+    """S70/0.1 + canon-check: схема мира — аргумент; deny-list главнее allowlist."""
+
+    _SUBQUERY = (
+        "SELECT o.id FROM orders o INNER JOIN customers c ON o.customer_id = c.id "
+        "WHERE EXISTS (SELECT 1 FROM {schema}.orders x WHERE x.id = o.id)"
+    )
+
+    def test_configured_schema_allows_qualified_table(self):
+        # Конфигурируемая схема мира передаётся аргументом — таблица из неё
+        # проходит ACL (права и каталог ключуются голыми именами)
+        result = _validate(
+            self._SUBQUERY.format(schema="analytics"),
+            allowed_schemas=("public", "analytics"),
+        )
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_qualified_table_outside_allowlist_denied(self):
+        # Вне allowlist — deny-by-default, не «повезёт с search_path»
+        result = _validate(self._SUBQUERY.format(schema="analytics"))
+        assert result.verdict.outcome is ValidationOutcome.DENIED
+
+    @pytest.mark.parametrize("schema", ["pg_catalog", "information_schema", "auth", "pg_toast"])
+    def test_deny_list_beats_allowlist(self, schema):
+        # ADR-005 §4 рубеж 3: настройка мира не открывает системные схемы и auth
+        result = _validate(
+            f"SELECT o.id FROM orders o INNER JOIN customers c ON o.customer_id = c.id "
+            f"WHERE EXISTS (SELECT 1 FROM {schema}.secrets x WHERE x.id = o.id)",
+            allowed_schemas=("public", schema),
+        )
+        assert result.verdict.outcome is ValidationOutcome.DENIED

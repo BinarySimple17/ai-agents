@@ -113,3 +113,22 @@ class FakePermissionStore:
             for table, cols in self._columns.items()
             if table in requested and cols
         }
+
+
+class FakeCatalogRevision:
+    """Двойник `CatalogRevision` (S70/0.4): фиксированная ревизия + счётчик проб.
+
+    ``error`` — сбой пробы (fail-closed контракта порта); ``calls`` пинит
+    „только в '*'-сцене“ (wiring-тест узла validate_sql).
+    """
+
+    def __init__(self, revision: str = "rev-0001", error: Exception | None = None) -> None:
+        self._revision = revision
+        self._error = error
+        self.calls = 0
+
+    def revision(self) -> str:
+        self.calls += 1
+        if self._error is not None:
+            raise self._error
+        return self._revision

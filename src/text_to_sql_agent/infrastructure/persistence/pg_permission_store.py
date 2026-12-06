@@ -19,17 +19,22 @@ from text_to_sql_agent.application.ports.permission_store import (
     UserRights,
 )
 
+# Дефолт схемы мира — контракт домена (PUBLIC_SCHEMA); composition передаёт
+# значение Settings явно, адаптер не читает env (граница слоёв S70).
+from text_to_sql_agent.domain.sql_validation import PUBLIC_SCHEMA
+
 _CONNECT_TIMEOUT_S = 10  # slow-фейл узла лучше висячего соединения (S00 правило 9)
 
 _VERSIONS_SQL = "SELECT name, version FROM settings_version WHERE name = ANY(%s)"
 _ROLES_SQL = "SELECT role FROM agent_user_roles WHERE user_id = %s ORDER BY role"
-# schema_name = 'public' — defense-in-depth (ревью S05 Minor-3): мир агента —
-# публичная схема (ключи карты прав — голые table_name, как agent_permissions.table_name
-# в retrieval-фильтре S06); строка прав непубличной схемы молча не попадает в карту —
-# deny-by-default («недоступная таблица не существует»), не слияние в чужой ключ
+# schema_name из Settings (S70/0.1) — SQL-параметр, не f-string: defense-in-depth
+# (ревью S05 Minor-3) сохраняется, а имя схемы больше не хардкод. Ключи карты прав —
+# голые table_name, как agent_permissions.table_name в retrieval-фильтре S06; строка
+# прав чужой схемы молча не попадает в карту — deny-by-default («недоступная таблица
+# не существует»), не слияние в чужой ключ
 _PERMISSIONS_SQL = (
     "SELECT table_name, columns FROM agent_permissions "
-    "WHERE schema_name = 'public' AND role = ANY(%s) ORDER BY table_name"
+    "WHERE schema_name = %s AND role = ANY(%s) ORDER BY table_name"
 )
 # SoT существования (BL-009): «что вообще есть в мире агента» — различение
 # «не существует» (hallucination) от «вне прав» (denied) в валидаторе S11
@@ -37,10 +42,10 @@ _CATALOG_SQL = "SELECT table_name FROM agent_data_sources"
 # Фактические колонки (S33 R2 — разворот '*' из прав): information_schema
 # фильтруется по привилегиям роли — таблица без GRANT SELECT планировщику
 # колонок не отдаст (отсутствие записи в результате — сигнал GRANT-дрейфа,
-# ruling R1 S33: дефект стыка, не «пустая таблица»)
+# ruling R1 S33: дефект стыка, не «пустая таблица»); схема — SQL-параметр из Settings
 _COLUMNS_SQL = (
     "SELECT table_name, column_name FROM information_schema.columns "
-    "WHERE table_schema = 'public' AND table_name = ANY(%s) "
+    "WHERE table_schema = %s AND table_name = ANY(%s) "
     "ORDER BY table_name, ordinal_position"
 )
 
@@ -93,8 +98,9 @@ def _read_versions(conn: psycopg.Connection) -> dict[str, int]:
 class PgPermissionStore:
     """Права из PostgreSQL под agent_planner; соединение на вызов (права — на каждый запрос)."""
 
-    def __init__(self, planner_dsn: str) -> None:
+    def __init__(self, planner_dsn: str, *, world_schema: str = PUBLIC_SCHEMA) -> None:
         self._planner_dsn = planner_dsn
+        self._world_schema = world_schema
 
     def settings_versions(self) -> dict[str, int]:
         try:
@@ -115,7 +121,7 @@ class PgPermissionStore:
                 roles = [row[0] for row in conn.execute(_ROLES_SQL, (user_id,)).fetchall()]
                 tables: dict[str, tuple[str, ...]] = {}
                 if roles:
-                    rows = conn.execute(_PERMISSIONS_SQL, (roles,)).fetchall()
+                    rows = conn.execute(_PERMISSIONS_SQL, (self._world_schema, roles)).fetchall()
                     for table_name, raw_columns in rows:
                         _merge_columns(
                             tables, table_name, _normalize_columns(raw_columns, table_name)
@@ -158,7 +164,9 @@ class PgPermissionStore:
         requested = {str(t).strip().lower() for t in tables if str(t).strip()}
         try:
             with psycopg.connect(self._planner_dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn:
-                rows = conn.execute(_COLUMNS_SQL, (sorted(requested),)).fetchall()
+                rows = conn.execute(
+                    _COLUMNS_SQL, (self._world_schema, sorted(requested))
+                ).fetchall()
         except psycopg.Error as exc:
             raise RightsUnavailableError(
                 f"каталог колонок information_schema недоступен: {_shorten(exc)}"

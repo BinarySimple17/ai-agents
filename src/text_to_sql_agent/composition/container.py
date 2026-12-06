@@ -12,6 +12,7 @@ from typing import Any
 
 from text_to_sql_agent.application.ports.auth_provider import AuthProvider
 from text_to_sql_agent.application.ports.budget_guard import BudgetGuard
+from text_to_sql_agent.application.ports.catalog_revision import CatalogRevision
 from text_to_sql_agent.application.ports.eval_metrics import EvalMetricsReader
 from text_to_sql_agent.application.ports.llm_provider import LLMProvider
 from text_to_sql_agent.application.ports.permission_store import PermissionStore
@@ -43,6 +44,7 @@ from text_to_sql_agent.composition.trace_finalizer_runner import (
     TraceFinalizerRunner,
 )
 from text_to_sql_agent.config.settings import Settings, load_settings
+from text_to_sql_agent.domain.sql_validation import PUBLIC_SCHEMA
 from text_to_sql_agent.infrastructure.auth.jwt_auth import JwtAuthProvider
 from text_to_sql_agent.infrastructure.cache.valkey_checkpointer import ValkeyCheckpointer
 from text_to_sql_agent.infrastructure.graph.neo4j_graph_store import Neo4jGraphStore
@@ -58,6 +60,7 @@ from text_to_sql_agent.infrastructure.observability.pg_eval_metrics_reader impor
 from text_to_sql_agent.infrastructure.observability.pg_trace_writer import PgTraceWriter
 from text_to_sql_agent.infrastructure.persistence.dev_token_auth import DevTokenAuth
 from text_to_sql_agent.infrastructure.persistence.edge_proposal_store import PgEdgeProposalStore
+from text_to_sql_agent.infrastructure.persistence.pg_catalog_revision import PgCatalogRevision
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
 from text_to_sql_agent.infrastructure.persistence.postgres_executor import PostgresExecutor
 from text_to_sql_agent.infrastructure.token_budget import TokenBudgetGuard
@@ -89,6 +92,9 @@ class Container:
     # Права как публичный доступ CLI (S31 Task 3): снапшот прав прогона для
     # схемы промпта — ТЕ ЖЕ экземпляр и канал, что у тула и resolve_access
     permission_store: PermissionStore
+    # Ревизия каталога мира (S70/BL-067 0.4): A′ под тем же planner-DSN и той же
+    # схемой Settings, что у permission_store; проба в '*'-сцене validate_sql
+    catalog_revision: CatalogRevision
     resolve_access_service: ResolveAccessService
     # Писатель трейса (S49/feat-026, BL-021): None — DB-канал выключен Settings;
     # присутствие наружу — тесты wiring/интеграционные проверки
@@ -149,6 +155,7 @@ def build_container(
     knowledge_writer: bool = False,
     rrf_alpha_dense: float | None = None,
     permission_store: PermissionStore | None = None,
+    catalog_revision: CatalogRevision | None = None,
     checkpointer: object | None = None,
     clarify_service: ClarifyService | None = None,
     diagnose_service: DiagnoseService | None = None,
@@ -176,6 +183,9 @@ def build_container(
     LLM (S00 правило 7 — LLM в тестах только моки; реальный контур собирает
     сервисы со швом бюджета Q7). `executor` — инъекция SQLExecutor (S14: узел
     execute_sql в FSM — юнит-тесты без БД; None → PostgresExecutor agent_ro).
+    `catalog_revision` — инъекция фейка ревизии каталога (S70/BL-067 0.4; None →
+    PgCatalogRevision с ТЕМ ЖЕ planner-DSN и схемой, что у `permission_store` —
+    пин режима видимости R5).
 
     `tracer_sinks` — дополнительные приёмники событий (S18: OTel-спаны и
     JSON-логи) в порядке цепочки; `run_finalizers` — приёмники снимка
@@ -183,6 +193,16 @@ def build_container(
     ставится при наличии любого финализатора (R1 ARCH-GATE S18).
     """
     settings = settings or load_settings()
+    # Схема мира — скаляр из Settings (canon-check S70): валидатор и права прочтут
+    # X.t, а исполнитель (agent_ro, search_path=public, таблицы без квалификации) —
+    # public.t. До волны, квалифицирующей исполнителя, непубличное значение — отказ
+    # сборки (прецедент auth: тихого отката нет).
+    if settings.world_schema != PUBLIC_SCHEMA:
+        raise ValueError(
+            f"WORLD_SCHEMA={settings.world_schema!r}: исполнитель SQL пока не квалифицирует "
+            "таблицы и не выставляет search_path — непубличная схема требует волны, "
+            "меняющей исполнителя (canon-check S70)"
+        )
     base_tracer: Tracer = JsonlTracer(settings.trace_jsonl_path)
     if console_trace:
         base_tracer = TeeTracer(base_tracer, ConsoleTracer())
@@ -285,7 +305,14 @@ def build_container(
     # SELECT 0002:80-83, ruling R1 ARCH-GATE S05); инъекция фейка — юнит-тесты
     # wiring (прецедент rrf_alpha_dense). Identity — DevTokenAuth из Settings
     # (ruling R4: verify в точке входа, сырой user_id не проходит).
-    permission_store = permission_store or PgPermissionStore(settings.agent_planner_dsn)
+    permission_store = permission_store or PgPermissionStore(
+        settings.agent_planner_dsn, world_schema=settings.world_schema
+    )
+    # Ревизия каталога (S70/BL-067 0.4, R5): тот же planner-DSN и та же схема, что у
+    # permission_store — пин режима видимости (каталог колонок и хэш из одного среза).
+    catalog_revision = catalog_revision or PgCatalogRevision(
+        settings.agent_planner_dsn, world_schema=settings.world_schema
+    )
     resolve_access_service = ResolveAccessService(permission_store)
     # Identity (S05 + S53): адаптер выбирается настройкой AUTH_PROVIDER; jwt без
     # публичного ключа — отказ сборки, тихого отката в dev нет (R3/R5 S53).
@@ -379,10 +406,16 @@ def build_container(
             "validate_sql": make_validate_sql_node(
                 validate_sql_service,
                 catalog_provider=permission_store.data_catalog,
+                # Мир валидатора — ровно одно значение Settings (canon-check S70):
+                # ACL ключуется голыми именами таблиц; список схем слил бы миры.
+                allowed_schemas=(settings.world_schema,),
                 # S33 R2: фактические колонки мира (information_schema под
                 # agent_planner) — чтение на каждый визит только при '*'-правах;
                 # тот же PermissionStore, тот же DSN
                 columns_catalog_provider=permission_store.columns_catalog,
+                # S70/0.4: ревизия — в том же '*'-сценарии и режиме видимости
+                # (planner + схема мира); событие трейса, вердикт не меняет
+                revision_provider=catalog_revision.revision,
                 tracer=tracer,
             ),
         },
@@ -421,6 +454,7 @@ def build_container(
         degrade_service=degrade_service,
         auth_provider=auth_provider,
         permission_store=permission_store,
+        catalog_revision=catalog_revision,
         resolve_access_service=resolve_access_service,
         checkpointer=checkpointer,
         fsm_runner=fsm_runner,

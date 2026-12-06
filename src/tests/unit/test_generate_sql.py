@@ -614,6 +614,7 @@ class TestGenerateSqlService:
             skeleton_hash=skeleton.skeleton_hash,
             permissions=permissions,
             data_catalog=frozenset({"orders", "order_items"}),
+            allowed_schemas=("public",),
             row_limit=ROW_LIMIT,
         )
         assert validated.verdict.outcome is ValidationOutcome.OK, validated.verdict.issues

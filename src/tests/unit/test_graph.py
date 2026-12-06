@@ -1310,6 +1310,7 @@ class TestRetryCycle:
                 "validate_sql": make_validate_sql_node(
                     ValidateSqlService(),
                     catalog_provider=lambda: set(self._CATALOG),
+                    allowed_schemas=("public",),
                     # S33 R2: права фикстур — '*' → узлу нужен каталог колонок
                     # (существование именованных колонок сверяется с ним)
                     columns_catalog_provider=lambda tables: {
@@ -1622,6 +1623,7 @@ class TestReplanCycleS34:
                 "validate_sql": make_validate_sql_node(
                     ValidateSqlService(),
                     catalog_provider=lambda: {"orders", "order_items"},
+                    allowed_schemas=("public",),
                     columns_catalog_provider=lambda tables: {
                         table: frozenset({"order_id", "customer_id", "total", "item_id", "amount"})
                         for table in tables
