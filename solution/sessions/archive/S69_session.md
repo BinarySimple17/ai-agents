@@ -1,6 +1,6 @@
 # S69 — V6 P: подготовка — якоря ДЗ, smoke, ADR-013, baseline
 
-Этап: V6 (выпускная) — подготовка P | Владелец: агент | Зависимости: S67 (последняя закрытая) | Оценка: 0,5 | Статус: ◐ в работе
+Этап: V6 (выпускная) — подготовка P | Владелец: агент | Зависимости: S67 (последняя закрытая) | Оценка: 0,5 | Статус: ✅ 2026-12-06
 Фичи: — (сессия без фичи, states не меняются)
 Роль по фиче: — (сессия без фичи, states не меняются)
 
@@ -176,7 +176,7 @@ make check                                          # exit 0
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ canon-check 2026-12-06 (needs-decision → findings закрыты до кода): blocker — отзыв грантов планёра перенесён из 1.3 в 2.6 (`columns_catalog`, `pg_permission_store.py:38-39`), в 1.3 только `stamp`; warnings — ADR-003/R10 согласованы, 0003 = shared, `hw-02` не якорится (D-041), контроль тегов = smoke hw-06 + `git ls-tree`, S74→S75; notes — ADR-013 v1.1 в «Статусе», реестры adr/README и arch-package синхронны, default `split` переключается коммитом cutover. Evidence: `docs/adr/ADR-013-db-separation.md` §4a, `docs/plans/v6-db-separation-and-hw-safety.md` §2.1/§5/§7/приложение, `DECISIONS.md` D-048.
-- REVIEW-GATE: — (ждёт code-reviewer по диапазону после зелёного make check)
+- REVIEW-GATE: ✅ code-reviewer 2026-12-06 «With fixes» 0C/4I/7M по `42c0f7a..8ae151d` → fix-волна `f3cd55d` (I1–I4 + minors) → scoped re-review «Yes» 0C/0I/3M по `8ae151d..f3cd55d` → minors `01b0d88` (psql creds из `.env`, единый override gateway-URL; порядок журнала закрыт close-коммитом).
 
 ### Ruling S69 (canon-check)
 
@@ -198,5 +198,6 @@ make check                                          # exit 0
   - Планы перенумерованы: P = S69, волны BL-067 = S70–S86, P2 = S87+; S72→S73 для «двух историй» синхронизировано в ADR/DECISIONS/планах.
 - Отклонения от плана:
   - P-сессия заняла номер S69 → волны сдвинуты на S70–S86, P2 — S87+ (отражено в планах и D-048).
+  - Canon-check (needs-decision) и code-review (With fixes) дали fix-волны до закрытия: REVOKE грантов → 2.6, `hw-02` не якорится, smoke-харднинг (пароль через stdin, UTF-8, `.env`-креды psql, regex trace_id).
 - Перенесено в другие сессии:
   - — (нет)
