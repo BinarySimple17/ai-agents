@@ -257,8 +257,9 @@ def test_dsn_parse_error_never_echoes_secret(clean_env):
     """R2 canon-check S72: сообщение разбора DSN не содержит фрагмент пароля.
 
     Пин на будущее: правка `_dsn_endpoint`, интерполирующая сырой DSN в текст
-    ошибки (или `from exc` с исходным сообщением), провалит тест — иначе секрет
-    попал бы в fail-fast вывод старта.
+    ошибки, провалит тест — иначе секрет попал бы в fail-fast вывод старта.
+    Цепочка `from exc` здесь непроверяема: pydantic снимает cause/context
+    (`__cause__`/`__context__` = None) при обёртке ValueError в ValidationError.
     """
     _set_required(
         clean_env,
