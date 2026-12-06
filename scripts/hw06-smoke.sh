@@ -23,10 +23,10 @@ ASK_TIMEOUT_S="${HW06_SMOKE_ASK_TIMEOUT_S:-120}"
 # воспроизводит именно эту конфигурацию, не подменяя .env. `env` — взять шлюз из .env.
 LLM_MODE="${HW06_SMOKE_LLM_MODE:-local}"
 # Канон адреса — Settings.LOCAL_LLM_BASE_URL (src/text_to_sql_agent/config/settings.py);
-# env-override сохраняет совместимость, дефолт повторяет канон.
+# readiness-проба идёт с хоста, контейнеры — через host.docker.internal: два адреса,
+# у каждого свой override (LOCAL_LLM_BASE_URL / HW06_SMOKE_GATEWAY_URL).
 LOCAL_LLM_URL="${LOCAL_LLM_BASE_URL:-http://127.0.0.1:1234/v1}"
-PG_USER="${POSTGRES_USER:-postgres}"
-PG_DB="${POSTGRES_DB:-agent}"
+LOCAL_LLM_GATEWAY_URL="${HW06_SMOKE_GATEWAY_URL:-http://host.docker.internal:1234/v1}"
 COOKIE="$(mktemp)"
 LOGIN_BODY="$(mktemp)"
 ASK_OK="$(mktemp)"
@@ -37,6 +37,12 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { echo "OK: $*"; }
 
 [ -f .env ] || fail ".env не найден"
+env_file_value() { grep "^$1=" .env 2>/dev/null | head -1 | cut -d= -f2-; }
+# psql в контейнере читает POSTGRES_USER/DB из окружения compose; скрипт — из .env.
+PG_USER="${POSTGRES_USER:-$(env_file_value POSTGRES_USER)}"
+PG_DB="${POSTGRES_DB:-$(env_file_value POSTGRES_DB)}"
+PG_USER="${PG_USER:-postgres}"
+PG_DB="${PG_DB:-agent}"
 DEMO_PASSWORD="$(grep '^AUTH_DEMO_USERS=' .env | head -1 | cut -d= -f2- \
   | tr ',' '\n' | grep '^u_logist:' | head -1 | cut -d: -f2-)"
 [ -n "$DEMO_PASSWORD" ] || fail "u_logist не найден в AUTH_DEMO_USERS (.env)"
@@ -44,7 +50,7 @@ DEMO_PASSWORD="$(grep '^AUTH_DEMO_USERS=' .env | head -1 | cut -d= -f2- \
 if [ "$LLM_MODE" = "local" ]; then
   CODE="$(curl -s -o /dev/null -m 3 -w '%{http_code}' "$LOCAL_LLM_URL/models" || true)"
   [ "$CODE" = "200" ] || fail "LM Studio не отвечает на ${LOCAL_LLM_URL}/models (${CODE:-—}); запустите LM Studio или HW06_SMOKE_LLM_MODE=env"
-  export GATEWAY_LLM_BASE_URL="http://host.docker.internal:1234/v1"
+  export GATEWAY_LLM_BASE_URL="$LOCAL_LLM_GATEWAY_URL"
   export MODEL_CHEAP="${HW06_SMOKE_MODEL:-qwen3.8-9b}"
   export MODEL_MID="${HW06_SMOKE_MODEL:-qwen3.8-9b}"
   export MODEL_STRONG="${HW06_SMOKE_MODEL:-qwen3.8-9b}"
