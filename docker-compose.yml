@@ -48,7 +48,7 @@ x-app-env: &app-env
   # Capability-check источника (S76/R2): проба при старте и периодически;
   # FAIL — отказ прогона и /readyz 503 (ADR-013 §4a.2).
   CAPABILITY_CHECK_ENABLED: ${CAPABILITY_CHECK_ENABLED:-true}
-  CAPABILITY_CHECK_INTERVAL_S: ${CAPABILITY_CHECK_INTERVAL_S:-60}
+  CAPABILITY_CHECK_INTERVAL_S: ${CAPABILITY_CHECK_INTERVAL_S:-1800}
   CAPABILITY_CHECK_TIMEOUT_S: ${CAPABILITY_CHECK_TIMEOUT_S:-5}
   VALKEY_URL: redis://valkey:6379/0
   NEO4J_URI: bolt://neo4j:7687

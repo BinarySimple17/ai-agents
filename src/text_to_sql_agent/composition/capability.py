@@ -59,7 +59,7 @@ class CapabilityMonitor:
         tracer: Tracer,
         *,
         enabled: bool = True,
-        interval_s: float = 60.0,
+        interval_s: float = 1800.0,  # 30 мин — дефолт Settings (владелец 2026-12-07)
     ) -> None:
         self._probe = probe
         self._tracer = tracer

@@ -386,10 +386,11 @@ class Settings(BaseSettings):
     # Выключение — явный opt-out для стендов без внешнего источника; в проде
     # True: иначе дрейф role-default/GRANT остаётся тихим (onboarding-kit §2).
     capability_check_enabled: bool = True
-    # Период: 60 s — «дрейф виден в пределах минуты» против лишних соединений
-    # planner/data на проход; нижний предел 10 s защищает от случайного нуля
-    # и шторма проб (R2 canon-check S76).
-    capability_check_interval_s: int = Field(default=60, ge=10)
+    # Период: 1800 s (30 мин) — дрейф role-default/GRANT это человеческое
+    # изменение, минутная точность не нужна и даёт лишние соединения
+    # planner/data; нижний предел 10 s защищает от случайного нуля и шторма
+    # проб (R2 canon-check S76; решение владельца 2026-12-07).
+    capability_check_interval_s: int = Field(default=1800, ge=10)
     # Предел самой пробы (statement_timeout её сессии), не канон SQL-канала:
     # 5 s < 30 s (`STATEMENT_TIMEOUT_S`) — проба дешевле запроса и не держит
     # `close()` дольше connect_timeout (R5).

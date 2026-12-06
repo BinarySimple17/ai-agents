@@ -136,9 +136,9 @@ def test_load_ok_defaults_and_mapping(clean_env):
     # Не-секретные операционные параметры — единственные с дефолтом в коде
     assert settings.llm_request_timeout_s == 15.0
     assert settings.trace_jsonl_path == Path(".harness/traces/trace.jsonl")
-    # S76/BL-067 1.5: проба источника включена, период 60 s, предел пробы 5 s
+    # S76/BL-067 1.5: проба источника включена, период 30 мин, предел пробы 5 s
     assert settings.capability_check_enabled is True
-    assert settings.capability_check_interval_s == 60
+    assert settings.capability_check_interval_s == 1800
     assert settings.capability_check_timeout_s == 5.0
 
 
