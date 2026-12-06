@@ -922,6 +922,39 @@
           "repair": "Проверить provisioning datasource/derived fields и метки streams; повторить."
         }
       ]
+    },
+    {
+      "id": "feat-036",
+      "name": "BL-067 волна 0+1: антисцепки, карта DSN, две истории Alembic, реестр источников, split-стенд",
+      "description": "Реализация волн 0+1 BL-067 (ADR-013, D-048; план docs/plans/v6-db-separation-and-hw-safety.md §4): 0.1 scope public из конфига (домен не читает env — allowlist схемы аргументом); 0.2 ds_id/scope в сигнатуре каталога (один data plane, R9); 0.3 порт columns_catalog отдельно от PermissionStore; 0.4 проведение порта CatalogRevision (S47) к каталогу — адаптер A′, пин режима видимости, без кэша A-lite; 1.1 явная карта DSN в Settings/`.env.example` вместо подстановки пароля; 1.3 две истории Alembic (control baseline + business history) с одноразовым stamp существующего тома (0011 — бизнес-история, 0012 — оба инстанса; отзыв грантов планёра — в 2.6); 1.2 реестр подключений (conn_ref/schema_scope, секреты — именем переменной) + ER; 1.4 второй PG (business, 5433) и обе топологии в compose/CI/тестах; 1.5 capability-check источника при старте/периодически с честным статусом в трейсе. Переходный режим: single (дефолт, co-located) и split — различия только в карте DSN; cutover — S86. `hw-06/**` и `milestone/v5` не изменяются (D-037).",
+      "behavior": "make infra-up && make infra-migrate сохраняют семантику single: обе истории Alembic применяются на одном PG; существующий том конвертируется stamp обоих baseline без правки применённых миграций; make infra-split-up/infra-split-migrate поднимают second PG на 5433 и применяют те же истории; scope схемы берётся из Settings и передаётся в домен/адаптеры (схема не public даёт deny, а не молчаливую подстановку); каталог колонок читается через отдельный порт, data_catalog принимает ds_id; CatalogRevision считает хэш information_schema.columns в скоупе под ролью каталога и меняется при GRANT-дрейфе; реестр источников хранит conn_ref (имя env-переменной) и schema_scope; capability-check при старте/периодически публикует честный статус (read-only, timeout, RLS/гранты) в трейс; обе топологии проходят интеграционный набор.",
+      "verification": "make check-topologies",
+      "dependencies": [
+        "feat-002",
+        "feat-005",
+        "feat-011",
+        "feat-013"
+      ],
+      "state": "not_started",
+      "status": "not-started",
+      "evidence": "",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run ruff format --check src && uv run lint-imports",
+          "repair": "Fix lint/format/import boundaries (ports stay in application, adapters in infrastructure); re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "make infra-up && make infra-migrate && uv run pytest src/tests/integration/test_infra_schema.py src/tests/integration/test_resolve_access.py src/tests/integration/test_execute_sql.py -q",
+          "repair": "Check both Alembic histories/stamp, schema-scope wiring, DSN map; re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "make check-topologies && make hw06-smoke (single, затем split; L3 — реальный LLM, вне CI)",
+          "repair": "Inspect migrations/topology switch, capability-check event in trace, and smoke outcome; re-run."
+        }
+      ]
     }
   ]
 }
