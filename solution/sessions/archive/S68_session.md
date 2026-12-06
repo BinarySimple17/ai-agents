@@ -1,6 +1,6 @@
 # S68 — Наблюдаемость: Loki + Alloy и дашборд логов всех контейнеров
 
-Этап: V6 (выпускная, ветка `milestone/mvp`) | Владелец: агент | Зависимости: S67 (последняя закрытая); feat-018, feat-029 — passing | Оценка: 1 | Статус: ◐ в работе
+Этап: V6 (выпускная, ветка `milestone/mvp`) | Владелец: агент | Зависимости: S67 (последняя закрытая); feat-018, feat-029 — passing | Оценка: 1 | Статус: ✅ 2026-12-06
 Фичи: feat-035 — Централизованные логи: Loki + Alloy и дашборд логов всех контейнеров; их dependencies уже в passing
 Роль по фиче: закрывает feat-035 — финальная сессия, через make verify-feature
 
@@ -235,16 +235,16 @@ git log --oneline -1                                                # комми
 
 ## Критерии приёмки
 
-- [ ] `make infra-obs-up` поднимает `loki` и `alloy`; Loki `/ready` = ready; порты Loki/Alloy наружу не публикуются
-- [ ] `make infra-obs-down` гасит `loki`/`alloy` (и не трогает postgres/neo4j/valkey)
-- [ ] В Grafana datasource `loki` отдаёт строки всех запущенных контейнеров проекта (≥ 10) с метками `project/service/container`; в метках нет `container_id`/`image`/`__meta_*`, набор меток — allowlist (`__name__`, `filename` — допустимы)
-- [ ] JSON-логи `agent-api`, `auth`, `frontend` разбираются по `level/event/trace_id`; `trace_id` открывает трейс в Jaeger, из спана Jaeger есть переход к логам
-- [ ] Дашборд `app-logs` в repo/provisioning: фильтры `project/service/level/search` и панели объёма/ошибок работают
-- [ ] Retention Loki 14 дней (compactor включён; удаление старых чанков реально включено)
-- [ ] `hw-06/**` не изменён: `git diff --name-only <base>..HEAD -- hw-06` → пусто
-- [ ] `docs/observability.md` (§2.2/§6/трассировка) и ADR обновлены в том же коммите, что и код; `docs/adr/README.md` синхронизирован
-- [ ] `make check` зелёный; фича закрыта через `make verify-feature F=feat-035` с evidence
-- [ ] Фичи закрыты или переданы: сессия-«закрывает» — все свои фичи в state=passing с evidence (`make verify-feature F=<id>` для каждой); сессия-«продолжает» — фича остаётся active с allowlist (`bash scripts/clean-state-check.sh . <id>`), продолжение зафиксировано в `progress.md`
+- [x] `make infra-obs-up` поднимает `loki` и `alloy`; Loki `/ready` = ready; порты Loki/Alloy наружу не публикуются
+- [x] `make infra-obs-down` гасит `loki`/`alloy` (и не трогает postgres/neo4j/valkey)
+- [x] В Grafana datasource `loki` отдаёт строки всех запущенных контейнеров проекта (≥ 10) с метками `project/service/container`; в метках нет `container_id`/`image`/`__meta_*`, набор меток — allowlist (`__name__`, `filename` — допустимы)
+- [x] JSON-логи `agent-api`, `auth`, `frontend` разбираются по `level/event/trace_id`; `trace_id` открывает трейс в Jaeger, из спана Jaeger есть переход к логам
+- [x] Дашборд `app-logs` в repo/provisioning: фильтры `project/service/level/search` и панели объёма/ошибок работают
+- [x] Retention Loki 14 дней (compactor включён; удаление старых чанков реально включено)
+- [x] `hw-06/**` не изменён: `git diff --name-only <base>..HEAD -- hw-06` → пусто
+- [x] `docs/observability.md` (§2.2/§6/трассировка) и ADR обновлены в том же коммите, что и код; `docs/adr/README.md` синхронизирован
+- [x] `make check` зелёный; фича закрыта через `make verify-feature F=feat-035` с evidence
+- [x] Фичи закрыты или переданы: сессия-«закрывает» — все свои фичи в state=passing с evidence (`make verify-feature F=<id>` для каждой); сессия-«продолжает» — фича остаётся active с allowlist (`bash scripts/clean-state-check.sh . <id>`), продолжение зафиксировано в `progress.md`
 
 ## Ловушки
 
@@ -263,13 +263,45 @@ git log --oneline -1                                                # комми
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ 2026-12-06 — canon-check architect (violations, блокеров нет): контейнеры только в профиле observability/сети telemetry, Python-зависимости не добавляются, слои не затронуты; рулинг — ADR-010 → v1.6 (не ADR-014); правка `frontend_runtime.build()` после fail-closed проверок допустима (прецедент auth_runtime:79). Находки закрыты в плане до кода: scope + security.md/arch-package.md; допуски docker.sock и сырых инфра-логов зафиксированы владельцем 2026-12-06; джобы Prometheus loki/alloy; `WARNING` вместо `WARN`; allowlist меток; `keep` по `hw-text2sql-*`; тест через Grafana-proxy + unit-инварианты compose.
-- REVIEW-GATE: — (code-reviewer после зелёного make check при закрытии)
+- REVIEW-GATE: ✅ 2026-12-06 — code-reviewer «With fixes» 0C/2I/3M на `42c0f7a..edf99a9` → fix-волна `ed627ad` (I1: skip-гейт полного стенда + синтетическая строка вместо прошлого прогона; I2: Loki без публикуемых портов в security §5; M1–M3) → scoped re-review «Yes» 0C/0I/3M на `edf99a9..ed627ad`; minors `e617489` (static-ассерты M3, точность меток observability, `OBSERVABILITY_LOGS` enforced-флаг).
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - — (сессия не начата)
+  - **Task 1.** Loki 3.3.2 (single-binary, tsdb/v13, retention 336h с compactor и
+    `delete_request_store: filesystem`, analytics off) + Alloy 1.5.1 (discovery.docker,
+    `keep` по `hw-text2sql-*`, метки `project/service/container`, `job=docker`,
+    `forward_to` → `loki.write`) в профиле `observability`, сеть `telemetry`;
+    порты наружу не публикуются; healthchecks Loki (`/ready`) и Alloy (bash
+    `/dev/tcp`); `grafana.depends_on` += loki; джобы Prometheus `loki`/`alloy`;
+    `make infra-obs-down` гасит `loki alloy`.
+  - **Task 2.** Datasource `Loki` (`uid: loki`) + derived field `trace_id` →
+    Jaeger; в Jaeger — `tracesToLogsV2` → Loki (`filterByTraceID`, ±5m).
+  - **Task 3.** Дашборд `app-logs` («Logs — все поды», uid `app-logs`, 5 панелей:
+    JSON-логи приложений, raw-логи инфры, объём, ERROR/WARNING, stat за час;
+    переменные `project/service/level/search`).
+  - **Task 4.** JSON-логи frontend: `configure_logging(resolve_log_format(...))` в
+    `FrontendRuntime.build()` после fail-closed проверок (явный `console` уважается).
+  - **Task 5.** Тесты: `test_logs_observability.py` (6, через Grafana-proxy: health,
+    retention, allowlist меток, ≥10 сервисов, строки, разбор `level/event/trace_id`);
+    `test_observability_compose.py` (9, инварианты границы и панелей);
+    `test_frontend_logging.py` (2, JSON root-handler). Канон: ADR-010 **v1.6**,
+    observability v1.15, security §5, arch-package v1.13, c4-l2 v2.8, ARCHITECTURE;
+    BL-093 (PG-log-statement).
+  - **Task 6.** Живой прогон через дверь: `outcome=done`, `trace_id=7e7f30f7…`;
+    лог-строка с этим `trace_id` найдена в Loki, трейс — в Jaeger, `derivedFields`
+    провижинится; панельные LogQL-запросы возвращают данные; `make infra-obs-down/up`
+    проверены. `make check`: 1414 passed, 1 skipped; `make verify-feature F=feat-035` —
+    после REVIEW-GATE (end-гейт блокирует закрытие фичи до ревью).
 - Отклонения от плана:
-  - — (сессия не начата)
+  - Новый ADR-014 не заводился — рулинг canon-check: ревизия ADR-010 → v1.6
+    (§5 уже относил Loki-триггер к ADR-010, «один ADR = одно решение»).
+  - Healthcheck Alloy — не `wget`/`curl` (их нет в образе), а `bash /dev/tcp`;
+    `loki.source.docker` потребовал обязательный `forward_to`.
+  - Доступ к Loki в тестах — через Grafana-proxy (порт 3100 наружу не публикуется).
 - Перенесено в другие сессии:
-  - — (сессия не начата)
+  - **BL-093** — `log_min_error_statement=panic`/drop-stage для postgres (допуск
+    сырых инфра-логов зафиксирован, триггер — вынос стенда за localhost).
+  - docker-socket-proxy — триггер пересмотра ADR-010 §5 (не задача).
+  - Строка AGENTS.md «Observability: Jaeger/Prometheus/Grafana» устарела —
+    правка AGENTS.md за владельцем.
