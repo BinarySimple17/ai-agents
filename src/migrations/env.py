@@ -1,8 +1,10 @@
-"""Alembic Environment — схема БД создаётся ТОЛЬКО миграциями (S00, правило 5).
+"""Alembic Environment — замороженная legacy-история 0001–0015 (S73, R5).
+
+Схема БД создаётся ТОЛЬКО миграциями (S00, правило 5). Используется только
+целью `make infra-migrate-legacy` (догон отставшего тома) и clean-room тестами;
+живой путь — две истории (`src/migrations/control|business`).
 
 DSN — из окружения (POSTGRES_DSN из .env; fail-fast, без дефолта с секретом).
-Автогенерация off: миграции пишутся вручную под er-data-model.md (docs/diagrams/);
-когда появится Settings (feat-003), чтение env переезжает на неё.
 """
 
 import os
@@ -22,7 +24,8 @@ if not dsn:
         "POSTGRES_DSN не задан — скопируйте .env.example в .env и заполните "
         "(fail-fast: секретов-дефолтов в коде нет — S00, правило 4)."
     )
-config.set_main_option("sqlalchemy.url", dsn)
+# ConfigParser интерполирует %: percent-encoded пароли экранируются (S73 review I-1).
+config.set_main_option("sqlalchemy.url", dsn.replace("%", "%%"))
 
 # Миграции рукописные (схема = er-data-model.md), autogenerate не используется
 target_metadata = None

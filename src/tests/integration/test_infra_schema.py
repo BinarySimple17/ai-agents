@@ -20,13 +20,18 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 
 def _business_tables_from_migration() -> tuple[str, ...]:
     """BL-009 M1 (S26): локальная константа BUSINESS_TABLES устранена — дубль
-    дрейфует молча при добавлении таблицы. SoT: миграция 0001 (CREATE TABLE —
-    схема демо-данных; служебные agent_*/settings_version/query_trace — не
-    бизнес-таблицы, отфильтрованы); сверка с каталогом agent_data_sources
-    (ADR-011) — test_catalog_matches_schema_migration."""
-    sql = (REPO_ROOT / "src" / "migrations" / "versions" / "20261118_0001_schema_v15.py").read_text(
-        encoding="utf-8"
-    )
+    дрейфует молча при добавлении таблицы. SoT: живая business-история (S73:
+    `src/migrations/business/` — только 7 бизнес-таблиц; legacy 0001 заморожена
+    и не пополняется); сверка с каталогом `agent_data_sources` (ADR-011) —
+    test_catalog_matches_schema_migration."""
+    sql = (
+        REPO_ROOT
+        / "src"
+        / "migrations"
+        / "business"
+        / "versions"
+        / "20261206_0001_business_baseline.py"
+    ).read_text(encoding="utf-8")
     all_tables = set(re.findall(r"CREATE TABLE (\w+) \(", sql))
     business = (
         all_tables
@@ -121,27 +126,36 @@ def writer_conn(postgres_available):
         yield conn
 
 
-def test_alembic_upgrade_idempotent(postgres_available):
-    """alembic upgrade head идемпотентен: повторный прогон не меняет версию (S02 Task 2)."""
-    from alembic import command
+def test_alembic_histories_idempotent(postgres_available):
+    """Две истории Alembic (S73/BL-067 1.3): единый вход идемпотентен, версии —
+    в собственных таблицах (`alembic_version_control` / `alembic_version_business`).
+
+    Прогон — через `apps.db_migrate.migrate` (review I-3): на ещё не
+    сконвертированном legacy-томе он сделает stamp; прямой `upgrade head`
+    исполнил бы baseline-DDL поверх существующих объектов (`DuplicateTable`) и
+    ломал restartability `./init.sh` до ручного `make infra-migrate`.
+    """
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
-    # Программный вызов вместо subprocess: тест сам живёт под `uv run pytest`,
-    # вложенный uv блокируется на lock окружения. env.py читает POSTGRES_DSN из
-    # окружения — conftest уже подгрузил .env (fail-fast env.py срабатывает при
-    # отсутствии .env — отдельный кейс, вне этого теста).
-    cfg = Config(str(REPO_ROOT / "alembic.ini"))
-    head = ScriptDirectory.from_config(cfg).get_current_head()
-    command.upgrade(cfg, "head")
-    with psycopg.connect(_dsn("POSTGRES_DSN")) as conn, conn.cursor() as cur:
-        cur.execute("SELECT version_num FROM alembic_version")
-        (version_after_first,) = cur.fetchone()
-    command.upgrade(cfg, "head")
-    with psycopg.connect(_dsn("POSTGRES_DSN")) as conn, conn.cursor() as cur:
-        cur.execute("SELECT version_num FROM alembic_version")
-        (version_after_second,) = cur.fetchone()
-    assert version_after_first == version_after_second == head
+    from apps.db_migrate import migrate
+
+    for config_name in ("alembic.ini", "alembic-business.ini"):
+        cfg = Config(str(REPO_ROOT / config_name))
+        version_table = cfg.get_main_option("version_table")
+        assert version_table, f"{config_name}: не задан [alembic] version_table (R1)"
+        head = ScriptDirectory.from_config(cfg).get_current_head()
+        migrate()  # stamp legacy-тома или upgrade head обеих
+        with psycopg.connect(_dsn("POSTGRES_DSN")) as conn, conn.cursor() as cur:
+            cur.execute(f"SELECT version_num FROM {version_table}")  # noqa: S608 — имя из ini
+            (version_after_first,) = cur.fetchone()
+        migrate()
+        with psycopg.connect(_dsn("POSTGRES_DSN")) as conn, conn.cursor() as cur:
+            cur.execute(f"SELECT version_num FROM {version_table}")  # noqa: S608 — имя из ini
+            (version_after_second,) = cur.fetchone()
+        assert version_after_first == version_after_second == head, (
+            f"{config_name}: единый вход не идемпотентен"
+        )
 
 
 def test_schema_tables_exist(admin_conn):
