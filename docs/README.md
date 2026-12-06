@@ -18,6 +18,7 @@
 | [PRODUCT.md](PRODUCT.md) | Продукт: что, зачем, для кого, non-goals (сводка; полные требования — prd.md) | При неясных требованиях |
 | [quality-document.md](quality-document.md) | Оценка модулей A/B/C/D по 4 измерениям | В конце сессии (End of Session) |
 | [AGENT-OPERATIONS.md](AGENT-OPERATIONS.md) | Полный операционный объём ритуалов: граф веток вех, чеклист End of Session, скрипты `make new-session`/`close-session` | При ветвлении вех и закрытии сессий |
+| [plans/](plans/v6-db-separation-and-hw-safety.md) | Планы вехи V6: разделение control/data plane (BL-067, ADR-013) + безопасность прогонов ДЗ; [очередь после разделения](plans/v6-post-db-roadmap.md) | Перед стартом волн V6 и после cutover; при планировании сессий S68+ |
 
 > HTTP-контур `agent-api` (FastAPI/SSE, `/livez`/`/readyz`/`/metrics`) построен
 > S50/feat-027 (BL-047, веха V5), контракт — [api/agent-api-v1.openapi.yaml](api/agent-api-v1.openapi.yaml);
