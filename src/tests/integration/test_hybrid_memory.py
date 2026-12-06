@@ -136,7 +136,7 @@ def _cleanup(dsn: str) -> None:
 def store(postgres_available) -> PgVectorStore:
     settings = load_settings()
     return PgVectorStore(
-        settings.agent_planner_dsn,
+        settings.agent_planner_dsn.get_secret_value(),
         write_dsn=settings.postgres_dsn.get_secret_value(),
     )
 
@@ -190,7 +190,7 @@ def test_hybrid_hits_at_least_dense_on_fixed_questions(store, seeded) -> None:
     """
     settings = load_settings()
     store_dense = PgVectorStore(  # α=1.0: вклад FTS-ноги нулевой — порядок = dense
-        settings.agent_planner_dsn,
+        settings.agent_planner_dsn.get_secret_value(),
         rrf_alpha_dense=1.0,
     )
     questions: tuple[tuple[str, list[float], tuple[str, ...], RunContext], ...] = (
@@ -292,7 +292,9 @@ def test_pure_fts_leg_works_and_filters_rights(store, seeded) -> None:
     только через content_tsv); у пользователя без прав на referenced_tables
     документ отсутствует вовсе (ACL-leak = 0 на FTS-ноге)."""
     settings = load_settings()
-    store_fts_only = PgVectorStore(settings.agent_planner_dsn, rrf_alpha_dense=0.0)
+    store_fts_only = PgVectorStore(
+        settings.agent_planner_dsn.get_secret_value(), rrf_alpha_dense=0.0
+    )
     # Целевой документ: уникальный терм «hr_regression_term», вектор ортогонален
     # запросу (V_ORDERS) — dense его не вытащит; таблица bonuses — вне прав u_analyst
     # Собственный неймспейс (new-m6 ревью S26, как m14): replace-upsert теста

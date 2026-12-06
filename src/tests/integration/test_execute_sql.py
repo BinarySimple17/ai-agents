@@ -286,6 +286,8 @@ def test_role_default_drift_keeps_executor_read_only_lock(ro_dsn, ctx) -> None:
     # побочных эффектов). Проба — current_setting через executor: прямой INSERT
     # здесь не годится — обёртка-подзапрос отвергает DML синтаксически (S13
     # Critical-1), фиксировался бы ложный «красный»
+    # Не канал карты DSN (canon-check S72 R4): имитация дрейфа режима на том же
+    # endpoint исполнителя — подстановка только session-options, не учётки.
     drifted_dsn = make_conninfo(ro_dsn, options="-c default_transaction_read_only=off")
     # Предусловие (ревью-2 Minor-2): drifted-сессия реально стартует read-write —
     # иначе при смене приоритета GUC/DSN-конфликта тест стал бы зелёным вхолостую

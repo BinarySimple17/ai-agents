@@ -217,7 +217,7 @@ def build_container(
     # Читатель метрик eval-отчёта (S55/feat-032, миграция 0015): отдельная
     # read-only роль аналитического слоя; пустой DSN — канал выключен (отчёт
     # без трейса собирается, раннер eval-сета явно требует читателя).
-    analytics_dsn = settings.agent_analytics_dsn.strip()
+    analytics_dsn = settings.agent_analytics_dsn.get_secret_value().strip()
     eval_metrics_reader: EvalMetricsReader | None = (
         PgEvalMetricsReader(analytics_dsn) if analytics_dsn else None
     )
@@ -270,7 +270,7 @@ def build_container(
         }
     )
     vector_store = PgVectorStore(
-        settings.agent_planner_dsn,
+        settings.agent_planner_dsn.get_secret_value(),
         write_dsn=settings.postgres_dsn.get_secret_value() if knowledge_writer else None,
         expected_model_version=settings.embedding_model,
         **vector_store_kwargs,
@@ -283,12 +283,12 @@ def build_container(
         settings.neo4j_uri,
         settings.neo4j_user,
         settings.neo4j_password.get_secret_value(),
-        planner_dsn=settings.agent_planner_dsn,
+        planner_dsn=settings.agent_planner_dsn.get_secret_value(),
     )
     # Очередь заявок (S09 Task 4): запись — INSERT-only под agent_planner
     # (миграция 0009, ruling Q1 ARCH-GATE S09); append-only через отсутствие
     # UPDATE/DELETE/SELECT-грантов.
-    edge_proposal_store = PgEdgeProposalStore(settings.agent_planner_dsn)
+    edge_proposal_store = PgEdgeProposalStore(settings.agent_planner_dsn.get_secret_value())
     # Узел plan_joins (S09 сервис, подключение к FSM — S10/feat-010): retrieval +
     # граф + ранжирование. Шов бюджета (ruling Q7 S09) переведён на порт
     # BudgetGuard (S15/BL-015): тот же Callable, источник — снапшот прогона.
@@ -314,17 +314,19 @@ def build_container(
     # wiring (прецедент rrf_alpha_dense). Identity — DevTokenAuth из Settings
     # (ruling R4: verify в точке входа, сырой user_id не проходит).
     permission_store = permission_store or PgPermissionStore(
-        settings.agent_planner_dsn, world_schema=settings.world_schema
+        settings.agent_planner_dsn.get_secret_value(), world_schema=settings.world_schema
     )
     # Ревизия каталога (S70/BL-067 0.4, R5): тот же planner-DSN и та же схема, что у
     # permission_store — пин режима видимости (каталог колонок и хэш из одного среза).
     catalog_revision = catalog_revision or PgCatalogRevision(
-        settings.agent_planner_dsn, world_schema=settings.world_schema, ds_id=DEFAULT_DS_ID
+        settings.agent_planner_dsn.get_secret_value(),
+        world_schema=settings.world_schema,
+        ds_id=DEFAULT_DS_ID,
     )
     # Интроспекция колонок (S71/BL-067 0.3): отдельный порт data plane — тот же
     # planner-DSN и схема, что у прав/ревизии (пин R5); source — R9 (один data plane).
     columns_catalog = columns_catalog or PgColumnsCatalog(
-        settings.agent_planner_dsn, world_schema=settings.world_schema
+        settings.agent_planner_dsn.get_secret_value(), world_schema=settings.world_schema
     )
     resolve_access_service = ResolveAccessService(permission_store)
     # Identity (S05 + S53): адаптер выбирается настройкой AUTH_PROVIDER; jwt без

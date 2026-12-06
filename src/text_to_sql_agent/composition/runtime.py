@@ -98,7 +98,7 @@ def build_eval_process() -> EvalEnvironment:
         model_mid=settings.model_mid,
         model_strong=settings.model_strong,
         llm_base_url=settings.llm_base_url,
-        analytics_configured=bool(settings.agent_analytics_dsn),
+        analytics_configured=bool(settings.agent_analytics_dsn.get_secret_value().strip()),
     )
 
 

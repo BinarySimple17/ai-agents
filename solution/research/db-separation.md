@@ -76,6 +76,16 @@
 | 13 | `src/migrations/env.py:19,34,45-50` | `POSTGRES_DSN` (владелец) | DDL обоих планов, роли, GRANT, RLS | **обе** |
 | 14 | `apps/plan_joins_demo.py:39` (BL-036:11-12) | planner (`container.settings.agent_planner_dsn`, :105) | `agent_permissions` ⨝ `agent_user_roles` | control |
 
+**Ревизия S72 (BL-067 1.1, 2026-12-06):** карта стала явной — подстановка пароля из
+`POSTGRES_DSN` удалена, каждый канал — поле `Settings` (`AGENT_PLANNER_DSN`,
+`AGENT_ANALYTICS_DSN`, `AUTH_OWNER_DSN` добавлены; валидатор топологии сверяет endpoint
+`(hostname, port, db)`). Две точки, которых таблица выше не содержала:
+
+| # | Точка подключения (`file:line`) | DSN → роль | Объекты | Плоскость |
+|---|---|---|---|---|
+| 15 | `infrastructure/auth/service.py:97` (сборка `composition/auth_runtime.py:81`) | `AUTH_OWNER_DSN` → `auth_owner` | схема `auth` (`auth_users`) | control |
+| 16 | `infrastructure/persistence/pg_eval_metrics_reader.py:50` | `AGENT_ANALYTICS_DSN` → `agent_analytics` | представления `v_metrics_*`/`v_eval_runs` | control (отчёт eval) |
+
 **Grep-покрытие.** `grep -rnE "dsn|DSN|psycopg\.connect|\.connect\(" src --include=*.py --exclude-dir=tests` — все
 13 вызовов `psycopg.connect(` вне тестов входят в таблицу. Сверка по драйверам: `grep -rlE "^import psycopg|^from psycopg|sqlalchemy|asyncpg" src`
 (без тестов) → 8 модулей: `env.py`, `plan_joins_demo.py`, `neo4j_graph_store.py`, `pgvector_store.py`,

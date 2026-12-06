@@ -31,7 +31,7 @@ def settings(postgres_available):
 
 @pytest.fixture(scope="module")
 def proposal_store(settings):
-    return PgEdgeProposalStore(settings.agent_planner_dsn)
+    return PgEdgeProposalStore(settings.agent_planner_dsn.get_secret_value())
 
 
 @pytest.fixture(scope="module")
@@ -103,7 +103,7 @@ def test_question_sample_truncated_to_constant(settings, proposal_store, cleanup
 
 def test_planner_is_append_only(settings, proposal_store) -> None:
     """У planner только INSERT: UPDATE/SELECT не выданы (append-only через гранты)."""
-    with psycopg.connect(settings.agent_planner_dsn) as conn:
+    with psycopg.connect(settings.agent_planner_dsn.get_secret_value()) as conn:
         # Ожидаемая ошибка абортит транзакцию — rollback между проверками
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             conn.execute("UPDATE agent_edge_proposals SET hits = 2")

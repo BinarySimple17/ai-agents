@@ -129,9 +129,9 @@ def _write_keypair(tmp_path: Path) -> Path:
 
 
 def _settings(tmp_path: Path) -> Settings:
-    auth_owner_password = os.getenv("AUTH_OWNER_PASSWORD", "")
-    if not auth_owner_password:
-        pytest.skip("AUTH_OWNER_PASSWORD не задан — скопируйте .env.example в .env")
+    auth_owner_dsn = os.getenv("AUTH_OWNER_DSN", "")
+    if not auth_owner_dsn:
+        pytest.skip("AUTH_OWNER_DSN не задан — скопируйте .env.example в .env")
     public_key_path = _write_keypair(tmp_path)
     return Settings(
         _env_file=None,
@@ -149,6 +149,7 @@ def _settings(tmp_path: Path) -> Settings:
         embedding_model="embed-1",
         postgres_dsn=SecretStr(_dsn("POSTGRES_DSN")),
         agent_ro_dsn=SecretStr(_dsn("AGENT_RO_DSN")),
+        agent_planner_dsn=SecretStr(_dsn("AGENT_PLANNER_DSN")),
         agent_trace_dsn=SecretStr(_dsn("AGENT_TRACE_DSN")),
         valkey_url=os.getenv("VALKEY_URL", "redis://127.0.0.1:6379/0"),
         neo4j_uri="bolt://127.0.0.1:7687",
@@ -158,7 +159,7 @@ def _settings(tmp_path: Path) -> Settings:
         agent_planner_password=SecretStr(os.getenv("AGENT_PLANNER_PASSWORD", "agent_planner")),
         agent_trace_password=SecretStr("agent_trace"),
         registry_writer_password=SecretStr("registry_writer"),
-        auth_owner_password=SecretStr(auth_owner_password),
+        auth_owner_dsn=SecretStr(auth_owner_dsn),
         auth_provider="jwt",
         auth_jwt_public_key_path=public_key_path,
         auth_demo_users=SecretStr(os.getenv("AUTH_DEMO_USERS", "")),
@@ -181,7 +182,7 @@ def auth_client(settings: Settings, tmp_path: Path) -> TestClient:
         pytest.skip("AUTH_DEMO_USERS: нет u_analyst — скопируйте .env.example в .env")
     private_key = (tmp_path / "auth-jwt.pem").read_bytes()
     service = AuthService(
-        dsn=settings.auth_owner_dsn,
+        dsn=settings.auth_owner_dsn.get_secret_value(),
         private_key_pem=private_key,
         kid=settings.auth_jwt_kid,
         issuer=settings.auth_jwt_issuer,

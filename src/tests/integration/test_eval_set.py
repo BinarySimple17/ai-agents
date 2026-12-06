@@ -134,7 +134,7 @@ def test_verifier_passes_on_equal_and_fails_on_different(
 
 def test_analytics_role_reads_view_only(postgres_available) -> None:
     settings = load_settings()
-    analytics_dsn = settings.agent_analytics_dsn
+    analytics_dsn = settings.agent_analytics_dsn.get_secret_value()
     assert analytics_dsn, "AGENT_ANALYTICS_PASSWORD не задан — DSN роли не собран"
     with psycopg.connect(analytics_dsn) as conn:
         conn.execute("SELECT count(*) FROM v_eval_runs")  # представление читается

@@ -163,8 +163,9 @@ GRANT INSERT ON query_trace TO agent_trace;
   представление `v_eval_runs` (`trace_id`, `status`, `latency_ms`, `ttft_ms`,
   `cost_rub`, `truncated`) — PII-поля вопроса/SQL/допущений в представление не
   входят; `GRANT SELECT` — только `agent_analytics`, грант на базовую таблицу не
-  выдаётся. Пароль роли — `AGENT_ANALYTICS_PASSWORD`; DSN — свойство `Settings.agent_analytics_dsn`
-  (строкой соединения от `POSTGRES_DSN`; нового env-ключа нет; чтение — только отчёт, не runtime).
+  выдаётся. Роль канала — `agent_analytics`; DSN — явное поле `Settings.agent_analytics_dsn`
+  (`AGENT_ANALYTICS_DSN`; S72/BL-067 1.1 — карта DSN без подстановки пароля; пусто ⇒
+  канал отчёта не собран; чтение — только отчёт, не runtime).
 
 ## 3. Guardrails: пороги, реакции, аудит
 

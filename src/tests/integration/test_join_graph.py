@@ -53,7 +53,7 @@ def store(settings):
         settings.neo4j_uri,
         settings.neo4j_user,
         settings.neo4j_password.get_secret_value(),
-        planner_dsn=settings.agent_planner_dsn,
+        planner_dsn=settings.agent_planner_dsn.get_secret_value(),
     )
     graph_store.sync()  # Ловушка-1: пустой граф молча роняет тесты путей
     yield graph_store
