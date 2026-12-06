@@ -10,12 +10,14 @@ orchestration (прецедент GENERATE_SQL_FAILED_FLAG S10).
 
 import pytest
 
-from tests.unit.fakes import FakePermissionStore
+from tests.unit.fakes import FakeCatalogRevision, FakePermissionStore
 from text_to_sql_agent.application.ports.permission_store import RightsUnavailableError
 from text_to_sql_agent.application.ports.sql_executor import ROW_LIMIT
 from text_to_sql_agent.application.ports.tracer import (
+    EVENT_CATALOG_REVISION,
     EVENT_VALIDATE_SQL_UNAVAILABLE,
     EVENT_VALIDATE_SQL_VERDICT,
+    PAYLOAD_CATALOG_REVISION,
 )
 from text_to_sql_agent.application.services.validate_sql_node import (
     ACL_DENIED_FLAG,
@@ -70,8 +72,15 @@ def _state(**overrides):
     return state
 
 
-def _node(catalog=CATALOG, tracer=None):
-    return make_validate_sql_node(_SERVICE, catalog_provider=lambda: catalog, tracer=tracer)
+def _node(catalog=CATALOG, tracer=None, *, store=None, revision=None):
+    return make_validate_sql_node(
+        _SERVICE,
+        catalog_provider=store.data_catalog if store is not None else (lambda: catalog),
+        allowed_schemas=("public",),
+        columns_catalog_provider=store.columns_catalog if store is not None else None,
+        revision_provider=revision.revision if revision is not None else None,
+        tracer=tracer,
+    )
 
 
 class TestOkOutcome:
@@ -192,7 +201,9 @@ class TestFailClosedDefects:
         def boom() -> frozenset[str]:
             raise RightsUnavailableError("db down")
 
-        update = make_validate_sql_node(_SERVICE, catalog_provider=boom)(_state())
+        update = make_validate_sql_node(
+            _SERVICE, catalog_provider=boom, allowed_schemas=("public",)
+        )(_state())
         assert update["error"]["class"] == "catalog_unavailable"
         assert update["validation"]["outcome"] == "denied"
 
@@ -218,6 +229,7 @@ class TestColumnsCatalogRulings:
         node = make_validate_sql_node(
             _SERVICE,
             catalog_provider=store.data_catalog,
+            allowed_schemas=("public",),
             columns_catalog_provider=store.columns_catalog,
         )
         update = node(_state(permissions={"orders": ["*"]}))
@@ -238,6 +250,7 @@ class TestColumnsCatalogRulings:
         node = make_validate_sql_node(
             _SERVICE,
             catalog_provider=lambda: CATALOG,
+            allowed_schemas=("public",),
             columns_catalog_provider=lambda tables: {},
             tracer=_Tracer(),
         )
@@ -256,6 +269,7 @@ class TestColumnsCatalogRulings:
         node = make_validate_sql_node(
             _SERVICE,
             catalog_provider=store.data_catalog,
+            allowed_schemas=("public",),
             columns_catalog_provider=store.columns_catalog,
         )
         update = node(_state())  # PERMISSIONS — явные списки колонок
@@ -297,7 +311,9 @@ class TestTraceAndCatalog:
         def boom() -> frozenset[str]:
             raise RightsUnavailableError("db down")
 
-        make_validate_sql_node(_SERVICE, catalog_provider=boom, tracer=_Tracer())(_state())
+        make_validate_sql_node(
+            _SERVICE, catalog_provider=boom, allowed_schemas=("public",), tracer=_Tracer()
+        )(_state())
         assert events[0].event == EVENT_VALIDATE_SQL_UNAVAILABLE
         assert events[0].payload["class"] == "catalog_unavailable"
 
@@ -310,10 +326,65 @@ class TestTraceAndCatalog:
             calls += 1
             return CATALOG
 
-        node = make_validate_sql_node(_SERVICE, catalog_provider=provider)
+        node = make_validate_sql_node(
+            _SERVICE, catalog_provider=provider, allowed_schemas=("public",)
+        )
         node(_state())
         node(_state())
         assert calls == 2
+
+
+class TestCatalogRevisionProbe:
+    """S70/0.4 + canon-check: ревизия — проба в '*'-сцене, сбой — дефект стыка."""
+
+    _STAR_PERMISSIONS = {"orders": ["*"], "customers": ["*"]}
+
+    def test_revision_event_recorded_in_star_scene(self):
+        events: list = []
+
+        class _Tracer:
+            def record(self, trace) -> None:
+                events.append(trace)
+
+        revision = FakeCatalogRevision("rev-42")
+        store = FakePermissionStore(tables={t: ("*",) for t in self._STAR_PERMISSIONS})
+        _node(tracer=_Tracer(), store=store, revision=revision)(
+            _state(permissions=self._STAR_PERMISSIONS)
+        )
+        assert revision.calls == 1
+        revision_events = [event for event in events if event.event == EVENT_CATALOG_REVISION]
+        assert len(revision_events) == 1
+        assert revision_events[0].payload[PAYLOAD_CATALOG_REVISION] == "rev-42"
+        assert revision_events[0].payload["star_tables_count"] == 2
+        assert "sql" not in revision_events[0].payload  # D-022-аналог: БЕЗ SQL
+
+    def test_revision_not_probed_without_star_rights(self):
+        # Ценовой инвариант R2: вне '*'-сцены соединение планировщика — ноль
+        revision = FakeCatalogRevision()
+        store = FakePermissionStore(
+            tables={t: tuple(cols) for t, cols in PERMISSIONS.items()}, catalog=CATALOG
+        )
+        _node(store=store, revision=revision)(_state())
+        assert revision.calls == 0
+
+    def test_revision_failure_is_catalog_defect(self):
+        # Порт: сбой пробы/0 строк — RightsUnavailableError; узел не глотает
+        # (canon-check S70) — fail-closed degrade без retry, деталь оператору (S9)
+        events: list = []
+
+        class _Tracer:
+            def record(self, trace) -> None:
+                events.append(trace)
+
+        revision = FakeCatalogRevision(error=RightsUnavailableError("probe down"))
+        store = FakePermissionStore(tables={t: ("*",) for t in self._STAR_PERMISSIONS})
+        update = _node(tracer=_Tracer(), store=store, revision=revision)(
+            _state(permissions=self._STAR_PERMISSIONS)
+        )
+        assert update["error"]["class"] == "catalog_unavailable"
+        assert update["route_flags"][ACL_DENIED_FLAG] is True
+        assert events[-1].event == EVENT_VALIDATE_SQL_UNAVAILABLE
+        assert events[-1].payload["class"] == "catalog_unavailable"
 
 
 class TestGroupByCompletenessNode:

@@ -30,6 +30,7 @@ ENV_NAMES = (
     "MODEL_STRONG_PRICE_IN",
     "MODEL_STRONG_PRICE_OUT",
     "EMBEDDING_MODEL",
+    "WORLD_SCHEMA",
     "POSTGRES_DSN",
     "AGENT_RO_DSN",
     "AGENT_TRACE_DSN",
@@ -343,3 +344,21 @@ def test_clarify_session_ttl_default_is_canon() -> None:
     assert settings.clarify_session_ttl_s == 600
     with pytest.raises(ValidationError):
         Settings(**REQUIRED_ENV, _env_file=None, clarify_session_ttl_s=0)
+
+
+def test_world_schema_defaults_public() -> None:
+    # S70/0.1: дефолт — контракт мира агента (domain.sql_validation.PUBLIC_SCHEMA)
+    settings = Settings(**REQUIRED_ENV, _env_file=None)
+    assert settings.world_schema == "public"
+
+
+def test_world_schema_normalized_lower() -> None:
+    # Сравнение валидатора и SQL-идентификаторов — без регистра (sqlglot lower)
+    settings = Settings(**REQUIRED_ENV, _env_file=None, world_schema=" Analytics ")
+    assert settings.world_schema == "analytics"
+
+
+def test_empty_world_schema_rejected() -> None:
+    # Пустое имя — опечатка конфигурации, а не «схема по умолчанию»
+    with pytest.raises(ValidationError):
+        Settings(**REQUIRED_ENV, _env_file=None, world_schema="   ")

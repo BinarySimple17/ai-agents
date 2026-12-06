@@ -935,9 +935,9 @@
         "feat-011",
         "feat-013"
       ],
-      "state": "not_started",
-      "status": "not-started",
-      "evidence": "",
+      "state": "active",
+      "status": "active",
+      "evidence": "S70 (2026-12-06, commits 9a0e7a1 + review fixes 265307f, ветка feat-036-scope-catalog): 0.1+0.4 исполнены — ./init.sh EXIT=0, 1443 passed/1 skipped, contracts 10/0; +25 unit/+3 integration; integration bite: GRANT REVOKE campaigns → PgCatalogRevision.revision() изменился; проба ревизии ~15 ms на '*'-визит. REVIEW-GATE: With fixes 0C/1I/4M → fix-волна → Yes 0C/0I. Продолжение — S71 (0.2+0.3).",
       "layers": [
         {
           "label": "layer-1-static",

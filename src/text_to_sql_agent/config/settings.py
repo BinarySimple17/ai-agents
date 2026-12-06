@@ -122,6 +122,16 @@ class Settings(BaseSettings):
             )
         return SecretStr(raw)
 
+    @field_validator("world_schema")
+    @classmethod
+    def _world_schema_normalized(cls, value: str) -> str:
+        # SQL-идентификатор сравнивается без регистра (sqlglot приводит имена к lower);
+        # пустое значение — опечатка конфигурации, а не «схема по умолчанию».
+        normalized = value.strip().lower()
+        if not normalized:
+            raise ValueError("world_schema не должен быть пустым")
+        return normalized
+
     @field_validator("llm_reasoning_effort")
     @classmethod
     def _reasoning_effort_canonical(cls, value: str) -> str:
@@ -280,6 +290,15 @@ class Settings(BaseSettings):
     # (bge-m3); авторизация — общий LLM_API_KEY, отдельный секрет не вводится.
     embedding_base_url: str = ""
     embedding_model: str
+
+    # --- Схема мира агента (BL-067 волна 0, п. 0.1; ADR-005 §4) ---
+    # Единственный источник имени схемы: домен env не читает — валидатор и адаптеры
+    # получают значение аргументом через composition. Дефолт `public` — контракт мира
+    # агента (domain.sql_validation.PUBLIC_SCHEMA). Непубличное значение до волны,
+    # которая квалифицирует исполнителя (search_path/квалификация таблиц), отвергается
+    # сборкой composition (canon-check S70: иначе валидация проверит X.t, а исполнится
+    # public.t — расхождение мира прав и мира исполнения).
+    world_schema: str = "public"
 
     # --- PostgreSQL (DSN'ы двух каналов — security.md §2.2; пароль внутри — SecretStr) ---
     postgres_dsn: SecretStr
