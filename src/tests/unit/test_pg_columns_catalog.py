@@ -5,8 +5,10 @@
 каталога, GRANT-дрейф) — `test_resolve_access.py`.
 """
 
+import psycopg
 import pytest
 
+from text_to_sql_agent.application.ports.columns_catalog import RightsUnavailableError
 from text_to_sql_agent.infrastructure.persistence import pg_columns_catalog
 from text_to_sql_agent.infrastructure.persistence.pg_columns_catalog import PgColumnsCatalog
 
@@ -73,3 +75,15 @@ class TestDsIdSeam:
         conn = _RecordingConn()
         assert _catalog(monkeypatch, conn).columns_catalog(frozenset()) == {}
         assert conn.calls == []
+
+
+class TestFailureIsFailClosed:
+    """Сбой чтения — RightsUnavailableError, не «пустой каталог» (S00-8)."""
+
+    def test_probe_error_raises_rights_unavailable(self, monkeypatch) -> None:
+        class _ErrorConn(_RecordingConn):
+            def execute(self, sql: str, params=None):
+                raise psycopg.OperationalError("db down")
+
+        with pytest.raises(RightsUnavailableError, match="недоступен"):
+            _catalog(monkeypatch, _ErrorConn()).columns_catalog(frozenset({"orders"}))

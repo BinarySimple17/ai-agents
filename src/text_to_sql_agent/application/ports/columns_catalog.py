@@ -12,9 +12,10 @@
 
 `ds_id` — шов маршрутизации источников (ADR-011 §4.5): до волны 2 единственный
 data plane (`DEFAULT_DS_ID`, R9) — адаптеры отвергают чужой источник ValueError,
-а не отдают пустой каталог (`hallucination`-циклы). Значение — keyword-only:
-позиционный аргумент в сигнатуре читался бы как «второй мир», а не выбор
-источника.
+а не отдают пустой каталог (`hallucination`-циклы). У метода два аргумента —
+таблицы и источник, поэтому `ds_id` keyword-only: случайная перестановка была бы
+ошибкой стыка. `data_catalog(ds_id)` — единственный аргумент, остаётся
+позиционным (сестринский шов не «второй мир»).
 """
 
 from typing import Protocol, runtime_checkable
@@ -27,7 +28,7 @@ from text_to_sql_agent.application.ports.permission_store import (
     RightsUnavailableError,
 )
 
-__all__ = ["ColumnsCatalog", "DEFAULT_DS_ID", "RightsUnavailableError"]
+__all__ = ["ColumnsCatalog", "ColumnsCatalogProvider", "DEFAULT_DS_ID", "RightsUnavailableError"]
 
 
 @runtime_checkable
@@ -50,3 +51,17 @@ class ColumnsCatalog(Protocol):
         (R9: routing не введён).
         """
         ...
+
+
+@runtime_checkable
+class ColumnsCatalogProvider(Protocol):
+    """Форма шва узла validate_sql: bound-метод порта (или лямбда теста).
+
+    Отдельный Protocol, а не `Callable[..., ...]`: дрейф формы вызова
+    (позиционный `ds_id` вместо keyword) ловится статически — узел вызывает
+    ровно так, как объявляет порт.
+    """
+
+    def __call__(
+        self, tables: frozenset[str], *, ds_id: str = DEFAULT_DS_ID
+    ) -> dict[str, frozenset[str]]: ...

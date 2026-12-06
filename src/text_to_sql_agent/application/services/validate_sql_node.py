@@ -24,6 +24,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from text_to_sql_agent.application.ports.columns_catalog import ColumnsCatalogProvider
 from text_to_sql_agent.application.ports.permission_store import (
     DEFAULT_DS_ID,
     RightsUnavailableError,
@@ -68,7 +69,7 @@ def make_validate_sql_node(
     *,
     catalog_provider: Callable[[str], frozenset[str] | set[str]],
     allowed_schemas: Collection[str],
-    columns_catalog_provider: Callable[..., dict[str, frozenset[str]]] | None = None,
+    columns_catalog_provider: ColumnsCatalogProvider | None = None,
     revision_provider: Callable[[], str] | None = None,
     ds_id: str = DEFAULT_DS_ID,
     tracer: Tracer | None = None,
