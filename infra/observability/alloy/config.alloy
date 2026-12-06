@@ -1,0 +1,60 @@
+// Alloy — сбор логов контейнеров проекта в Loki (S68/feat-035, ADR-010 v1.6).
+// Только log-shipper, не OTel Collector: спаны и метрики приложения идут напрямую
+// (OTLP→Jaeger, /metrics→Prometheus). Профиль observability, сеть telemetry;
+// сервер Alloy (12345) наружу не публикуется.
+//
+// Допуск (рулинг владельца 2026-12-06): Docker API через /var/run/docker.sock —
+// root-эквивалент на хосте (`:ro` не ограничивает API). Только в этом профиле,
+// официальный запиненный образ, сокет смонтирован только у alloy. Триггер
+// пересмотра — docker-socket-proxy при выносе стенда за пределы localhost.
+// В k8s (ADR-012) discovery.docker заменяется на discovery.kubernetes — Loki,
+// datasource и дашборд переносятся без изменений.
+
+discovery.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "5s"
+}
+
+discovery.relabel "containers" {
+  targets = []
+
+  // Только контейнеры этого compose-проекта (hw-text2sql-*): логи чужих
+  // контейнеров хоста в стор не уходят.
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/hw-text2sql-.*"
+    action        = "keep"
+  }
+
+  // Метки низкой кардинальности: container (имя без ведущего /), service, project.
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    target_label  = "project"
+  }
+}
+
+loki.source.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  targets          = discovery.docker.containers.targets
+  relabel_rules    = discovery.relabel.containers.rules
+  labels           = {"job" = "docker"}
+  refresh_interval = "5s"
+  forward_to       = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

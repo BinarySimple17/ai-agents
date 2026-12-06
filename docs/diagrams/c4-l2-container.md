@@ -1,6 +1,6 @@
 # C4 Level 2 — Container
 
-- **Статус:** каноническая схема v2.7 (2026-12-04 — S58/feat-033: SSE-поток V5 несёт `status`/`step`/`clarify`/`result`; событие `step` — телеметрия узлов по белому списку). v2.6 (2026-12-04 — S56: as-is приведён к факту — писатель `query_trace`/`agent_audit` построен (S49), кэш вопросов (S16) не построен и не рисуется; целевой N1 — `/metrics` источник `agent-api` (BL-047 закрыт), NetworkPolicy дополнена ingress только от Envoy, «вход и `/metrics` — BL-047» снято как устаревшее. v2.5 (2026-12-03 — S54/feat-031: в блоке V5 дверь `Envoy` — единственный published port `127.0.0.1:${GATEWAY_PORT}`, allow-list маршрутов, `jwt_authn` по cookie `auth_token` на `/api/ask` (и `/api/ask/*`), `/metrics`·`/livez`·`/readyz`·JWKS — 404; серверный прокси `/api/*` во `frontend` снят; `auth`/`agent-api` в `internal`-сети, Prometheus скрейбит `agent-api:8000`. v2.4 (2026-12-03 — S53/feat-030: в блоке V5 сервис `auth` — `/auth/login`, `/auth/jwks.json`, JWT RS256; `agent-api` проверяет подпись `JwtAuthProvider`; пароли — схема `auth` в БД агента. v2.3 (2026-12-02 — S52/feat-029: в блоке V5 появился сервис `frontend` (FastAPI + NiceGUI, один worker) — страницы `/login` и `/`, серверная cookie-сессия, временный прокси `/api/*` до S54; v2.2 — 2026-12-02 — S18/feat-018: Observability Plane built в блоке V5 (Jaeger/Prometheus/Grafana, профиль compose, OTLP/HTTP, конфигурация `infra/observability/`); v2.1 — 2026-12-02 — S50: блок «V5 (построено): синхронный `agent-api`» между as-is MVP и целевым N1 (ADR-012, BL-028); v2.0 — 2026-12-02 — S36: два блока «as-is: MVP на compose» / «целевой контур N1 (не построен)», факт-синхронизация: валидатор в `application/services`, очередь arq — не Streams (BL-053), дедлайн прогона — FSM-гвард `deadline_at`, Streamlit-демо не строится (D-040); v1.9 — 2026-11-21, S09: пул agent_planner +INSERT заявок `agent_edge_proposals`, миграция 0009, D-030; v1.8 — 2026-11-18: развёртывание N1 — `agent-api` FastAPI/uvicorn + `agent-worker` arq, k8s, NetworkPolicy, OTel; v1.7 — Neo4j вместо AGE; v1.6 — решения владельца FIX-005; v1.5 — ревизия 02 + SAP)
+- **Статус:** каноническая схема v2.8 (2026-12-06 — S68/feat-035: Observability Plane + Loki и Alloy — централизованные логи контейнеров, datasource Loki, `trace_id` ↔ Jaeger, дашборд `app-logs`; ADR-010 v1.6). v2.7 (2026-12-04 — S58/feat-033: SSE-поток V5 несёт `status`/`step`/`clarify`/`result`; событие `step` — телеметрия узлов по белому списку). v2.6 (2026-12-04 — S56: as-is приведён к факту — писатель `query_trace`/`agent_audit` построен (S49), кэш вопросов (S16) не построен и не рисуется; целевой N1 — `/metrics` источник `agent-api` (BL-047 закрыт), NetworkPolicy дополнена ingress только от Envoy, «вход и `/metrics` — BL-047» снято как устаревшее. v2.5 (2026-12-03 — S54/feat-031: в блоке V5 дверь `Envoy` — единственный published port `127.0.0.1:${GATEWAY_PORT}`, allow-list маршрутов, `jwt_authn` по cookie `auth_token` на `/api/ask` (и `/api/ask/*`), `/metrics`·`/livez`·`/readyz`·JWKS — 404; серверный прокси `/api/*` во `frontend` снят; `auth`/`agent-api` в `internal`-сети, Prometheus скрейбит `agent-api:8000`. v2.4 (2026-12-03 — S53/feat-030: в блоке V5 сервис `auth` — `/auth/login`, `/auth/jwks.json`, JWT RS256; `agent-api` проверяет подпись `JwtAuthProvider`; пароли — схема `auth` в БД агента. v2.3 (2026-12-02 — S52/feat-029: в блоке V5 появился сервис `frontend` (FastAPI + NiceGUI, один worker) — страницы `/login` и `/`, серверная cookie-сессия, временный прокси `/api/*` до S54; v2.2 — 2026-12-02 — S18/feat-018: Observability Plane built в блоке V5 (Jaeger/Prometheus/Grafana, профиль compose, OTLP/HTTP, конфигурация `infra/observability/`); v2.1 — 2026-12-02 — S50: блок «V5 (построено): синхронный `agent-api`» между as-is MVP и целевым N1 (ADR-012, BL-028); v2.0 — 2026-12-02 — S36: два блока «as-is: MVP на compose» / «целевой контур N1 (не построен)», факт-синхронизация: валидатор в `application/services`, очередь arq — не Streams (BL-053), дедлайн прогона — FSM-гвард `deadline_at`, Streamlit-демо не строится (D-040); v1.9 — 2026-11-21, S09: пул agent_planner +INSERT заявок `agent_edge_proposals`, миграция 0009, D-030; v1.8 — 2026-11-18: развёртывание N1 — `agent-api` FastAPI/uvicorn + `agent-worker` arq, k8s, NetworkPolicy, OTel; v1.7 — Neo4j вместо AGE; v1.6 — решения владельца FIX-005; v1.5 — ревизия 02 + SAP)
 - **Требования prd.md:** FR-1…FR-14 (контур целиком), NFR-1 (p95/TTFT), NFR-7 (смена провайдера конфигом)
 - **Связанные:** ADR-002 (state machine), ADR-003 (хранилища: PG + Neo4j), ADR-005 (RBAC, AuthProvider, рубеж БД), ADR-006 (реестр-SoT, синк снапшота графа), ADR-007 (роутер моделей), ADR-008 (принудительные форматы), ADR-009 (кэш), ADR-010 (Observability Plane), ADR-013 (разделение control/data plane — после ДЗ-06); code-architecture-draft.md (слои и порты); observability.md (сигналы); security.md §5 (сеть)
 
@@ -62,10 +62,12 @@ graph TB
 
     LLM["LLM-шлюз (OpenAI-совместимый)<br/>локальный LM Studio — дефолт (D-020)"]
 
-    subgraph OBSV5 ["Observability Plane (S18/feat-018, ADR-010 v1.5, профиль observability)"]
+    subgraph OBSV5 ["Observability Plane (S18/S68, ADR-010 v1.6, профиль observability)"]
         PROM["Prometheus — скрейп /metrics"]
         JAE["Jaeger all-in-one — OTLP/HTTP (4318)"]
-        GRAF["Grafana — дашборд + datasource'ы"]
+        GRAF["Grafana — дашборды + datasource'ы"]
+        LOKI["Loki — логи контейнеров (14д)"]
+        ALLOY["Alloy — log-shipper (Docker API)"]
     end
 
     U -->|"HTTP/WS (cookie auth_token)"| GW
@@ -86,6 +88,9 @@ graph TB
     PROM -.->|"/metrics"| API
     GRAF --> PROM
     GRAF --> JAE
+    GRAF --> LOKI
+    ALLOY -.->|"docker logs"| API
+    ALLOY -->|"push"| LOKI
 ```
 
 > Блок V5 — **построенный этап** (S50, feat-027; ADR-012): синхронный вход,
@@ -99,9 +104,11 @@ graph TB
 > фронтенде снят (S54). SSE-контракт —
 > [docs/api/agent-api-v1.openapi.yaml](../api/agent-api-v1.openapi.yaml).
 > Падение процесса теряет незавершённый прогон; ретрай и HA — триггеры ADR-012 §3.4.
-> Плоскость телеметрии (S18) — отдельные контейнеры профиля `observability`
-> в собственной compose-сети, порты только `127.0.0.1`; Alertmanager — опциональный
-> профиль `observability-alerts`; Prometheus скрейбит `agent-api:8000` по сети `telemetry`.
+> Плоскость телеметрии (S18; S68 — логи) — отдельные контейнеры профиля
+> `observability` в собственной compose-сети, порты только `127.0.0.1` (Loki/Alloy
+> не публикуются вовсе); Alertmanager — опциональный профиль `observability-alerts`;
+> Prometheus скрейбит `agent-api:8000` по сети `telemetry`; Alloy собирает stdout
+> контейнеров проекта через Docker API (сокет только у него — допуск ADR-010 §5).
 
 ## Целевой контур N1 (не построен)
 
@@ -199,12 +206,13 @@ graph TB
   DDL разрешённых таблиц) и запись трейса/аудита. Результаты SQL уходят к LLM только
   через `compact_result` (`row_count`, агрегаты, ≤ 20 строк, флаги); сырые строки —
   никогда. Аудит (S8) — append-only, отдельно от трейсов.
-- **Наблюдаемость (построено S18/feat-018):** live-слой — OTel-спаны OTLP/HTTP →
-  Jaeger, метрики `/metrics` `agent-api` → Prometheus, JSON-логи с `trace_id`,
-  дашборд и алерты §4 → Grafana (Alertmanager — опциональный профиль); таблица
-  `query_trace` — system of record (писатель S49). Профиль compose
-  `observability`, конфигурация — `infra/observability/`; CLI-прогоны дают спаны,
-  но не скрейбятся (ADR-010 v1.4).
+- **Наблюдаемость (построено S18/feat-018; логи — S68/feat-035):** live-слой — OTel-спаны
+  OTLP/HTTP → Jaeger, метрики `/metrics` `agent-api` → Prometheus, JSON-логи с `trace_id`
+  → Alloy → Loki (все контейнеры проекта, retention 14д, `trace_id` ↔ Jaeger),
+  дашборды `agent-overview`/`app-logs` и алерты §4 → Grafana (Alertmanager —
+  опциональный профиль); таблица `query_trace` — system of record (писатель S49).
+  Профиль compose `observability`, конфигурация — `infra/observability/`; CLI-прогоны
+  дают спаны, но не скрейбятся (ADR-010 v1.4; логи — v1.6).
 - **Точки роста за портами** (не меняя схему): `VectorStore` → отдельная векторная БД;
   `SchemaGraphStore` → альтернативное хранилище снапшота (BFS по adjacency — D-015);
   `AuthProvider` → корпоративный SSO; `SQLExecutor` → внешний источник SAP (QuerySpec по

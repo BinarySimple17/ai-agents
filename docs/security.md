@@ -265,16 +265,24 @@ GRANT INSERT ON query_trace TO agent_trace;
   функций; per-user изоляция на уровне БД сознательно не держится (ADR-005, трейд
   за «права как данные») — компенсация: обязательные adversarial-тесты валидатора
   в CI (UNION с чужой таблицей, подзапросы, EXISTS, CTE, `t.*`, каталоги, `dblink`).
-- **Плоскость телеметрии (ADR-010 v1.4, S18):** jaeger/prometheus/grafana/alertmanager
-  публикуют порты **только на `127.0.0.1`** (loopback-биндинг, не «наружу») и живут
-  в **отдельной compose-сети** `hw-text2sql-telemetry` — не делят bridge с
-  postgres/neo4j/valkey; пароль администратора Grafana — `.env`
-  (`GRAFANA_ADMIN_PASSWORD`), анонимный доступ и регистрация выключены; секреты
-  webhook Alertmanager — только `.env` (`ALERTMANAGER_WEBHOOK_URL`, профиль
-  `observability-alerts` опционален); чувствительный payload (текст вопроса,
-  результаты SQL) не идёт в span-атрибуты, метрики и логи — только идентификаторы,
-  счётчики, латентности (observability.md §2.2); авто-инструментация psycopg
-  запрещена (`db.statement` = текст SQL).
+- **Плоскость телеметрии (ADR-010 v1.6, S18/S68):** jaeger/prometheus/grafana/
+  alertmanager/loki публикуют порты **только на `127.0.0.1`** (loopback-биндинг, не
+  «наружу»), alloy портов не публикует вовсе; все — в **отдельной compose-сети**
+  `hw-text2sql-telemetry` — не делят bridge с postgres/neo4j/valkey; пароль
+  администратора Grafana — `.env` (`GRAFANA_ADMIN_PASSWORD`), анонимный доступ и
+  регистрация выключены; секреты webhook Alertmanager — только `.env`
+  (`ALERTMANAGER_WEBHOOK_URL`, профиль `observability-alerts` опционален);
+  чувствительный payload (текст вопроса, результаты SQL) не идёт в span-атрибуты,
+  метрики и логи — только идентификаторы, счётчики, латентности (observability.md
+  §2.2); авто-инструментация psycopg запрещена (`db.statement` = текст SQL).
+  **Допуски S68 (рулинг владельца 2026-12-06):** (а) Alloy читает Docker API через
+  `/var/run/docker.sock` — root-эквивалент на хосте, `:ro` API не ограничивает;
+  ограничения: только профиль `observability`, официальный запиненный образ, без
+  published-портов, сеть `telemetry`, сокет смонтирован только у `alloy`; триггер
+  пересмотра — docker-socket-proxy при выносе стенда за localhost; (б) сырые логи
+  инфры (в т.ч. возможный текст упавших SQL от postgres) хранятся в Loki 14 дней —
+  тот же текст уже в `docker logs`, истина бизнес-payload — `query_trace`;
+  ужесточение (`log_min_error_statement=panic`/drop-stage) — BL-093.
 
 ## 6. Реагирование на инциденты (мини-playbook)
 

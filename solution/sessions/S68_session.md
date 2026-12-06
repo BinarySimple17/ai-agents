@@ -1,6 +1,6 @@
 # S68 — Наблюдаемость: Loki + Alloy и дашборд логов всех контейнеров
 
-Этап: V6 (выпускная, ветка `milestone/mvp`) | Владелец: агент | Зависимости: S67 (последняя закрытая); feat-018, feat-029 — passing | Оценка: 1 | Статус: [ ] не начата
+Этап: V6 (выпускная, ветка `milestone/mvp`) | Владелец: агент | Зависимости: S67 (последняя закрытая); feat-018, feat-029 — passing | Оценка: 1 | Статус: ◐ в работе
 Фичи: feat-035 — Централизованные логи: Loki + Alloy и дашборд логов всех контейнеров; их dependencies уже в passing
 Роль по фиче: закрывает feat-035 — финальная сессия, через make verify-feature
 
@@ -33,8 +33,10 @@ Loki в Grafana, корреляция `trace_id` ↔ Jaeger, дашборд «л
    `harness/hw-06-artifacts` — не трогать (hw-06 заморожен).
 2. Правки — только: `docker-compose.yml`, `infra/observability/**`, `Makefile`,
    `src/text_to_sql_agent/composition/frontend_runtime.py`, `src/tests/**`,
-   `docs/observability.md`, `docs/adr/**`, `docs/ARCHITECTURE.md`/`docs/diagrams/**`
-   (если перечисляют контейнеры), `progress.md`, `feature_list.json`, `solution/**`.
+   `docs/observability.md`, `docs/security.md`, `docs/adr/**`, `docs/arch-package.md`,
+   `docs/ARCHITECTURE.md`, `docs/diagrams/**`, `progress.md`, `feature_list.json`,
+   `solution/**` (canon-check S68: security §5 и arch-package перечисляют плоскость
+   телеметрии — синк обязателен в том же коммите).
 3. Loki и Alloy — только в профиле `observability`; порты наружу не публикуются
    (Grafana — как сейчас, `127.0.0.1:3000`). Образы официальные, с точными пинами
    (правило 10 S00); секреты — только `.env`.
@@ -44,16 +46,24 @@ Loki в Grafana, корреляция `trace_id` ↔ Jaeger, дашборд «л
 5. ARCH-GATE обязателен до первого код-коммита: новый контейнер/зависимость —
    canon-check архитектора; решение по ADR (новый ADR-014 «Логи: Loki + Alloy» либо
    ревизия ADR-010) фиксируется в строке гейта и в `docs/adr/README.md`.
+   **Рулинг S68: ревизия ADR-010 → v1.6** (не ADR-014: §5 уже относит Loki-триггер
+   к ADR-010, «один ADR = одно решение», прецедент Jaeger/Tempo — ревизия).
+   Допуски, зафиксированные владельцем (2026-12-06): (а) docker.sock только у `alloy`
+   при профильном запуске, официальном запиненном образе, без published-портов и в
+   сети `telemetry`; триггер пересмотра — docker-socket-proxy при выносе стенда за
+   пределы localhost; Alloy переносим в k8s (`discovery.kubernetes`); (б) сырые логи
+   инфры (в т.ч. возможный текст SQL от postgres) — осознанный допуск, тот же текст
+   уже в `docker logs`; `log_min_error_statement=panic` — BL-093.
 
 ## Предусловия
 
-- [ ] S67 закрыта: `grep -c '^| S67 |.*✅ 2026-12-05' solution/sessions.md` → `1`
-- [ ] `make check` зелёный (baseline репозитория)
-- [ ] Фичи-зависимости `feat-018`, `feat-029` в state=passing:
+- [x] S67 закрыта: `grep -c '^| S67 |.*✅ 2026-12-05' solution/sessions.md` → `1`
+- [x] `make check` зелёный (baseline репозитория) — `./init.sh` exit 0 (2026-12-06)
+- [x] Фичи-зависимости `feat-018`, `feat-029` в state=passing:
   `python -c "import json;d=json.load(open('feature_list.json'));print([f['state'] for f in d['features'] if f['id'] in ('feat-018','feat-029')])"` → `['passing', 'passing']`
-- [ ] Docker доступен и стенд поднят: `docker ps --format '{{.Names}}' | wc -l` → `≥ 10` (gateway + observability профили)
-- [ ] `hw-06/` не изменяется: `git status --short -- hw-06` → пусто
-- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
+- [x] Docker доступен и стенд поднят: `docker ps --format '{{.Names}}' | wc -l` → `≥ 10` (gateway + observability профили) — 10
+- [x] `hw-06/` не изменяется: `git status --short -- hw-06` → пусто
+- [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
 
 ## Задачи
 
@@ -67,14 +77,17 @@ Loki в Grafana, корреляция `trace_id` ↔ Jaeger, дашборд «л
 - `infra/observability/alloy/config.alloy` — `discovery.docker` (`unix:///var/run/docker.sock`),
   `discovery.relabel` → `container` (из `__meta_docker_container_name`, срезать `/`),
   `service` (`com_docker_compose_service`), `project` (`com_docker_compose_project`);
+  **`keep` по `__meta_docker_container_name =~ "/hw-text2sql-.*"`** (иначе в Loki уйдут
+  логи чужих контейнеров хоста);
   `loki.source.docker` (`targets` = discovery, `relabel_rules` = discovery.relabel.rules),
   `loki.write` → `http://loki:3100/loki/api/v1/push`.
+- `infra/observability/prometheus/prometheus.yml` — джобы `loki:3100` и `alloy:12345`
+  («watch the watcher», observability §5; алерт `up == 0` уже покрывает).
 - `docker-compose.yml` — сервисы `loki` и `alloy`, `profiles: ["observability"]`,
   `networks: [telemetry]`; тома `lokidata:/loki` и `alloydata:/var/lib/alloy/data`;
   Alloy монтирует `/var/run/docker.sock:/var/run/docker.sock:ro`; healthcheck Loki
-  (`wget -qO- http://127.0.0.1:3100/ready`); healthcheck Alloy — только если утилита
-  есть в образе, иначе без healthcheck (`--wait` считает running достаточным);
-  `grafana.depends_on` += `loki: service_healthy`.
+  (`wget -q -O - http://127.0.0.1:3100/ready`); healthcheck Alloy — `bash -c 'exec 3<>/dev/tcp/127.0.0.1/12345'`
+  (в образе v1.5.1 нет wget/curl, но есть bash); `grafana.depends_on` += `loki: service_healthy`.
 - `Makefile` — `infra-obs-down`: добавить `loki alloy` в список `rm -sf` (иначе
   `make infra-obs-down` их не погасит, как в ревью S18 M7).
 
@@ -117,12 +130,12 @@ docker compose logs grafana | grep -i 'provisioning error' | wc -l              
 
 Файл `infra/observability/grafana/dashboards/app-logs.json` (uid `app-logs`, folder — provisioning):
 - переменные: `project` (`label_values(project)`), `service` (`label_values({project=~"$project"}, service)`,
-  multi + All), `level` (custom: `.*|INFO|WARN|ERROR`, All), `search` (textbox);
+  multi + All), `level` (custom: `.*|INFO|WARNING|ERROR`, All), `search` (textbox);
 - панели:
   1. logs «Приложения (JSON)» — `{project=~"$project", service=~"agent-api|auth|frontend"} | json | level=~"$level" |~ "$search"`;
   2. logs «Инфраструктура (raw)» — `{project=~"$project", service=~"$service", service!~"agent-api|auth|frontend"} |~ "$search"`;
   3. timeseries «Объём по сервисам» — `sum by (service) (rate({project=~"$project", service=~"$service"}[$__interval]))`;
-  4. timeseries «ERROR/WARN по сервисам» — `sum by (service) (count_over_time({project=~"$project", service=~"$service"} | json | level=~"WARN|ERROR" [$__interval]))`;
+  4. timeseries «ERROR/WARN по сервисам» — `sum by (service) (count_over_time({project=~"$project", service=~"$service"} | json | level=~"WARNING|ERROR" [$__interval]))`;
   5. stat «ERROR за 1 час» — `sum(count_over_time({project=~"$project", service=~"$service"} | json | level="ERROR" [1h]))`.
 
 **✅ Самопроверка:**
@@ -163,20 +176,33 @@ docker compose logs --tail 30 frontend | grep -c '\"level\"'   # ≥ 1
 ### Task 5: Интеграционный тест, документация, ADR
 
 - `src/tests/integration/test_logs_observability.py` — по образцу
-  `src/tests/integration/test_observability.py`: модуль-фикстура скипает без Loki
-  (порт 3100 наружу не публикуется — доступность проверять через `docker compose exec`
-  или `docker compose ps`; решение зафиксировать в сессии). Проверки: Loki `/ready`;
-  в streams есть метки `project/service/container` для запущенных контейнеров; query_range
-  возвращает строки; JSON-строка `agent-api` разбирается в `level/event/trace_id`.
+  `src/tests/integration/test_observability.py`: модуль-фикстура скипает без
+  Grafana (`127.0.0.1:3000`); порт Loki наружу не публикуется — запросы к Loki идут
+  **через Grafana-proxy** (`/api/datasources/proxy/uid/loki/loki/api/v1/…`, basic-auth
+  admin из `.env`/дефолт), без subprocess docker. Проверки: health datasource Loki;
+  `/labels` содержит `project/service/container` и только allowlist-метки
+  (`__name__`, `filename` — допустимы, id/image/`__meta_*` — нет); query_range по
+  `{project="hw"}` возвращает строки; JSON-строка `agent-api` разбирается в
+  `level/event/trace_id`; retention 336h читается из Loki `/config`. В CI профиль не
+  поднимается — тест там skipped (норма, как у test_observability).
+- `src/tests/unit/test_observability_compose.py` — инварианты границы по образцу
+  `test_gateway_config.py`: у `loki`/`alloy` нет `ports`, `profiles == [observability]`,
+  `networks == [telemetry]`, сокет смонтирован только у `alloy`, образы с точными
+  пинами, `infra-obs-down` перечисляет `loki alloy`.
 - `docs/observability.md` §2.2 — «Loki сознательно не ставится» → построенное описание
-  (Loki+Alloy, метки, retention, дашборд, корреляция); §6 — строка «логи в stdout JSON,
+  (Loki+Alloy, метки, retention, дашборд, корреляция); уровень в примере — `WARNING`
+  (форматтер пишет `record.levelname`, не `WARN`); §6 — строка «логи в stdout JSON,
   без Loki» заменяется на честный остаток (single-binary без HA/auth, нет log-based
-  алертов, multiline-разбор при необходимости); строка «Трассировка» — ревизия
-  v1.15 (S68) со ссылкой на ADR.
-- ADR по вердикту ARCH-GATE: новый `docs/adr/ADR-014-*.md` либо ревизия ADR-010 §5
-  (триггер «появляется Loki → trace-to-logs» уже записан) + строка в `docs/adr/README.md`.
-- C4 L2 / `docs/ARCHITECTURE.md` — если перечисляют контейнеры плоскости, добавить
-  Loki/Alloy в том же коммите.
+  алертов, multiline-разбор при необходимости, допуск docker.sock); строка
+  «Трассировка» — ревизия v1.15 (S68) со ссылкой на ADR.
+- `docs/security.md` §5 и `docs/adr/ADR-010…` §5 — допуски: docker.sock только у
+  `alloy` (триггер — docker-socket-proxy) и сырые инфра-логи в сторе 14 дней
+  (бэклог BL-093 на `log_min_error_statement=panic`).
+- **Ревизия ADR-010 → v1.6** (рулинг canon-check S68; не ADR-014): состав плоскости
+  + Loki/Alloy, Alloy — только log-shipper (не OTel Collector; при триггере коллектора
+  он кандидат), обновить README ADR/arch-package «принято v1.6» и историю.
+- C4 L2 / `docs/ARCHITECTURE.md` / `docs/arch-package.md` — добавить Loki/Alloy в
+  перечень плоскости тем же коммитом (безусловно, не «если перечисляют»).
 
 **✅ Самопроверка:**
 
@@ -211,7 +237,7 @@ git log --oneline -1                                                # комми
 
 - [ ] `make infra-obs-up` поднимает `loki` и `alloy`; Loki `/ready` = ready; порты Loki/Alloy наружу не публикуются
 - [ ] `make infra-obs-down` гасит `loki`/`alloy` (и не трогает postgres/neo4j/valkey)
-- [ ] В Grafana datasource `loki` отдаёт строки всех запущенных контейнеров проекта (≥ 10) с метками `project/service/container`; в метках нет `container_id`/`image`/`__meta_*`
+- [ ] В Grafana datasource `loki` отдаёт строки всех запущенных контейнеров проекта (≥ 10) с метками `project/service/container`; в метках нет `container_id`/`image`/`__meta_*`, набор меток — allowlist (`__name__`, `filename` — допустимы)
 - [ ] JSON-логи `agent-api`, `auth`, `frontend` разбираются по `level/event/trace_id`; `trace_id` открывает трейс в Jaeger, из спана Jaeger есть переход к логам
 - [ ] Дашборд `app-logs` в repo/provisioning: фильтры `project/service/level/search` и панели объёма/ошибок работают
 - [ ] Retention Loki 14 дней (compactor включён; удаление старых чанков реально включено)
@@ -236,8 +262,8 @@ git log --oneline -1                                                # комми
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: — (сессия не начата; canon-check architect + решение по ADR при старте)
-- REVIEW-GATE: — (сессия не начата; code-reviewer после зелёного make check при закрытии)
+- ARCH-GATE: ✅ 2026-12-06 — canon-check architect (violations, блокеров нет): контейнеры только в профиле observability/сети telemetry, Python-зависимости не добавляются, слои не затронуты; рулинг — ADR-010 → v1.6 (не ADR-014); правка `frontend_runtime.build()` после fail-closed проверок допустима (прецедент auth_runtime:79). Находки закрыты в плане до кода: scope + security.md/arch-package.md; допуски docker.sock и сырых инфра-логов зафиксированы владельцем 2026-12-06; джобы Prometheus loki/alloy; `WARNING` вместо `WARN`; allowlist меток; `keep` по `hw-text2sql-*`; тест через Grafana-proxy + unit-инварианты compose.
+- REVIEW-GATE: — (code-reviewer после зелёного make check при закрытии)
 
 ## Отчёт по сессии (заполняется по факту)
 

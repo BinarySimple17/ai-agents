@@ -1,6 +1,6 @@
 # ADR-010 — Live-наблюдаемость: OTel → Prometheus/Jaeger → Grafana
 
-- **Статус:** Принято (v1.5, 2026-12-03 — S54/feat-031: Prometheus скрейбит `agent-api:8000` по сети `telemetry` compose (уточнено S56); через дверь `/metrics` не публикуется (404), `host.docker.internal` больше не нужен; v1.4, 2026-12-02 — S18/feat-018: стек построен; OTLP/**HTTP**-экспортёр `opentelemetry-exporter-otlp-proto-http` 1.45.3 (в ногу с SDK), эндпоинт — env и протоколоспецифичен (полный URL `/v1/traces`; gRPC — `host:4317`); compose-профили `observability` (jaeger/prometheus/grafana) и `observability-alerts` (Alertmanager опционален); механизм спанов — sink событий порта `Tracer` (+ обёртка `SQLExecutor`), авто-инструментация psycopg/httpx/fastapi не включается (PII); trace_id — приложение → OTel с fallback. v1.3, 2026-12-02 — источник `/metrics`: долгоживущий `agent-api` (D-040/D-045, ADR-012), Streamlit-демо не строится; v1.2, 2026-11-15 — источник `/metrics`: долгоживущий Streamlit-демо; CLI-прогоны — OTLP-спаны + query_trace; решение владельца, FIX-005. v1.1, 2026-11-14 — Jaeger вместо Tempo; без коллектора: Prometheus скрейбит `/metrics` напрямую)
+- **Статус:** Принято (v1.6, 2026-12-06 — S68/feat-035: централизованные логи — Loki + Grafana Alloy в профиле `observability`, datasource Loki, derived field `trace_id` ↔ Jaeger (`tracesToLogsV2`), дашборд `app-logs`, структурные JSON-логи frontend; допуски docker.sock и сырых инфра-логов зафиксированы §5; Alloy — log-shipper, не OTel Collector. v1.5, 2026-12-03 — S54/feat-031: Prometheus скрейбит `agent-api:8000` по сети `telemetry` compose (уточнено S56); через дверь `/metrics` не публикуется (404), `host.docker.internal` больше не нужен; v1.4, 2026-12-02 — S18/feat-018: стек построен; OTLP/**HTTP**-экспортёр `opentelemetry-exporter-otlp-proto-http` 1.45.3 (в ногу с SDK), эндпоинт — env и протоколоспецифичен (полный URL `/v1/traces`; gRPC — `host:4317`); compose-профили `observability` (jaeger/prometheus/grafana) и `observability-alerts` (Alertmanager опционален); механизм спанов — sink событий порта `Tracer` (+ обёртка `SQLExecutor`), авто-инструментация psycopg/httpx/fastapi не включается (PII); trace_id — приложение → OTel с fallback. v1.3, 2026-12-02 — источник `/metrics`: долгоживущий `agent-api` (D-040/D-045, ADR-012), Streamlit-демо не строится; v1.2, 2026-11-15 — источник `/metrics`: долгоживущий Streamlit-демо; CLI-прогоны — OTLP-спаны + query_trace; решение владельца, FIX-005. v1.1, 2026-11-14 — Jaeger вместо Tempo; без коллектора: Prometheus скрейбит `/metrics` напрямую)
 - **Требования prd.md:** FR-11 (наблюдаемость), NFR-1/2/6/8 (пороги — они же SLO)
 - **Связанные документы:** observability.md (операционный уровень: сигналы, пороги,
   корреляция), er-data-model.md (`query_trace` — system of record), c4-l2-container.md
@@ -94,6 +94,16 @@ observability.md v1.0 закрепил отчётный минимум: трей
    стоимость) — навсегда, на нём eval-сет и экономика; спаны/метрики — операционный
    слой с коротким retention. `trace_id` прогона = OTel trace_id — ключ связи миров
    (§3 observability.md). Семплирование 100% (объёмы §1 observability.md).
+6. **Loki + Alloy — логи контейнеров (v1.6, S68/feat-035).** Loki single-binary
+   (filesystem/tsdb v13, retention 14 дней с compactor, auth выключен — стенд
+   loopback-only), Grafana Alloy как **log-shipper**: discovery контейнеров через
+   Docker API, stream-метки низкой кардинальности `project/service/container`
+   (содержимое логов не индексируется, `container_id`/`image`/`__meta_*` не идут).
+   Grafana: datasource `loki`, derived field `trace_id` → Jaeger и
+   `tracesToLogsV2` обратно; дашборд `app-logs` (объём, ERROR/WARNING, JSON-логи
+   приложений, raw-логи инфры). Alloy — **не OTel Collector**: спаны/метрики
+   по-прежнему экспортирует приложение напрямую; при срабатывании триггера
+   коллектора Alloy — кандидат на его роль для логов, второй способ сбора не вводится.
 
 ## 5. Последствия
 
@@ -105,12 +115,21 @@ observability.md v1.0 закрепил отчётный минимум: трей
 - компетенция стека наблюдаемости (OTel/Prometheus/Grafana/Jaeger) — курсовая ценность.
 
 **−**
-- compose растёт с 3 до 6–7 контейнеров (jaeger, prometheus, grafana, alertmanager
-  опционально) — self-hosted сопровождение (обновления, диски, «watch the watcher»:
-  self-metrics Prometheus и up-таргеты, включая `/metrics` приложения, — в той же Grafana);
+- compose растёт до 8–9 контейнеров плоскости (jaeger, prometheus, grafana, loki,
+  alloy, alertmanager опционально) — self-hosted сопровождение (обновления, диски,
+  «watch the watcher»: self-metrics Prometheus и up-таргеты, включая `/metrics`
+  приложения, — в той же Grafana);
 - без коллектора: нет единой точки фильтрации/обогащения телеметрии и мульти-sink —
   экспорт идёт из приложения напрямую; потеря некритична (батчинг/retry в SDK,
   best-effort), но возврат коллектора — триггер ниже;
+- **допуски v1.6 (S68, рулинг владельца 2026-12-06):** Alloy читает Docker API через
+  `/var/run/docker.sock` — это root-эквивалент на хосте (`:ro` не ограничивает API).
+  Ограничения допуска: только профиль `observability`, официальный запиненный образ,
+  без published-портов, сеть `telemetry`, сокет смонтирован только у `alloy`; триггер
+  пересмотра — docker-socket-proxy при выносе стенда за пределы localhost. Второй
+  допуск: сырые логи инфры (в т.ч. возможный текст упавших SQL от `postgres`) идут в
+  стор на 14 дней — тот же текст уже есть в `docker logs`, истина бизнес-payload —
+  `query_trace`; `log_min_error_statement=panic`/drop-stage — BL-093;
 - дашборды и алерт-правила нужно поддерживать; риск «телеметрия ради телеметрии» —
   митируется правилом: каждый алерт/панель отвечает на строку таблицы §4 observability.md;
 - SDK в горячем пути — барьер снимается асинхронным экспортом (решено архитектурно).
@@ -119,8 +138,9 @@ observability.md v1.0 закрепил отчётный минимум: трей
 (отчётный слой не выброшен, он в коде); корпоративный контур → C2/managed; рост объёмов
 спанов → семплирование 10–25%; появились multi-sink, фильтрация/обогащение телеметрии
 на пути или второй эмиттер → вернуть OTel Collector (SDK меняет endpoint — env);
-появляется Loki → trace-to-logs корреляция; Grafana Alerting заменит Alertmanager
-(−1 контейнер) — конфигурационное решение, не архитектурное.
+объём/кардинальность логов растёт → drop-stage и фильтры в Alloy (Loki уже построен,
+v1.6); Grafana Alerting заменит Alertmanager (−1 контейнер) — конфигурационное решение,
+не архитектурное.
 
 ## 6. Ссылки
 
@@ -134,5 +154,6 @@ observability.md v1.0 закрепил отчётный минимум: трей
 
 ## Трассировка
 
-Ревизии: v1.5 (S54/feat-031 — скрейп `agent-api:8000` по сети `telemetry` (уточнено S56), дверь не
+Ревизии: v1.6 (S68/feat-035 — Loki + Alloy: централизованные логи, `trace_id` ↔ Jaeger,
+дашборд `app-logs`, допуски docker.sock/сырых логов); v1.5 (S54/feat-031 — скрейп `agent-api:8000` по сети `telemetry` (уточнено S56), дверь не
 публикует `/metrics`); v1.4 (S18/feat-018 — стек построен: OTLP/HTTP, sink событий, compose-профили; v1.3 — источник `/metrics` — `agent-api`, D-040/D-045, ADR-012; v1.2 — Streamlit-демо (история, FIX-005); v1.1 — Jaeger вместо Tempo, без коллектора; S36 — редакционная правка футера) · Требования: prd FR-11, NFR-1/2/6/8 · Операционный уровень: observability.md · Хранилище бизнес-трейса: er-data-model.md (`query_trace`)

@@ -83,7 +83,7 @@ infra-obs-alerts-up:
 # Только сервисы плоскости: `down` без имён гасит весь проект (postgres/neo4j/
 # valkey тоже) — против ожидания от имени цели; данные не теряются (ревью S18 M7).
 infra-obs-down:
-	docker compose --profile observability --profile observability-alerts rm -sf jaeger prometheus grafana alertmanager
+	docker compose --profile observability --profile observability-alerts rm -sf jaeger prometheus grafana alertmanager loki alloy
 
 # Инициализация схемы БД — только миграциями Alembic (D-009, S00 правило 5).
 # .env подхватывает uv (--env-file): alembic читает POSTGRES_DSN из окружения,

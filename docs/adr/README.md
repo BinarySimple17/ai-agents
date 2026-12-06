@@ -22,7 +22,7 @@
 | [ADR-007](ADR-007-model-cascade.md) | Intent-Based Routing: узел → навык → модель (cheap/mid/strong), политика ретраев M1 (D-016), cap 8 вызовов (S33), экономика — фикс. снимок 18.11.2026 | Принято v1.4 |
 | [ADR-008](ADR-008-structured-output.md) | Валидные структурированные выходы: constrained decoding + тул-based enforcement | Принято v1.0 |
 | [ADR-009](ADR-009-semantic-cache.md) | Кэш вопросов (точное совпадение): scope в ключе, сверка допущений на hit, позиция после clarify | Принято v1.2 |
-| [ADR-010](ADR-010-observability-stack.md) | Live-наблюдаемость: OTel SDK → Jaeger + Prometheus (/metrics — `agent-api:8000` по сети `telemetry`) → Grafana (+Alertmanager); OTLP/HTTP, sink событий, compose-профили | Принято v1.5 |
+| [ADR-010](ADR-010-observability-stack.md) | Live-наблюдаемость: OTel SDK → Jaeger + Prometheus (/metrics — `agent-api:8000` по сети `telemetry`) → Grafana (+Alertmanager); OTLP/HTTP, sink событий, compose-профили; Loki + Alloy — централизованные логи, `trace_id` ↔ Jaeger, дашборд `app-logs` (v1.6/S68) | Принято v1.6 |
 | [ADR-011](ADR-011-external-sap-datasource.md) | Внешний источник SAP: OAuth за AuthProvider; QuerySpec → ABAP-ручка строит Open SQL | Принято v1.2 |
 | [ADR-012](ADR-012-topology-entry-sync-api.md) | Топология входа: V5 — синхронный `agent-api` (SSE) + frontend (NiceGUI) + auth + Envoy как единственная дверь (S54; прокси `/api/*` снят) как этап; очередь с воркерами — целевая по триггерам роста; local-first | Принято v1.3 |
 | [ADR-013](ADR-013-db-separation.md) | Разделение control plane / data plane: топология двух БД принята (рулинги R1–R11 research S44 — решение владельца 2026-12-01); реализация волнами 0–3 — после заморозки ДЗ-06 (BL-067); до реализации ADR-003 §2/§4 в силе | Принято 2026-12-02 |
