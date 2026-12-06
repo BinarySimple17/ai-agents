@@ -5,6 +5,7 @@
 временную папку / явным `_env_file=None`.
 """
 
+import traceback
 from pathlib import Path
 
 import pytest
@@ -218,6 +219,16 @@ def test_single_topology_rejects_separate_endpoint(clean_env):
         load_settings()
 
 
+def test_single_topology_rejects_control_group_divergence(clean_env):
+    """single: расхождение внутри control-группы — ошибка конфигурации."""
+    _set_required(
+        clean_env,
+        AGENT_TRACE_DSN="postgresql://agent_trace:agent_trace@127.0.0.1:5433/agent",
+    )
+    with pytest.raises(ValidationError, match="control-каналы"):
+        load_settings()
+
+
 def test_split_topology_requires_separate_data_plane(clean_env):
     """split: data plane отличается endpoint'ом (порт входит в ключ, ADR-013 §4a.1)."""
     _set_required(
@@ -240,6 +251,23 @@ def test_dsn_channels_must_not_share_role(clean_env):
     )
     with pytest.raises(ValidationError, match="учётная запись 'postgres'"):
         load_settings()
+
+
+def test_dsn_parse_error_never_echoes_secret(clean_env):
+    """R2 canon-check S72: сообщение разбора DSN не содержит фрагмент пароля.
+
+    Пин на будущее: правка `_dsn_endpoint`, интерполирующая сырой DSN в текст
+    ошибки (или `from exc` с исходным сообщением), провалит тест — иначе секрет
+    попал бы в fail-fast вывод старта.
+    """
+    _set_required(
+        clean_env,
+        AGENT_TRACE_DSN="postgresql://agent_trace:TOPSECRET@127.0.0.1:notaport/agent",
+    )
+    with pytest.raises(ValidationError) as exc:
+        load_settings()
+    rendered = str(exc.value) + repr(exc.value) + "".join(traceback.format_exception(exc.value))
+    assert "TOPSECRET" not in rendered
 
 
 def test_optional_dsn_channels_may_be_empty(clean_env):

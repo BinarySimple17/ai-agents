@@ -155,6 +155,13 @@ def test_livez(tmp_path) -> None:
     assert response.json() == {"status": "ok"}
 
 
+def test_empty_auth_owner_dsn_is_refused(tmp_path) -> None:
+    """R1 canon-check S72: пусто ⇒ сервис auth не стартует (проверка по DSN)."""
+    settings = _settings(tmp_path, auth_owner_dsn=SecretStr(""))
+    with pytest.raises(ValueError, match="AUTH_OWNER_DSN"):
+        AuthRuntime.build(settings)
+
+
 def test_non_loopback_bind_is_refused(tmp_path) -> None:
     runtime = AuthRuntime(
         settings=_settings(tmp_path, auth_host="0.0.0.0"),
@@ -249,7 +256,6 @@ def test_build_wires_bounded_login_buckets(tmp_path) -> None:
     settings = _settings(
         tmp_path,
         auth_jwt_private_key_path=private_path,
-        auth_owner_password=SecretStr("owner-pw"),
         auth_demo_users=SecretStr(""),  # без демо-паролей — БД не нужна
     )
     runtime = AuthRuntime.build(settings)

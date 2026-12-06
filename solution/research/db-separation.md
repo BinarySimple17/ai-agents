@@ -53,11 +53,12 @@
 
 ## 2. DSN-карта (Q1)
 
-**Поля Settings** (`cfg/settings.py`): `postgres_dsn` (:177, сервисный/владелец), `agent_ro_dsn` (:178),
+**Поля Settings (снимок S44, до ревизии S72):** `postgres_dsn` (:177, сервисный/владелец), `agent_ro_dsn` (:178),
 `agent_trace_dsn` (:179 — объявлен, **нигде не читается**, BL-021:12-15), `valkey_url` (:180); пароли ролей
 (:188-191) читает только alembic через `os.environ` (`mig/0002`:28-50; `src/migrations/env.py:19`).
 `agent_planner_dsn` — свойство (:213-227): `postgres_dsn` с заменой учётки на `agent_planner:<пароль>` (:224-227)
-→ **предполагает один кластер** (пин `ut/test_settings.py:147-157`).
+→ **предполагает один кластер** (пин `ut/test_settings.py:147-157`). **После S72 (BL-067 1.1) свойства
+удалены:** каждый канал — явное поле `Settings`, см. «Ревизию S72» ниже.
 
 | # | Точка подключения (`file:line`) | DSN → роль | Объекты | Плоскость |
 |---|---|---|---|---|
@@ -84,14 +85,16 @@
 | # | Точка подключения (`file:line`) | DSN → роль | Объекты | Плоскость |
 |---|---|---|---|---|
 | 15 | `infrastructure/auth/service.py:97` (сборка `composition/auth_runtime.py:81`) | `AUTH_OWNER_DSN` → `auth_owner` | схема `auth` (`auth_users`) | control |
-| 16 | `infrastructure/persistence/pg_eval_metrics_reader.py:50` | `AGENT_ANALYTICS_DSN` → `agent_analytics` | представления `v_metrics_*`/`v_eval_runs` | control (отчёт eval) |
+| 16 | `infrastructure/observability/pg_eval_metrics_reader.py:50` | `AGENT_ANALYTICS_DSN` → `agent_analytics` | представления `v_metrics_*`/`v_eval_runs` | control (отчёт eval) |
 
-**Grep-покрытие.** `grep -rnE "dsn|DSN|psycopg\.connect|\.connect\(" src --include=*.py --exclude-dir=tests` — все
-13 вызовов `psycopg.connect(` вне тестов входят в таблицу. Сверка по драйверам: `grep -rlE "^import psycopg|^from psycopg|sqlalchemy|asyncpg" src`
+**Grep-покрытие (снимок S44).** `grep -rnE "dsn|DSN|psycopg\.connect|\.connect\(" src --include=*.py --exclude-dir=tests` — все
+13 вызовов `psycopg.connect(` вне тестов входили в таблицу. Сверка по драйверам: `grep -rlE "^import psycopg|^from psycopg|sqlalchemy|asyncpg" src`
 (без тестов) → 8 модулей: `env.py`, `plan_joins_demo.py`, `neo4j_graph_store.py`, `pgvector_store.py`,
 `knowledge_sources.py`, `edge_proposal_store.py`, `pg_permission_store.py`, `postgres_executor.py` — других
-точек нет (asyncpg не используется). Числа касаний: `postgres_dsn` code=4/tests=24 (12 файлов),
+точек не было (asyncpg не используется). Числа касаний: `postgres_dsn` code=4/tests=24 (12 файлов),
 `agent_planner_dsn` 6/9 (5), `agent_ro_dsn` 2/7 (7).
+**Δ к S72:** +5 модулей/точек — `pg_trace_writer` (S49), `auth/service` (S53), `pg_eval_metrics_reader` (S55),
+`pg_catalog_revision` (S70), `pg_columns_catalog` (S71); сверка S72: 20 вызовов `psycopg.connect(`, 12 psycopg-модулей.
 
 **Роли и гранты** (`mig/0002`; роли — кластерные объекты, :52-54):
 - `agent_ro`: `default_transaction_read_only = on`, `statement_timeout = '30s'` (:65-66); `USAGE ON SCHEMA public` (:67);
