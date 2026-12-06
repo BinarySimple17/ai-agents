@@ -13,9 +13,10 @@ from typing import Any
 from text_to_sql_agent.application.ports.auth_provider import AuthProvider
 from text_to_sql_agent.application.ports.budget_guard import BudgetGuard
 from text_to_sql_agent.application.ports.catalog_revision import CatalogRevision
+from text_to_sql_agent.application.ports.columns_catalog import ColumnsCatalog
 from text_to_sql_agent.application.ports.eval_metrics import EvalMetricsReader
 from text_to_sql_agent.application.ports.llm_provider import LLMProvider
-from text_to_sql_agent.application.ports.permission_store import PermissionStore
+from text_to_sql_agent.application.ports.permission_store import DEFAULT_DS_ID, PermissionStore
 from text_to_sql_agent.application.ports.sql_executor import SQLExecutor
 from text_to_sql_agent.application.ports.tracer import Tracer
 from text_to_sql_agent.application.services.build_skeleton_node import make_build_skeleton_node
@@ -61,6 +62,7 @@ from text_to_sql_agent.infrastructure.observability.pg_trace_writer import PgTra
 from text_to_sql_agent.infrastructure.persistence.dev_token_auth import DevTokenAuth
 from text_to_sql_agent.infrastructure.persistence.edge_proposal_store import PgEdgeProposalStore
 from text_to_sql_agent.infrastructure.persistence.pg_catalog_revision import PgCatalogRevision
+from text_to_sql_agent.infrastructure.persistence.pg_columns_catalog import PgColumnsCatalog
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
 from text_to_sql_agent.infrastructure.persistence.postgres_executor import PostgresExecutor
 from text_to_sql_agent.infrastructure.token_budget import TokenBudgetGuard
@@ -95,6 +97,9 @@ class Container:
     # Ревизия каталога мира (S70/BL-067 0.4): A′ под тем же planner-DSN и той же
     # схемой Settings, что у permission_store; проба в '*'-сцене validate_sql
     catalog_revision: CatalogRevision
+    # Интроспекция колонок (S71/BL-067 0.3): отдельный порт data plane; тот же
+    # planner-DSN и схема — каталог колонок и ревизия из одного среза (R5)
+    columns_catalog: ColumnsCatalog
     resolve_access_service: ResolveAccessService
     # Писатель трейса (S49/feat-026, BL-021): None — DB-канал выключен Settings;
     # присутствие наружу — тесты wiring/интеграционные проверки
@@ -156,6 +161,7 @@ def build_container(
     rrf_alpha_dense: float | None = None,
     permission_store: PermissionStore | None = None,
     catalog_revision: CatalogRevision | None = None,
+    columns_catalog: ColumnsCatalog | None = None,
     checkpointer: object | None = None,
     clarify_service: ClarifyService | None = None,
     diagnose_service: DiagnoseService | None = None,
@@ -185,7 +191,9 @@ def build_container(
     execute_sql в FSM — юнит-тесты без БД; None → PostgresExecutor agent_ro).
     `catalog_revision` — инъекция фейка ревизии каталога (S70/BL-067 0.4; None →
     PgCatalogRevision с ТЕМ ЖЕ planner-DSN и схемой, что у `permission_store` —
-    пин режима видимости R5).
+    пин режима видимости R5). `columns_catalog` — инъекция фейка интроспекции
+    колонок (S71/BL-067 0.3; None → PgColumnsCatalog с тем же planner-DSN и
+    схемой — каталог колонок и ревизия читают один срез).
 
     `tracer_sinks` — дополнительные приёмники событий (S18: OTel-спаны и
     JSON-логи) в порядке цепочки; `run_finalizers` — приёмники снимка
@@ -311,6 +319,11 @@ def build_container(
     # Ревизия каталога (S70/BL-067 0.4, R5): тот же planner-DSN и та же схема, что у
     # permission_store — пин режима видимости (каталог колонок и хэш из одного среза).
     catalog_revision = catalog_revision or PgCatalogRevision(
+        settings.agent_planner_dsn, world_schema=settings.world_schema, ds_id=DEFAULT_DS_ID
+    )
+    # Интроспекция колонок (S71/BL-067 0.3): отдельный порт data plane — тот же
+    # planner-DSN и схема, что у прав/ревизии (пин R5); source — R9 (один data plane).
+    columns_catalog = columns_catalog or PgColumnsCatalog(
         settings.agent_planner_dsn, world_schema=settings.world_schema
     )
     resolve_access_service = ResolveAccessService(permission_store)
@@ -337,7 +350,7 @@ def build_container(
         diagnose_service = DiagnoseService(
             llm=llm,
             budget_remaining_roubles=budget_guard.remaining_rub,
-            columns_catalog=permission_store.columns_catalog,
+            columns_catalog=columns_catalog.columns_catalog,
         )
     # Финальный контур (S15/feat-015): compact_result — код; interpret_result —
     # strong по компакту (final_answer + ₽-снапшот guard'а R6); degrade — отказ
@@ -411,11 +424,13 @@ def build_container(
                 allowed_schemas=(settings.world_schema,),
                 # S33 R2: фактические колонки мира (information_schema под
                 # agent_planner) — чтение на каждый визит только при '*'-правах;
-                # тот же PermissionStore, тот же DSN
-                columns_catalog_provider=permission_store.columns_catalog,
+                # S71: отдельный порт ColumnsCatalog, тот же DSN/схема, что ревизия
+                columns_catalog_provider=columns_catalog.columns_catalog,
                 # S70/0.4: ревизия — в том же '*'-сценарии и режиме видимости
                 # (planner + схема мира); событие трейса, вердикт не меняет
                 revision_provider=catalog_revision.revision,
+                # R9 (S71): источник мира — явно из composition, не из запроса
+                ds_id=DEFAULT_DS_ID,
                 tracer=tracer,
             ),
         },
@@ -455,6 +470,7 @@ def build_container(
         auth_provider=auth_provider,
         permission_store=permission_store,
         catalog_revision=catalog_revision,
+        columns_catalog=columns_catalog,
         resolve_access_service=resolve_access_service,
         checkpointer=checkpointer,
         fsm_runner=fsm_runner,

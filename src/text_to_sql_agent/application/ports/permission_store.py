@@ -29,6 +29,26 @@ from typing import Protocol, runtime_checkable
 # ('permissions') — ровно ради этого кейса ADR-005 §4 вводил счётчики.
 RIGHTS_VERSION_KEYS: tuple[str, ...] = ("permissions", "user_roles")
 
+# Единственный data plane до волны 2 (R9, ADR-013 §4.1): routing по источникам не
+# вводится — `ds_id` остаётся параметром с этим значением, не ветвлением в коде.
+# Имя совпадает с сидом `agent_data_sources.ds_id` ('pg', миграция 0003:149-153);
+# волна 2 (S74/S77) заменит константу реестром источников.
+DEFAULT_DS_ID = "pg"
+
+
+def require_default_ds_id(ds_id: str) -> None:
+    """Отказ на чужой источник до волны 2 (R9): молча пустой мир хуже ошибки.
+
+    Ruling R1 ARCH-GATE S71: адаптеры каталогов валидируют вход, а не отдают
+    «все таблицы не существуют» (иначе — hallucination-циклы ретраев). Конвенция
+    порта: нарушение контракта вызова — ValueError (не RightsUnavailableError:
+    это ошибка конфигурации вызывающего, не сбой чтения).
+    """
+    if ds_id != DEFAULT_DS_ID:
+        raise ValueError(
+            f"ds_id={ds_id!r} не поддержан: единственный data plane — {DEFAULT_DS_ID!r} (R9)"
+        )
+
 
 class RightsUnavailableError(Exception):
     """Сбой чтения прав (соединение/БД/повреждённые данные): отказ, не «пустые права»."""
@@ -64,23 +84,14 @@ class PermissionStore(Protocol):
         """Роли + слияние прав по ролям + версии одним снапшотом (user_id непустой)."""
         ...
 
-    def data_catalog(self) -> frozenset[str]:
+    def data_catalog(self, ds_id: str = DEFAULT_DS_ID) -> frozenset[str]:
         """Каталог мира агента: bare-имена таблиц `agent_data_sources` (SoT
-        существования, BL-009). Различение исходов валидатора S11 (ADR-005 §4,
-        plan правило 4): таблица вне каталога — «не существует» (hallucination,
-        retry оправдан); в каталоге, но вне прав — «вне прав» (denied, degrade
-        без retry). Грант SELECT agent_planner — миграция 0002:81; сбой чтения —
-        `RightsUnavailableError` (fail-closed, не «пустой мир»)."""
-        ...
-
-    def columns_catalog(self, tables: frozenset[str]) -> dict[str, frozenset[str]]:
-        """Фактические колонки запрошенных таблиц мира: `information_schema.columns`
-        под `agent_planner` (разворот '*' — DDL-интроспекция, зона S11/S09 —
-        предсказано в комментарии формата прав). Ключ — bare-имя таблицы,
-        значения — нижний регистр (как в IR валидатора). Таблица без видимых
-        планировщику колонок (GRANT-дрейф: есть в `agent_data_sources`/правах,
-        но без GRANT SELECT) — ОТСУТСТВУЕТ в результате: вызывающий трактует
-        отсутствие записи для '*'-таблицы как дефект стыка (fail-closed, ruling
-        R1 S33 — не «пустая таблица», не «пустые права»). Сбой чтения —
-        `RightsUnavailableError` (fail-closed)."""
+        существования, BL-009) для источника `ds_id`. Различение исходов
+        валидатора S11 (ADR-005 §4, plan правило 4): таблица вне каталога —
+        «не существует» (hallucination, retry оправдан); в каталоге, но вне
+        прав — «вне прав» (denied, degrade без retry). Грант SELECT
+        agent_planner — миграция 0002:81; сбой чтения — `RightsUnavailableError`
+        (fail-closed, не «пустой мир»). До волны 2 единственный легальный
+        `ds_id` — `DEFAULT_DS_ID`; чужой — ValueError (R9: routing не введён).
+        """
         ...

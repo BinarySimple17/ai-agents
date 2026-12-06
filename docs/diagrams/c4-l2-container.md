@@ -194,7 +194,7 @@ graph TB
   Valkey, DevToken/JWT; единственный вместе с composition читает `config`) — обе внутрь:
   `application` (сервисы узлов + порты `LLMProvider`, `VectorStore`, `SchemaGraphStore`,
   `SQLExecutor`, `SemanticCache` (целевой, S16 — порт не создан), `AuthProvider`, `PermissionStore`, `EdgeProposalStore`,
-  `Tracer`, `BudgetGuard`, `GraphRunner`, `InterruptGate`, `CatalogRevision`)
+  `Tracer`, `BudgetGuard`, `GraphRunner`, `InterruptGate`, `CatalogRevision`, `ColumnsCatalog`)
   → `domain` (AgentState, JoinPlan, JoinEdge, QueryPlan, QueryStep, ResultCompact).
   Точки входа `apps` — над `composition`; `apps → {infrastructure, orchestration, config}`
   запрещены напрямую. `orchestration` ↔ `infrastructure` независимы. Правила проверяются

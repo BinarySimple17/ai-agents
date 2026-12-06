@@ -13,7 +13,8 @@ GRANT-дрейфт); имя `CatalogRevision` source-агностично и п�
 Контракт A′ до split (R5, поправка владельца 2026-12-01; §7 отчёта):
 `md5(string_agg(table_name, column_name, ordinal_position, data_type ORDER BY table_name,
 ordinal_position))` по `information_schema.columns` в скоупе мира (те же таблицы, что у
-`data_catalog()`/`columns_catalog()` `PermissionStore`), выполняется ПОД РОЛЬЮ, которой
+`data_catalog()` (`PermissionStore`) и `columns_catalog()` (`ColumnsCatalog`, S71)),
+выполняется ПОД РОЛЬЮ, которой
 читается каталог (`agent_planner`), без дополнительных GRANT. Хэш — надмножество
 содержимого кэша намеренно (`data_type`/`ordinal_position` сверх `table_name`/`column_name`:
 тип и порядок колонки — тоже дрейф схемы; лишняя инвалидация безопасна — read-through).

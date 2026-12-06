@@ -14,9 +14,11 @@ CSV) — `RightsUnavailableError` (отказ), не тихое сужение �
 import psycopg
 
 from text_to_sql_agent.application.ports.permission_store import (
+    DEFAULT_DS_ID,
     RIGHTS_VERSION_KEYS,
     RightsUnavailableError,
     UserRights,
+    require_default_ds_id,
 )
 
 # Дефолт схемы мира — контракт домена (PUBLIC_SCHEMA); composition передаёт
@@ -37,17 +39,10 @@ _PERMISSIONS_SQL = (
     "WHERE schema_name = %s AND role = ANY(%s) ORDER BY table_name"
 )
 # SoT существования (BL-009): «что вообще есть в мире агента» — различение
-# «не существует» (hallucination) от «вне прав» (denied) в валидаторе S11
-_CATALOG_SQL = "SELECT table_name FROM agent_data_sources"
-# Фактические колонки (S33 R2 — разворот '*' из прав): information_schema
-# фильтруется по привилегиям роли — таблица без GRANT SELECT планировщику
-# колонок не отдаст (отсутствие записи в результате — сигнал GRANT-дрейфа,
-# ruling R1 S33: дефект стыка, не «пустая таблица»); схема — SQL-параметр из Settings
-_COLUMNS_SQL = (
-    "SELECT table_name, column_name FROM information_schema.columns "
-    "WHERE table_schema = %s AND table_name = ANY(%s) "
-    "ORDER BY table_name, ordinal_position"
-)
+# «не существует» (hallucination) от «вне прав» (denied) в валидаторе S11.
+# Источник — SQL-параметр `ds_id` (0.2/S71): до волны 2 одно значение
+# (DEFAULT_DS_ID, R9); чужой источник — ValueError в методе, не пустой мир.
+_CATALOG_SQL = "SELECT table_name FROM agent_data_sources WHERE ds_id = %s"
 
 
 def _shorten(message: str) -> str:
@@ -138,43 +133,17 @@ class PgPermissionStore:
             versions=versions,
         )
 
-    def data_catalog(self) -> frozenset[str]:
+    def data_catalog(self, ds_id: str = DEFAULT_DS_ID) -> frozenset[str]:
         """Каталог мира агента одним SELECT (bare-имена, нижний регистр — ключи
-        сравнения валидатора S11 нормализуются так же)."""
+        сравнения валидатора S11 нормализуются так же). Чужой `ds_id` —
+        ValueError (R9: единственный data plane до волны 2)."""
+        require_default_ds_id(ds_id)
         try:
             with psycopg.connect(self._planner_dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn:
-                rows = conn.execute(_CATALOG_SQL).fetchall()
+                rows = conn.execute(_CATALOG_SQL, (ds_id,)).fetchall()
         except psycopg.Error as exc:
             raise RightsUnavailableError(
                 f"каталог agent_data_sources недоступен: {_shorten(exc)}"
             ) from exc
         names = {str(row[0]).strip().lower() for row in rows}
         return frozenset(name for name in names if name)
-
-    def columns_catalog(self, tables: frozenset[str]) -> dict[str, frozenset[str]]:
-        """Фактические колонки запрошенных таблиц (information_schema под agent_planner).
-
-        Нормализация имён — нижний регистр (IR валидатора сравнивает так же).
-        Запрошенная таблица без видимых колонок — отсутствует в результате
-        (GRANT-дрейф: решение принимает вызывающий — ruling R1 S33); пустой
-        `tables` — пустой результат без соединения (нет '*'-прав — интроспекция
-        не нужна)."""
-        if not tables:
-            return {}
-        requested = {str(t).strip().lower() for t in tables if str(t).strip()}
-        try:
-            with psycopg.connect(self._planner_dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn:
-                rows = conn.execute(
-                    _COLUMNS_SQL, (self._world_schema, sorted(requested))
-                ).fetchall()
-        except psycopg.Error as exc:
-            raise RightsUnavailableError(
-                f"каталог колонок information_schema недоступен: {_shorten(exc)}"
-            ) from exc
-        columns: dict[str, set[str]] = {}
-        for table_name, column_name in rows:
-            table = str(table_name).strip().lower()
-            column = str(column_name).strip().lower()
-            if table and column:
-                columns.setdefault(table, set()).add(column)
-        return {table: frozenset(cols) for table, cols in columns.items()}
