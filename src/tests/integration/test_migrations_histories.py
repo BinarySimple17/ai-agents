@@ -375,7 +375,7 @@ def test_baseline_parity_with_legacy_chain(postgres_available):
     экранирование `%` в ConfigParser для обеих env (I-1).
     """
     with _scratch_database() as legacy_dsn, _scratch_database() as two_history_dsn:
-        _legacy_upgrade(legacy_dsn)
+        _legacy_upgrade(_with_percent_param(legacy_dsn))
         migrate(_with_percent_param(two_history_dsn))
 
         # Parity — только baseline: post-baseline ревизии (S74) законно добавляют
