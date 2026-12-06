@@ -10,8 +10,11 @@ orchestration (прецедент GENERATE_SQL_FAILED_FLAG S10).
 
 import pytest
 
-from tests.unit.fakes import FakeCatalogRevision, FakePermissionStore
-from text_to_sql_agent.application.ports.permission_store import RightsUnavailableError
+from tests.unit.fakes import FakeCatalogRevision, FakeColumnsCatalog, FakePermissionStore
+from text_to_sql_agent.application.ports.permission_store import (
+    DEFAULT_DS_ID,
+    RightsUnavailableError,
+)
 from text_to_sql_agent.application.ports.sql_executor import ROW_LIMIT
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_CATALOG_REVISION,
@@ -72,12 +75,14 @@ def _state(**overrides):
     return state
 
 
-def _node(catalog=CATALOG, tracer=None, *, store=None, revision=None):
+def _node(catalog=CATALOG, tracer=None, *, store=None, columns_store=None, revision=None):
     return make_validate_sql_node(
         _SERVICE,
-        catalog_provider=store.data_catalog if store is not None else (lambda: catalog),
+        catalog_provider=store.data_catalog if store is not None else (lambda _ds_id: catalog),
         allowed_schemas=("public",),
-        columns_catalog_provider=store.columns_catalog if store is not None else None,
+        columns_catalog_provider=(
+            columns_store.columns_catalog if columns_store is not None else None
+        ),
         revision_provider=revision.revision if revision is not None else None,
         tracer=tracer,
     )
@@ -198,7 +203,7 @@ class TestFailClosedDefects:
 
     def test_catalog_unavailable_fail_closed(self):
         # S00-8: недоступный каталог — отказ, не «пустой мир = всё запрещено»
-        def boom() -> frozenset[str]:
+        def boom(_ds_id: str) -> frozenset[str]:
             raise RightsUnavailableError("db down")
 
         update = make_validate_sql_node(
@@ -225,15 +230,16 @@ class TestColumnsCatalogRulings:
         # R1: каталог колонок не покрывает '*'-таблицу (GRANT-дрейф: стор без
         # видимых планировщику колонок) → ColumnsCatalogMissError →
         # columns_catalog_miss → degrade БЕЗ retry
-        store = FakePermissionStore(tables={"orders": ("*",)}, catalog=CATALOG, columns={})
+        store = FakePermissionStore(tables={"orders": ("*",)}, catalog=CATALOG)
+        columns = FakeColumnsCatalog(columns={})
         node = make_validate_sql_node(
             _SERVICE,
             catalog_provider=store.data_catalog,
             allowed_schemas=("public",),
-            columns_catalog_provider=store.columns_catalog,
+            columns_catalog_provider=columns.columns_catalog,
         )
         update = node(_state(permissions={"orders": ["*"]}))
-        assert store.columns_calls == [frozenset({"orders"})]  # R2-условие: 1 вызов, только '*'
+        assert columns.columns_calls == [frozenset({"orders"})]  # R2: 1 вызов, только '*'
         assert update["error"]["class"] == "columns_catalog_miss"  # не permissions_contract (M-1)
         assert update["validation"]["outcome"] == "denied"
         assert update["route_flags"][ACL_DENIED_FLAG] is True
@@ -249,9 +255,9 @@ class TestColumnsCatalogRulings:
 
         node = make_validate_sql_node(
             _SERVICE,
-            catalog_provider=lambda: CATALOG,
+            catalog_provider=lambda _ds_id: CATALOG,
             allowed_schemas=("public",),
-            columns_catalog_provider=lambda tables: {},
+            columns_catalog_provider=lambda _tables, **_kwargs: {},
             tracer=_Tracer(),
         )
         node(_state(permissions={"orders": ["*"]}))
@@ -266,14 +272,15 @@ class TestColumnsCatalogRulings:
         store = FakePermissionStore(
             tables={t: tuple(cols) for t, cols in PERMISSIONS.items()}, catalog=CATALOG
         )
+        columns = FakeColumnsCatalog()
         node = make_validate_sql_node(
             _SERVICE,
             catalog_provider=store.data_catalog,
             allowed_schemas=("public",),
-            columns_catalog_provider=store.columns_catalog,
+            columns_catalog_provider=columns.columns_catalog,
         )
         update = node(_state())  # PERMISSIONS — явные списки колонок
-        assert store.columns_calls == []
+        assert columns.columns_calls == []
         assert update["validation"]["outcome"] == "ok"
 
 
@@ -308,7 +315,7 @@ class TestTraceAndCatalog:
             def record(self, trace) -> None:
                 events.append(trace)
 
-        def boom() -> frozenset[str]:
+        def boom(_ds_id: str) -> frozenset[str]:
             raise RightsUnavailableError("db down")
 
         make_validate_sql_node(
@@ -321,7 +328,7 @@ class TestTraceAndCatalog:
         # S00 стык 3: каталог мира читается на каждый запрос, не кэш узла
         calls = 0
 
-        def provider() -> frozenset[str]:
+        def provider(_ds_id: str) -> frozenset[str]:
             nonlocal calls
             calls += 1
             return CATALOG
@@ -348,7 +355,7 @@ class TestCatalogRevisionProbe:
 
         revision = FakeCatalogRevision("rev-42")
         store = FakePermissionStore(tables={t: ("*",) for t in self._STAR_PERMISSIONS})
-        _node(tracer=_Tracer(), store=store, revision=revision)(
+        _node(tracer=_Tracer(), store=store, columns_store=FakeColumnsCatalog(), revision=revision)(
             _state(permissions=self._STAR_PERMISSIONS)
         )
         assert revision.calls == 1
@@ -358,13 +365,22 @@ class TestCatalogRevisionProbe:
         assert revision_events[0].payload["star_tables_count"] == 2
         assert "sql" not in revision_events[0].payload  # D-022-аналог: БЕЗ SQL
 
+    def test_ds_id_conducted_to_both_catalogs(self):
+        # S71/0.2: источник мира идёт из composition в оба шва явно (R9) —
+        # data_catalog(ds_id) и columns_catalog(tables, ds_id=…)
+        store = FakePermissionStore(tables={t: ("*",) for t in self._STAR_PERMISSIONS})
+        columns = FakeColumnsCatalog()
+        _node(store=store, columns_store=columns)(_state(permissions=self._STAR_PERMISSIONS))
+        assert store.ds_ids == [DEFAULT_DS_ID]
+        assert columns.ds_ids == [DEFAULT_DS_ID]
+
     def test_revision_not_probed_without_star_rights(self):
         # Ценовой инвариант R2: вне '*'-сцены соединение планировщика — ноль
         revision = FakeCatalogRevision()
         store = FakePermissionStore(
             tables={t: tuple(cols) for t, cols in PERMISSIONS.items()}, catalog=CATALOG
         )
-        _node(store=store, revision=revision)(_state())
+        _node(store=store, columns_store=FakeColumnsCatalog(), revision=revision)(_state())
         assert revision.calls == 0
 
     def test_revision_failure_is_catalog_defect(self):
@@ -378,9 +394,9 @@ class TestCatalogRevisionProbe:
 
         revision = FakeCatalogRevision(error=RightsUnavailableError("probe down"))
         store = FakePermissionStore(tables={t: ("*",) for t in self._STAR_PERMISSIONS})
-        update = _node(tracer=_Tracer(), store=store, revision=revision)(
-            _state(permissions=self._STAR_PERMISSIONS)
-        )
+        update = _node(
+            tracer=_Tracer(), store=store, columns_store=FakeColumnsCatalog(), revision=revision
+        )(_state(permissions=self._STAR_PERMISSIONS))
         assert update["error"]["class"] == "catalog_unavailable"
         assert update["route_flags"][ACL_DENIED_FLAG] is True
         assert events[-1].event == EVENT_VALIDATE_SQL_UNAVAILABLE

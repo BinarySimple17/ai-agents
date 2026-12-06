@@ -10,9 +10,13 @@ import pytest
 from langgraph.checkpoint.memory import MemorySaver
 from pydantic import SecretStr
 
-from tests.unit.fakes import FakeCatalogRevision, FakeExecutor
+from tests.unit.fakes import FakeCatalogRevision, FakeColumnsCatalog, FakeExecutor
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
-from text_to_sql_agent.application.ports.permission_store import UserRights
+from text_to_sql_agent.application.ports.permission_store import (
+    DEFAULT_DS_ID,
+    UserRights,
+    require_default_ds_id,
+)
 from text_to_sql_agent.application.ports.vector_store import DocKind, KnowledgeDocument
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.config.settings import Settings
@@ -135,17 +139,28 @@ def test_catalog_revision_injected(tmp_path) -> None:
     assert container.catalog_revision is revision
 
 
+def test_columns_catalog_injected(tmp_path) -> None:
+    # S71/0.3: интроспекция колонок — отдельный порт и инъекция в composition
+    catalog = FakeColumnsCatalog()
+    container = build_container(
+        _settings(tmp_path), columns_catalog=catalog, checkpointer=_mem_ckpt()
+    )
+    assert container.columns_catalog is catalog
+
+
 def test_catalog_revision_pins_planner_dsn_and_world_schema(tmp_path) -> None:
-    # R5 (canon-check S70): ревизия и права читаются одним planner-DSN и одной
-    # схемой Settings — иначе хэш и каталог колонок из разных режимов видимости
+    # R5 (canon-check S70/S71): ревизия, права и каталог колонок читаются одним
+    # planner-DSN и одной схемой Settings — иначе хэш и каталог из разных режимов
     settings = _settings(tmp_path)
     container = build_container(settings, checkpointer=_mem_ckpt())
     assert (
         container.catalog_revision._planner_dsn  # noqa: SLF001 — инвариант сборки
+        == container.columns_catalog._planner_dsn  # noqa: SLF001
         == container.permission_store._planner_dsn  # noqa: SLF001
     )
     assert (
         container.catalog_revision._world_schema  # noqa: SLF001
+        == container.columns_catalog._world_schema  # noqa: SLF001
         == container.permission_store._world_schema  # noqa: SLF001
         == settings.world_schema
     )
@@ -161,7 +176,9 @@ def test_non_public_world_schema_fails_fast(tmp_path) -> None:
 
 class _FakePermissionStore:
     """Минимальный PermissionStore для юнит-wiring FSM: known user с правами
-    на две таблицы скриптового плана (S11: валидатор сверяет ACL + каталог мира)."""
+    на две таблицы скриптового плана (S11: валидатор сверяет ACL + каталог мира).
+    Интроспекция колонок — `FakeColumnsCatalog` (S71: отдельный порт, не метод прав).
+    """
 
     def __init__(self, *, known: bool = True) -> None:
         self._known = known
@@ -178,15 +195,19 @@ class _FakePermissionStore:
             versions={"permissions": 1, "user_roles": 1},
         )
 
-    def data_catalog(self) -> frozenset[str]:
+    def data_catalog(self, ds_id: str = DEFAULT_DS_ID) -> frozenset[str]:
+        require_default_ds_id(ds_id)
         return frozenset({"orders", "order_items", "customers", "campaigns", "products"})
 
-    def columns_catalog(self, tables: frozenset[str]) -> dict[str, frozenset[str]]:
-        # S33 R2: права '*'-фикстур — узел валидации сверяет именованные колонки
-        return {
-            table: frozenset({"order_id", "customer_id", "total", "item_id", "amount"})
-            for table in tables
+
+def _columns_catalog() -> FakeColumnsCatalog:
+    """S33 R2: права '*'-фикстур — узел валидации сверяет именованные колонки."""
+    return FakeColumnsCatalog(
+        columns={
+            table: ("order_id", "customer_id", "total", "item_id", "amount")
+            for table in ("orders", "order_items", "customers")
         }
+    )
 
 
 def test_fsm_runner_wired_from_settings(tmp_path) -> None:
@@ -264,6 +285,7 @@ def test_fsm_runner_honors_caps_and_completes(tmp_path) -> None:
     container = build_container(
         _settings(tmp_path),
         permission_store=_FakePermissionStore(),
+        columns_catalog=_columns_catalog(),
         checkpointer=_mem_ckpt(),
         clarify_service=_ScriptedClarify(),  # type: ignore[arg-type]
         plan_joins_service=_ScriptedPlanJoins(),  # type: ignore[arg-type]
@@ -397,6 +419,7 @@ def test_full_happy_path_yields_final_answer(tmp_path) -> None:
     container = build_container(
         _settings(tmp_path),
         permission_store=_FakePermissionStore(),
+        columns_catalog=_columns_catalog(),
         checkpointer=_mem_ckpt(),
         clarify_service=_Clarify(),  # type: ignore[arg-type]
         plan_joins_service=_PlanJoins(),  # type: ignore[arg-type]
@@ -476,6 +499,7 @@ def test_acl_denied_ends_in_degrade_with_final_answer(tmp_path) -> None:
     container = build_container(
         _settings(tmp_path),
         permission_store=_FakePermissionStore(),
+        columns_catalog=_columns_catalog(),
         checkpointer=_mem_ckpt(),
         clarify_service=_Clarify(),  # type: ignore[arg-type]
         plan_joins_service=_PlanJoins(),  # type: ignore[arg-type]

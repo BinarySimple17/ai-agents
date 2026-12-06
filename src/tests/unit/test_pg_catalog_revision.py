@@ -61,14 +61,14 @@ def test_returns_digest_and_passes_world_schema(monkeypatch) -> None:
     conn = _Conn(row=("d41d8cd98f00b204e9800998ecf8427e",))
     revision = _store(monkeypatch, conn, world_schema="analytics").revision()
     assert revision == "d41d8cd98f00b204e9800998ecf8427e"
-    assert conn.params == ("analytics",)  # SQL-параметр, а не f-string
+    assert conn.params == ("analytics", "pg")  # SQL-параметры (схема, ds_id), не f-string
     assert "table_schema = %s" in conn.sql
 
 
 def test_default_world_schema_is_public(monkeypatch) -> None:
     conn = _Conn(row=("abc",))
     _store(monkeypatch, conn).revision()
-    assert conn.params == ("public",)
+    assert conn.params == ("public", "pg")
 
 
 def test_empty_scope_raises_not_md5_empty(monkeypatch) -> None:
@@ -91,11 +91,19 @@ def test_probe_error_raises(monkeypatch) -> None:
 
 
 def test_visibility_pin_information_schema_not_pg_catalog() -> None:
-    # R5: pg_catalog не фильтруется привилегиями → GRANT-дрейф не менял бы хэш
+    # R5: pg_catalog не фильтруется привилегиями → GRANT-дрейф не менял бы хэш.
+    # S71: скоуп ревизии — тот же ds_id, что у data_catalog (пин R5/D-050(4)).
     sql = _REVISION_SQL.lower()
     assert "information_schema.columns" in sql
     assert "agent_data_sources" in sql
+    assert "s.ds_id = %s" in sql
     assert "pg_catalog" not in sql
+
+
+def test_foreign_ds_id_refused() -> None:
+    # R1 ARCH-GATE S71: до волны 2 источник один (R9) — чужой отказ, не пустая проба
+    with pytest.raises(ValueError, match="ds_id"):
+        PgCatalogRevision("postgresql://planner@db/agent", ds_id="sap")
 
 
 def test_satisfies_catalog_revision_protocol() -> None:

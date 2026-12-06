@@ -111,8 +111,8 @@ class _RecordingConn:
             return _Result([("analyst",)])
         if "agent_permissions" in sql:
             return _Result([("orders", "id,name")])
-        if "information_schema.columns" in sql:
-            return _Result([("orders", "id"), ("orders", "name")])
+        if "agent_data_sources" in sql:
+            return _Result([("Orders",), ("order_items",)])
         raise AssertionError(f"неожиданный SQL: {sql}")
 
 
@@ -135,16 +135,26 @@ class TestWorldSchemaParameterization:
         assert permissions_params and permissions_params[0][0] == "analytics"
         assert rights.tables == {"orders": ("id", "name")}
 
-    def test_columns_catalog_passes_world_schema(self, monkeypatch) -> None:
-        conn = _RecordingConn()
-        catalog = _store(monkeypatch, conn, "analytics").columns_catalog(frozenset({"orders"}))
-        sql, params = conn.calls[-1]
-        assert "table_schema = %s" in sql
-        assert params == ("analytics", ["orders"])
-        assert catalog == {"orders": frozenset({"id", "name"})}
 
-    def test_default_world_schema_is_public(self, monkeypatch) -> None:
+class TestCatalogDsIdParameterization:
+    """S71/0.2: источник мира — SQL-параметр `ds_id`, не литерал в запросе.
+
+    Удаление `WHERE ds_id = %s` обязано ронять этот тест: иначе чужой источник
+    бесшумно попадал бы в мир агента (canon-check S71, integration-регресс — в
+    test_resolve_access).
+    """
+
+    def test_data_catalog_passes_ds_id(self, monkeypatch) -> None:
         conn = _RecordingConn()
-        monkeypatch.setattr(pg_permission_store.psycopg, "connect", lambda dsn, **kwargs: conn)
-        PgPermissionStore("postgresql://planner@db/agent").columns_catalog(frozenset({"orders"}))
-        assert conn.calls[-1][1] == ("public", ["orders"])
+        world = _store(monkeypatch, conn, "public").data_catalog()
+        sql, params = conn.calls[-1]
+        assert "WHERE ds_id = %s" in sql
+        assert params == ("pg",)  # DEFAULT_DS_ID
+        assert world == frozenset({"orders", "order_items"})  # нормализация нижнего регистра
+
+    def test_foreign_ds_id_refused_without_connection(self, monkeypatch) -> None:
+        # R1 ARCH-GATE S71: чужой источник — ValueError (R9), не пустой мир
+        conn = _RecordingConn()
+        with pytest.raises(ValueError, match="ds_id"):
+            _store(monkeypatch, conn, "public").data_catalog("sap")
+        assert conn.calls == []

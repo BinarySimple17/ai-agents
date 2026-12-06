@@ -24,7 +24,11 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from text_to_sql_agent.application.ports.permission_store import RightsUnavailableError
+from text_to_sql_agent.application.ports.columns_catalog import ColumnsCatalogProvider
+from text_to_sql_agent.application.ports.permission_store import (
+    DEFAULT_DS_ID,
+    RightsUnavailableError,
+)
 from text_to_sql_agent.application.ports.sql_executor import ROW_LIMIT
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_CATALOG_REVISION,
@@ -63,24 +67,29 @@ State = dict[str, Any]
 def make_validate_sql_node(
     service: ValidateSqlService,
     *,
-    catalog_provider: Callable[[], frozenset[str] | set[str]],
+    catalog_provider: Callable[[str], frozenset[str] | set[str]],
     allowed_schemas: Collection[str],
-    columns_catalog_provider: Callable[[frozenset[str]], dict[str, frozenset[str]]] | None = None,
+    columns_catalog_provider: ColumnsCatalogProvider | None = None,
     revision_provider: Callable[[], str] | None = None,
+    ds_id: str = DEFAULT_DS_ID,
     tracer: Tracer | None = None,
 ) -> Any:
     """Фабрика узла validate_sql: детерминированная валидация + маршрутизация.
 
-    ``catalog_provider`` — чтение каталога мира (PermissionStore.data_catalog)
-    на КАЖДЫЙ запрос (инвариант стыка 3: права/мир — не кэш узла).
+    ``catalog_provider`` — чтение каталога мира (`PermissionStore.data_catalog`)
+    на КАЖДЫЙ запрос (инвариант стыка 3: права/мир — не кэш узла); получает
+    ``ds_id`` источника явно.
     ``allowed_schemas`` — обязательный аргумент мира из Settings (canon-check S70):
     узел не подставляет дефолт — конфиг и валидатор не разъезжаются молча.
-    ``columns_catalog_provider`` — фактические колонки (PermissionStore.
-    columns_catalog) по прецеденту того же стыка: чтение на КАЖДЫЙ визит,
-    но ТОЛЬКО при '*'-правах (именованные колонки под '*' сверяются с
-    каталогом — S33 A5; явные списки каталог не трогают). ``None`` при
+    ``columns_catalog_provider`` — фактические колонки (`ColumnsCatalog.
+    columns_catalog`, keyword ``ds_id``) по прецеденту того же стыка: чтение на
+    КАЖДЫЙ визит, но ТОЛЬКО при '*'-правах (именованные колонки под '*' сверяются
+    с каталогом — S33 A5; явные списки каталог не трогают). ``None`` при
     '*'-правах → ColumnsCatalogMissError домена → дефект (fail-closed
     wiring, R2 S33).
+    ``ds_id`` — источник мира (R9, S71): до волны 2 единственное легальное
+    значение — ``DEFAULT_DS_ID``; composition передаёт его явно, запрос его не
+    расширяет (QueryRequest не меняется).
     ``revision_provider`` — ревизия каталога (CatalogRevision, 0.4/S70): проба
     ровно в том же '*'-сценарии и в том же режиме видимости (planner/схема
     мира), что чтение колонок; результат — событие трейса ``catalog.revision``,
@@ -116,7 +125,7 @@ def make_validate_sql_node(
         if not isinstance(permissions, dict):
             return _defect(flags, "permissions_missing", _DEFECT_MESSAGE, tracer)
         try:
-            data_catalog = catalog_provider()
+            data_catalog = catalog_provider(ds_id)
         except RightsUnavailableError as exc:
             # fail-closed: каталог недоступен → отказ, не «пустой мир» (S00-8)
             return _defect(flags, "catalog_unavailable", _DEFECT_MESSAGE, tracer, detail=str(exc))
@@ -130,7 +139,7 @@ def make_validate_sql_node(
         columns_catalog: dict[str, frozenset[str]] | None = None
         if star_tables and columns_catalog_provider is not None:
             try:
-                columns_catalog = columns_catalog_provider(star_tables)
+                columns_catalog = columns_catalog_provider(star_tables, ds_id=ds_id)
             except RightsUnavailableError as exc:
                 return _defect(
                     flags, "catalog_unavailable", _DEFECT_MESSAGE, tracer, detail=str(exc)

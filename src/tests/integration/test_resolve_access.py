@@ -19,11 +19,13 @@ from psycopg.conninfo import make_conninfo
 from pydantic import SecretStr
 
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
+from text_to_sql_agent.application.ports.permission_store import DEFAULT_DS_ID
 from text_to_sql_agent.application.services.resolve_access_service import ResolveAccessService
 from text_to_sql_agent.application.services.stub_nodes import initial_state
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.config.settings import Settings
 from text_to_sql_agent.infrastructure.persistence.dev_token_auth import DevTokenAuth
+from text_to_sql_agent.infrastructure.persistence.pg_columns_catalog import PgColumnsCatalog
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
 
 _DEMO_TOKENS = "u_analyst:dev-analyst-token,u_logist:dev-logist-token"
@@ -119,45 +121,85 @@ class TestPermissionStoreIntegration:
         # Инвариант R1 S33: columns_catalog покрывает весь data_catalog()
         # НЕПУСТО — GRANT-дрейф (таблица в мире без GRANT SELECT планировщику)
         # иначе молча превращался бы в hallucination-цикл ретраев ('*' + пустой
-        # каталог колонок); дрейф ловится здесь, на стыке
+        # каталог колонок); дрейф ловится здесь, на стыке. S71: интроспекция —
+        # отдельный порт/адаптер, мир — из PermissionStore.
         store = PgPermissionStore(planner_dsn)
+        columns = PgColumnsCatalog(planner_dsn)
         world = store.data_catalog()
         assert world  # мир не пуст по определению (миграции 0002/0003)
-        catalog = store.columns_catalog(frozenset(world))
+        catalog = columns.columns_catalog(frozenset(world))
         assert set(catalog) == set(world)
         assert all(cols for cols in catalog.values())
 
     def test_columns_catalog_known_columns_lowercased(self, planner_dsn) -> None:
         # Сравнение валидатора — нижний регистр IR; seed 0003 создаёт orders.order_id
-        store = PgPermissionStore(planner_dsn)
-        catalog = store.columns_catalog(frozenset({"orders"}))
+        catalog = PgColumnsCatalog(planner_dsn).columns_catalog(frozenset({"orders"}))
         assert "order_id" in catalog["orders"]
 
     def test_columns_catalog_empty_tables_no_connection(self, planner_dsn) -> None:
         # Нет '*'-прав — интроспекция не нужна: пустой результат без соединения
-        store = PgPermissionStore(planner_dsn)
-        assert store.columns_catalog(frozenset()) == {}
+        assert PgColumnsCatalog(planner_dsn).columns_catalog(frozenset()) == {}
 
     def test_columns_catalog_grant_drift_table_missing(self, planner_dsn, admin_conn) -> None:
         # R1 S33: таблица в мире/правах, но без GRANT SELECT планировщику —
         # отсутствует в columns_catalog (дефект стыка решает вызывающий), не
         # «пустая таблица»
-        store = PgPermissionStore(planner_dsn)
+        catalog_adapter = PgColumnsCatalog(planner_dsn)
         try:
             with admin_conn.cursor() as cur:
                 cur.execute(
                     "INSERT INTO agent_data_sources (table_name, ds_id, protocol) "
-                    "VALUES ('integration_ghost_tbl', 'pg', 'sql') "
-                    "ON CONFLICT (table_name) DO NOTHING"
+                    "VALUES ('integration_ghost_tbl', %s, 'sql') "
+                    "ON CONFLICT (table_name) DO NOTHING",
+                    (DEFAULT_DS_ID,),
                 )
             admin_conn.commit()
-            catalog = store.columns_catalog(frozenset({"integration_ghost_tbl", "orders"}))
+            catalog = catalog_adapter.columns_catalog(
+                frozenset({"integration_ghost_tbl", "orders"})
+            )
             assert "orders" in catalog and catalog["orders"]
             assert "integration_ghost_tbl" not in catalog
         finally:
             with admin_conn.cursor() as cur:
                 cur.execute(
                     "DELETE FROM agent_data_sources WHERE table_name = 'integration_ghost_tbl'"
+                )
+            admin_conn.commit()
+
+    def test_data_catalog_has_seeded_seven_tables(self, planner_dsn) -> None:
+        # S71/0.2: поведение на стенде не изменилось — сид 0003 (ds_id='pg')
+        world = PgPermissionStore(planner_dsn).data_catalog()
+        assert world == frozenset(
+            {
+                "customers",
+                "campaigns",
+                "orders",
+                "order_items",
+                "products",
+                "employees",
+                "bonuses",
+            }
+        )
+
+    def test_data_catalog_filters_foreign_ds_id(self, planner_dsn, admin_conn) -> None:
+        # S71/0.2 (canon-check findings): строка чужого источника не входит в мир
+        # агента — удаление WHERE ds_id делает этот тест красным (регресс-пин).
+        store = PgPermissionStore(planner_dsn)
+        foreign_table = "integration_foreign_ds_tbl"
+        try:
+            with admin_conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO agent_data_sources (table_name, ds_id, protocol) "
+                    "VALUES (%s, 'sap', 'spec') ON CONFLICT (table_name) DO NOTHING",
+                    (foreign_table,),
+                )
+            admin_conn.commit()
+            assert foreign_table not in store.data_catalog()
+            assert foreign_table not in store.data_catalog(DEFAULT_DS_ID)
+        finally:
+            with admin_conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM agent_data_sources WHERE table_name = %s", (foreign_table,)
                 )
             admin_conn.commit()
 
