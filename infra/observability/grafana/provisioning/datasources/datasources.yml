@@ -1,5 +1,6 @@
-# Grafana datasources (S18/feat-018): Prometheus — метрики, Jaeger — трейсы.
-# Оба — через внутренние имена compose-сети телеметрии (proxy-доступ Grafana).
+# Grafana datasources (S18/feat-018; S68/feat-035 — Loki): Prometheus — метрики,
+# Jaeger — трейсы, Loki — логи. Все — через внутренние имена compose-сети
+# телеметрии (proxy-доступ Grafana); порты Loki наружу не публикуются.
 apiVersion: 1
 
 datasources:
@@ -13,9 +14,33 @@ datasources:
     jsonData:
       timeInterval: 15s
 
+  - name: Loki
+    uid: loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    editable: false
+    jsonData:
+      maxLines: 1000
+      # Корреляция «лог → трейс»: JSON-строка приложения с trace_id открывает
+      # трейс в Jaeger (derived field; `$$` — экранирование Grafana).
+      derivedFields:
+        - name: trace_id
+          matcherRegex: '"trace_id"\s*:\s*"([a-f0-9]{32})"'
+          datasourceUid: jaeger
+          url: '$${__value.raw}'
+          urlDisplayLabel: Трейс в Jaeger
+
   - name: Jaeger
     uid: jaeger
     type: jaeger
     access: proxy
     url: http://jaeger:16686
     editable: false
+    jsonData:
+      # Обратный переход «спан → логи» (ADR-010 §5; Grafana ≥ 10.3).
+      tracesToLogsV2:
+        datasourceUid: loki
+        filterByTraceID: true
+        spanStartTimeShift: -5m
+        spanEndTimeShift: 5m

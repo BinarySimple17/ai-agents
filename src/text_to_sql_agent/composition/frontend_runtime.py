@@ -26,6 +26,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from text_to_sql_agent.config.settings import Settings, load_settings
+from text_to_sql_agent.infrastructure.observability.json_logging import (
+    LOG_FORMAT_JSON,
+    configure_logging,
+    resolve_log_format,
+)
 
 LOGIN_MODE_DEV = "dev"
 LOGIN_MODE_AUTH = "auth"
@@ -151,6 +156,10 @@ class FrontendRuntime:
                 "frontend_login_mode=auth требует auth_provider=jwt: "
                 "cookie сервиса auth проверяется подписью, не dev-токенами"
             )
+        # Логи сервиса — структурный JSON в stdout (observability §2.2, S68):
+        # `auto` у долгоживущего процесса резолвится в json; явный console — уважаем.
+        # Вызывается после fail-closed проверок: отказ сборки не трогает logging.
+        configure_logging(resolve_log_format(settings.log_format, default=LOG_FORMAT_JSON))
         return cls(
             settings=settings,
             sessions=SessionStore(ttl_s=settings.frontend_session_ttl_s),

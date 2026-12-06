@@ -902,9 +902,9 @@
         "feat-018",
         "feat-029"
       ],
-      "state": "not_started",
-      "status": "not-started",
-      "evidence": "",
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «make infra-up && make infra-obs-up && uv run pytest src/tests/integration/test_logs_observability.py -q» exited 0 at 2026-12-06T15:43:18+03:00 (scripts/verify-feature.sh)",
       "layers": [
         {
           "label": "layer-1-static",

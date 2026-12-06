@@ -73,6 +73,10 @@ x-app-env: &app-env
   TRACE_DB_ENABLED: ${TRACE_DB_ENABLED:-true}
   TRACE_JSONL_PATH: /app/.harness/traces/trace.jsonl
 
+# Compose-проект закреплён: метка `project` в Loki и volume-имена не зависят от
+# имени каталога репозитория (S68: фильтры дашборда/тестов используют `hw`).
+name: hw
+
 services:
   postgres:
     image: pgvector/pgvector:0.8.0-pg17
@@ -177,6 +181,52 @@ services:
       timeout: 3s
       retries: 30
 
+  # Loki + Alloy (S68/feat-035, ADR-010 v1.6): централизованные логи всех
+  # контейнеров проекта. Порты наружу не публикуются (Grafana — через `loki:3100`),
+  # образы запинены (правило 10 S00). Alloy читает Docker API: сокет смонтирован
+  # только у него (допуск владельца 2026-12-06 — loopback-стенд, `:ro` не
+  # ограничивает API; триггер пересмотра — docker-socket-proxy).
+  loki:
+    image: grafana/loki:3.3.2
+    container_name: hw-text2sql-loki
+    profiles: ["observability"]
+    command: ["-config.file=/etc/loki/loki-config.yml"]
+    volumes:
+      - ./infra/observability/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - lokidata:/loki
+    networks:
+      - telemetry
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:3100/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  alloy:
+    image: grafana/alloy:v1.5.1
+    container_name: hw-text2sql-alloy
+    profiles: ["observability"]
+    command:
+      - "run"
+      - "--server.http.listen-addr=0.0.0.0:12345"
+      - "--storage.path=/var/lib/alloy/data"
+      - "/etc/alloy/config.alloy"
+    volumes:
+      - ./infra/observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - alloydata:/var/lib/alloy/data
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - telemetry
+    depends_on:
+      loki:
+        condition: service_healthy
+    # wget/curl в образе нет, bash есть: healthcheck — TCP-коннект к серверу Alloy.
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/12345"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
   grafana:
     image: grafana/grafana:11.3.0
     container_name: hw-text2sql-grafana
@@ -201,6 +251,8 @@ services:
       - telemetry
     depends_on:
       prometheus:
+        condition: service_healthy
+      loki:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
@@ -372,6 +424,8 @@ volumes:
   prometheusdata:
   grafanadata:
   alertmanagerdata:
+  lokidata:
+  alloydata:
 
 networks:
   # Плоскость телеметрии отдельно от данных (R4): бэкенды Observability Plane

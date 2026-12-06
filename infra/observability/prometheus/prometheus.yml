@@ -43,3 +43,14 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets: ["grafana:3000"]
+
+  # S68/feat-035: Loki и Alloy — тоже бэкенды плоскости («watch the watcher»).
+  - job_name: loki
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["loki:3100"]
+
+  - job_name: alloy
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["alloy:12345"]

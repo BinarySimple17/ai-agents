@@ -1,0 +1,54 @@
+# Loki — single-binary store логов контейнеров (S68/feat-035, ADR-010 v1.6).
+# Профиль observability, сеть telemetry; порт 3100 наружу не публикуется —
+# Grafana ходит по внутреннему имени `loki:3100`. Auth выключен осознанно:
+# стенд loopback-only, стор доступен только из плоскости телеметрии (security §5).
+# Данные — named volume `lokidata`; retention 14 дней (как Jaeger/Prometheus),
+# без compactor + delete_request_store retention молча не работает (ловушка 4 S68).
+
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9096
+  # Уровень самого Loki: поток логов контейнеров не должен тонуть в его шуме.
+  log_level: warn
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: 2020-10-24
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+limits_config:
+  # 14 дней = 336h — тот же горизонт, что retention Jaeger/Prometheus (§2.2).
+  retention_period: 336h
+  # Содержимое логов не индексируется: метки задаёт Alloy (project/service/container),
+  # structured metadata не используется — стор держит строки, а не поля.
+  allow_structured_metadata: false
+
+compactor:
+  working_directory: /loki/compactor
+  delete_request_store: filesystem
+  retention_enabled: true
+  retention_delete_delay: 2h
+  retention_delete_worker_count: 150
+
+# Аналитика/usage stats наружу не ходят (стенд без внешнего контура).
+analytics:
+  reporting_enabled: false

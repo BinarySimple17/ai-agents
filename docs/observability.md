@@ -1,6 +1,9 @@
 # Observability — наблюдаемость Text-to-SQL Agent
 
-- **Статус:** Принято v1.13 (2026-12-05 — S62/BL-086: `degrade.verdict{cause}` —
+- **Статус:** Принято v1.15 (2026-12-06 — S68/feat-035: Loki + Grafana Alloy —
+  централизованные логи всех контейнеров, datasource Loki, `trace_id` ↔ Jaeger,
+  дашборд `app-logs`, JSON-логи frontend; допуски docker.sock/сырых инфра-логов).
+  v1.13 (2026-12-05 — S62/BL-086: `degrade.verdict{cause}` —
   `generator` при исчерпании fuse генератора в цикле validate→diagnose→retry
   (ранее такой исход маркировался `technical`); список cause дополнен
   `plan_exhausted` (S34) — реестр событий синхронизирован с кодом).
@@ -43,9 +46,9 @@
 отчёты, экономика по горизонту.
 
 Объёмы: сотни–тысячи прогонов/мес × ~2 КБ на трейс = десятки МБ/мес — это обосновывает
-семплирование 100% и retention по умолчанию (Prometheus ~15д, Jaeger ~14д).
-«Watch the watcher»: self-metrics коллектора и up-таргеты всех бэкендов — панель
-в той же Grafana.
+семплирование 100% и retention по умолчанию (Prometheus ~15д, Jaeger ~14д, Loki 14д).
+«Watch the watcher»: self-metrics бэкендов плоскости (Prometheus, Jaeger, Grafana,
+Loki, Alloy) и up-таргеты — панель в той же Grafana.
 
 ## 2. Сигналы
 
@@ -101,17 +104,18 @@
 
 ### 2.2. Логи — структурные события в stdout
 
-JSON-строка на событие (не free-text), docker logs / journald + ротация. Loki
-сознательно не ставится (§6) — логи не идут в стор. **Построено (S18/feat-018):**
-`JsonFormatter` stdlib `logging` (`infrastructure/observability/json_logging.py`),
-sink `JsonLogTracer` — тот же порт `Tracer`, третий приёмник цепочки; формат
-выбирает composition (R3: `LOG_FORMAT=auto` → json у `agent-api`, console у CLI);
-логи uvicorn идут в тот же root-handler (uvicorn запускается с `log_config=None`,
-собственные handlers снимаются) — без смешанного stdout; `trace_id` —
-OTel trace id текущего прогона (у `llm.*`/`graph.node` его в payload нет):
+JSON-строка на событие (не free-text), docker logs / journald + ротация. **Построено
+(S18/feat-018; S68/feat-035 — централизованный стор):** `JsonFormatter` stdlib
+`logging` (`infrastructure/observability/json_logging.py`), sink `JsonLogTracer` —
+тот же порт `Tracer`, третий приёмник цепочки; формат выбирает composition (R3:
+`LOG_FORMAT=auto` → json у долгоживущих `agent-api`/`auth`/`frontend`, console у
+CLI); логи uvicorn идут в тот же root-handler (uvicorn запускается с
+`log_config=None`, собственные handlers снимаются) — без смешанного stdout;
+`trace_id` — OTel trace id текущего прогона (у `llm.*`/`graph.node` его в payload
+нет). С S68 строки контейнеров собирает Grafana Alloy → Loki (см. пункт ниже).
 
 ```json
-{"ts": "2026-11-14T12:00:03.120Z", "level": "WARN", "event": "llm_timeout",
+{"ts": "2026-11-14T12:00:03.120Z", "level": "WARNING", "event": "llm_timeout",
  "trace_id": "9f2c…", "user_id": "boris", "node": "generate_sql",
  "role": "mid", "latency_ms": 15000, "err": "timeout after 15s"}
 ```
@@ -146,8 +150,21 @@ OTel trace id текущего прогона (у `llm.*`/`graph.node` его в
   (≤5 строк) для разбора прогонов. Триггер пересмотра — реальные данные или
   прод-контур: маскирование до записи (security §3) и/или перенос превью только
   в консоль.
+- **Централизованный стор (S68/feat-035, ADR-010 v1.6):** Grafana Alloy в профиле
+  `observability` собирает stdout всех контейнеров проекта через Docker API и
+  отправляет в Loki single-binary (filesystem/tsdb, retention 14 дней, compactor
+  включён); ports Loki/Alloy наружу не публикуются, Grafana ходит по `loki:3100`.
+  Stream-метки — только `project`/`service`/`container` (+ `job`, служебный
+  `service_name` от Alloy); `container_id`/`image`/`__meta_*` и содержимое логов
+  не индексируются. Дашборд `app-logs` («Logs — все поды»): JSON-логи приложений с
+  фильтром по `project/service/level/search`, raw-логи инфры, объём и ERROR/WARNING
+  по сервисам. Корреляция: derived field `trace_id` в datasource Loki открывает
+  трейс в Jaeger, `tracesToLogsV2` — обратно из спана в логи.
 - **Best-effort:** лог и экспорт телеметрии не блокируют запрос; потеря строки
-  допустима (истина — в `query_trace`).
+  допустима (истина — в `query_trace`). Допуск: Alloy держит доступ к
+  `/var/run/docker.sock` (root-эквивалент, `:ro` не ограничивает API) — только в
+  профиле `observability`, запиненный образ, сокет только у `alloy`; триггер
+  пересмотра — docker-socket-proxy (ADR-010 §5, security §5).
 
 ### 2.3. Метрики — live в Prometheus (скрейп `/metrics`; источник — `agent-api`; история S50/S54)
 
@@ -324,7 +341,9 @@ cause-сигналы — дашборд/тикет, разбор на вехе. 
 | Решение | Что решает | Чем платим | Триггер появления |
 |---|---|---|---|
 | без OTel Collector — приложение экспортирует само | на контейнер меньше, меньше сопровождения | нет единой точки фильтрации/мульти-sink телеметрии | второй эмиттер, фильтрация на пути, multi-sink → вернуть коллектор (endpoint — env) |
-| логи в stdout JSON, без Loki | нулевой сопровождение логов | нет центрального поиска, trace-to-logs | > 1 процесса/хоста или нужен корреляционный поиск по логам в UI |
+| Loki single-binary без HA/auth (S68) | один узел, ноль настройки | нет HA/мульти-тенанта | второй хост/мульти-тенант или SLA на логи → distributed Loki/object storage |
+| сырые инфра-логи в сторе 14 дней (S68) | «логи всех подов» без выборочного исключения | возможный текст упавших SQL от postgres | вынос стенда за localhost / аудит → `log_min_error_statement=panic`, drop-stage (BL-093) |
+| Alloy читает Docker API через сокет (S68) | простой сбор без коллектора на хосте | root-эквивалент на хосте (`:ro` не ограничивает API) | вынос стенда за localhost → docker-socket-proxy / discovery.kubernetes (ADR-012) |
 | семплирование не включено (100%) | полнота eval-сета и спанов | объём растёт с нагрузкой | объёмы §1 перестают быть «десятками МБ» |
 | уведомления, не пейджинг | дежурство не нужно | реакция минутами-часами, не мгновенно | корпоративный контур / SLA |
 | retention по умолчанию (~15д/14д) | ноль настройки | нет долгой истории в live-слое | тренды за квартал → Mimir/долгий стор (или SQL-слой) |
@@ -339,5 +358,5 @@ cause-сигналы — дашборд/тикет, разбор на вехе. 
 
 ## Трассировка
 
-Ревизии: v1.14 (S63: порт скрейпа `agent-api:8000` — инвариант топологии compose, BL-073.1; серии без эмитентов сверены — эмитентов нет до feat-016/кэша) · v1.13 (S62: `degrade.verdict` cause `generator` при исчерпании fuse; список cause +`plan_exhausted`) · v1.11 (S54: скрейп `agent-api:8000`, дверь не публикует `/metrics`) · v1.10 (S18: live-стек ADR-010 v1.4 — OTLP→Jaeger, метрики §2.3 на `agent-api`, JSON-логи, профиль observability, BL-023) · v1.9 (S36: источник /metrics — целевой agent-api, BL-047) · v1.8 (S35: graph.sync) · v1.7 (S33: diagnose.verdict/unavailable) · v1.6 (BL-048/D-041: agent.*/contour ретирены с тул-контуром) · Связанные ADR: ADR-002, ADR-007, **ADR-010** · Канон: hw-01/README.md §6 ·
+Ревизии: v1.15 (S68: Loki + Alloy — централизованные логи, метки project/service/container, retention 14д, дашборд `app-logs`, trace↔logs) · v1.14 (S63: порт скрейпа `agent-api:8000` — инвариант топологии compose, BL-073.1; серии без эмитентов сверены — эмитентов нет до feat-016/кэша) · v1.13 (S62: `degrade.verdict` cause `generator` при исчерпании fuse; список cause +`plan_exhausted`) · v1.11 (S54: скрейп `agent-api:8000`, дверь не публикует `/metrics`) · v1.10 (S18: live-стек ADR-010 v1.4 — OTLP→Jaeger, метрики §2.3 на `agent-api`, JSON-логи, профиль observability, BL-023) · v1.9 (S36: источник /metrics — целевой agent-api, BL-047) · v1.8 (S35: graph.sync) · v1.7 (S33: diagnose.verdict/unavailable) · v1.6 (BL-048/D-041: agent.*/contour ретирены с тул-контуром) · Связанные ADR: ADR-002, ADR-007, **ADR-010** · Канон: hw-01/README.md §6 ·
 Хранилище бизнес-трейса: er-data-model.md (`query_trace`) · Аудит S8: er-data-model.md (`agent_audit`) · Пороги: prd.md (NFR-1/2/6/8)
