@@ -11,8 +11,9 @@ composition/презентационный слой над одним адапт
   bound; исключение пробы — UNKNOWN, старт процесса не роняет (R3);
 - поток один на процесс, daemon, `Event.wait(interval)`; `stop()` — в `close()`
   до `telemetry.shutdown()`;
-- события: `capability.check` — на старте и при смене вердикта (не каждый цикл,
-  R11), `capability.fail` — при переходе в FAIL, `capability.unavailable` —
+- события: `capability.check` — на старте и при смене снимка (имя, статус,
+  причина; не каждый цикл, R11), `capability.fail` — при появлении нового FAIL
+  любой проверки (RLS — сигнал дрейфа, гейт — по overall), `capability.unavailable` —
   при сбое пробы. Payload — статусы/коды/числа, без DSN (R8).
 """
 

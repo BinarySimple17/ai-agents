@@ -109,8 +109,9 @@ EVENT_CATALOG_REVISION = "catalog.revision"
 PAYLOAD_CATALOG_REVISION = "catalog_revision"
 # Capability-check источника (S76/BL-067 1.5, R11): честный статус рубежа 5 на
 # внешнем источнике. `capability.check` — INFO-снимок на старте и при смене
-# вердикта (не каждый цикл); `capability.fail` — WARNING при FAIL обязательной
-# проверки; `capability.unavailable` — сбой самой пробы. payload: overall,
+# снимка (имя, статус, причина; не каждый цикл); `capability.fail` — WARNING при
+# новом FAIL любой проверки (RLS — сигнал дрейфа, гейт — по overall обязательных);
+# `capability.unavailable` — сбой самой пробы. payload: overall,
 # checks (имя→статус), reasons (имя→код), details (безопасные числа/имена),
 # failed (имена FAIL). Текста DSN/пароля в payload нет (observability §2.2).
 EVENT_CAPABILITY_CHECK = "capability.check"

@@ -143,8 +143,10 @@ CLI); логи uvicorn идут в тот же root-handler (uvicorn запус�
   stdout **не выводится** — только класс дефекта (security §3/A7); оператору
   он доступен в JSONL-трейсе и `query_trace`.
 - **Capability-check источника (S76/BL-067 1.5):** `capability.check` — INFO-снимок
-  при старте и смене вердикта (не каждый цикл); `capability.fail` — WARNING при
-  переходе в FAIL обязательной проверки; `capability.unavailable` — сбой самой пробы
+  при старте и смене снимка (имя, статус, причина; не каждый цикл);
+  `capability.fail` — WARNING при появлении нового FAIL любой проверки (RLS —
+  сигнал дрейфа, гейт прогона — только по `overall` обязательных);
+  `capability.unavailable` — сбой самой пробы
   (UNKNOWN, fail-open). Payload: `overall`, `checks` (имя→status), `reasons`
   (имя→код), `details` (числа/имена таблиц схемы мира), `failed` (имена FAIL);
   DSN/пароля и текста исключений нет (security §2.1). Событие живёт вне прогона —

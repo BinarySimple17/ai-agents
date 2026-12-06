@@ -280,13 +280,19 @@ def test_rls_fail_is_visible_in_trace_without_blocking() -> None:
     assert CHECK_RLS in fail_event.payload["failed"]
 
 
-def test_unavailable_report_emits_warning_once() -> None:
+def test_unavailable_report_emits_warning_once_per_episode() -> None:
     # Important ревью S76: сбой соединения адаптер отдаёт отчётом, не исключением.
+    # Второй прогон в том же эпизоде молчит; после восстановления — новый WARNING.
+    probe = _FakeProbe(CapabilityReport.unavailable())
     tracer = RecordingTracer()
-    monitor = CapabilityMonitor(_FakeProbe(CapabilityReport.unavailable()), tracer, interval_s=60)
+    monitor = CapabilityMonitor(probe, tracer, interval_s=60)
     monitor.refresh()
     monitor.refresh()
-    assert tracer.names().count(EVENT_CAPABILITY_UNAVAILABLE) == 1
+    probe.report = _report()
+    monitor.refresh()
+    probe.report = CapabilityReport.unavailable()
+    monitor.refresh()
+    assert tracer.names().count(EVENT_CAPABILITY_UNAVAILABLE) == 2
     assert monitor.blocks_run() is False
 
 
