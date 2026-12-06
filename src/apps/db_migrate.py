@@ -34,6 +34,9 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+# Дублирует _DSN_ENV_VARS в src/migrations/alembic_env.py: apps не импортирует
+# migrations (не пакет), а migrations не должен зависеть от apps. Порядок
+# источников и текст ошибки синхронизированы вручную — менять оба места (review M-6).
 _DSN_ENV_VARS = ("ALEMBIC_DSN", "POSTGRES_DSN")
 
 # Terminal-ревизия замороженной legacy-цепочки (alembic-legacy.ini, R5).
@@ -129,8 +132,8 @@ def _relation_exists(conn: psycopg.Connection, table: str) -> bool:
     return bool(row and row[0])
 
 
-def probe_schema(dsn: str) -> tuple[str | None, dict[str, bool]]:
-    """Состояние тома: legacy-ревизия (или None) и наличие таблиц версий историй."""
+def probe_schema(dsn: str) -> tuple[bool, str | None, dict[str, bool]]:
+    """Состояние тома: есть ли legacy-маркер, его ревизия, таблицы версий историй."""
     with psycopg.connect(dsn) as conn:
         legacy_present = _relation_exists(conn, LEGACY_VERSION_TABLE)
         legacy_revision: str | None = None
@@ -141,7 +144,7 @@ def probe_schema(dsn: str) -> tuple[str | None, dict[str, bool]]:
         present = {
             history.name: _relation_exists(conn, version_table(history)) for history in HISTORIES
         }
-    return legacy_revision, present
+    return legacy_present, legacy_revision, present
 
 
 def _baseline_revision(config: Config) -> str:
@@ -171,7 +174,11 @@ def apply_steps(steps: list[Step], dsn: str) -> None:
 def migrate(dsn: str | None = None) -> None:
     """Привести схему к head обеих историй (stamp legacy-тома или upgrade)."""
     resolved = resolve_dsn(dsn)
-    legacy_revision, present = probe_schema(resolved)
+    legacy_present, legacy_revision, present = probe_schema(resolved)
+    if legacy_present and legacy_revision is None:
+        # Пустая таблица версий — неоднозначный маркер: не «свежий том» и не
+        # известная ревизия; DDL поверх возможных объектов дал бы «already exists».
+        raise LegacyRevisionMismatch(None)
     steps = plan_steps(legacy_revision, present)
     if legacy_revision is not None:
         print(f"[migrate] legacy-том: alembic_version = {legacy_revision}")
@@ -184,10 +191,16 @@ def main() -> int:
     try:
         migrate()
     except LegacyRevisionMismatch as exc:
+        if exc.revision is None:
+            detail = "таблица alembic_version пуста (неоднозначный legacy-маркер)"
+        else:
+            detail = (
+                f"legacy alembic_version = {exc.revision!r}, ожидается {LEGACY_REVISION!r} — "
+                "stamp пометил бы head без объектов 0006–0015"
+            )
         print(
-            f"[migrate] ОТКАЗ: legacy alembic_version = {exc.revision!r}, "
-            f"ожидается {LEGACY_REVISION!r} — stamp пометил бы head без объектов "
-            "0006–0015. Догон: make infra-migrate-legacy, затем make infra-migrate.",
+            f"[migrate] ОТКАЗ: {detail}. "
+            "Догон: make infra-migrate-legacy, затем make infra-migrate.",
             file=sys.stderr,
         )
         return 2

@@ -18,6 +18,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from psycopg.conninfo import conninfo_to_dict
@@ -26,6 +27,7 @@ from sqlalchemy.engine import URL
 from apps.db_migrate import (
     HISTORIES,
     LEGACY_REVISION,
+    LEGACY_VERSION_TABLE,
     LegacyRevisionMismatch,
     migrate,
     version_table,
@@ -91,6 +93,124 @@ def _relation_exists(dsn: str, table: str) -> bool:
         return bool(
             conn.execute("SELECT to_regclass(%s) IS NOT NULL", (f"public.{table}",)).fetchone()[0]
         )
+
+
+_ROLES = (
+    "agent_ro",
+    "agent_planner",
+    "agent_trace",
+    "registry_writer",
+    "agent_analytics",
+    "auth_owner",
+)
+_GRANTEES = ("agent_ro", "agent_planner", "agent_trace", "agent_analytics", "registry_writer")
+_VERSION_TABLES = tuple([LEGACY_VERSION_TABLE, *(version_table(h) for h in HISTORIES)])
+_COUNTED_TABLES = (
+    "customers",
+    "campaigns",
+    "products",
+    "orders",
+    "order_items",
+    "employees",
+    "bonuses",
+    "agent_permissions",
+    "agent_user_roles",
+    "agent_relationships",
+    "agent_edge_proposals",
+    "agent_data_sources",
+    "agent_knowledge",
+    "agent_audit",
+    "query_trace",
+)
+
+
+def _with_percent_param(dsn: str) -> str:
+    """Добавить percent-encoded параметр: проверяет экранирование % в ConfigParser.
+
+    S72 декларирует percent-encoded пароли; unescaped `%` в ConfigParser даёт
+    `ValueError: invalid interpolation syntax` (ревью I-1). application_name —
+    безопасный носитель `%5F` (подчёркивание), на подключение не влияет.
+    """
+    separator = "&" if "?" in dsn else "?"
+    return f"{dsn}{separator}application_name=s73%5Fparity"
+
+
+def _legacy_upgrade(dsn: str) -> None:
+    """Прогнать замороженную legacy-цепочку 0001–0015 на scratch-БД (R5).
+
+    env.py legacy-истории читает POSTGRES_DSN из окружения — тест выставляет
+    его (см. `test_baseline_parity_with_legacy_chain`).
+    """
+    config = Config(str(REPO_ROOT / "alembic-legacy.ini"))
+    command.upgrade(config, "head")
+
+
+def _schema_snapshot(dsn: str) -> dict[str, object]:
+    """Нормализованный DDL-снимок public без version-таблиц (parity-сверка)."""
+    version_tables = list(_VERSION_TABLES)
+    with psycopg.connect(dsn) as conn:
+        return {
+            "columns": conn.execute(
+                "SELECT table_name, ordinal_position, column_name, data_type, udt_name, "
+                "is_nullable, coalesce(column_default, ''), is_identity, is_generated, "
+                "coalesce(generation_expression, '') "
+                "FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name <> ALL(%s) "
+                "ORDER BY table_name, ordinal_position",
+                (version_tables,),
+            ).fetchall(),
+            "indexes": conn.execute(
+                "SELECT tablename, indexname, indexdef FROM pg_indexes "
+                "WHERE schemaname = 'public' AND tablename <> ALL(%s) ORDER BY 1, 2",
+                (version_tables,),
+            ).fetchall(),
+            "constraints": conn.execute(
+                "SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid) "
+                "FROM pg_constraint WHERE connamespace = 'public'::regnamespace "
+                "AND conrelid::regclass::text <> ALL(%s) ORDER BY 1, 2",
+                (version_tables,),
+            ).fetchall(),
+            "policies": conn.execute(
+                "SELECT tablename, policyname, cmd, roles::text, coalesce(qual, '') "
+                "FROM pg_policies WHERE schemaname = 'public' ORDER BY 1, 2"
+            ).fetchall(),
+            "grants": conn.execute(
+                "SELECT table_name, grantee, privilege_type "
+                "FROM information_schema.role_table_grants "
+                "WHERE table_schema = 'public' AND grantee = ANY(%s) "
+                "AND table_name <> ALL(%s) ORDER BY 1, 2, 3",
+                (list(_GRANTEES), version_tables),
+            ).fetchall(),
+            "sequence_grants": conn.execute(
+                "SELECT object_name, grantee, privilege_type "
+                "FROM information_schema.role_usage_grants "
+                "WHERE object_type = 'SEQUENCE' AND grantee = ANY(%s) ORDER BY 1, 2",
+                (list(_GRANTEES),),
+            ).fetchall(),
+            "views": conn.execute(
+                "SELECT table_name, view_definition FROM information_schema.views "
+                "WHERE table_schema = 'public' AND table_name <> ALL(%s) ORDER BY 1",
+                (version_tables,),
+            ).fetchall(),
+            "triggers": conn.execute(
+                "SELECT event_object_table, trigger_name, event_manipulation, action_timing "
+                "FROM information_schema.triggers WHERE trigger_schema = 'public' "
+                "ORDER BY 1, 2, 3, 4"
+            ).fetchall(),
+            "functions": conn.execute(
+                "SELECT p.proname, p.prosecdef, coalesce(p.proconfig::text, '') "
+                "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+                "WHERE n.nspname = 'public' ORDER BY 1"
+            ).fetchall(),
+            "sequences": conn.execute(
+                "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = 'public' AND c.relkind = 'S' ORDER BY 1"
+            ).fetchall(),
+            "counts": {
+                table: conn.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]  # noqa: S608
+                for table in _COUNTED_TABLES
+            },
+        }
 
 
 def test_fresh_volume_upgrades_both_histories(postgres_available):
@@ -178,3 +298,60 @@ def test_stale_legacy_volume_refused_fail_closed(postgres_available):
             assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == (
                 "s35_0012_revoke_set_config"
             )
+
+
+def test_empty_legacy_version_table_refused(postgres_available):
+    """Пустая `alembic_version` — неоднозначный маркер: отказ, не «свежий том» (M-7)."""
+    control_version_table, _ = _history_head("control")
+
+    with _scratch_database() as dsn:
+        with psycopg.connect(dsn) as conn:
+            conn.execute("CREATE TABLE alembic_version (version_num varchar(32) PRIMARY KEY)")
+
+        with pytest.raises(LegacyRevisionMismatch):
+            migrate(dsn)
+
+        assert not _relation_exists(dsn, control_version_table)
+
+
+def test_role_attributes_pinned(postgres_available):
+    """R2: роли обеих плоскостей — LOGIN, NOSUPERUSER, NOINHERIT (как legacy 0002/0013/0014)."""
+    with _scratch_database() as dsn:
+        migrate(dsn)
+        with psycopg.connect(dsn) as conn:
+            rows = conn.execute(
+                "SELECT rolname, rolsuper, rolcanlogin, rolinherit FROM pg_roles "
+                "WHERE rolname = ANY(%s) ORDER BY 1",
+                (list(_ROLES),),
+            ).fetchall()
+
+    assert [row[0] for row in rows] == sorted(_ROLES), "не все роли созданы"
+    for name, superuser, login, inherit in rows:
+        assert superuser is False, f"{name}: rolsuper должен быть false"
+        assert login is True, f"{name}: rolcanlogin должен быть true"
+        assert inherit is False, f"{name}: rolinherit должен быть false"
+
+
+def test_baseline_parity_with_legacy_chain(postgres_available, monkeypatch):
+    """Parity (review I-2): fresh-том из двух baseline ≡ чистая legacy-цепочка.
+
+    Главный риск ручных baseline — расхождение с final-state 0001–0015. Здесь
+    legacy-цепочка прогоняется на scratch-БД A (R5), единый вход `migrate` —
+    на B; сравнивается нормализованный DDL-снимок (колонки/порядок, индексы,
+    constraints, политики, гранты, views, триггеры, функции, последовательности)
+    и счётчики сидов. DSN содержит percent-encoded параметр — заодно проверяет
+    экранирование `%` в ConfigParser для обеих env (I-1).
+    """
+    with _scratch_database() as legacy_dsn, _scratch_database() as two_history_dsn:
+        monkeypatch.setenv("POSTGRES_DSN", _with_percent_param(legacy_dsn))
+        _legacy_upgrade(legacy_dsn)
+        migrate(_with_percent_param(two_history_dsn))
+
+        legacy_snapshot = _schema_snapshot(legacy_dsn)
+        fresh_snapshot = _schema_snapshot(two_history_dsn)
+
+    for section in legacy_snapshot:
+        assert fresh_snapshot[section] == legacy_snapshot[section], (
+            f"расхождение baseline с legacy-цепочкой в разделе «{section}» — "
+            "baseline обязан повторять final-state 0001–0015"
+        )

@@ -117,7 +117,8 @@ GRANT — поправка владельца к R5), молчаливое ос�
    (`[alembic] version_table`), env.py/обёртка читают fail-fast; R2 — роли создаёт история
    своей плоскости (control: planner/trace/registry_writer/analytics/auth_owner; business:
    `agent_ro` + временно `agent_planner` до 2.6), create-if-absent; R3 — legacy `alembic_version`
-   не удаляется и приложением не читается; R4 — `stamp` только при terminal-ревизии
+   не удаляется и runtime-приложением не читается (читает только одноразовый конвертер
+   `apps/db_migrate.py`); R4 — `stamp` только при terminal-ревизии
    `s55_0015_eval_views`, каждая история независимо, `stamp` по ID baseline + `upgrade head`,
    решение — чистая функция (`apps/db_migrate.py`); R5 — legacy-цепочка 0001–0015 заморожена,
    но исполняема (`alembic-legacy.ini`) для догона и clean-room теста.

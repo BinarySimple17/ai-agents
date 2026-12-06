@@ -237,7 +237,8 @@ erDiagram
   `agent_audit`, `agent_knowledge`, схема `auth`) и business (7 бизнес-таблиц,
   бизнес-гранты и RLS); version-таблицы `alembic_version_control`/
   `alembic_version_business`, legacy `alembic_version` (0001–0015) сохраняется как
-  свидетельство применённой цепочки и приложением не читается (R3). До cutover
+  свидетельство применённой цепочки; runtime-приложение его не читает — только
+  одноразовый конвертер `apps/db_migrate.py` (R3). До cutover
   `single` — обе истории на одном PG (co-located); `split` (S75) — те же истории
   на двух инстансах, различия только в карте DSN.
 - **Таблицы настроек — данные, не конфиг** (ADR-005/006): `agent_permissions`,

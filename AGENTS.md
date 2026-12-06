@@ -152,7 +152,7 @@ The repo is in a consistent state when `make check` exits 0.
 - `src/text_to_sql_agent/orchestration/` — LangGraph: граф и условные переходы — только рёбра;
 - `src/text_to_sql_agent/config/` — pydantic-settings, единственная точка чтения env;
 - `src/text_to_sql_agent/composition/` — единственное место сборки зависимостей;
-- `src/apps/` — презентационный слой: cli.py, agent_api.py (HTTP v1 — SSE, `/livez`/`/readyz`/`/metrics`; S50), auth_service.py (сервис `auth` — `/auth/login`, JWKS, `/auth/livez`; S53), frontend.py + frontend_view.py (страницы `/login` и `/`: FastAPI + NiceGUI; прокси `/api/*` снят в S54 — маршрут держит Envoy), generate_auth_keys.py (`make auth-keys`), index_knowledge.py, sync_graph.py, plan_joins_demo.py, bench_retrieval.py, eval_run.py + eval_dataset/eval_verifier/eval_report (eval-сет ДЗ-06, S55);
+- `src/apps/` — презентационный слой: cli.py, agent_api.py (HTTP v1 — SSE, `/livez`/`/readyz`/`/metrics`; S50), auth_service.py (сервис `auth` — `/auth/login`, JWKS, `/auth/livez`; S53), frontend.py + frontend_view.py (страницы `/login` и `/`: FastAPI + NiceGUI; прокси `/api/*` снят в S54 — маршрут держит Envoy), generate_auth_keys.py (`make auth-keys`), index_knowledge.py, sync_graph.py, plan_joins_demo.py, bench_retrieval.py, eval_run.py + eval_dataset/eval_verifier/eval_report (eval-сет ДЗ-06, S55), db_migrate.py (`make infra-migrate` — stamp/upgrade двух историй Alembic, S73);
 - `src/migrations/` — Alembic: единственный способ создать/изменить схему БД (`make infra-migrate`); правка применённой миграции запрещена;
 - `src/tests/` — unit / integration / e2e (БД-тесты скипаются без инфры).
 

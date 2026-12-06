@@ -72,10 +72,10 @@ src/
 │   ├── orchestration/         # LangGraph: graph.py (StateGraph) + routing.py (условные переходы) — только рёбра
 │   ├── config/                # settings.py (pydantic-settings) — единственная точка чтения env
 │   └── composition/           # container.py — единственное место сборки зависимостей
-├── apps/                      # презентационный слой: cli.py, index_knowledge.py, sync_graph.py, plan_joins_demo.py, bench_retrieval.py
-├── migrations/                # Alembic: env.py, versions/ — единственный способ создать схему (правило 5)
+├── apps/                      # презентационный слой: cli.py, index_knowledge.py, sync_graph.py, plan_joins_demo.py, bench_retrieval.py, db_migrate.py
+├── migrations/                # Alembic: env.py (legacy 0001–0015, заморожена), control/ + business/ — две живые истории (правило 5)
 └── tests/                     # unit / integration / e2e + conftest.py (скипы БД-тестов без инфры)
-alembic.ini                    # конфиг Alembic (script_location = src/migrations)
+alembic.ini                    # конфиг Alembic: control (script_location = src/migrations/control); business — alembic-business.ini
 ```
 
 | Порт (application/ports) | Реализации (infrastructure) | Вводит сессия |

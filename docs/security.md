@@ -76,8 +76,9 @@ SQL к PostgreSQL уходит **только** через сервисный а
 на scope, не на креды). Соединение держит приложение (порт `SQLExecutor`) — единственный
 клиент data plane; креды — `.env` (дев) / Vault (прод); порты БД наружу не публикуются.
 
-Настройка — миграцией Alembic (`src/migrations/control/` — контрол-плоскость;
-с S73/BL-067 1.3 две истории, прогон `make infra-migrate`; S00 правило 5, FIX-007 — не `init.sql`):
+Настройка — миграцией Alembic (`src/migrations/business/` — business-плоскость,
+роль `agent_ro`; с S73/BL-067 1.3 две истории, прогон `make infra-migrate`;
+S00 правило 5, FIX-007 — не `init.sql`):
 
 ```sql
 CREATE ROLE agent_ro LOGIN PASSWORD '...';

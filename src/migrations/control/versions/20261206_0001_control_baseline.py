@@ -212,10 +212,12 @@ CREATE TABLE agent_knowledge (
     embedding     vector(1024) NOT NULL,
     model_version text NOT NULL,
     source_ref    text NOT NULL,
-    referenced_tables text[] NOT NULL DEFAULT '{}',
-    content_tsv   tsvector GENERATED ALWAYS AS (to_tsvector('russian', content)) STORED,
     created_at    timestamptz NOT NULL DEFAULT now(),
-    updated_at    timestamptz NOT NULL DEFAULT now()
+    updated_at    timestamptz NOT NULL DEFAULT now(),
+    -- Порядок колонок повторяет final-state legacy (0005 → 0006 → 0010):
+    -- fresh-том и stamped legacy должны совпадать побайтово (review Minor-5).
+    referenced_tables text[] NOT NULL DEFAULT '{}',
+    content_tsv   tsvector GENERATED ALWAYS AS (to_tsvector('russian', content)) STORED
 );
 
 CREATE UNIQUE INDEX uq_agent_knowledge_source_ref ON agent_knowledge (source_ref);
