@@ -3,7 +3,7 @@
 
 SHELL := /bin/bash
 
-.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-gateway-up infra-gateway-down hw06-smoke auth-keys index-knowledge sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
+.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-migrate-control infra-migrate-business infra-migrate-legacy infra-gateway-up infra-gateway-down hw06-smoke auth-keys index-knowledge sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
 
 # Полная установка + верификация с чистого состояния
 # (в Makefile — через `bash init.sh`: на Windows make гоняет рецепты через
@@ -86,10 +86,24 @@ infra-obs-down:
 	docker compose --profile observability --profile observability-alerts rm -sf jaeger prometheus grafana alertmanager loki alloy
 
 # Инициализация схемы БД — только миграциями Alembic (D-009, S00 правило 5).
-# .env подхватывает uv (--env-file): alembic читает POSTGRES_DSN из окружения,
-# секреты — только из .env (S00 правило 4), не из кода.
+# S73/BL-067 1.3: две истории (control + business); legacy-том конвертируется
+# stamp'ом без DDL, свежий — upgrade head обеих (логика — apps/db_migrate.py).
+# .env подхватывает uv (--env-file): DSN из окружения, секреты — вне кода.
 infra-migrate:
-	uv run --env-file .env alembic upgrade head
+	bash scripts/migrate.sh
+
+# Отдельная история — для split-стенда S75 (свежий инстанс, DSN через ALEMBIC_DSN).
+# На legacy-томе не использовать: stamp/детекцию режима делает infra-migrate.
+infra-migrate-control:
+	uv run --env-file .env alembic -c alembic.ini upgrade head
+
+infra-migrate-business:
+	uv run --env-file .env alembic -c alembic-business.ini upgrade head
+
+# Догон отставшего legacy-тома до terminal-ревизии 0001–0015 (R5): после него
+# infra-migrate штатно сделает stamp. Замороженная цепочка не правится (D-028).
+infra-migrate-legacy:
+	uv run --env-file .env alembic -c alembic-legacy.ini upgrade head
 
 # Пара ключей JWT для сервиса auth (S53): .secrets/ вне git, без перезаписи.
 auth-keys:
@@ -102,8 +116,9 @@ infra-gateway-up: infra-up
 	@test -f .secrets/auth-jwt.pem -a -f .secrets/auth-jwt.pub.pem || \
 		{ echo "Нет ключей JWT — выполните: make auth-keys (S53)"; exit 2; }
 	# Миграции — до старта сервисов (не через $(MAKE): на Windows путь make с
-	# пробелами/скобками ломает sh-обёртку рецепта).
-	uv run --env-file .env alembic upgrade head
+	# пробелами/скобками ломает sh-обёртку рецепта). Тот же единый вход, что
+	# infra-migrate (S73: две истории, stamp/upgrade).
+	bash scripts/migrate.sh
 	docker compose --profile gateway up -d --build --wait
 	@echo "Gateway: http://127.0.0.1:$${GATEWAY_PORT:-8088}/"
 

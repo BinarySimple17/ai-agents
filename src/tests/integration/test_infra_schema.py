@@ -121,27 +121,33 @@ def writer_conn(postgres_available):
         yield conn
 
 
-def test_alembic_upgrade_idempotent(postgres_available):
-    """alembic upgrade head идемпотентен: повторный прогон не меняет версию (S02 Task 2)."""
+def test_alembic_histories_idempotent(postgres_available):
+    """Две истории Alembic (S73/BL-067 1.3): upgrade head идемпотентен, версии —
+    в собственных таблицах (`alembic_version_control` / `alembic_version_business`).
+    """
     from alembic import command
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
     # Программный вызов вместо subprocess: тест сам живёт под `uv run pytest`,
-    # вложенный uv блокируется на lock окружения. env.py читает POSTGRES_DSN из
-    # окружения — conftest уже подгрузил .env (fail-fast env.py срабатывает при
-    # отсутствии .env — отдельный кейс, вне этого теста).
-    cfg = Config(str(REPO_ROOT / "alembic.ini"))
-    head = ScriptDirectory.from_config(cfg).get_current_head()
-    command.upgrade(cfg, "head")
-    with psycopg.connect(_dsn("POSTGRES_DSN")) as conn, conn.cursor() as cur:
-        cur.execute("SELECT version_num FROM alembic_version")
-        (version_after_first,) = cur.fetchone()
-    command.upgrade(cfg, "head")
-    with psycopg.connect(_dsn("POSTGRES_DSN")) as conn, conn.cursor() as cur:
-        cur.execute("SELECT version_num FROM alembic_version")
-        (version_after_second,) = cur.fetchone()
-    assert version_after_first == version_after_second == head
+    # вложенный uv блокируется на lock окружения. env.py читает DSN из
+    # окружения — conftest уже подгрузил .env.
+    for config_name in ("alembic.ini", "alembic-business.ini"):
+        cfg = Config(str(REPO_ROOT / config_name))
+        version_table = cfg.get_main_option("version_table")
+        assert version_table, f"{config_name}: не задан [alembic] version_table (R1)"
+        head = ScriptDirectory.from_config(cfg).get_current_head()
+        command.upgrade(cfg, "head")
+        with psycopg.connect(_dsn("POSTGRES_DSN")) as conn, conn.cursor() as cur:
+            cur.execute(f"SELECT version_num FROM {version_table}")  # noqa: S608 — имя из ini
+            (version_after_first,) = cur.fetchone()
+        command.upgrade(cfg, "head")
+        with psycopg.connect(_dsn("POSTGRES_DSN")) as conn, conn.cursor() as cur:
+            cur.execute(f"SELECT version_num FROM {version_table}")  # noqa: S608 — имя из ini
+            (version_after_second,) = cur.fetchone()
+        assert version_after_first == version_after_second == head, (
+            f"{config_name}: upgrade head не идемпотентен"
+        )
 
 
 def test_schema_tables_exist(admin_conn):

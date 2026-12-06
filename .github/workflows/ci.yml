@@ -78,8 +78,9 @@ jobs:
       - name: Start infrastructure (docker compose up --wait)
         run: docker compose up -d --wait
 
-      # Миграции ДО init.sh (ловушка 2)
-      - name: Migrate database (alembic upgrade head)
+      # Миграции ДО init.sh (ловушка 2). С S73 — две истории (control+business):
+      # make infra-migrate сам выбирает stamp (legacy-том) / upgrade head.
+      - name: Migrate database (two Alembic histories)
         run: make infra-migrate
 
       # Ревью S30 C1 (второй рубеж): на раннере нет глобального git-identity, а

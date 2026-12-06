@@ -1,6 +1,6 @@
 # S73 — BL-067 волна 1 (1.3): две истории Alembic и stamp существующего тома
 
-Этап: V6 (выпускная) — волна 1 BL-067 | Владелец: агент | Зависимости: S72 | Оценка: 3,5 | Статус: [ ] не начата
+Этап: V6 (выпускная) — волна 1 BL-067 | Владелец: агент | Зависимости: S72 | Оценка: 3,5 | Статус: ◐ в работе
 Фичи: feat-036 — BL-067 волна 0+1: антисцепки, карта DSN, две истории Alembic, реестр источников, split-стенд; их dependencies уже в passing
 Роль по фиче: продолжает feat-036 — промежуточная, фича остаётся active
 
@@ -33,10 +33,10 @@ split-профиль (S75); реестр подключений (S74); прав�
 
 ## Предусловия
 
-- [ ] S72 закрыта: `grep -c '^| S72 |.*✅' solution/sessions.md` → `1`
-- [ ] `make check` зелёный; feat-036 в state=active; `make infra-up` поднят (существующий том с 0001–0015)
-- [ ] Явная карта DSN S72 работает (control-каналы читают явные поля)
-- [ ] Сессия СТАРТУЕТ: статус «◐ в работе» + ARCH-GATE резолвлен ДО кода
+- [x] S72 закрыта: `grep -c '^| S72 |.*✅' solution/sessions.md` → `1`
+- [x] `make check` зелёный; feat-036 в state=active; `make infra-up` поднят (существующий том с 0001–0015)
+- [x] Явная карта DSN S72 работает (control-каналы читают явные поля)
+- [x] Сессия СТАРТУЕТ: статус «◐ в работе» + ARCH-GATE резолвлен ДО кода
 
 ## Задачи
 
@@ -123,7 +123,7 @@ bash scripts/clean-state-check.sh . feat-036
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: ✅ needs-decision → рулинги приняты до кода (canon-check по плану сессии + ADR-013 §4a.2/R8, ADR-003 §2/§4, prd §3, ER, D-028): **R1** имя version-таблицы — единственный источник в ini (`[alembic] version_table`), env.py и обёртка читают fail-fast; **R2** роли создаёт история своей плоскости (control: `agent_planner`, `agent_trace`, `registry_writer`, `auth_owner`, `agent_analytics`; business: `agent_ro` + временно `agent_planner` до 2.6), create-if-absent без `ALTER`, атрибуты пинятся тестом; **R3** legacy `alembic_version` не удаляется и приложением не читается (свидетельство применённой цепочки); **R4** stamp только при `version_num = s55_0015_eval_views`, иначе fail-closed exit 2 с путём догона; каждая история обрабатывается независимо, stamp по ID baseline (`ScriptDirectory.get_bases()`), затем `upgrade head`; решение — чистая функция + unit-тест; **R5** legacy-цепочка 0001–0015 заморожена, но остаётся исполняемой (`alembic-legacy.ini`) для догона и clean-room теста. Blocker закрыт R4; warning закрыты: `Makefile:106` → `scripts/migrate.sh` напрямую, ci.yml — только имя шага, S00 §5/security.md:79 синк, канон-супрессия ADR-003/prd §3 — S75 (R10), не S73.
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)

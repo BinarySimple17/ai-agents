@@ -1,6 +1,7 @@
 # docker-compose.yml — локальная инфраструктура агента (feat-002 в feature_list.json).
 # Поднимается по требованию: make infra-up / make infra-down (init.sh БД не поднимает).
 # Схема БД и демо-данные — только миграциями Alembic: make infra-migrate (D-009, правило 5 S00).
+# S73/BL-067 1.3: две истории (control + business); single — обе на этом PG (co-located).
 # Порты проброшены только на localhost — наружу не публикуются (security §5).
 # Образы официальные и запинены (правило 10 S00): postgres+pgvector, Neo4j (ADR-003 v2.0), Valkey.
 

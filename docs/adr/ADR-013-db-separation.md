@@ -113,6 +113,14 @@ GRANT — поправка владельца к R5), молчаливое ос�
    `pg_columns_catalog.py`), иначе волна 1 ломает каталог.
    Порядок волны 1: 1.1 (DSN) → 1.3 (истории/stamp) → 1.2 (реестр подключений) →
    1.4 (compose/CI, второй PG).
+   **Рулинги S73 (реализация 1.3):** R1 — имя version-таблицы — единственный источник в ini
+   (`[alembic] version_table`), env.py/обёртка читают fail-fast; R2 — роли создаёт история
+   своей плоскости (control: planner/trace/registry_writer/analytics/auth_owner; business:
+   `agent_ro` + временно `agent_planner` до 2.6), create-if-absent; R3 — legacy `alembic_version`
+   не удаляется и приложением не читается; R4 — `stamp` только при terminal-ревизии
+   `s55_0015_eval_views`, каждая история независимо, `stamp` по ID baseline + `upgrade head`,
+   решение — чистая функция (`apps/db_migrate.py`); R5 — legacy-цепочка 0001–0015 заморожена,
+   но исполняема (`alembic-legacy.ini`) для догона и clean-room теста.
 3. **Cutover** — отдельная сессия и только при: обе топологии зелёные (`make check` с инфрой,
    `make hw06-smoke`; полный критерий — с 2.6, после отзыва грантов), eval-baseline без регресса
    («сломано = ∅, unanswered ≤ baseline»), ДЗ-06 прогоняется из тега `hw-06`, docs-суперсессии
