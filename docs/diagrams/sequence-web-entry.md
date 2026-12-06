@@ -1,6 +1,6 @@
 # Sequence — веб-вход V5 (страница → Envoy → agent-api)
 
-- **Статус:** каноническая схема v1.1 (2026-12-04 — S58/feat-033: в SSE-поток добавлено событие `step` — вход/выход узлов и факты панелей по белому списку; кадр `status` не изменился). v1.0 (2026-12-04 — S56: сквозной сценарий построенного контура V5 — вход через дверь `Envoy`, страница `frontend`, `auth`-вход, SSE-ответ `agent-api`; источники факта — S52/S53/S54, ADR-012 v1.3)
+- **Статус:** каноническая схема v1.2 (2026-12-06 — S76/BL-067 1.5: `/readyz` включает `capability` источника; FAIL обязательной проверки — 503 до прогона). v1.1 (2026-12-04 — S58/feat-033: в SSE-поток добавлено событие `step` — вход/выход узлов и факты панелей по белому списку; кадр `status` не изменился). v1.0 (2026-12-04 — S56: сквозной сценарий построенного контура V5 — вход через дверь `Envoy`, страница `frontend`, `auth`-вход, SSE-ответ `agent-api`; источники факта — S52/S53/S54, ADR-012 v1.3)
 - **Требования prd.md:** FR-1 (вопрос → ответ), FR-6 (identity до агента), FR-11 (трейс/наблюдаемость), NFR-1 (TTFT/латентность), NFR-3 (рубежи)
 - **Связанные:** ADR-012 (топология входа), ADR-005 (identity/AuthProvider), c4-l2 (блок V5), [sequence-query.md](sequence-query.md) (внутренний путь тяжёлого запроса), [api/agent-api-v1.openapi.yaml](../api/agent-api-v1.openapi.yaml)
 
@@ -58,7 +58,7 @@ sequenceDiagram
 
     Note over GW,API: 4. Служебные пути
     U--xGW: /metrics · /livez · /readyz · JWKS → 404 (не публикуются)
-    PG-->>API: /readyz — ping PG + Valkey (по сети данных default)
+    PG-->>API: /readyz — ping PG + Valkey + capability (read-only/grants/timeout; FAIL → 503)
     Note over GW,API: Prometheus скрейбит agent-api:8000 по сети telemetry, спаны — OTLP/HTTP → Jaeger
 ```
 

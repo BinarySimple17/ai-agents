@@ -25,6 +25,7 @@ from text_to_sql_agent.infrastructure.observability.json_logging import (
 )
 from text_to_sql_agent.infrastructure.observability.otel import OtelTelemetry
 from text_to_sql_agent.infrastructure.observability.sse_sink_tracer import SseSinkTracer
+from text_to_sql_agent.infrastructure.persistence.pg_capability_probe import CapabilityStatus
 
 __all__ = [
     "AppRuntime",
@@ -68,6 +69,9 @@ def build_cli_process(*, console_trace: bool) -> tuple[Container, OtelTelemetry]
         run_finalizers=[observability.telemetry],
     )
     watch_breaker(observability.telemetry, container.llm)
+    # Capability-check (S76/R2): CLI — один синхронный прогон без потока;
+    # гейт прогона читает последний отчёт в `_run_fsm`.
+    container.capability_monitor.refresh_if_enabled()
     return container, observability.telemetry
 
 
@@ -91,8 +95,12 @@ class EvalEnvironment:
 def build_eval_process() -> EvalEnvironment:
     """Собрать контейнер и поля отчёта для `apps/eval_run.py` (без OTel)."""
     settings = load_settings()
+    container = build_container(settings)
+    # Capability-check (S76/R2/R3): eval — один прогон на старте; FAIL гейтит
+    # весь набор (источник не read-only/без timeout — прогон бессмыслен и опасен).
+    container.capability_monitor.refresh_if_enabled()
     return EvalEnvironment(
-        container=build_container(settings),
+        container=container,
         dev_tokens=settings.dev_token_map,
         model_cheap=settings.model_cheap,
         model_mid=settings.model_mid,
@@ -140,6 +148,11 @@ class AppRuntime:
         # R2: gauge `agent_breaker_open` — состояние breaker из адаптера (события
         # «закрыт» в потоке нет); порт LLMProvider геттера не обещает — getattr.
         watch_breaker(telemetry, container.llm)
+        # Capability-check (S76/R2): синхронный первый прогон до приёма трафика +
+        # daemon-цикл; сбой пробы → UNKNOWN, старт процесса не роняет (R3).
+        capability_monitor = getattr(container, "capability_monitor", None)
+        if capability_monitor is not None:
+            capability_monitor.start()
         return cls(
             settings=settings,
             container=container,
@@ -221,13 +234,37 @@ class AppRuntime:
     # --- служебные маршруты ---
 
     def readiness(self) -> dict[str, Any]:
-        """PG + Valkey (observability §5): зависимости — только здесь."""
+        """PG + Valkey + capability (observability §5; S76/R3).
+
+        FAIL обязательной проверки источника — `not_ready` (503): источник не
+        read-only/без timeout/с лишними грантами не должен обслуживать прогоны.
+        UNKNOWN (в т.ч. сбой пробы) готовность не блокирует (R3).
+        """
         checks = {
             "postgres": _check(getattr(self.container, "executor", None)),
             "valkey": _check(getattr(self.container, "checkpointer", None)),
         }
         status = "ready" if all(value == "ok" for value in checks.values()) else "not_ready"
-        return {"status": status, "checks": checks, "version": self.version}
+        body: dict[str, Any] = {"status": status, "checks": checks, "version": self.version}
+        monitor = self._capability_monitor()
+        report = monitor.latest if monitor is not None else None
+        if report is not None:
+            body["capability"] = {
+                "status": report.overall.value,
+                "checks": report.statuses(),
+            }
+            if report.overall is CapabilityStatus.FAIL:
+                body["status"] = "not_ready"
+        return body
+
+    def capability_blocked(self) -> bool:
+        """Гейт прогонов (S76/R3): FAIL обязательной проверки источника."""
+        monitor = self._capability_monitor()
+        return bool(monitor is not None and monitor.blocks_run())
+
+    def _capability_monitor(self) -> Any:
+        """Монитор — атрибут контейнера; у фейков тестов его может не быть."""
+        return getattr(self.container, "capability_monitor", None)
 
     def metrics_text(self) -> str:
         return self.telemetry.render()
@@ -237,6 +274,11 @@ class AppRuntime:
         self.container.tracer.record(Trace(event=event, payload=payload))
 
     def close(self) -> None:
+        # S76/R2: поток пробы останавливается до закрытия телеметрии — отчёты
+        # последнего цикла не должны писать в уже завершённый sink.
+        monitor = self._capability_monitor()
+        if monitor is not None:
+            monitor.stop()
         close = getattr(self.container, "close", None)
         if callable(close):
             close()

@@ -381,6 +381,20 @@ class Settings(BaseSettings):
     db_topology: Literal["single", "split"] = "single"
     valkey_url: str
 
+    # --- Capability-check источника (S76/BL-067 1.5; ADR-013 §4.4, R7) ---
+    # Проба рубежа 5 на data-канале (`agent_ro`) при старте и периодически.
+    # Выключение — явный opt-out для стендов без внешнего источника; в проде
+    # True: иначе дрейф role-default/GRANT остаётся тихим (onboarding-kit §2).
+    capability_check_enabled: bool = True
+    # Период: 60 s — «дрейф виден в пределах минуты» против лишних соединений
+    # planner/data на проход; нижний предел 10 s защищает от случайного нуля
+    # и шторма проб (R2 canon-check S76).
+    capability_check_interval_s: int = Field(default=60, ge=10)
+    # Предел самой пробы (statement_timeout её сессии), не канон SQL-канала:
+    # 5 s < 30 s (`STATEMENT_TIMEOUT_S`) — проба дешевле запроса и не держит
+    # `close()` дольше connect_timeout (R5).
+    capability_check_timeout_s: float = Field(default=5.0, gt=0, le=30)
+
     # --- Neo4j (граф связей, ADR-003) ---
     neo4j_uri: str
     neo4j_user: str

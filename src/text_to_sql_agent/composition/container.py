@@ -39,6 +39,7 @@ from text_to_sql_agent.application.services.resolve_access_service import Resolv
 from text_to_sql_agent.application.services.validate_sql_node import make_validate_sql_node
 from text_to_sql_agent.application.services.validate_sql_service import ValidateSqlService
 from text_to_sql_agent.application.use_cases.answer_question import AnswerQuestion
+from text_to_sql_agent.composition.capability import CapabilityMonitor
 from text_to_sql_agent.composition.graph_sync_runner import GraphSyncRunner
 from text_to_sql_agent.composition.trace_finalizer_runner import (
     RunFinalizer,
@@ -61,6 +62,7 @@ from text_to_sql_agent.infrastructure.observability.pg_eval_metrics_reader impor
 from text_to_sql_agent.infrastructure.observability.pg_trace_writer import PgTraceWriter
 from text_to_sql_agent.infrastructure.persistence.dev_token_auth import DevTokenAuth
 from text_to_sql_agent.infrastructure.persistence.edge_proposal_store import PgEdgeProposalStore
+from text_to_sql_agent.infrastructure.persistence.pg_capability_probe import PgCapabilityProbe
 from text_to_sql_agent.infrastructure.persistence.pg_catalog_revision import PgCatalogRevision
 from text_to_sql_agent.infrastructure.persistence.pg_columns_catalog import PgColumnsCatalog
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
@@ -100,6 +102,10 @@ class Container:
     # Интроспекция колонок (S71/BL-067 0.3): отдельный порт data plane; канал
     # каталога и схема — каталог и ревизия читают один срез (R5/S75 R1)
     columns_catalog: ColumnsCatalog
+    # Capability-check источника (S76/BL-067 1.5, R1): проба — инфраструктурный
+    # адаптер (data-канал), координатор — composition (поток/события/гейт)
+    capability_probe: Any
+    capability_monitor: CapabilityMonitor
     resolve_access_service: ResolveAccessService
     # Писатель трейса (S49/feat-026, BL-021): None — DB-канал выключен Settings;
     # присутствие наружу — тесты wiring/интеграционные проверки
@@ -162,6 +168,7 @@ def build_container(
     permission_store: PermissionStore | None = None,
     catalog_revision: CatalogRevision | None = None,
     columns_catalog: ColumnsCatalog | None = None,
+    capability_probe: Any | None = None,
     checkpointer: object | None = None,
     clarify_service: ClarifyService | None = None,
     diagnose_service: DiagnoseService | None = None,
@@ -194,6 +201,8 @@ def build_container(
     канал каталога (single: planner; split: `AGENT_CATALOG_DSN`), пин R5).
     `columns_catalog` — инъекция фейка интроспекции колонок (S71/BL-067 0.3;
     None → PgColumnsCatalog на том же канале каталога и схеме — один срез).
+    `capability_probe` — инъекция фейка пробы способностей источника (S76/BL-067
+    1.5; None → PgCapabilityProbe: data-канал agent_ro, allowlist — planner/control).
 
     `tracer_sinks` — дополнительные приёмники событий (S18: OTel-спаны и
     JSON-логи) в порядке цепочки; `run_finalizers` — приёмники снимка
@@ -335,6 +344,20 @@ def build_container(
     # каталога и схема из Settings (пин R5); source — R9 (один data plane).
     columns_catalog = columns_catalog or PgColumnsCatalog(
         catalog_dsn, world_schema=settings.world_schema
+    )
+    # Capability-check (S76/BL-067 1.5, R1/R6): data-канал — agent_ro, allowlist —
+    # реестр на control (planner); проба «как видит исполнитель», не сервисный DSN.
+    capability_probe = capability_probe or PgCapabilityProbe(
+        settings.agent_ro_dsn.get_secret_value(),
+        allowlist_provider=permission_store.data_catalog,
+        world_schema=settings.world_schema,
+        statement_timeout_s=settings.capability_check_timeout_s,
+    )
+    capability_monitor = CapabilityMonitor(
+        capability_probe,
+        tracer,
+        enabled=settings.capability_check_enabled,
+        interval_s=settings.capability_check_interval_s,
     )
     resolve_access_service = ResolveAccessService(permission_store)
     # Identity (S05 + S53): адаптер выбирается настройкой AUTH_PROVIDER; jwt без
@@ -481,6 +504,8 @@ def build_container(
         permission_store=permission_store,
         catalog_revision=catalog_revision,
         columns_catalog=columns_catalog,
+        capability_probe=capability_probe,
+        capability_monitor=capability_monitor,
         resolve_access_service=resolve_access_service,
         checkpointer=checkpointer,
         fsm_runner=fsm_runner,

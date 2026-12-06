@@ -37,10 +37,12 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
+from text_to_sql_agent.application.services.s9_messages import CAPABILITY_FAILED_MESSAGE
 from text_to_sql_agent.composition.answer_contract import (
     API_BOUNDARY_ERROR_CODE,
     API_BOUNDARY_ERROR_MESSAGE,
     API_BOUNDARY_FAIL_EVENT,
+    CAPABILITY_FAILED_CODE,
     GRAPH_NODE_EVENT,
     GUARDRAIL_BLOCK_EVENT,
     RATE_LIMITED_EVENT,
@@ -157,6 +159,11 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
     async def ask(payload: AskRequest, request: Request) -> Any:
         active = _runtime(request)
         user_id = _verified_user(active, request)
+        # Capability-check (S76/R3): FAIL источника — отказ до гвардов/слота/графа;
+        # identity уже проверена, деталь проверки пользователю не раскрывается.
+        blocked = _capability_rejection(active)
+        if blocked is not None:
+            return blocked
         # Guardrails — до слота: отказ не занимает слот и не запускает граф.
         question = active.sanitize_input(payload.question)
         rejection = _guard_rejection(active, user_id=user_id, text=question)
@@ -188,6 +195,10 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
     ) -> Any:
         active = _runtime(request)
         user_id = _verified_user(active, request)
+        # Capability-check (S76/R3): отказ источника — до гвардов/чекпоинта/слота.
+        blocked = _capability_rejection(active)
+        if blocked is not None:
+            return blocked
         # Порядок R1 canon-check S51: identity → санитайзер → длина → бакет →
         # владелец (404) → слот. Бакет ограничивает и чтение чекпоинта.
         answer = active.sanitize_input(payload.answer)
@@ -224,6 +235,20 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
 
 def _runtime(request: Request) -> AppRuntime:
     return request.app.state.runtime
+
+
+def _capability_rejection(runtime: AppRuntime) -> JSONResponse | None:
+    """FAIL обязательной проверки источника → 503 до слота (S76/R3).
+
+    UNKNOWN/сбой пробы гейт не включает (fail-open наблюдаемости); сообщение —
+    фиксированный S9-текст, какая проверка упала — только в трейсе.
+    """
+    if not runtime.capability_blocked():
+        return None
+    return JSONResponse(
+        status_code=503,
+        content={"code": CAPABILITY_FAILED_CODE, "message": CAPABILITY_FAILED_MESSAGE},
+    )
 
 
 def _verified_user(runtime: AppRuntime, request: Request) -> str:

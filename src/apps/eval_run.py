@@ -35,6 +35,7 @@ from apps.eval_report import (
 )
 from apps.eval_verifier import verify_gold_against_state
 from text_to_sql_agent.application.ports.eval_metrics import TraceMetricsRecord
+from text_to_sql_agent.application.services.s9_messages import CAPABILITY_FAILED_MESSAGE
 from text_to_sql_agent.application.services.validate_sql_service import (
     SqlAuditError,
     build_sql_audit,
@@ -387,6 +388,12 @@ def main(argv: list[str] | None = None) -> int:
     tokens = env.dev_tokens
     questions = _select_questions(dataset, args.ids)
     container = env.container
+    # Capability-check (S76/R3): FAIL источника — весь набор не прогоняется
+    # (источник не read-only/без timeout — исполнение небезопасно и бессмысленно).
+    monitor = getattr(container, "capability_monitor", None)
+    if monitor is not None and monitor.blocks_run():
+        print(CAPABILITY_FAILED_MESSAGE, file=sys.stderr)
+        return 2
     try:
         if container.eval_metrics_reader is None:
             print("читатель метрик eval (agent_analytics) не собран", file=sys.stderr)

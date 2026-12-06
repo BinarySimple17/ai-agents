@@ -192,6 +192,36 @@ def test_split_routes_catalog_to_data_plane_scope_stays_control(tmp_path) -> Non
     assert container.permission_store._planner_dsn == planner_dsn  # noqa: SLF001
 
 
+class _StubCapabilityProbe:
+    """Двойник пробы S76: атрибуты сборки + пустой отчёт без БД."""
+
+    def probe(self):  # сигнатура адаптера; отчёт в тестах не нужен
+        raise AssertionError("unit-тест не должен запускать пробу")
+
+
+def test_capability_probe_wired_to_data_channel_and_planner_allowlist(tmp_path) -> None:
+    """S76/R6: проба — под agent_ro, allowlist — реестр под planner (control)."""
+    settings = _settings(tmp_path)
+    container = build_container(settings, checkpointer=_mem_ckpt())
+    probe = container.capability_probe
+    assert probe._ro_dsn == settings.agent_ro_dsn.get_secret_value()  # noqa: SLF001
+    assert probe._allowlist_provider == container.permission_store.data_catalog  # noqa: SLF001
+    assert probe._world_schema == settings.world_schema  # noqa: SLF001
+    assert probe._statement_timeout_s == settings.capability_check_timeout_s  # noqa: SLF001
+    # Сборка ничего не пробует (ленивый контур, S00 правило 7) и не стартует поток
+    assert container.capability_monitor.latest is None
+    assert container.capability_monitor.enabled is settings.capability_check_enabled
+
+
+def test_capability_probe_injected(tmp_path) -> None:
+    # S76: инъекция фейка пробы — юнит-тесты wiring/гейта без БД (прецедент S70/S71)
+    probe = _StubCapabilityProbe()
+    container = build_container(
+        _settings(tmp_path), capability_probe=probe, checkpointer=_mem_ckpt()
+    )
+    assert container.capability_probe is probe
+
+
 def test_non_public_world_schema_fails_fast(tmp_path) -> None:
     # canon-check S70 (blocker): исполнитель не квалифицирует таблицы/search_path —
     # непубличная схема дала бы валидацию X.t при исполнении public.t; отказ сборки

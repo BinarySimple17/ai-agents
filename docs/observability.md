@@ -1,6 +1,11 @@
 # Observability — наблюдаемость Text-to-SQL Agent
 
-- **Статус:** Принято v1.16 (2026-12-06 — S70/BL-067 0.4: событие
+- **Статус:** Принято v1.17 (2026-12-06 — S76/BL-067 1.5: capability-check
+  источника — события `capability.check` (старт/смена вердикта), `capability.fail`
+  (WARN), `capability.unavailable` (сбой пробы); `/readyz` дополнен статусом
+  `capability` (FAIL → 503); payload без DSN/текста исключений; R2 — проба
+  периодическая (daemon-цикл), спана вне прогона нет).
+  v1.16 (2026-12-06 — S70/BL-067 0.4: событие
   `catalog.revision` — ревизия каталога мира A′: `information_schema.columns`
   в скоупе `agent_data_sources` под ролью планировщика и схемой Settings;
   проба в '*'-сцене `validate_sql`, вердикт не меняет).
@@ -137,6 +142,13 @@ CLI); логи uvicorn идут в тот же root-handler (uvicorn запус�
   уровнем `WARNING`; поле `detail` (сырой текст БД/SQL из `error`) в JSON-лог
   stdout **не выводится** — только класс дефекта (security §3/A7); оператору
   он доступен в JSONL-трейсе и `query_trace`.
+- **Capability-check источника (S76/BL-067 1.5):** `capability.check` — INFO-снимок
+  при старте и смене вердикта (не каждый цикл); `capability.fail` — WARNING при
+  переходе в FAIL обязательной проверки; `capability.unavailable` — сбой самой пробы
+  (UNKNOWN, fail-open). Payload: `overall`, `checks` (имя→status), `reasons`
+  (имя→код), `details` (числа/имена таблиц схемы мира), `failed` (имена FAIL);
+  DSN/пароля и текста исключений нет (security §2.1). Событие живёт вне прогона —
+  OTel-спан не создаётся (`run is None`), JSON-лог/JSONL — да.
 - **Guardrails (S51/feat-028):** имя события — `guardrail_block` без суффикса
   (S18 маппит «событие Tracer → инструмент» по имени); запись
   `guardrail_block(injection)` в security §3 — это **категория** payload'а, не имя.
@@ -328,7 +340,9 @@ cause-сигналы — дашборд/тикет, разбор на вехе. 
 - **`/livez`** — процесс жив (без зависимостей): дёшево, для перезапуска.
 - **`/readyz`** — PG и Valkey доступны (+ версия сборки в теле): для оркестратора;
   отдаёт тот же HTTP-сервер долгоживущего процесса — `agent-api` (построен S50,
-  BL-047/ADR-012). С S54 оба endpoint'а — внутренние: дверь Envoy отвечает на них
+  BL-047/ADR-012). С S76 — ещё `capability` (статусы проверок источника): FAIL
+  обязательной проверки → 503, UNKNOWN — готовность не блокирует; причины — в
+  трейсе, тело — только статусы. С S54 оба endpoint'а — внутренние: дверь Envoy отвечает на них
   404, ими пользуются healthcheck контейнера/оркестратора, не браузер. Свои
   healthchecks — у всех контейнеров профиля `gateway` (`frontend` — `/login`,
   `auth` — `/auth/livez`, `agent-api` — `/livez`, `envoy` — `envoy --mode validate`).

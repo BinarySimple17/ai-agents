@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Text-to-SQL Agent API
-  version: 1.3.0
+  version: 1.4.0
   summary: Синхронный HTTP-вход агента (этап V5) — SSE-прогон FSM и служебные маршруты
   description: |
     Контракт `agent-api` v1 (feat-027, S50; BL-047 этап 1, D-045/ADR-012).
@@ -64,8 +64,9 @@ info:
     `outcome: fail` (catch-all, BL-047); событие `error` остаётся для случая,
     когда построить контракт уже нельзя. Исходы FSM (`rejected`/`degrade`/
     `clarification`) — валидные ответы `200`, а не HTTP-ошибки. `503` —
-    только занятость слота прогона до открытия потока; сбои зависимостей
-    внутри прогона — всегда `result`.
+    занятость слота прогона **или** FAIL обязательной проверки источника
+    (capability-check, S76/R3; `code: capability_failed`) — оба до открытия
+    потока; сбои зависимостей внутри прогона — всегда `result`.
 
     ## Версионирование
 
@@ -98,9 +99,10 @@ paths:
       description: |
         Запускает FSM для verified identity. Прогон ограничен FSM-гвардом
         (`fsm_deadline_s`), а не таймаутом HTTP-границы. Порядок: verify
-        identity → санитайзер I2 → лимит длины I1 → rate limit per user →
-        слот прогона → запуск (отказ гварда не запускает граф и не занимает
-        слот). События из sink-трейсера: `status` на входе содержательных
+        identity → capability-check источника (FAIL → 503 `capability_failed`,
+        S76/R3) → санитайзер I2 → лимит длины I1 → rate limit per user →
+        слот прогона → запуск (отказ гварда/пробы не запускает граф и не
+        занимает слот). События из sink-трейсера: `status` на входе содержательных
         узлов (`graph.node`), `step` — телеметрия входа/выхода и панелей
         (белый список, v1.3.0), `clarify` — пауза, `result` — терминальный
         контракт.
@@ -159,7 +161,7 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
         "503":
-          $ref: "#/components/responses/RunSlotBusy"
+          $ref: "#/components/responses/ServiceUnavailable"
   /ask/{thread_id}/resume:
     post:
       tags: [run]
@@ -172,9 +174,10 @@ paths:
         утечки `status`); неизвестный или истёкший чекпоинт неразличимы →
         `200` + `result{outcome: clarification}` (синтез раннера, S08).
         `403` не используется: отказ не раскрывает существование (security §3).
-        Порядок: verify identity → санитайзер I2 → лимит длины I1 → rate limit
-        per user → владелец сессии (`404`) → слот прогона; отказ гварда не
-        запускает граф и не читает чекпоинт.
+        Порядок: verify identity → capability-check источника (FAIL → 503,
+        S76/R3) → санитайзер I2 → лимит длины I1 → rate limit per user →
+        владелец сессии (`404`) → слот прогона; отказ гварда/пробы не запускает
+        граф и не читает чекпоинт.
       parameters:
         - name: thread_id
           in: path
@@ -224,7 +227,7 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
         "503":
-          $ref: "#/components/responses/RunSlotBusy"
+          $ref: "#/components/responses/ServiceUnavailable"
   /livez:
     get:
       tags: [ops]
@@ -242,10 +245,12 @@ paths:
     get:
       tags: [ops]
       operationId: readiness
-      summary: Готовность — PG и Valkey доступны
+      summary: Готовность — PG, Valkey и capability источника
       description: |
         Зависимости проверяются только здесь, не в `/livez` (observability §5):
-        перезапуск не лечит недоступный PG. Ответ 503 — не готов.
+        перезапуск не лечит недоступный PG. С S76 — capability источника:
+        FAIL обязательной проверки (`capability.status: fail`) — 503; UNKNOWN
+        (в т.ч. сбой пробы) готовность не блокирует. Ответ 503 — не готов.
       security: []
       responses:
         "200":
@@ -255,7 +260,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/Readiness"
         "503":
-          description: Хотя бы одна зависимость недоступна
+          description: |
+            Хотя бы одна зависимость недоступна или FAIL обязательной проверки
+            capability источника (S76/R3)
           content:
             application/json:
               schema:
@@ -348,21 +355,30 @@ components:
           example:
             code: internal_error
             message: внутренняя ошибка API
-    RunSlotBusy:
+    ServiceUnavailable:
       description: |
-        Слот прогона занят (один прогон на процесс — ADR-012). До заголовков
-        потока; повторить после `Retry-After`.
+        До заголовков потока: (а) слот прогона занят (`code: run_slot_busy`,
+        один прогон на процесс — ADR-012; повторить после `Retry-After`) или
+        (б) FAIL обязательной проверки источника (`code: capability_failed`,
+        S76/R3 — источник не read-only/без timeout/с лишними грантами; деталь
+        проверки — в операторском трейсе, `capability.fail`).
       headers:
         Retry-After:
           schema: {type: integer}
-          description: Секунды до повтора
+          description: Секунды до повтора (только для `run_slot_busy`)
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
-          example:
-            code: run_slot_busy
-            message: процесс занят другим прогоном — повторите позже
+          examples:
+            run_slot_busy:
+              value:
+                code: run_slot_busy
+                message: процесс занят другим прогоном — повторите позже
+            capability_failed:
+              value:
+                code: capability_failed
+                message: источник данных не прошёл проверку безопасности — повторите запрос позже
     RateLimited:
       description: |
         Превышен rate limit per user (token bucket `RATE_LIMIT_USER` в памяти
@@ -687,6 +703,26 @@ components:
             type: string
             enum: [ok, unavailable]
           description: Статус зависимостей (`postgres`, `valkey`)
+        capability:
+          type: object
+          additionalProperties: false
+          required: [status, checks]
+          description: |
+            Capability-check источника (S76/R3): только статусы, причины — в
+            трейсе (`capability.check|fail|unavailable`). FAIL обязательной
+            проверки → `status: not_ready`; UNKNOWN готовность не блокирует.
+          properties:
+            status:
+              type: string
+              enum: [pass, fail, unknown]
+            checks:
+              type: object
+              additionalProperties:
+                type: string
+                enum: [pass, fail, unknown]
+              description: |
+                Имена проверок: `read_only`, `write_privileges`, `timeout`,
+                `grants`, `rls`, `role_attributes`, `search_path`
         version:
           type: string
           description: Версия сборки/приложения
@@ -695,4 +731,14 @@ components:
         checks:
           postgres: ok
           valkey: ok
+        capability:
+          status: pass
+          checks:
+            read_only: pass
+            write_privileges: pass
+            timeout: pass
+            grants: pass
+            rls: pass
+            role_attributes: pass
+            search_path: pass
         version: "0.1.0"

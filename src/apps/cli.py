@@ -24,6 +24,7 @@ import uuid
 
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
 from text_to_sql_agent.application.ports.vector_store import DocKind, KnowledgeDocument
+from text_to_sql_agent.application.services.s9_messages import CAPABILITY_FAILED_MESSAGE
 from text_to_sql_agent.composition.answer_contract import (
     build_answer_contract,
     render_answer_lines,
@@ -161,6 +162,13 @@ def _run_fsm(container: Container, question: str, *, token: str) -> int:
     except AuthenticationError as exc:
         print("Исход: rejected")
         print("Ошибка: " + str(exc))
+        return 1
+    # Capability-check (S76/R3): FAIL источника — отказ до LLM/SQL; отчёт снят
+    # один раз в build_cli_process (без потока, R2).
+    monitor = getattr(container, "capability_monitor", None)
+    if monitor is not None and monitor.blocks_run():
+        print("Исход: fail")
+        print("Ошибка: " + CAPABILITY_FAILED_MESSAGE)
         return 1
     thread_id = uuid.uuid4().hex  # сессия checkpointer'а: run и resume — один id
     result = container.answer_question.run(question, user_id=user_id, thread_id=thread_id)

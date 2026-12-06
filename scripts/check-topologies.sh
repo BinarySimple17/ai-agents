@@ -21,6 +21,7 @@ SUBSET=(
     src/tests/integration/test_execute_sql.py
     src/tests/integration/test_source_registry.py
     src/tests/integration/test_catalog_revision.py
+    src/tests/integration/test_capability_check.py
 )
 
 run_single() {

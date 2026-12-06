@@ -28,6 +28,7 @@ from typing import Any
 
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_API_BOUNDARY_FAIL,
+    EVENT_CAPABILITY_FAIL,
     EVENT_GUARDRAIL_BLOCK,
     EVENT_LLM_BREAKER_OPEN,
     EVENT_LLM_BUDGET_STOP,
@@ -62,6 +63,7 @@ _WARNING_EVENTS = frozenset(
         EVENT_TRACE_WRITE_FAILED,
         EVENT_RATE_LIMITED,
         EVENT_GUARDRAIL_BLOCK,
+        EVENT_CAPABILITY_FAIL,
         EVENT_API_BOUNDARY_FAIL,
         EVENT_SESSION_OWNER_REJECTED,
         # суффикс `_unavailable` (подчёркивание) — не покрыт эвристикой ниже.

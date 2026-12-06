@@ -107,6 +107,20 @@ EVENT_VALIDATE_SQL_UNAVAILABLE = "validate_sql.unavailable"
 # payload: catalog_revision, tables_count; константа ключа — PAYLOAD_CATALOG_REVISION.
 EVENT_CATALOG_REVISION = "catalog.revision"
 PAYLOAD_CATALOG_REVISION = "catalog_revision"
+# Capability-check источника (S76/BL-067 1.5, R11): честный статус рубежа 5 на
+# внешнем источнике. `capability.check` — INFO-снимок на старте и при смене
+# вердикта (не каждый цикл); `capability.fail` — WARNING при FAIL обязательной
+# проверки; `capability.unavailable` — сбой самой пробы. payload: overall,
+# checks (имя→статус), reasons (имя→код), details (безопасные числа/имена),
+# failed (имена FAIL). Текста DSN/пароля в payload нет (observability §2.2).
+EVENT_CAPABILITY_CHECK = "capability.check"
+EVENT_CAPABILITY_FAIL = "capability.fail"
+EVENT_CAPABILITY_UNAVAILABLE = "capability.unavailable"
+PAYLOAD_OVERALL = "overall"
+PAYLOAD_CHECKS = "checks"
+PAYLOAD_REASONS = "reasons"
+PAYLOAD_DETAILS = "details"
+PAYLOAD_FAILED = "failed"
 # FSM diagnose_error (S14): вердикт разбора (класс/подсказка в state.diagnosis,
 # futile → degrade без ретрая — ADR-005) + сбой разбора (шлюз/M1 — ретрай не
 # назначается, деталь оператору); payload факты (error_class/retry_futile/

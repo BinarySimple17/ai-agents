@@ -132,6 +132,20 @@ def test_load_ok_defaults_and_mapping(clean_env):
     # Не-секретные операционные параметры — единственные с дефолтом в коде
     assert settings.llm_request_timeout_s == 15.0
     assert settings.trace_jsonl_path == Path(".harness/traces/trace.jsonl")
+    # S76/BL-067 1.5: проба источника включена, период 60 s, предел пробы 5 s
+    assert settings.capability_check_enabled is True
+    assert settings.capability_check_interval_s == 60
+    assert settings.capability_check_timeout_s == 5.0
+
+
+def test_capability_check_bounds(clean_env):
+    """R2/R5: период не меньше 10 s, предел пробы не выше канона SQL-канала (30 s)."""
+    _set_required(clean_env, CAPABILITY_CHECK_INTERVAL_S="5")
+    with pytest.raises(ValidationError, match="capability_check_interval_s"):
+        load_settings()
+    _set_required(clean_env, CAPABILITY_CHECK_TIMEOUT_S="31")
+    with pytest.raises(ValidationError, match="capability_check_timeout_s"):
+        load_settings()
 
 
 def test_secret_never_leaks_into_repr(clean_env):

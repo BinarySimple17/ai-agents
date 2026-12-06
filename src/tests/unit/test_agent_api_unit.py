@@ -19,11 +19,21 @@ import apps.agent_api as agent_api_module
 from apps.agent_api import _start_run, create_app
 from tests.unit.fakes import RecordingTracer
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
+from text_to_sql_agent.application.services.s9_messages import CAPABILITY_FAILED_MESSAGE
 from text_to_sql_agent.application.use_cases.answer_question import FSMResult
+from text_to_sql_agent.composition.capability import CapabilityMonitor
 from text_to_sql_agent.composition.runtime import AppRuntime
 from text_to_sql_agent.config.settings import Settings
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.observability.sse_sink_tracer import SseSinkTracer
+from text_to_sql_agent.infrastructure.persistence.pg_capability_probe import (
+    ALL_CHECKS,
+    CHECK_READ_ONLY,
+    CHECK_RLS,
+    CapabilityCheck,
+    CapabilityReport,
+    CapabilityStatus,
+)
 
 _TOKEN = "dev-analyst-token"
 _USER = "u_analyst"
@@ -201,6 +211,33 @@ def _result(
     state: dict[str, Any] | None = None,
 ) -> FSMResult:
     return FSMResult(outcome=outcome, state=state or {}, thread_id=thread_id)
+
+
+class _FixedProbe:
+    """Проба с заданным отчётом (S76/R3: тесты гейта без БД)."""
+
+    def __init__(self, report: CapabilityReport) -> None:
+        self._report = report
+
+    def probe(self) -> CapabilityReport:
+        return self._report
+
+
+def _capability_monitor(status: CapabilityStatus) -> CapabilityMonitor:
+    """Монитор с готовым отчётом; обязательные проверки — `status`, RLS — UNKNOWN."""
+    report = CapabilityReport(
+        tuple(
+            CapabilityCheck(
+                name,
+                CapabilityStatus.UNKNOWN if name == CHECK_RLS else status,
+                "ok",
+            )
+            for name in ALL_CHECKS
+        )
+    )
+    monitor = CapabilityMonitor(_FixedProbe(report), RecordingTracer(), interval_s=60)
+    monitor.refresh()
+    return monitor
 
 
 def _events(body: str) -> list[dict[str, Any]]:
@@ -716,3 +753,69 @@ def test_cli_fail_without_text_prints_fixed_message(capsys: pytest.CaptureFixtur
     out = capsys.readouterr().out
     assert code == 1
     assert "Ошибка: фиксированный текст" in out
+
+
+# --- Capability-check источника (S76/R3): гейт до слота/LLM/SQL ---
+
+
+def test_ask_blocked_by_capability_fail_refuses_before_graph(tmp_path) -> None:
+    runtime, container = _runtime(tmp_path, [_result("done")])
+    container.capability_monitor = _capability_monitor(CapabilityStatus.FAIL)
+    client = TestClient(create_app(runtime=runtime))
+    response = client.post("/ask", json={"question": "вопрос"}, headers=_auth())
+    assert response.status_code == 503
+    assert response.json() == {
+        "code": "capability_failed",
+        "message": CAPABILITY_FAILED_MESSAGE,
+    }
+    assert container.answer_question.calls == []  # граф не запускался
+    # Слот не занят отказом: следующий прогон может стартовать
+    assert runtime.try_acquire_run() is True
+    runtime.release_run()
+
+
+def test_resume_blocked_by_capability_fail_skips_checkpoint(tmp_path) -> None:
+    runtime, container = _runtime(tmp_path, [_result("done")], owners={"thread-1": _USER})
+    container.capability_monitor = _capability_monitor(CapabilityStatus.FAIL)
+    client = TestClient(create_app(runtime=runtime))
+    response = client.post("/ask/thread-1/resume", json={"answer": "ответ"}, headers=_auth())
+    assert response.status_code == 503
+    assert response.json()["code"] == "capability_failed"
+    assert container.fsm_runner.calls == []  # владелец чекпоинта не читался
+
+
+def test_readyz_fail_is_503_with_capability_status(tmp_path) -> None:
+    runtime, container = _runtime(tmp_path, [])
+    container.capability_monitor = _capability_monitor(CapabilityStatus.FAIL)
+    client = TestClient(create_app(runtime=runtime))
+    response = client.get("/readyz")
+    assert response.status_code == 503
+    body = response.json()
+    assert body["status"] == "not_ready"
+    assert body["capability"]["status"] == "fail"
+    assert body["capability"]["checks"][CHECK_READ_ONLY] == "fail"
+
+
+def test_readyz_unknown_does_not_block(tmp_path) -> None:
+    # R3: сбой/неопределимость пробы (UNKNOWN) — fail-open наблюдаемости.
+    runtime, container = _runtime(tmp_path, [])
+    container.capability_monitor = _capability_monitor(CapabilityStatus.UNKNOWN)
+    client = TestClient(create_app(runtime=runtime))
+    response = client.get("/readyz")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ready"
+    assert body["capability"]["status"] == "unknown"
+
+
+def test_cli_blocked_by_capability_fail_refuses_without_run(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from apps.cli import _run_fsm
+
+    container = _CliContainer(_result("done"))
+    container.capability_monitor = _capability_monitor(CapabilityStatus.FAIL)
+    code = _run_fsm(container, "вопрос", token=_TOKEN)  # type: ignore[arg-type]
+    out = capsys.readouterr().out
+    assert code == 1
+    assert CAPABILITY_FAILED_MESSAGE in out
