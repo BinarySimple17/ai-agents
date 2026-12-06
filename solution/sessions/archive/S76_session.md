@@ -164,6 +164,9 @@ grep -n '"id": "feat-036"' -A 12 feature_list.json | grep state   # passing
     `capability.check overall=pass` в логах `agent-api` (7/7 проверок PASS, RLS 7/7).
     `make verify-feature F=feat-036` → passing.
 - Отклонения от плана:
+  - Работа закоммичена напрямую в `feature/db-separate`; отдельная ветка
+    `feat-036-capability-check` не создавалась — отклонение от правила 1 плана
+    (гейты, тесты и содержимое не затронуты; ветка не пушена).
   - Поведенческие DML/`pg_sleep`-пробы kit заменены декларативными (`current_setting`,
     `has_table_privilege`, `pg_settings`, каталог) — R4/R5 ARCH-GATE: периодика не должна
     писать ERROR в журнал источника; RLS — по наблюдению (R7), колонки реестра «заявлен» нет.
