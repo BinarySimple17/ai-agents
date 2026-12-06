@@ -68,7 +68,7 @@
 | [adr/ADR-010](adr/ADR-010-observability-stack.md) | live-наблюдаемость: OTel SDK → Jaeger (трейсы) + Prometheus (скрейп /metrics `agent-api:8000`) → Grafana; OTLP/HTTP, sink событий, compose-профили; Loki + Alloy — логи, `trace_id` ↔ Jaeger, `app-logs` (v1.6, S68) | принято v1.6 |
 | [adr/ADR-011](adr/ADR-011-external-sap-datasource.md) | внешний источник SAP: OAuth за AuthProvider; QuerySpec → ручка на ABAP строит Open SQL и проверяет права | принято v1.2 |
 | [adr/ADR-012](adr/ADR-012-topology-entry-sync-api.md) | топология входа: V5 — синхронный `agent-api` (SSE, `/metrics`) + frontend/auth/Envoy как этап; очередь+воркеры — целевая по триггерам; local-first (D-020) | принято v1.3 |
-| [adr/ADR-013](adr/ADR-013-db-separation.md) | разделение control plane / data plane: топология двух БД принята, реализация волнами 0–3 после ДЗ-06 (BL-067) | принято 2026-12-02 |
+| [adr/ADR-013](adr/ADR-013-db-separation.md) | разделение control plane / data plane: топология двух БД принята, реализация волнами 0–3 после ДЗ-06 (BL-067); §4a — переходный режим `DB_TOPOLOGY` и cutover | принято v1.1 |
 | [diagrams/c4-l1-context.md](diagrams/c4-l1-context.md) | системный контекст (as-is-интерфейс — CLI + веб-вход через Envoy) | принято v1.5 |
 | [diagrams/c4-l2-container.md](diagrams/c4-l2-container.md) | контейнеры: as-is MVP на compose / построенный V5 (Envoy + frontend/auth/agent-api) / целевой N1 (agent-worker arq, k8s, NetworkPolicy — не построены), Data Plane + Observability Plane | принято v2.6 |
 | [diagrams/c4-l3-agent.md](diagrams/c4-l3-agent.md) | внутреннее устройство агента (15 узлов, k путей + ранжирование, M1, Reason = краткий план) | принято v1.8 |
