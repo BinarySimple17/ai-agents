@@ -1,6 +1,6 @@
 # S75 — BL-067 волна 1 (1.4): второй PG, split-профиль, обе топологии в тестах
 
-Этап: V6 (выпускная) — волна 1 BL-067 | Владелец: агент | Зависимости: S74 | Оценка: 2,5 | Статус: ◐ в работе
+Этап: V6 (выпускная) — волна 1 BL-067 | Владелец: агент | Зависимости: S74 | Оценка: 2,5 | Статус: ✅ 2026-12-06
 Фичи: feat-036 — BL-067 волна 0+1: антисцепки, карта DSN, две истории Alembic, реестр источников, split-стенд; их dependencies уже в passing
 Роль по фиче: продолжает feat-036 — промежуточная, фича остаётся active
 
@@ -166,7 +166,7 @@ make hw06-smoke                                                  # single зел
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ needs-decision (architect canon-check, 2026-12-06) → рулинги R1–R8 приняты до кода: канал каталога `AGENT_CATALOG_DSN` (R1), профиль `split` в базовом compose + сеть `business` (R2), split-шаг CI (R3), контейнерные DSN/`.env.split` (R4), split-миграции и fail-closed `db_migrate` (R5), `check-topologies` как критерий обеих топологий (R6), режимы smoke (R7), синк канона в коммите с кодом (R8). Findings закрываются реализацией R1–R8.
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ Ready to merge: Yes, 0C/0I/6M (scoped re-review после фикс-волны) — 1738f90..53e6abb; первые 2 Important закрыты фиксами (split-роли по плоскостям + unit-пин, AGENTS-гейт), Minor 1–5 закрыты, остаток → BL-096
 
 ## Отчёт по сессии (заполняется по факту)
 
@@ -191,7 +191,7 @@ make hw06-smoke                                                  # single зел
   - **Task 3 (CI/смок/канон):** CI — split-шаг в существующей job (только `milestone/**`);
     `hw06-smoke.sh` — `HW06_SMOKE_TOPOLOGY=single|split|both`; синк канона — ADR-013 v1.2,
     ADR-005 v1.11, ADR-003 v2.3, security §5, c4-l2, ARCHITECTURE, план §2.2/§5, `.env.example`.
-  - **Evidence:** коммит `e78e788`; `./init.sh` EXIT=0 — 1497 passed, 2 skipped; `make check-topologies` EXIT=0
+  - **Evidence:** коммиты `e78e788` + review fixes `53e6abb`; `./init.sh` EXIT=0 — 1499 passed, 2 skipped; `make check-topologies` EXIT=0
     (single 74 passed + 1 split-only skip, split 75 passed); `make hw06-smoke` PASS в single
     (outcome=done, `query_trace` ok) и split (то же через business-PG); `docker compose config -q`
     и `--profile split config -q` — OK; контракты импортов 10/0.
@@ -215,7 +215,10 @@ make hw06-smoke                                                  # single зел
   каталога/бизнес-DSN, `infra-up --wait` (гонка старта), `PgColumnsCatalog` →
   `catalog_dsn`, гард `infra-gateway-up` читает `.env`, chmod +x новых скриптов,
   trailing space. Не закрыты (BL-096): отступы тела `run_checks` (heredoc-риск),
-  минимизация `x-app-env` двери.
+  минимизация `x-app-env` двери. Scoped re-review: **Yes 0C/0I/6M** (диапазон
+  `1738f90..53e6abb`); Minor 1–5 (комментарий/единый источник списка ролей,
+  симметрия guard'ов split-env, `${DATA_PORT}` в сообщении, docstring
+  composition) закрыты, п.6 — этот отчёт.
 - Перенесено в другие сессии:
   - S76 — 1.5 capability-check источника с честным статусом в трейсе (план §4).
   - CI split-шаг в рантайме не исполнялся: CI триггерится только `milestone/**`; локальный
