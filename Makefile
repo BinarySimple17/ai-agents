@@ -1,5 +1,5 @@
 # Makefile — все операции репозитория одной командой (см. AGENTS.md).
-# Стек: Python 3.13 + uv; инфраструктура — docker compose (PostgreSQL pgvector+AGE, Valkey).
+# Стек: Python 3.13 + uv; инфраструктура — docker compose (PostgreSQL + pgvector).
 
 SHELL := /bin/bash
 
@@ -34,7 +34,12 @@ dev:
 	@test -n "$(Q)" || { echo 'Usage: make dev Q="бизнес-вопрос"'; exit 2; }
 	uv run python -m apps.cli "$(Q)"
 
-# --- Инфраструктура (PostgreSQL pgvector+AGE, Valkey) ---
+# Индексация кураторских знаний в pgvector (S06, feat-006): DDL/связи/глоссарий/few-shot;
+# идемпотентно по source_ref — повторный запуск обновляет, не дублирует
+index-knowledge:
+	uv run --env-file .env python -m apps.index_knowledge
+
+# --- Инфраструктура (PostgreSQL + pgvector) ---
 
 infra-up:
 	docker compose up -d --build
@@ -66,7 +71,7 @@ archive:
 
 # Ритуалы начала/конца сессии (см. AGENTS.md: Startup Workflow / End of Session)
 session-start:
-	@echo "Clock-in: 1) pwd  2) прочитать AGENTS.md  3) создать/проверить файл сессии (из TEMPLATE_session.md)  4) прочитать progress.md  5) выбрать ОДНУ фичу из feature_list.json  6) запустить make check"
+	@echo "Clock-in: 1) pwd  2) прочитать AGENTS.md  3) создать/проверить файл сессии (из TEMPLATE_session.md) и перевести шапку стартуемой сессии в «◐ в работе» — старт-гейт кусает только её (D-027)  4) прочитать progress.md  5) выбрать ОДНУ фичу из feature_list.json  6) запустить make check"
 	bash scripts/guard-subagents.sh --phase start
 
 session-end:

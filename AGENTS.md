@@ -27,11 +27,16 @@ Before writing code (session start / clock-in):
 1. Confirm working directory with `pwd`
 2. Read this file completely
 3. Read project docs if present: [архитектурный пакет](docs/arch-package.md) (порядок чтения и матрица «вопрос → документ»), [Architecture](docs/ARCHITECTURE.md), [Product](docs/PRODUCT.md), канон — [solution/sessions/S00_session.md](solution/sessions/S00_session.md)
-4. Create/verify the session file first (copy of `solution/sessions/TEMPLATE_session.md` under the session ID, per `solution/README.md` lifecycle), then run `./init.sh` to verify the environment is healthy — it includes the session-start gate (`scripts/guard-subagents.sh --phase start`, D-023): missing checkboxes are auto-added (`[FIX]`), and `make check` stays RED until the ARCH-GATE line is `✅ + evidence` or `N/A — reason`
+4. Create/verify the session file first (copy of `solution/sessions/TEMPLATE_session.md` under the session ID, per `solution/README.md` lifecycle), then run `./init.sh` to verify the environment is healthy — it includes the session-start gate (`scripts/guard-subagents.sh --phase start`, D-023/D-027): the gate bites only the session you START (header status flipped to `◐ в работе`; planned `[ ] не начата` sessions are skipped), auto-adds missing checkboxes (`[FIX]`), and `make check` stays RED until that session's ARCH-GATE line is `✅ + evidence` or a genuine `N/A — reason` (`N/A — сессия не начата` does not pass for a started session)
 5. Read `feature_list.json` to see current feature state
 6. Review recent commits with `git log --oneline -5`
 7. Read `progress.md` and `session-handoff.md` if present
-8. Architectural gate: if this session touches architecture (feature crossing module boundaries, new dependency, schema/ER change, unresolved design question) — dispatch the `architect` subagent in `canon-check` mode on the session plan before any code; compact dispatch only (plan path + question + canon pointers, no file dumps — it reads on demand); findings fixed or explicitly ruled before implementation starts; record the verdict in the session file's ARCH-GATE line (guard-enforced: `scripts/guard-subagents.sh` — start phase red-lines `make check` until the line is filled)
+8. Architectural gate (ARCH-GATE) — ритуал старта сессии, до любого кода:
+   - **Отметь старт в файле сессии**: статус шапки → «◐ в работе» и чекбокс старта в «Предусловиях» — именно это включает гейт (запланированные «[ ] не начата» он скипает);
+   - **canon-check**: сессия трогает архитектуру (границы модулей, новая зависимость, схема/ER, нерешённый дизайн-вопрос) → диспетчеризуй `architect` в режиме `canon-check` по плану сессии; компактная диспетчеризация (путь плана + вопрос + канон-указатели, без простыней — он читает по требованию);
+   - **запиши вердикт** в строку ARCH-GATE файла сессии: `✅ + verdict/evidence` либо внятный `N/A — причина` (например: границы модулей/зависимости/схема/ER не затрагиваются); «N/A — сессия не начата» у стартованной сессии не проходит;
+   - **findings fixed or explicitly ruled before implementation starts** — находки canon-check закрыты или явно решены (rulings) до первого код-коммита;
+   guard-enforced: `scripts/guard-subagents.sh --phase start` (внутри `./init.sh` / `make check`) держит `make check` красным, пока ARCH-GATE стартованной (◐) сессии не заполнен (D-023/D-027).
 
 If baseline verification is failing, repair that first — do not add new scope on a broken baseline.
 
@@ -48,6 +53,8 @@ If baseline verification is failing, repair that first — do not add new scope 
 
 - `main` — только версии продукта (release-срезы, теги `vX.Y.Z`). Прямые пуши запрещены — только через PR.
 - `dev` — интеграционная ветка разработки. Прямые пуши запрещены — только через PR.
+- `milestone/v2` — ветка вехи V2 (ДЗ-03): отпочкована от `dev`, живёт параллельно, пока V1 (ДЗ-02) не сдана и не принята. Рабочие ветки для V2 почкуются от `milestone/v2` и мержатся в неё напрямую; сама `milestone/v2` никуда не сливается (`dev`/`main`) без явной команды владельца — после приёмки V1 реинтеграция через PR (D-024). Хотфиксы V1 — по-прежнему рабочая ветка от `dev` → PR → `dev`.
+- `milestone/v3` — ветка вехи V3 (ДЗ-04 «Гибридная память»): отпочкована от `milestone/v2` (14da923), живёт параллельно, пока V2 (ДЗ-03) не сдана и не принята. Рабочие ветки для V3 почкуются от `milestone/v3` и мержатся в неё напрямую; сама `milestone/v3` никуда не сливается (`dev`/`main`) без явной команды владельца — реинтеграция через PR по модели D-024 (D-029). Хотфиксы V2 — рабочая ветка от `milestone/v2` → merge в `milestone/v2`; хотфиксы V1 — по-прежнему от `dev` → PR → `dev`.
 - Вся работа — в рабочих ветках: `feat-0XX-<slug>` (фичи), `harness/<тема>` (обвязка). Пуш рабочей ветки в origin свободен; попадание в `dev`/`main` — только PR (`gh pr create --base dev`, release — `--base main`).
 - Release: PR `dev` → `main` + тег версии. Хотфикс: рабочая ветка от `main` → PR → `main`, затем перенос в `dev`.
 - Локальные гварды: `.githooks/pre-commit` (коммит на `main`/`dev` невозможен) и `.githooks/pre-push` (пуш в `main`/`dev` невозможен); подключаются идемпотентно в `init.sh` (`core.hooksPath`). Серверный уровень — GitHub branch protection на `main` и `dev`.
@@ -62,6 +69,7 @@ If baseline verification is failing, repair that first — do not add new scope 
 - MUST NOT пропускать валидацию SQL: каждый запрос от LLM проходит AST-валидатор (sqlglot, deny-by-default) до выполнения; `EXPLAIN ANALYZE` запрещён — только `EXPLAIN`. why: текст от LLM не доверенный; EXPLAIN ANALYZE выполняет запрос.
 - MUST NOT расширять права агента за пределы `agent_permissions`: недоступная таблица не существует в мире агента (подграф, retrieval, DDL). why: RBAC, deny-by-default (hw-01 §3.2).
 - MUST NOT позволять LLM управлять переходами между узлами: маршрут задаёт state machine на коде, модель наполняет содержимое узлов. why: инвариант архитектуры (hw-01 §2.1).
+- MUST NOT писать код стартованной сессии (статус шапки «◐ в работе») с незаполненным ARCH-GATE: canon-check архитектора (✅ verdict) или обоснованный N/A — до первого код-коммита; находки — закрыты или решены (rulings). Гвард red-lines `make check` до заполнения (D-027). why: архитектурные ошибки на порядок дешевле на этапе плана; «задним числом» canon-check вырождается в формальность.
 - MUST NOT редактировать содержимое `.docs/` — исторические документы READ ONLY (D-011): изменения требований — в трекаемом пакете `docs/` (prd.md + затронутые ADR). why: две живые копии разъезжаются; история не переписывается.
 - Update docs in the same commit as the code change — no stale documentation. why: docs rot fast.
 - Commits are atomic: one logical operation per commit; the repo is in a consistent state after every commit. why: clean rollback.
@@ -136,7 +144,7 @@ The repo is in a consistent state when `make check` exits 0.
 - `src/text_to_sql_agent/orchestration/` — LangGraph: граф и условные переходы — только рёбра;
 - `src/text_to_sql_agent/config/` — pydantic-settings, единственная точка чтения env;
 - `src/text_to_sql_agent/composition/` — единственное место сборки зависимостей;
-- `src/apps/` — презентационный слой: cli.py, streamlit_app.py;
+- `src/apps/` — презентационный слой: cli.py, index_knowledge.py, streamlit_app.py;
 - `src/migrations/` — Alembic: единственный способ создать/изменить схему БД (`make infra-migrate`); правка применённой миграции запрещена;
 - `src/tests/` — unit / integration / e2e (БД-тесты скипаются без инфры).
 

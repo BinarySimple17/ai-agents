@@ -355,12 +355,24 @@ def test_task6_rows_last_and_prompt_semantics() -> None:
     assert "row_count/shown_rows" in SYSTEM_PROMPT
 
 
-def test_system_prompt_carries_country_codes() -> None:
-    # Коды стран — из сида (миграция 0003); без фразы модель угадывала литерал
-    # ('Россия'/'Russia' при сиде 'RU') и уверенно отвечала «0 заказов» при 100.
-    # Пин: откат фразы должен падать тестом, а не живым прогоном
-    assert "'RU'/'KZ'/'DE'/'BY'" in SYSTEM_PROMPT
+def test_system_prompt_carries_dictionary_codes() -> None:
+    # S24 находка #2: модель тул-контура угадывала литерал страны ('Russia')
+    # при сиде 'RU' (миграция 0003) — уверенный «0 клиентов из РФ» при реальных 5.
+    # Тул-контур без retrieval (V4), схема и справочники — в промпте; регресс
+    # на караул от отката: коды обоих справочников + негативный литерал +
+    # самопроверка нулей перед ответом
+    assert "country = 'RU'/'KZ'/'DE'/'BY'" in SYSTEM_PROMPT
+    assert "status = 'paid'/'shipped'/'cancelled'" in SYSTEM_PROMPT
     assert "«Россия»/«Russia»" in SYSTEM_PROMPT  # негативные примеры в промпте
+    assert "SELECT DISTINCT" in SYSTEM_PROMPT
+
+
+def test_system_prompt_carries_counting_guardrail() -> None:
+    # Re-review S25 m4 (layer-3): без thinking модель считала строки JOIN
+    # (COUNT(*) → «100 клиентов» вместо 5) и теряла фильтры вопроса —
+    # guardrail счёта сущностей пинен: удаление строки иначе пройдёт молча
+    assert "COUNT(DISTINCT" in SYSTEM_PROMPT
+    assert "в WHERE" in SYSTEM_PROMPT
 
 
 def test_main_quiet_flag_disables_console_trace(monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -375,7 +387,10 @@ def test_main_quiet_flag_disables_console_trace(monkeypatch) -> None:  # type: i
         )
 
     monkeypatch.setattr("apps.cli.build_container", fake_build_container)
-    assert main(["--quiet", "вопрос"]) == 0
+    # Проводка через --plain (тул-контур ДЗ-02): дефолтная ветка CLI теперь
+    # объединённый контур (feat-020, нужен vector_store в контейнере); --quiet —
+    # общий флаг обеих веток, проводка console_trace проверяется на своей
+    assert main(["--plain", "--quiet", "вопрос"]) == 0
     assert captured["console_trace"] is False
-    assert main(["вопрос"]) == 0
+    assert main(["--plain", "вопрос"]) == 0
     assert captured["console_trace"] is True

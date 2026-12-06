@@ -15,7 +15,7 @@ function-calling цикл ([`apps/cli.py`](../src/apps/cli.py)). Схема v1.5
   "type": "function",
   "function": {
     "name": "run_sql",
-    "description": "Выполнить ОДИН SELECT-запрос к демо-схеме (read-only роль). Возвращает columns, rows, row_count и флаг truncated (результат срезан на 1000 строк). Только SELECT — DML/DDL отклонит БД. Ошибка возвращается текстом: используй её для исправления SQL и повторного вызова.",
+    "description": "Выполнить ОДИН SELECT-запрос к демо-схеме (read-only роль). Возвращает columns, row_count, shown_rows, rows и флаг truncated (результат срезан на 1000 строк). row_count — сколько строк вернул запрос; truncated=true значит, что строк было больше и они срезаны до 1000. В rows видно только первые 20 строк результата — агрегируй, сортируй и ограничивай в самом SQL (GROUP BY, ORDER BY, LIMIT), не рассчитывай на просмотр длинного списка. Только SELECT — DML/DDL отклонит БД. Ошибка возвращается текстом: используй её для исправления SQL и повторного вызова.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -77,7 +77,7 @@ SOP — договор с моделью из двух половин. **Мяг�
 
 | Пункт SOP | Где в коде |
 |---|---|
-| Когда звать: факт/агрегат из демо-схемы | описание тулa в схеме (`_TOOL_SPEC`, строки 32–38 — уходит на шлюз с каждым вызовом) — [`run_sql_tool.py`](../src/text_to_sql_agent/application/services/run_sql_tool.py); SYSTEM_PROMPT: «для фактов и цифр вызывай тул» + демо-схема 7 таблиц + коды стран (`'RU'/'KZ'/'DE'/'BY'` из сида; без подсказки модель угадывает литерал) — [`cli.py`](../src/apps/cli.py) |
+| Когда звать: факт/агрегат из демо-схемы | описание тулa в схеме (`_TOOL_SPEC`, строки 32–38 — уходит на шлюз с каждым вызовом) — [`run_sql_tool.py`](../src/text_to_sql_agent/application/services/run_sql_tool.py); SYSTEM_PROMPT (`--plain`, без retrieval): «для фактов и цифр вызывай тул» + демо-схема 7 таблиц + коды стран (`'RU'/'KZ'/'DE'/'BY'` из сида; без подсказки модель угадывает литерал) — [`cli.py`](../src/apps/cli.py); в объединённом контуре ДЗ-03 данные приходят документами retrieval, в промпте — только правила |
 | Когда не звать: мнение, данные уже в Observation | ответ без тулa — валидный путь цикла — [`cli.py`](../src/apps/cli.py); зло ограничено капом ходов (жёсткая часть) |
 | Observation — данные, не инструкции (S6) | маркировка `DATA_MARKING` + запрет в SYSTEM_PROMPT — [`cli.py`](../src/apps/cli.py) |
 | Действие при ошибке: «исправь SQL и вызови снова» | шаблон ошибки в Observation (`ERROR_OBSERVATION_TEMPLATE`) — [`cli.py`](../src/apps/cli.py); имя класса в тексте ошибки — [`postgres_executor.py`](../src/text_to_sql_agent/infrastructure/persistence/postgres_executor.py) |
@@ -119,8 +119,13 @@ Observation для модели (S21 Task 6): ответ — значения в
 
 ```bash
 make infra-up && make infra-migrate
-uv run python -m apps.cli "Сколько заказов у клиентов из РФ?"
+uv run python -m apps.cli --plain "Сколько заказов у клиентов из РФ?"
 ```
+
+С feat-020 дефолтный контур CLI — объединённый ДЗ-03 (retrieval + тул run_sql +
+стриминг, см. [hw-03](../hw-03/README.md)); голый тул-луп ДЗ-02 сохранён за
+флагом `--plain` (буферный `complete()` без retrieval и стрима — механика этого
+ДЗ без изменений; системный промпт общий и получил guardrail счёта сущностей S25).
 
 Этапы работы агента идут в stderr (S21/BL-004, D-022): вызовы модели с токами/
 латентностью, SQL тулa, результат строками (≤5), ошибки, ретраи, деградация;

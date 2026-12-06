@@ -11,9 +11,9 @@
 """
 
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
-from pydantic import Field, SecretStr, ValidationError, field_validator
+from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Дефолт пустого LLM_BASE_URL (решение владельца D-020): локальный OpenAI-совместимый
@@ -48,22 +48,31 @@ class Settings(BaseSettings):
     # Правило 9 (S00): потенциально зависающий LLM-вызов — только с таймаутом.
     # Таймаут — отказ узла, НЕ сбой breaker (ARCH-GATE S03 W2, ADR-007 §4.3).
     llm_request_timeout_s: float = Field(default=15.0, gt=0)
+    # Гашение reasoning-канала шлюза (S25/feat-020, layer-3): qwen3.8-9b (D-020)
+    # с тула́ми нередко не закрывает think-блок — весь ответ уходит в
+    # reasoning_content и стримится ОДНИМ фолбэк-чанком (D-021/W4 S19), что
+    # убивает потоковый вывод ДЗ-03. Значение из словаря reasoning_effort шлюза
+    # ("none"/"low"/"medium"/"high" — LM Studio принимает "none"); пусто — не
+    # отправлять вовсе (облачные шлюзы, где параметр нестандартный)
+    llm_reasoning_effort: str = ""
 
-    @field_validator("llm_base_url")
+    @field_validator("llm_base_url", "embedding_base_url")
     @classmethod
-    def _base_url_default_or_http(cls, value: str) -> str:
+    def _base_url_default_or_http(cls, value: str, info: ValidationInfo) -> str:
+        # Один паттерн для обоих OpenAI-совместимых шлюзов (D-020/D-025): пусто →
+        # локальный LM Studio; эмбеддер ходит в тот же endpoint по умолчанию.
         url = value.strip()
         if not url:
             return LOCAL_LLM_BASE_URL
         if not url.lower().startswith(("http://", "https://")):
             raise ValueError(
-                "llm_base_url должен начинаться с http:// или https:// "
+                f"{info.field_name} должен начинаться с http:// или https:// "
                 "(или быть пустым — тогда используется локальный LM Studio)"
             )
         url = url.rstrip("/")  # хвостовой «/» дал бы «//chat/completions» у SDK
         if not urlsplit(url).netloc:
             raise ValueError(
-                f"llm_base_url без хоста: {url!r} (пример: https://routerai.ru/api/v1)"
+                f"{info.field_name} без хоста: {url!r} (пример: https://routerai.ru/api/v1)"
             )
         return url
 
@@ -92,6 +101,25 @@ class Settings(BaseSettings):
             )
         return SecretStr(raw)
 
+    @field_validator("llm_reasoning_effort")
+    @classmethod
+    def _reasoning_effort_canonical(cls, value: str) -> str:
+        # Fail-fast, как соседние валидаторы: опечатка/хвостовой пробел в .env
+        # иначе дали бы HTTP 400 на КАЖДОМ вызове (400 не ретраится) — деградацию
+        # с невнятной причиной (ревью S25 re-review I2). Allowlist — канонический
+        # набор SDK ReasoningEffort; LM Studio дополнительно знает "on"/"off",
+        # их "off" соответствует "none" (ревью владельцем настройки шлюза)
+        normalized = value.strip().lower()
+        if not normalized:
+            return ""  # пусто — параметр не отправляется (дефолт)
+        allowed = {"none", "minimal", "low", "medium", "high", "xhigh"}
+        if normalized not in allowed:
+            raise ValueError(
+                f"llm_reasoning_effort={value!r} вне канонического набора {sorted(allowed)} "
+                "(или пусто — параметр не отправляется)"
+            )
+        return normalized
+
     # --- Роли моделей (ADR-007 §4): имя модели — только из Settings, не хардкод ---
     model_cheap: str
     model_mid: str
@@ -109,6 +137,9 @@ class Settings(BaseSettings):
     model_strong_price_out: float = Field(ge=0)
 
     # --- Эмбеддер (model-card; реализация — S06) ---
+    # Endpoint эмбеддера — по паттерну D-020/D-025: пусто → локальный LM Studio
+    # (bge-m3); авторизация — общий LLM_API_KEY, отдельный секрет не вводится.
+    embedding_base_url: str = ""
     embedding_model: str
 
     # --- PostgreSQL (DSN'ы двух каналов — security.md §2.2; пароль внутри — SecretStr) ---
@@ -130,6 +161,22 @@ class Settings(BaseSettings):
 
     # --- Трейс (FR-11): JSONL вне git; дефолт — канонный путь наблюдаемости ---
     trace_jsonl_path: Path = Path(".harness/traces/trace.jsonl")
+
+    @property
+    def agent_planner_dsn(self) -> str:
+        """DSN канала retrieval (ruling W1 ARCH-GATE S06): учётка POSTGRES_DSN →
+        agent_planner/AGENT_PLANNER_PASSWORD.
+
+        c4-l2 v1.8: «пул agent_planner: retrieval, настройки, EXPLAIN» — не
+        сервисный DSN и не agent_ro (роль чтения прав). Пароль хранится отдельно
+        (SecretStr), в DSN — только подстановка; спецсимволы URL-экранируются.
+        Возвращает str с паролем внутри (DSN-строка для psycopg.connect) — не
+        логировать/repr-ить: правило секретов модуля (ревью S06 Minor-8).
+        """
+        parts = urlsplit(self.postgres_dsn.get_secret_value())
+        password = quote(self.agent_planner_password.get_secret_value(), safe="")
+        netloc = f"agent_planner:{password}@{parts.netloc.rpartition('@')[2]}"
+        return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
 
 def load_settings() -> Settings:

@@ -1,0 +1,11 @@
+▶ Вопрос: Сколько клиентов из РФ пришло из рекламных кампаний всего?
+  · agent.retrieve
+─ Ход 1
+  · qwen3.8-9b · 1690→73 ток · 2.7с · 0.00₽ · первый чанк 1764мс
+  → run_sql: SELECT COUNT(DISTINCT c.customer_id) AS clients_count FROM customers c JOIN orders o ON o.customer_…
+  ← 1 строк (усечён: нет)
+    │ clients_count │
+    │ 5             │
+─ Ход 2
+  · qwen3.8-9b · 1836→102 ток · 1.9с · 0.00₽ · первый чанк 170мс
+✓ ответ (agent_stream)
