@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# scripts/split-env.sh — окружение split-топологии (S75/BL-067 1.4; R4).
+#
+# Генерирует `.env.split` из `.env` (в git не попадает): явные DSN обеих
+# плоскостей, без подстановки паролей в compose. Различия split — только карта:
+#   - host-DSN каталога/исполнителя → 127.0.0.1:5433 (host-pytest, миграции);
+#   - container-DSN каталога/исполнителя → business-postgres:5432 (compose);
+#   - control-каналы остаются на control-PG (5432/postgres).
+# Валидатор Settings дополнительно проверяет endpoint'ы (ADR-013 §4a.1).
+#
+# Идемпотентен: повторный запуск перезаписывает `.env.split` теми же значениями.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SRC="$ROOT/.env"
+OUT="$ROOT/.env.split"
+
+[ -f "$SRC" ] || { echo "FAIL: .env не найден — скопируйте .env.example в .env" >&2; exit 1; }
+
+value() {
+    local name="$1" line
+    line="$(grep -E "^${name}=" "$SRC" | head -1 || true)"
+    printf '%s' "${line#*=}"
+}
+
+require() {
+    local name="$1" value="$2"
+    [ -n "$value" ] || { echo "FAIL: $name пуст в .env" >&2; exit 1; }
+}
+
+host_to_business() {
+    printf '%s' "$1" | sed -E 's#@127\.0\.0\.1:5432/#@127.0.0.1:5433/#'
+}
+
+container_to_business() {
+    printf '%s' "$1" | sed -E 's#@postgres:5432/#@business-postgres:5432/#'
+}
+
+RO_DSN="$(value AGENT_RO_DSN)"; require AGENT_RO_DSN "$RO_DSN"
+PLANNER_DSN="$(value AGENT_PLANNER_DSN)"; require AGENT_PLANNER_DSN "$PLANNER_DSN"
+RO_CONTAINER_DSN="$(value AGENT_RO_CONTAINER_DSN)"; require AGENT_RO_CONTAINER_DSN "$RO_CONTAINER_DSN"
+PLANNER_CONTAINER_DSN="$(value AGENT_PLANNER_CONTAINER_DSN)"; require AGENT_PLANNER_CONTAINER_DSN "$PLANNER_CONTAINER_DSN"
+BUSINESS_DSN="$(value BUSINESS_POSTGRES_DSN)"; require BUSINESS_POSTGRES_DSN "$BUSINESS_DSN"
+BUSINESS_PASSWORD="$(value BUSINESS_POSTGRES_PASSWORD)"; require BUSINESS_POSTGRES_PASSWORD "$BUSINESS_PASSWORD"
+
+CONTROL_HOST_DSN="$(host_to_business "$RO_DSN")"
+CONTROL_CONTAINER_DSN="$(container_to_business "$RO_CONTAINER_DSN")"
+[ "$CONTROL_HOST_DSN" = "$RO_DSN" ] && {
+    echo "FAIL: AGENT_RO_DSN не на 127.0.0.1:5432 — split-перезапись endpoint'а не применилась" >&2
+    exit 1
+}
+[ "$CONTROL_CONTAINER_DSN" = "$RO_CONTAINER_DSN" ] && {
+    echo "FAIL: AGENT_RO_CONTAINER_DSN не на postgres:5432 — split-перезапись endpoint'а не применилась" >&2
+    exit 1
+}
+
+TMP="$(mktemp)"
+trap 'rm -f "$TMP"' EXIT
+# Всё из .env, кроме ключей, которые split переопределяет.
+grep -vE '^(DB_TOPOLOGY|AGENT_RO_DSN|AGENT_CATALOG_DSN|AGENT_RO_CONTAINER_DSN|AGENT_CATALOG_CONTAINER_DSN)=' \
+    "$SRC" > "$TMP"
+cat >> "$TMP" <<EOF
+
+# --- Сгенерировано scripts/split-env.sh (S75): split-топология ---
+DB_TOPOLOGY=split
+AGENT_RO_DSN=$(host_to_business "$RO_DSN")
+AGENT_CATALOG_DSN=$(host_to_business "$PLANNER_DSN")
+AGENT_RO_CONTAINER_DSN=$(container_to_business "$RO_CONTAINER_DSN")
+AGENT_CATALOG_CONTAINER_DSN=$(container_to_business "$PLANNER_CONTAINER_DSN")
+EOF
+mv "$TMP" "$OUT"
+echo "OK: .env.split (DB_TOPOLOGY=split, data plane → 5433/business-postgres)"

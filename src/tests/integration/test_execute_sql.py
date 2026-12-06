@@ -171,10 +171,16 @@ def test_agent_ro_session_is_read_only_at_db_level(ro_dsn) -> None:
             conn.execute("INSERT INTO customers (name, country) VALUES ('probe', 'test')")
 
 
-def test_query_trace_denied_to_agent_ro(executor, ctx) -> None:
+def test_query_trace_denied_to_agent_ro(executor, ctx, topology) -> None:
+    # single: таблица есть на том же PG — отказ грантов (PERMISSION_DENIED).
+    # split (S75): query_trace живёт на control-PG, для agent_ro она не существует
+    # (UndefinedTable → SEMANTICS) — граница сильнее грантовой, доступ тоже закрыт.
+    expected = (
+        SQLFailureClass.SEMANTICS if topology == "split" else SQLFailureClass.PERMISSION_DENIED
+    )
     with pytest.raises(SQLExecutionError) as exc:
         executor.execute(QueryRequest(sql="SELECT * FROM query_trace"), ctx=ctx)
-    assert exc.value.error_class == SQLFailureClass.PERMISSION_DENIED
+    assert exc.value.error_class == expected
 
 
 def test_empty_result_is_valid_outcome_not_error(executor, ctx) -> None:

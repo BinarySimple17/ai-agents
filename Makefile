@@ -3,7 +3,7 @@
 
 SHELL := /bin/bash
 
-.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-migrate-control infra-migrate-business infra-migrate-legacy infra-gateway-up infra-gateway-down hw06-smoke auth-keys index-knowledge sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
+.PHONY: setup dev check check-topologies check-topologies-split test lint lint-imports e2e infra-up infra-down infra-split-up infra-split-down infra-split-migrate infra-split-gateway-up infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-migrate-control infra-migrate-business infra-migrate-legacy infra-gateway-up infra-gateway-down hw06-smoke auth-keys index-knowledge sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
 
 # Полная установка + верификация с чистого состояния
 # (в Makefile — через `bash init.sh`: на Windows make гоняет рецепты через
@@ -18,6 +18,15 @@ check:
 # Только тесты (тесты с БД скипаются, если инфра не поднята)
 test:
 	uv run pytest
+
+# Гейт обеих топологий (S75/R6): single → split, общий интеграционный subset;
+# fail-closed, тома не удаляются. Verification-команда feat-036 (волна 1).
+check-topologies:
+	bash scripts/check-topologies.sh both
+
+# Только split-проход — шаг CI после init.sh (single уже прогнан).
+check-topologies-split:
+	bash scripts/check-topologies.sh split
 
 # Статика: lint + формат (весь код — в src/, включая apps/, миграции и тесты)
 lint:
@@ -68,7 +77,34 @@ infra-up:
 # Профиль gateway (S54) гасится тоже — иначе `make infra-down` оставлял бы дверь
 # висеть. Данные телеметрии и томов не удаляются (`down` без `-v`).
 infra-down:
-	docker compose --profile gateway --profile observability --profile observability-alerts down
+	docker compose --profile gateway --profile observability --profile observability-alerts --profile split down
+
+# --- Split-топология (S75/BL-067 1.4; ADR-013 §4a) ---
+# Окружение — .env.split (генерируется из .env, в git не попадает): host-DSN
+# data plane → 5433, container-DSN → business-postgres. Профиль split не
+# меняет имена/семантику single-целей выше. Тома не удаляются.
+infra-split-up: 
+	bash scripts/split-env.sh
+	docker compose --profile split --env-file .env.split up -d --build --wait
+	docker compose --profile split --env-file .env.split exec -T business-postgres \
+		sh -c 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'
+
+infra-split-down:
+	bash scripts/split-env.sh
+	docker compose --profile split --env-file .env.split rm -sf business-postgres
+
+# control-история → control-PG, business → business-PG (нет stamp: свежие инстансы).
+infra-split-migrate:
+	bash scripts/migrate-split.sh
+
+# Дверь split-топологии: обе плоскости + gateway; single-цель infra-gateway-up
+# остаётся одноплоскостной и при DB_TOPOLOGY=split отказывает с подсказкой (R5).
+infra-split-gateway-up: infra-split-up
+	@test -f .secrets/auth-jwt.pem -a -f .secrets/auth-jwt.pub.pem || \
+		{ echo "Нет ключей JWT — выполните: make auth-keys (S53)"; exit 2; }
+	bash scripts/migrate-split.sh
+	docker compose --profile split --profile gateway --env-file .env.split up -d --build --wait
+	@echo "Gateway (split): http://127.0.0.1:$${GATEWAY_PORT:-8088}/"
 
 # Observability Plane (S18/feat-018, ADR-010 §4): jaeger + prometheus + grafana.
 # --wait ждёт healthchecks (старт Grafana после healthy Prometheus).
@@ -113,6 +149,8 @@ auth-keys:
 # Миграции — до старта (схема auth и сид демо-пользователей обязательны), затем
 # `--wait` ждёт healthchecks; наружу публикуется только 127.0.0.1:${GATEWAY_PORT}.
 infra-gateway-up: infra-up
+	@if [ "$${DB_TOPOLOGY:-single}" = "split" ]; then \
+		echo "DB_TOPOLOGY=split: используйте make infra-split-gateway-up (R5 S75)"; exit 2; fi
 	@test -f .secrets/auth-jwt.pem -a -f .secrets/auth-jwt.pub.pem || \
 		{ echo "Нет ключей JWT — выполните: make auth-keys (S53)"; exit 2; }
 	# Миграции — до старта сервисов (не через $(MAKE): на Windows путь make с

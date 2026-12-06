@@ -19,6 +19,7 @@ graph TB
 
     subgraph DATA ["Data Plane (docker compose, localhost)"]
         PG[("PostgreSQL 17 + pgvector<br/>7 бизнес-таблиц · agent_permissions · agent_user_roles ·<br/>agent_relationships (реестр-SoT) · agent_edge_proposals · agent_data_sources ·<br/>settings_version · query_trace · agent_audit<br/>роли: agent_planner · agent_ro (read-only, RLS) · agent_trace · registry_writer<br/>миграции — Alembic (D-009)")]
+        BPG[("business-PG — split (S75, ADR-013 §4a)<br/>vanilla PostgreSQL 17 · 127.0.0.1:5433 · 7 бизнес-таблиц<br/>профиль compose split · сеть business (только agent-api)<br/>в single не поднимается; оба PG — одна и та же пара историй Alembic")]
         NEO[("Neo4j — граф связей (ADR-003)<br/>производный снапшот active-рёбер;<br/>ensure_synced по ревизии реестра (S35); graph_version — пин на прогон")]
         VK[("Valkey — чекпоинтер сессий clarify<br/>TTL 10 мин (кэш вопросов и очередь — целевое,<br/>не построены)")]
     end

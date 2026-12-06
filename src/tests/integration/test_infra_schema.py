@@ -103,6 +103,14 @@ def trace_conn(postgres_available):
 
 
 @pytest.fixture(scope="function")
+def business_admin_conn(postgres_available, topology):
+    """Владелец бизнес-схемы (S75): single — control-PG, split — business-PG."""
+    dsn = _required_dsn("BUSINESS_POSTGRES_DSN") if topology == "split" else _dsn("POSTGRES_DSN")
+    with psycopg.connect(dsn) as conn:
+        yield conn
+
+
+@pytest.fixture(scope="function")
 def writer_conn(postgres_available):
     """Соединение под registry_writer; креды собираются через make_conninfo.
 
@@ -126,7 +134,7 @@ def writer_conn(postgres_available):
         yield conn
 
 
-def test_alembic_histories_idempotent(postgres_available):
+def test_alembic_histories_idempotent(postgres_available, topology):
     """Две истории Alembic (S73/BL-067 1.3): единый вход идемпотентен, версии —
     в собственных таблицах (`alembic_version_control` / `alembic_version_business`).
 
@@ -138,7 +146,26 @@ def test_alembic_histories_idempotent(postgres_available):
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
-    from apps.db_migrate import migrate
+    from apps.db_migrate import SplitTopologyMismatch, migrate
+
+    if topology == "split":
+        # R5 S75: единый вход двух историй на один DSN запрещён — split мигрирует
+        # scripts/migrate-split.sh; здесь пин guard'а и head'ов на двух инстансах.
+        with pytest.raises(SplitTopologyMismatch):
+            migrate()
+        business_dsn = _required_dsn("BUSINESS_POSTGRES_DSN")
+        for config_name, dsn in (
+            ("alembic.ini", _dsn("POSTGRES_DSN")),
+            ("alembic-business.ini", business_dsn),
+        ):
+            cfg = Config(str(REPO_ROOT / config_name))
+            version_table = cfg.get_main_option("version_table")
+            head = ScriptDirectory.from_config(cfg).get_current_head()
+            with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+                cur.execute(f"SELECT version_num FROM {version_table}")  # noqa: S608
+                (version,) = cur.fetchone()
+            assert version == head, f"{config_name}: {version} != head {head} на своём PG"
+        return
 
     for config_name in ("alembic.ini", "alembic-business.ini"):
         cfg = Config(str(REPO_ROOT / config_name))
@@ -158,15 +185,51 @@ def test_alembic_histories_idempotent(postgres_available):
         )
 
 
-def test_schema_tables_exist(admin_conn):
-    """Все таблицы схемы v1.5+006 существуют (7 бизнес + 9 служебных, agent_knowledge — S06)."""
+def test_schema_tables_exist(admin_conn, business_admin_conn):
+    """Таблицы обеих плоскостей: 9 служебных на control, 7 бизнес — на data plane.
+
+    single: обе группы на одном PG; split: контроль — control-PG, бизнес —
+    business-PG (S75; разделение проверяется фактом разных DSN).
+    """
     with admin_conn.cursor() as cur:
         cur.execute(
             "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
         )
-        existing = {row[0] for row in cur.fetchall()}
-    for table in (*_business_tables_from_migration(), *AGENT_TABLES):
-        assert table in existing, f"таблица {table} отсутствует"
+        control_tables = {row[0] for row in cur.fetchall()}
+    with business_admin_conn.cursor() as cur:
+        cur.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
+        )
+        business_tables = {row[0] for row in cur.fetchall()}
+    for table in AGENT_TABLES:
+        assert table in control_tables, f"control-таблица {table} отсутствует"
+    for table in _business_tables_from_migration():
+        assert table in business_tables, f"бизнес-таблица {table} отсутствует"
+
+
+def test_split_planes_are_separate_instances(admin_conn, business_admin_conn, topology):
+    """R1/R2 S75 sentinel: разделение — факт разных кластеров, не только DSN.
+
+    `system_identifier` различает кластеры: подмена «оба DSN на один PG» (тогда
+    split-набор зеленел бы на co-located копии) ловится здесь. Отсутствие
+    бизнес-таблиц на control не проверяется: переходный control-том работал в
+    single и может хранить остатки (ADR-013 §4a; их снимает cutover/волна 2).
+    """
+    if topology != "split":
+        pytest.skip("split-only: single — сознательно co-located (ADR-013 §4a.1)")
+    with admin_conn.cursor() as cur:
+        cur.execute("SELECT system_identifier FROM pg_control_system()")
+        control_identifier = cur.fetchone()[0]
+        cur.execute("SELECT to_regclass('public.agent_permissions') IS NOT NULL")
+        assert cur.fetchone()[0] is True, "control-PG должен содержать служебные таблицы"
+    with business_admin_conn.cursor() as cur:
+        cur.execute("SELECT system_identifier FROM pg_control_system()")
+        business_identifier = cur.fetchone()[0]
+        cur.execute("SELECT to_regclass('public.orders') IS NOT NULL")
+        assert cur.fetchone()[0] is True, "business-PG должен содержать бизнес-таблицы"
+    assert control_identifier != business_identifier, (
+        "split-проба ходит в один кластер — data plane не отделён"
+    )
 
 
 def test_catalog_matches_schema_migration(admin_conn):
@@ -195,17 +258,24 @@ def test_active_view_exists(admin_conn):
     assert non_active == 0
 
 
-def test_vector_extension_installed(admin_conn):
+def test_vector_extension_installed(admin_conn, business_admin_conn, topology):
     with admin_conn.cursor() as cur:
         cur.execute("SELECT 1 FROM pg_extension WHERE extname = 'vector'")
         assert cur.fetchone() is not None, "расширение vector не загружено"
+    if topology == "split":
+        # R2 S75: business-PG — vanilla postgres:17, pgvector там не нужен и
+        # не должен появиться (бизнес-история его не создаёт).
+        with business_admin_conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM pg_extension WHERE extname = 'vector'")
+            assert cur.fetchone() is None, "business-PG не должен нести pgvector (split)"
 
 
-def test_no_dblink_file_fdw(admin_conn):
+def test_no_dblink_file_fdw(admin_conn, business_admin_conn):
     """dblink/file_fdw не установлены — иначе обход whitelist валидатора (security §2.1)."""
-    with admin_conn.cursor() as cur:
-        cur.execute("SELECT extname FROM pg_extension WHERE extname IN ('dblink', 'file_fdw')")
-        assert cur.fetchall() == []
+    for conn in (admin_conn, business_admin_conn):
+        with conn.cursor() as cur:
+            cur.execute("SELECT extname FROM pg_extension WHERE extname IN ('dblink', 'file_fdw')")
+            assert cur.fetchall() == []
 
 
 def test_settings_version_bumped_by_triggers(admin_conn):
@@ -237,11 +307,13 @@ def _expect_denied(conn: psycopg.Connection, cur: psycopg.Cursor, sql: str) -> N
     conn.rollback()
 
 
-def test_agent_ro_reads_business_only(agent_ro_conn):
+def test_agent_ro_reads_business_only(agent_ro_conn, topology):
     """agent_ro: SELECT бизнес-таблиц ок (в скоупе прав); query_trace/agent_* нечитаемы.
 
     0011 (S35): RLS по списку `app.allowed_tables` — выставляем identity и скоуп
     прогона; таблица вне списка возвращает 0 строк даже с грантом (граница прав).
+    split (S75): служебные таблицы живут на control-PG — для agent_ro их не
+    существует (UndefinedTable), доступ тоже закрыт, граница сильнее грантовой.
     """
     with agent_ro_conn.cursor() as cur:
         # SET LOCAL (не set_config: EXECUTE отозван миграцией 0012 — C1 S35)
@@ -253,10 +325,18 @@ def test_agent_ro_reads_business_only(agent_ro_conn):
         cur.execute("SELECT count(*) FROM customers")
         assert cur.fetchone()[0] == 0
         for denied in ("query_trace", "agent_permissions", "agent_audit", "agent_relationships"):
-            _expect_denied(agent_ro_conn, cur, f"SELECT * FROM {denied} LIMIT 1")
+            if topology == "split":
+                with pytest.raises(
+                    (psycopg.errors.InsufficientPrivilege, psycopg.errors.UndefinedTable)
+                ):
+                    cur.execute(f"SELECT * FROM {denied} LIMIT 1")  # noqa: S608
+                    cur.fetchall()
+                agent_ro_conn.rollback()
+            else:
+                _expect_denied(agent_ro_conn, cur, f"SELECT * FROM {denied} LIMIT 1")
 
 
-def test_auth_schema_closed_to_agent_roles(admin_conn, agent_ro_conn):
+def test_auth_schema_closed_to_agent_roles(admin_conn, agent_ro_conn, topology):
     """S53/0014 (ADR-005): схема `auth` с паролями закрыта для всех агентных ролей.
 
     Положительный контроль под владельцем — иначе 42501 мог бы означать «схемы
@@ -275,22 +355,29 @@ def test_auth_schema_closed_to_agent_roles(admin_conn, agent_ro_conn):
         )
         assert dict(cur.fetchall()) == dict.fromkeys(roles, False)
 
-    with agent_ro_conn.cursor() as cur:
-        _expect_denied(agent_ro_conn, cur, "SELECT password_hash FROM auth.auth_users")
+    if topology == "split":
+        # agent_ro в split живёт на business-PG: схемы auth там нет вовсе —
+        # граница сильнее грантовой (Отдельный инстанс, S75/R2).
+        with agent_ro_conn.cursor() as cur:
+            cur.execute("SELECT to_regnamespace('auth') IS NULL")
+            assert cur.fetchone()[0] is True, "auth-схема не должна существовать на business-PG"
+    else:
+        with agent_ro_conn.cursor() as cur:
+            _expect_denied(agent_ro_conn, cur, "SELECT password_hash FROM auth.auth_users")
     # Второй агентный канал прав — planner: тот же отказ (SET LOCAL ROLE в транзакции)
     with admin_conn.cursor() as cur:
         cur.execute("SET LOCAL ROLE agent_planner")
         _expect_denied(admin_conn, cur, "SELECT password_hash FROM auth.auth_users")
 
 
-def test_business_tables_rls_single_allowed_tables_policy(admin_conn):
+def test_business_tables_rls_single_allowed_tables_policy(business_admin_conn):
     """0011 (S35, аудит E2): 7 бизнес-таблиц под RLS, ровно одна политика agent_ro
     `agent_ro_allowed_tables`; политики 0004 `agent_ro_requires_user_id` больше нет
     (оставленная рядом PERMISSIVE-политика расширила бы доступ через ИЛИ — ловушка 1).
     """
     tables = _business_tables_from_migration()
     assert len(tables) == 7, f"ожидались 7 бизнес-таблиц, найдено {tables}"
-    with admin_conn.cursor() as cur:
+    with business_admin_conn.cursor() as cur:
         cur.execute(
             "SELECT relname, relrowsecurity FROM pg_class WHERE relname = ANY(%s)",
             (list(tables),),
@@ -322,7 +409,8 @@ def test_agent_planner_business_tables_default_deny(postgres_available):
     (`information_schema`, S33 columns_catalog) RLS не фильтрует — жив.
     """
     # S72/BL-067 1.1: явный DSN канала — подстановка роли не собирается.
-    dsn = _required_dsn("AGENT_PLANNER_DSN")
+    # S75/R1: в split планер бизнес-таблиц — канал каталога (business-PG).
+    dsn = os.getenv("AGENT_CATALOG_DSN") or _required_dsn("AGENT_PLANNER_DSN")
     with psycopg.connect(dsn) as conn:
         assert conn.execute("SELECT count(*) FROM orders").fetchone()[0] == 0
         columns = conn.execute(
@@ -402,9 +490,9 @@ def test_bump_not_hijacked_by_temp_table(admin_conn):
     admin_conn.rollback()  # UPDATE + bump откатываются — демо-данные не тронуты
 
 
-def test_demo_data_traps(admin_conn):
+def test_demo_data_traps(business_admin_conn):
     """Ловушки данных на месте: NULL campaign_id, не все премированы (er-data-model)."""
-    with admin_conn.cursor() as cur:
+    with business_admin_conn.cursor() as cur:
         for table, expected in DEMO_COUNTS.items():
             cur.execute(f"SELECT count(*) FROM {table}")  # noqa: S608 — имя из фиксированного списка
             assert cur.fetchone()[0] == expected, f"{table}: объём демо-данных изменился"

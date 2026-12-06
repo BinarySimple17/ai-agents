@@ -32,14 +32,18 @@ x-app-env: &app-env
   # composition; передаётся, чтобы волна квалификации исполнителя не искала
   # недостающую строку env.
   WORLD_SCHEMA: ${WORLD_SCHEMA:-public}
-  POSTGRES_DSN: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
-  AGENT_RO_DSN: postgresql://agent_ro:${AGENT_RO_PASSWORD:?AGENT_RO_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
-  # Карта DSN (S72/BL-067 1.1): явный DSN каждой роли; подстановка паролей из
-  # compose — перенесённое исключение до S75 (split-профиль и явные переменные).
-  AGENT_PLANNER_DSN: postgresql://agent_planner:${AGENT_PLANNER_PASSWORD:?AGENT_PLANNER_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
-  AGENT_TRACE_DSN: postgresql://agent_trace:${AGENT_TRACE_PASSWORD:?AGENT_TRACE_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
-  AGENT_ANALYTICS_DSN: postgresql://agent_analytics:${AGENT_ANALYTICS_PASSWORD:?AGENT_ANALYTICS_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
-  AUTH_OWNER_DSN: postgresql://auth_owner:${AUTH_OWNER_PASSWORD:?AUTH_OWNER_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
+  # Контейнерные DSN (S75/BL-067 1.4): внутри compose-сети адреса — имена
+  # сервисов; переменные заданы явно в .env/.env.split (подстановка паролей в
+  # строку DSN убрана — один источник у хоста и контейнера, без дрейфа).
+  POSTGRES_DSN: ${POSTGRES_CONTAINER_DSN:?POSTGRES_CONTAINER_DSN не задан в .env}
+  AGENT_RO_DSN: ${AGENT_RO_CONTAINER_DSN:?AGENT_RO_CONTAINER_DSN не задан в .env}
+  # Канал каталога (R1 S75): пусто в single (fallback planner); в split — planner
+  # на business-PG, иначе интроспекция колонок читает control и '*' падает.
+  AGENT_CATALOG_DSN: ${AGENT_CATALOG_CONTAINER_DSN:-}
+  AGENT_PLANNER_DSN: ${AGENT_PLANNER_CONTAINER_DSN:?AGENT_PLANNER_CONTAINER_DSN не задан в .env}
+  AGENT_TRACE_DSN: ${AGENT_TRACE_CONTAINER_DSN:?AGENT_TRACE_CONTAINER_DSN не задан в .env}
+  AGENT_ANALYTICS_DSN: ${AGENT_ANALYTICS_CONTAINER_DSN:?AGENT_ANALYTICS_CONTAINER_DSN не задан в .env}
+  AUTH_OWNER_DSN: ${AUTH_OWNER_CONTAINER_DSN:?AUTH_OWNER_CONTAINER_DSN не задан в .env}
   DB_TOPOLOGY: ${DB_TOPOLOGY:-single}
   VALKEY_URL: redis://valkey:6379/0
   NEO4J_URI: bolt://neo4j:7687
@@ -102,6 +106,30 @@ services:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-agent}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # --- Split-топология (S75/BL-067 1.4; ADR-013 §4a) ---
+  # Второй PG — data plane; vanilla `postgres:17` (pgvector нужен только
+  # control-истории). Профиль `split`: в single не поднимается, тома не удаляются.
+  # Сеть `business` — только этот сервис и `agent-api` (auth — не клиент данных).
+  business-postgres:
+    image: postgres:17
+    container_name: hw-text2sql-business-postgres
+    profiles: ["split"]
+    environment:
+      POSTGRES_DB: ${BUSINESS_POSTGRES_DB:-agent}
+      POSTGRES_USER: ${BUSINESS_POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${BUSINESS_POSTGRES_PASSWORD:?BUSINESS_POSTGRES_PASSWORD не задан}
+    ports:
+      - "127.0.0.1:${BUSINESS_POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - business_pgdata:/var/lib/postgresql/data
+    networks:
+      - business
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${BUSINESS_POSTGRES_USER:-postgres} -d ${BUSINESS_POSTGRES_DB:-agent}"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -381,6 +409,9 @@ services:
       - internal
       - default
       - telemetry
+      # data plane split-топологии (S75): единственный сервис двери, который
+      # ходит в business-PG; auth и frontend в этой сети не состоят.
+      - business
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/livez').read()"]
       interval: 10s
@@ -430,6 +461,8 @@ services:
 
 volumes:
   pgdata:
+  # Том data plane (split); `down -v` не используется (D-048/план §2.2).
+  business_pgdata:
   neo4jdata:
   jaegerdata:
   prometheusdata:
@@ -439,6 +472,11 @@ volumes:
   alloydata:
 
 networks:
+  # Data plane split-топологии (S75): только business-postgres и agent-api.
+  # Отдельная сеть — по прецеденту telemetry (security §5): auth не видит
+  # бизнес-БД на сетевом уровне.
+  business:
+    name: hw-text2sql-business
   # Плоскость телеметрии отдельно от данных (R4): бэкенды Observability Plane
   # видят друг друга, но не делят bridge с postgres/neo4j/valkey.
   telemetry:

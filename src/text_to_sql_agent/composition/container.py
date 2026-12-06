@@ -316,17 +316,25 @@ def build_container(
     permission_store = permission_store or PgPermissionStore(
         settings.agent_planner_dsn.get_secret_value(), world_schema=settings.world_schema
     )
-    # Ревизия каталога (S70/BL-067 0.4, R5): тот же planner-DSN и та же схема, что у
-    # permission_store — пин режима видимости (каталог колонок и хэш из одного среза).
+    # Канал интроспекции data plane (S75/R1): в single пуст → planner-DSN
+    # (co-located); в split — planner@business-PG. Скоуп таблиц остаётся на
+    # control (permission_store), колонки/хэш — на этом канале.
+    catalog_dsn = (
+        settings.agent_catalog_dsn.get_secret_value().strip()
+        or settings.agent_planner_dsn.get_secret_value()
+    )
+    # Ревизия каталога (S70/BL-067 0.4, R5): скоуп — planner (control), колонки —
+    # канал каталога; пин режима видимости (каталог колонок и хэш из одного среза).
     catalog_revision = catalog_revision or PgCatalogRevision(
         settings.agent_planner_dsn.get_secret_value(),
+        catalog_dsn=catalog_dsn,
         world_schema=settings.world_schema,
         ds_id=DEFAULT_DS_ID,
     )
-    # Интроспекция колонок (S71/BL-067 0.3): отдельный порт data plane — тот же
-    # planner-DSN и схема, что у прав/ревизии (пин R5); source — R9 (один data plane).
+    # Интроспекция колонок (S71/BL-067 0.3): отдельный порт data plane — канал
+    # каталога и схема из Settings (пин R5); source — R9 (один data plane).
     columns_catalog = columns_catalog or PgColumnsCatalog(
-        settings.agent_planner_dsn.get_secret_value(), world_schema=settings.world_schema
+        catalog_dsn, world_schema=settings.world_schema
     )
     resolve_access_service = ResolveAccessService(permission_store)
     # Identity (S05 + S53): адаптер выбирается настройкой AUTH_PROVIDER; jwt без

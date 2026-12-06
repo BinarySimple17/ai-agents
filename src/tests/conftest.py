@@ -44,14 +44,43 @@ def _reachable(host: str, port: int) -> bool:
     return True
 
 
+def _topology() -> str:
+    """Топология теста (S75): явный env важнее .env; дефолт single до cutover."""
+    return os.getenv("DB_TOPOLOGY", "single").strip().lower()
+
+
 @pytest.fixture(scope="session")
-def postgres_available() -> bool:
+def topology() -> str:
+    return _topology()
+
+
+@pytest.fixture(scope="session")
+def postgres_available(topology) -> bool:
+    """Проба обеих БД (S75): control 5432 и, в split, business 5433.
+
+    single без инфры — skip с причиной (canon S00-7). split выбран явно:
+    недоступная БД — FAIL, не skip — иначе зелёный прогон на половине стенда
+    маскировал бы регрессию (риск 3 плана §6).
+    """
     host = os.getenv("POSTGRES_HOST", "127.0.0.1")
-    port = int(os.getenv("POSTGRES_PORT", "5432"))
-    if not _reachable(host, port):
+    control_port = int(os.getenv("POSTGRES_PORT", "5432"))
+    if not _reachable(host, control_port):
+        if topology == "split":
+            pytest.fail(
+                f"DB_TOPOLOGY=split: control-PG недоступен на {host}:{control_port} — "
+                "поднимите стенд: make infra-split-up"
+            )
         pytest.skip(
-            f"PostgreSQL недоступен на {host}:{port} — поднимите инфраструктуру: make infra-up"
+            f"PostgreSQL недоступен на {host}:{control_port} — "
+            "поднимите инфраструктуру: make infra-up"
         )
+    if topology == "split":
+        business_port = int(os.getenv("BUSINESS_POSTGRES_PORT", "5433"))
+        if not _reachable(host, business_port):
+            pytest.fail(
+                f"DB_TOPOLOGY=split: business-PG недоступен на {host}:{business_port} — "
+                "поднимите стенд: make infra-split-up (молчаливый skip запрещён, R6)"
+            )
     return True
 
 

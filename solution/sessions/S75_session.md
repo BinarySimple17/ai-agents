@@ -1,6 +1,6 @@
 # S75 — BL-067 волна 1 (1.4): второй PG, split-профиль, обе топологии в тестах
 
-Этап: V6 (выпускная) — волна 1 BL-067 | Владелец: агент | Зависимости: S74 | Оценка: 2,5 | Статус: [ ] не начата
+Этап: V6 (выпускная) — волна 1 BL-067 | Владелец: агент | Зависимости: S74 | Оценка: 2,5 | Статус: ◐ в работе
 Фичи: feat-036 — BL-067 волна 0+1: антисцепки, карта DSN, две истории Alembic, реестр источников, split-стенд; их dependencies уже в passing
 Роль по фиче: продолжает feat-036 — промежуточная, фича остаётся active
 
@@ -31,12 +31,56 @@
 5. ARCH-GATE — до кода: canon-check по security §2.1/§5, ADR-005 §4, c4-l2/l3, ADR-013 §4a;
    ruling — override-файл compose vs отдельные сервисы, состав split-джобы CI.
 
+## Рулинги canon-check (ARCH-GATE S75, до кода)
+
+Вердикт архитектора: **needs-decision** — 1 blocker (карта DSN не разводит читателей каталога
+с control-PG: `PgColumnsCatalog`/`PgCatalogRevision` на planner-DSN в split читают control,
+`*`-право падает fail-closed) + warnings. Рулинги приняты до первого код-коммита:
+
+1. **R1 — канал каталога (blocker).** Новый опциональный `AGENT_CATALOG_DSN`
+   (`Settings.agent_catalog_dsn: SecretStr = ""`): в `single` обязан быть пуст (иначе
+   `ValueError`); в `split` обязателен, endpoint ≠ control, роль — `agent_planner` на
+   business-PG (роль уже создаёт business-baseline). `PgColumnsCatalog` и
+   `PgCatalogRevision` получают `agent_catalog_dsn or agent_planner_dsn`. Уникальность
+   учёток в валидаторе — по ключу `(endpoint, account)`: одно имя роли на двух инстансах
+   легально. Пин: split-тест-sentinel доказывает, что каталог и executor ходят на 5433.
+2. **R2 — Q1: профиль `split` в базовом `docker-compose.yml`** (не override-файл: прецедент
+   профилей, единые пины/healthcheck, нет дрейфа якорей между файлами). `business-postgres` —
+   vanilla `postgres:17`, `container_name: hw-text2sql-business-postgres`, `127.0.0.1:5433`,
+   собственный volume, healthcheck. Сеть `business` — только `business-postgres` + `agent-api`
+   (auth в неё не входит); `agent-api` остаётся в default/telemetry. `infra-down` получает
+   `--profile split`.
+3. **R3 — Q2: split-проверка в CI — шаг существующей job `check`** (не отдельная job):
+   `--profile split up -d --wait` + split-миграции + интеграционный subset под
+   `DB_TOPOLOGY=split`; только `milestone/**` (D-035), оценка +0.5–1 мин.
+4. **R4 — контейнерные DSN.** Подстановка паролей в `x-app-env` уходит: явные
+   `*_CONTAINER_DSN` в `.env`/`.env.example`, compose передаёт их сервисам. Split-стенд
+   работает от `.env.split` (генерирует `scripts/split-env.sh`, файл gitignored): host-DSN'ы
+   с 5433 + container-DSN'ы на `business-postgres`; читается `--env-file .env.split` в
+   split-целях и split-pytest.
+5. **R5 — миграции split.** `scripts/migrate-split.sh`: control-история на `POSTGRES_DSN`
+   (5432), business — на `BUSINESS_POSTGRES_DSN` (5433) через `ALEMBIC_DSN` и существующие
+   ini. `db_migrate.migrate` fail-closed при `DB_TOPOLOGY=split` (не кладёт обе истории на
+   один DSN). `infra-gateway-up` остаётся single; при split — fail-fast с подсказкой;
+   новая `infra-split-gateway-up` (profile split+gateway, `.env.split`).
+6. **R6 — `make check` vs `make check-topologies`.** `make check` остаётся `init.sh`
+   (одна топология по env, дефолт single — быстрый гейт); критерий обеих топологий —
+   `make check-topologies` (single up/migrate + pytest subset → split up/migrate + pytest
+   subset, fail-closed, тома не удаляются). Формулировки plan §2.2/§5 и ADR-013 §4a.3
+   правятся в этом же коммите.
+7. **R7 — smoke.** `HW06_SMOKE_TOPOLOGY=single|split|both`, дефолт single; `both` —
+   последовательный цикл (реальный LLM платный), split использует split-цели.
+8. **R8 — канон в коммите с кодом.** ADR-013 §4a.1 (канал каталога), ADR-005 v1.11 (§4 —
+   карта каналов и интроспекция data plane), ADR-003 §2/§4 (as-is-указатель на ADR-013),
+   security §5 (сеть `business`, порт 5433), c4-l2/l3 (`business-postgres`), ARCHITECTURE,
+   `.env.example`. ER не меняется (схемных правок нет).
+
 ## Предусловия
 
-- [ ] S74 закрыта: `grep -c '^| S74 |.*✅' solution/sessions.md` → `1`
-- [ ] `make check` зелёный; feat-036 в state=active; single-стенд работает (`make infra-up`, `make infra-migrate`)
-- [ ] Свободен порт `5433`; Docker Desktop имеет ресурсы на второй PG (риск 6 плана §6)
-- [ ] Сессия СТАРТУЕТ: статус «◐ в работе» + ARCH-GATE резолвлен ДО кода
+- [x] S74 закрыта: `grep -c '^| S74 |.*✅' solution/sessions.md` → `1`
+- [x] `make check` зелёный; feat-036 в state=active; single-стенд работает (`make infra-up`, `make infra-migrate`)
+- [x] Свободен порт `5433` (netstat пуст); Docker Desktop имеет ресурсы на второй PG (риск 6 плана §6)
+- [x] Сессия СТАРТУЕТ: статус «◐ в работе» + ARCH-GATE резолвлен ДО кода
 
 ## Задачи
 
@@ -99,14 +143,14 @@ make hw06-smoke                                                  # single зел
 
 ## Критерии приёмки
 
-- [ ] `make infra-split-up`/`infra-split-migrate` поднимают второй PG (5433) и применяют обе истории
-- [ ] `single`-цели сохранили имена/семантику; дефолт `DB_TOPOLOGY=single` не изменён
-- [ ] `make check-topologies` зелёный: оба набора интеграционных тестов, split не скипается молча
-- [ ] CI содержит split-шаг только для `milestone/**`; минуты учтены
-- [ ] `make hw06-smoke` работает в обеих топологиях (L3, вне CI)
-- [ ] `infra-down` гасит split-профиль; тома не удаляются
-- [ ] Канон (security/c4-l2/l3/ADR-005/ARCHITECTURE) синхронен; `hw-06/**` не изменён; `./init.sh` зелёный
-- [ ] Фича передана: feat-036 остаётся `active` с allowlist, продолжение в `progress.md`
+- [x] `make infra-split-up`/`infra-split-migrate` поднимают второй PG (5433) и применяют обе истории
+- [x] `single`-цели сохранили имена/семантику; дефолт `DB_TOPOLOGY=single` не изменён
+- [x] `make check-topologies` зелёный: оба набора интеграционных тестов, split не скипается молча
+- [x] CI содержит split-шаг только для `milestone/**`; минуты учтены
+- [x] `make hw06-smoke` работает в обеих топологиях (L3, вне CI)
+- [x] `infra-down` гасит split-профиль; тома не удаляются
+- [x] Канон (security/c4-l2/l3/ADR-005/ARCHITECTURE) синхронен; `hw-06/**` не изменён; `./init.sh` зелёный
+- [x] Фича передана: feat-036 остаётся `active` с allowlist, продолжение в `progress.md`
 
 ## Ловушки
 
@@ -121,14 +165,47 @@ make hw06-smoke                                                  # single зел
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: ✅ needs-decision (architect canon-check, 2026-12-06) → рулинги R1–R8 приняты до кода: канал каталога `AGENT_CATALOG_DSN` (R1), профиль `split` в базовом compose + сеть `business` (R2), split-шаг CI (R3), контейнерные DSN/`.env.split` (R4), split-миграции и fail-closed `db_migrate` (R5), `check-topologies` как критерий обеих топологий (R6), режимы smoke (R7), синк канона в коммите с кодом (R8). Findings закрываются реализацией R1–R8.
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов, живой split-прогон]
+  - **Task 1 (split-стенд и карта DSN):** профиль `split` в базовом compose — `business-postgres`
+    (vanilla `postgres:17`, `127.0.0.1:5433`, том `business_pgdata`, healthcheck), отдельная сеть
+    `hw-text2sql-business` (только business-PG и agent-api); `infra-split-up` / `infra-split-migrate`
+    / `infra-split-down` / `infra-split-gateway-up`; `infra-down` гасит split-профиль. Подстановка
+    паролей в `x-app-env` убрана — явные `*_CONTAINER_DSN` (`.env`/`.env.example`), split-окружение —
+    `.env.split` (`scripts/split-env.sh`, gitignored); миграции split — `scripts/migrate-split.sh`
+    (control→5432, business→5433 owner), `apps.db_migrate.migrate` fail-closed при `DB_TOPOLOGY=split`.
+    R1: канал `AGENT_CATALOG_DSN` в Settings (single — пусто/fallback planner, split — обязателен,
+    тот же data endpoint), `PgCatalogRevision` — двухшаговая проба (скоуп `agent_data_sources` на
+    control, колонки на data-канале), `PgColumnsCatalog` — канал каталога. Живой прогон:
+    `make infra-split-up` + `make infra-split-migrate` — оба head на разных инстансах.
+  - **Task 2 (обе топологии в тестах):** conftest пробует обе БД (split без 5433 — FAIL, не skip);
+    интеграционный subset (`test_infra_schema`, `test_resolve_access`, `test_execute_sql`,
+    `test_source_registry`, `test_catalog_revision`) — topology-aware (control/business admin-коннекты,
+    RLS/демо на business, каталог на `AGENT_CATALOG_DSN`, ревизия с двумя DSN, query_trace в split —
+    SEMANTICS); sentinel разделения — `system_identifier` кластеров (остатки бизнес-таблиц на
+    переходном control-томе — штатны); `make check-topologies` — single→split, fail-closed.
+  - **Task 3 (CI/смок/канон):** CI — split-шаг в существующей job (только `milestone/**`);
+    `hw06-smoke.sh` — `HW06_SMOKE_TOPOLOGY=single|split|both`; синк канона — ADR-013 v1.2,
+    ADR-005 v1.11, ADR-003 v2.3, security §5, c4-l2, ARCHITECTURE, план §2.2/§5, `.env.example`.
+  - **Evidence:** `./init.sh` EXIT=0 — 1497 passed, 2 skipped; `make check-topologies` EXIT=0
+    (single 74 passed + 1 split-only skip, split 75 passed); `make hw06-smoke` PASS в single
+    (outcome=done, `query_trace` ok) и split (то же через business-PG); `docker compose config -q`
+    и `--profile split config -q` — OK; контракты импортов 10/0.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему]
+  - **Ревизия каталога — двухшаговая, а не «канал + один SQL»:** `PgCatalogRevision` читал
+    `agent_data_sources` (control) и `information_schema.columns` (data) одним запросом; в split
+    это разные инстансы. Разведено на две пробы (скоуп control → колонки data), инвариант R5
+    «хэш и каталог из одного списка таблиц» сохранён.
+  - **Sentinel разделения — `system_identifier`, не отсутствие таблиц:** переходный control-том
+    работал в single и хранит бизнес-таблицы; жёсткое «их нет» ложно. Sentinel теперь доказывает
+    разные кластеры.
+  - **`make check` не удваивается:** критерий обеих топологий — `make check-topologies` (R6);
+    формулировки плана §2.2/§5 и ADR-013 §4a.3 исправлены, а не расширен init.sh.
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; беклог — BL-NN-файл]
+  - S76 — 1.5 capability-check источника с честным статусом в трейсе (план §4).
+  - CI split-шаг в рантайме не исполнялся: CI триггерится только `milestone/**`; локальный
+    эквивалент — `make check-topologies` (зелёный). Прогон случится при пуше milestone-ветки.
