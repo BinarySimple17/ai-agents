@@ -160,7 +160,7 @@ def test_catalog_revision_pins_planner_dsn_and_world_schema(tmp_path) -> None:
     assert (
         container.catalog_revision._scope_dsn  # noqa: SLF001 — инвариант сборки
         == container.catalog_revision._catalog_dsn  # noqa: SLF001
-        == container.columns_catalog._planner_dsn  # noqa: SLF001
+        == container.columns_catalog._catalog_dsn  # noqa: SLF001
         == container.permission_store._planner_dsn  # noqa: SLF001
     )
     assert (
@@ -186,7 +186,7 @@ def test_split_routes_catalog_to_data_plane_scope_stays_control(tmp_path) -> Non
     container = build_container(settings, checkpointer=_mem_ckpt())
     catalog_dsn = settings.agent_catalog_dsn.get_secret_value()
     planner_dsn = settings.agent_planner_dsn.get_secret_value()
-    assert container.columns_catalog._planner_dsn == catalog_dsn  # noqa: SLF001
+    assert container.columns_catalog._catalog_dsn == catalog_dsn  # noqa: SLF001
     assert container.catalog_revision._catalog_dsn == catalog_dsn  # noqa: SLF001
     assert container.catalog_revision._scope_dsn == planner_dsn  # noqa: SLF001
     assert container.permission_store._planner_dsn == planner_dsn  # noqa: SLF001

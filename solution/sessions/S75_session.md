@@ -191,7 +191,7 @@ make hw06-smoke                                                  # single зел
   - **Task 3 (CI/смок/канон):** CI — split-шаг в существующей job (только `milestone/**`);
     `hw06-smoke.sh` — `HW06_SMOKE_TOPOLOGY=single|split|both`; синк канона — ADR-013 v1.2,
     ADR-005 v1.11, ADR-003 v2.3, security §5, c4-l2, ARCHITECTURE, план §2.2/§5, `.env.example`.
-  - **Evidence:** `./init.sh` EXIT=0 — 1497 passed, 2 skipped; `make check-topologies` EXIT=0
+  - **Evidence:** коммит `e78e788`; `./init.sh` EXIT=0 — 1497 passed, 2 skipped; `make check-topologies` EXIT=0
     (single 74 passed + 1 split-only skip, split 75 passed); `make hw06-smoke` PASS в single
     (outcome=done, `query_trace` ok) и split (то же через business-PG); `docker compose config -q`
     и `--profile split config -q` — OK; контракты импортов 10/0.
@@ -205,6 +205,17 @@ make hw06-smoke                                                  # single зел
     разные кластеры.
   - **`make check` не удваивается:** критерий обеих топологий — `make check-topologies` (R6);
     формулировки плана §2.2/§5 и ADR-013 §4a.3 исправлены, а не расширен init.sh.
+- Ревью (code-reviewer, `1738f90..e78e788`): **With fixes** — 0C/2I/8M.
+  Important закрыты фикс-волной: (I-1) split-нога `test_auth_schema_closed_to_agent_roles`
+  больше не опирается на остатки single-ролей — в split проверяются только роли
+  control-плоскости, `agent_ro` проверяется на business (`auth`-схемы там нет);
+  добавлен unit-пин раскладки ролей по baseline-файлам (`test_role_planes.py`);
+  (I-2) AGENTS.md — Verification Commands/CI/DoD знают `make check-topologies`.
+  Minor закрыты: порт split-env из `BUSINESS_POSTGRES_PORT` + валидация канала
+  каталога/бизнес-DSN, `infra-up --wait` (гонка старта), `PgColumnsCatalog` →
+  `catalog_dsn`, гард `infra-gateway-up` читает `.env`, chmod +x новых скриптов,
+  trailing space. Не закрыты (BL-096): отступы тела `run_checks` (heredoc-риск),
+  минимизация `x-app-env` двери.
 - Перенесено в другие сессии:
   - S76 — 1.5 capability-check источника с честным статусом в трейсе (план §4).
   - CI split-шаг в рантайме не исполнялся: CI триггерится только `milestone/**`; локальный

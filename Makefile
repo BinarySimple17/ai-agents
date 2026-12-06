@@ -70,7 +70,7 @@ bench-retrieval:
 # --- Инфраструктура (PostgreSQL pgvector+AGE, Valkey) ---
 
 infra-up:
-	docker compose up -d --build
+	docker compose up -d --build --wait
 	docker compose exec -T postgres pg_isready -U postgres -d agent
 
 # Оба профиля (D-023/S18 R4): базовая инфра + плоскость телеметрии, если поднята.
@@ -83,7 +83,7 @@ infra-down:
 # Окружение — .env.split (генерируется из .env, в git не попадает): host-DSN
 # data plane → 5433, container-DSN → business-postgres. Профиль split не
 # меняет имена/семантику single-целей выше. Тома не удаляются.
-infra-split-up: 
+infra-split-up:
 	bash scripts/split-env.sh
 	docker compose --profile split --env-file .env.split up -d --build --wait
 	docker compose --profile split --env-file .env.split exec -T business-postgres \
@@ -149,7 +149,8 @@ auth-keys:
 # Миграции — до старта (схема auth и сид демо-пользователей обязательны), затем
 # `--wait` ждёт healthchecks; наружу публикуется только 127.0.0.1:${GATEWAY_PORT}.
 infra-gateway-up: infra-up
-	@if [ "$${DB_TOPOLOGY:-single}" = "split" ]; then \
+	@TOPOLOGY="$${DB_TOPOLOGY:-$$(grep -E '^DB_TOPOLOGY=' .env 2>/dev/null | cut -d= -f2-)}"; \
+	if [ "$${TOPOLOGY:-single}" = "split" ]; then \
 		echo "DB_TOPOLOGY=split: используйте make infra-split-gateway-up (R5 S75)"; exit 2; fi
 	@test -f .secrets/auth-jwt.pem -a -f .secrets/auth-jwt.pub.pem || \
 		{ echo "Нет ключей JWT — выполните: make auth-keys (S53)"; exit 2; }

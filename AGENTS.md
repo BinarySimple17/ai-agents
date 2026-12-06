@@ -122,6 +122,8 @@ Do not proceed to the next layer if the previous one fails. Done checklist:
 - [ ] App reaches ready state, side effects are correct, no debug artifacts remain
 
 Layer 3 (e2e) is required when changes cross component or domain boundaries.
+Для волн разделения БД (ADR-013) обязательна проверка **обеих топологий** — `make check-topologies`
+(single co-located + split, fail-closed); одного `make check` (одна топология по env) недостаточно.
 
 ## Verification Commands
 
@@ -135,9 +137,10 @@ Required checks:
 
 - Tests: `./init.sh` → `uv sync --frozen` + `ruff check` + `ruff format --check` + `lint-imports` + `pytest`
 - Контракты импортов слоёв (S30): `uv run lint-imports` (или `make lint-imports`) — входит в `./init.sh`, нарушение границы слоёв роняет `make check` так же, как lint
-- Инфраструктура (PostgreSQL + Neo4j + Valkey) для тестов с БД: `make infra-up`; тесты без поднятой инфры скипаются с понятной причиной — `./init.sh` остаётся зелёным без Docker. Профили контура входа и наблюдаемости: `make infra-gateway-up` (Envoy + frontend/auth/agent-api), `make infra-obs-up` (`observability`: Jaeger/Prometheus/Grafana), `make infra-obs-alerts-up` (Alertmanager, опц.)
+- Инфраструктура (PostgreSQL + Neo4j + Valkey) для тестов с БД: `make infra-up`; тесты без поднятой инфры скипаются с понятной причиной — `./init.sh` остаётся зелёным без Docker. Профили контура входа и наблюдаемости: `make infra-gateway-up` (Envoy + frontend/auth/agent-api), `make infra-obs-up` (`observability`: Jaeger/Prometheus/Grafana), `make infra-obs-alerts-up` (Alertmanager, опц.). Split-топология (S75): `make infra-split-up` / `infra-split-migrate` / `infra-split-gateway-up` (business-PG 5433, окружение `.env.split`)
+- Обе топологии (S75/R6): `make check-topologies` — single → split, fail-closed; обязательный гейт для волн разделения БД (feat-036+), `make check` остаётся быстрым однопроходным
 - Одна фича: `make verify-feature F=<feat-XXX>`
-- CI (S30): `.github/workflows/ci.yml` — тот же `bash init.sh` поверх сервисов `docker-compose.yml` (`up -d --wait`) и миграций; прогон — только на `milestone/**` (пуш после слияния + PR с целью milestone); рабочие ветки (`feat-**`, `harness/**`) и `dev`/`main` CI не запускают — минуты Actions бесплатного тарифа ограничены (D-035), локальный рубеж перед пушем — полный `make check`
+- CI (S30): `.github/workflows/ci.yml` — тот же `bash init.sh` поверх сервисов `docker-compose.yml` (`up -d --wait`) и миграций, плюс split-шаг (`make check-topologies-split`, business-PG 5433); прогон — только на `milestone/**` (пуш после слияния + PR с целью milestone); рабочие ветки (`feat-**`, `harness/**`) и `dev`/`main` CI не запускают — минуты Actions бесплатного тарифа ограничены (D-035), локальный рубеж перед пушем — полный `make check` (+ `make check-topologies` для волн разделения БД)
 
 The repo is in a consistent state when `make check` exits 0.
 

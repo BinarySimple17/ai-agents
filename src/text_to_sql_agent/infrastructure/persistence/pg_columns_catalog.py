@@ -38,10 +38,15 @@ def _shorten(message: object) -> str:
 
 
 class PgColumnsCatalog:
-    """Фактические колонки мира из `information_schema.columns` под agent_planner."""
+    """Колонки мира из `information_schema.columns` под каналом каталога.
 
-    def __init__(self, planner_dsn: str, *, world_schema: str = PUBLIC_SCHEMA) -> None:
-        self._planner_dsn = planner_dsn
+    В single — planner@control (co-located), в split — `AGENT_CATALOG_DSN`
+    (planner@business-PG, S75/R1); имя параметра — `catalog_dsn`, чтобы не
+    путать канал с правами/трейсом.
+    """
+
+    def __init__(self, catalog_dsn: str, *, world_schema: str = PUBLIC_SCHEMA) -> None:
+        self._catalog_dsn = catalog_dsn
         self._world_schema = world_schema
 
     def columns_catalog(
@@ -53,7 +58,7 @@ class PgColumnsCatalog:
             return {}
         requested = {str(t).strip().lower() for t in tables if str(t).strip()}
         try:
-            with psycopg.connect(self._planner_dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn:
+            with psycopg.connect(self._catalog_dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn:
                 rows = conn.execute(
                     _COLUMNS_SQL, (self._world_schema, sorted(requested))
                 ).fetchall()

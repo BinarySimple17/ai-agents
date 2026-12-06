@@ -342,7 +342,11 @@ def test_auth_schema_closed_to_agent_roles(admin_conn, agent_ro_conn, topology):
     Положительный контроль под владельцем — иначе 42501 мог бы означать «схемы
     нет»; `has_schema_privilege` подтверждает отсутствие USAGE у остальных ролей.
     """
-    roles = ("agent_ro", "agent_planner", "agent_trace", "registry_writer", "agent_analytics")
+    # Роли проверяются на том инстансе, где они существуют (review I-1 S75):
+    # agent_ro создаёт business-история — в split его на control-PG нет, а его
+    # граница проверена на business через to_regnamespace('auth') IS NULL ниже.
+    control_roles = ("agent_planner", "agent_trace", "registry_writer", "agent_analytics")
+    roles = ("agent_ro", *control_roles) if topology == "single" else control_roles
     with admin_conn.cursor() as cur:
         # Положительный контроль владельца схемы (иначе «нет прав» могло бы
         # означать «схемы нет»): привилегия SELECT на таблицу паролей есть.

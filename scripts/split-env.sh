@@ -28,8 +28,13 @@ require() {
     [ -n "$value" ] || { echo "FAIL: $name пуст в .env" >&2; exit 1; }
 }
 
+# Порт data plane — из BUSINESS_POSTGRES_PORT (единый источник с compose),
+# а не литерал: смена порта в .env не должна давать «конфиг валиден, коннект нет».
+DATA_PORT="$(value BUSINESS_POSTGRES_PORT)"
+DATA_PORT="${DATA_PORT:-5433}"
+
 host_to_business() {
-    printf '%s' "$1" | sed -E 's#@127\.0\.0\.1:5432/#@127.0.0.1:5433/#'
+    printf '%s' "$1" | sed -E "s#@127\\.0\\.0\\.1:5432/#@127.0.0.1:${DATA_PORT}/#"
 }
 
 container_to_business() {
@@ -43,13 +48,24 @@ PLANNER_CONTAINER_DSN="$(value AGENT_PLANNER_CONTAINER_DSN)"; require AGENT_PLAN
 BUSINESS_DSN="$(value BUSINESS_POSTGRES_DSN)"; require BUSINESS_POSTGRES_DSN "$BUSINESS_DSN"
 BUSINESS_PASSWORD="$(value BUSINESS_POSTGRES_PASSWORD)"; require BUSINESS_POSTGRES_PASSWORD "$BUSINESS_PASSWORD"
 
-CONTROL_HOST_DSN="$(host_to_business "$RO_DSN")"
-CONTROL_CONTAINER_DSN="$(container_to_business "$RO_CONTAINER_DSN")"
-[ "$CONTROL_HOST_DSN" = "$RO_DSN" ] && {
+case "$BUSINESS_DSN" in
+    *":${DATA_PORT}/"*) ;;
+    *) echo "FAIL: BUSINESS_POSTGRES_DSN не на порту ${DATA_PORT} (BUSINESS_POSTGRES_PORT)" >&2; exit 1 ;;
+esac
+
+DATA_HOST_DSN="$(host_to_business "$RO_DSN")"
+CATALOG_HOST_DSN="$(host_to_business "$PLANNER_DSN")"
+DATA_CONTAINER_DSN="$(container_to_business "$RO_CONTAINER_DSN")"
+CATALOG_CONTAINER_DSN="$(container_to_business "$PLANNER_CONTAINER_DSN")"
+[ "$DATA_HOST_DSN" = "$RO_DSN" ] && {
     echo "FAIL: AGENT_RO_DSN не на 127.0.0.1:5432 — split-перезапись endpoint'а не применилась" >&2
     exit 1
 }
-[ "$CONTROL_CONTAINER_DSN" = "$RO_CONTAINER_DSN" ] && {
+[ "$CATALOG_HOST_DSN" = "$PLANNER_DSN" ] && {
+    echo "FAIL: AGENT_PLANNER_DSN не на 127.0.0.1:5432 — канал каталога не переписан" >&2
+    exit 1
+}
+[ "$DATA_CONTAINER_DSN" = "$RO_CONTAINER_DSN" ] && {
     echo "FAIL: AGENT_RO_CONTAINER_DSN не на postgres:5432 — split-перезапись endpoint'а не применилась" >&2
     exit 1
 }
@@ -63,10 +79,10 @@ cat >> "$TMP" <<EOF
 
 # --- Сгенерировано scripts/split-env.sh (S75): split-топология ---
 DB_TOPOLOGY=split
-AGENT_RO_DSN=$(host_to_business "$RO_DSN")
-AGENT_CATALOG_DSN=$(host_to_business "$PLANNER_DSN")
-AGENT_RO_CONTAINER_DSN=$(container_to_business "$RO_CONTAINER_DSN")
-AGENT_CATALOG_CONTAINER_DSN=$(container_to_business "$PLANNER_CONTAINER_DSN")
+AGENT_RO_DSN=${DATA_HOST_DSN}
+AGENT_CATALOG_DSN=${CATALOG_HOST_DSN}
+AGENT_RO_CONTAINER_DSN=${DATA_CONTAINER_DSN}
+AGENT_CATALOG_CONTAINER_DSN=${CATALOG_CONTAINER_DSN}
 EOF
 mv "$TMP" "$OUT"
 echo "OK: .env.split (DB_TOPOLOGY=split, data plane → 5433/business-postgres)"
