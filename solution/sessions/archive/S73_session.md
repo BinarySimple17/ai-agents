@@ -1,6 +1,6 @@
 # S73 — BL-067 волна 1 (1.3): две истории Alembic и stamp существующего тома
 
-Этап: V6 (выпускная) — волна 1 BL-067 | Владелец: агент | Зависимости: S72 | Оценка: 3,5 | Статус: ◐ в работе
+Этап: V6 (выпускная) — волна 1 BL-067 | Владелец: агент | Зависимости: S72 | Оценка: 3,5 | Статус: ✅ 2026-12-06
 Фичи: feat-036 — BL-067 волна 0+1: антисцепки, карта DSN, две истории Alembic, реестр источников, split-стенд; их dependencies уже в passing
 Роль по фиче: продолжает feat-036 — промежуточная, фича остаётся active
 
@@ -101,14 +101,14 @@ bash scripts/clean-state-check.sh . feat-036
 
 ## Критерии приёмки
 
-- [ ] Две истории Alembic существуют и имеют собственные version table; applied 0001–0015 не изменены
-- [ ] `make infra-migrate` на legacy-томе делает `stamp` обоих baseline (без DDL/потери данных) и идемпотентен
-- [ ] Свежий том поднимается `upgrade head` обеих историй; single = co-located (обе на одном PG)
-- [ ] 0011 — business-история, 0012 — оба инстанса, 0003 разложен на control/business части
-- [ ] Гранты планёра на бизнес-таблицы сохранены (отзыв — 2.6, с комментарием-маркером)
-- [ ] `test_infra_schema.py` зелёный на обеих таблицах версий; `./init.sh` зелёный
-- [ ] `hw-06/**` не изменён; отчёт и гейты заполнены
-- [ ] Фича передана: feat-036 остаётся `active` с allowlist, продолжение в `progress.md`
+- [x] Две истории Alembic существуют и имеют собственные version table; applied 0001–0015 не изменены
+- [x] `make infra-migrate` на legacy-томе делает `stamp` обоих baseline (без DDL/потери данных) и идемпотентен
+- [x] Свежий том поднимается `upgrade head` обеих историй; single = co-located (обе на одном PG)
+- [x] 0011 — business-история, 0012 — оба инстанса, 0003 разложен на control/business части
+- [x] Гранты планёра на бизнес-таблицы сохранены (отзыв — 2.6, с комментарием-маркером)
+- [x] `test_infra_schema.py` зелёный на обеих таблицах версий; `./init.sh` зелёный
+- [x] `hw-06/**` не изменён; отчёт и гейты заполнены
+- [x] Фича передана: feat-036 остаётся `active` с allowlist, продолжение в `progress.md`
 
 ## Ловушки
 
@@ -123,14 +123,19 @@ bash scripts/clean-state-check.sh . feat-036
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: ✅ needs-decision → рулинги приняты до кода (canon-check по плану сессии + ADR-013 §4a.2/R8, ADR-003 §2/§4, prd §3, ER, D-028): **R1** имя version-таблицы — единственный источник в ini (`[alembic] version_table`), env.py и обёртка читают fail-fast; **R2** роли создаёт история своей плоскости (control: `agent_planner`, `agent_trace`, `registry_writer`, `auth_owner`, `agent_analytics`; business: `agent_ro` + временно `agent_planner` до 2.6), create-if-absent без `ALTER`, атрибуты пинятся тестом; **R3** legacy `alembic_version` не удаляется и приложением не читается (свидетельство применённой цепочки); **R4** stamp только при `version_num = s55_0015_eval_views`, иначе fail-closed exit 2 с путём догона; каждая история обрабатывается независимо, stamp по ID baseline (`ScriptDirectory.get_bases()`), затем `upgrade head`; решение — чистая функция + unit-тест; **R5** legacy-цепочка 0001–0015 заморожена, но остаётся исполняемой (`alembic-legacy.ini`) для догона и clean-room теста. Blocker закрыт R4; warning закрыты: `Makefile:106` → `scripts/migrate.sh` напрямую, ci.yml — только имя шага, S00 §5/security.md:79 синк, канон-супрессия ADR-003/prd §3 — S75 (R10), не S73.
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- ARCH-GATE: ✅ needs-decision → рулинги приняты до кода (canon-check по плану сессии + ADR-013 §4a.2/R8, ADR-003 §2/§4, prd §3, ER, D-028): **R1** имя version-таблицы — единственный источник в ini (`[alembic] version_table`), env.py и обёртка читают fail-fast; **R2** роли создаёт история своей плоскости (control: `agent_planner`, `agent_trace`, `registry_writer`, `auth_owner`, `agent_analytics`; business: `agent_ro` + временно `agent_planner` до 2.6), create-if-absent без `ALTER`, атрибуты пинятся тестом; **R3** legacy `alembic_version` не удаляется и runtime-приложением не читается (читает только одноразовый конвертер `apps/db_migrate.py`); **R4** stamp только при `version_num = s55_0015_eval_views`, иначе fail-closed exit 2 с путём догона; каждая история обрабатывается независимо, stamp по ID baseline (`ScriptDirectory.get_bases()`), затем `upgrade head`; решение — чистая функция + unit-тест; **R5** legacy-цепочка 0001–0015 заморожена, но остаётся исполняемой (`alembic-legacy.ini`) для догона и clean-room теста. Blocker закрыт R4; warning закрыты: `Makefile:106` → `scripts/migrate.sh` напрямую, ci.yml — только имя шага, S00 §5/security.md:79 синк, канон-супрессия ADR-003/prd §3 — S75 (R10), не S73.
+- REVIEW-GATE: ✅ Ready to merge: Yes 0C/0I/7M — a5e28ec..7758e3e (исходное ревью a5e28ec..54ed585: With fixes 0C/4I/6M → fix-волна 7758e3e → scoped re-review 54ed585..7758e3e: Yes 0C/0I/7M; остаток Minor → [BL-095](../../solution/backlog/BL-095-s73-minors.md))
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов, живой прогон stamp]
+  - **Task 1** — две истории `src/migrations/control|business` (baseline final-state legacy 0001–0015, свои `env.py`/`script.py.mako`, version-таблицы из ini, R1); legacy `src/migrations/versions/` не изменена (`git diff --stat` пусто); `heads`: `ctrl_0001_baseline` / `biz_0001_baseline` / `s55_0015_eval_views`.
+  - **Task 2** — `scripts/migrate.sh` → `apps/db_migrate.py`; `make infra-migrate` сохранён, добавлены `infra-migrate-control/-business/-legacy`; `infra-gateway-up` и CI — тот же вход. Живой legacy-том сконвертирован `stamp` (legacy `s55_0015_eval_views` сохранён, control/business = baseline; 400 orders / 6 рёбер целы), повторный прогон — no-op (exit 0). Fresh/stamp/stale — clean-room на scratch-БД.
+  - **Task 3** — `test_infra_schema` адаптирован (обе version-таблицы), новые `test_migrations_histories.py` (fresh/stamp/stale, 3 integration) и `test_db_migrate.py` (8 unit на таблицу решений); `make check` EXIT=0 — **1472 passed / 1 skipped**, contracts 10/0. Доки: ADR-013 §4a.2 (R1–R5), S00 §4/§5, ARCHITECTURE, ER v1.15, security §2, prd §3 (as-is), arch-package v1.14, quality, план §4, BL-067, комментарии compose/Makefile/CI.
+- Ревью: code-reviewer `a5e28ec..54ed585` — **With fixes** 0C/4I/6M (I-1 экранирование `%` в legacy env, I-2 parity baseline↔legacy, I-3 идемпотентность через единый вход, I-4 пин атрибутов ролей; Minors M-5…M-10) → fix-волна `7758e3e` (+3 integration: parity/roles/empty-marker) → scoped re-review `54ed585..7758e3e` — **Yes** 0C/0I/7M (остаток → BL-095); после фиксов `make check` EXIT=0 — 1475 passed / 1 skipped, contracts 10/0.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему]
+  - Добавлены `alembic-legacy.ini` и `infra-migrate-legacy` — путь догона отставшего legacy-тома (R5, закрытие blocker canon-check); в Task 2 явно не было.
+  - Логика stamp/upgrade — `apps/db_migrate.py`, `scripts/migrate.sh` — тонкая оболочка: bash не умеет probe без psql, а чистая функция решения покрывается unit-тестом.
+  - Роли в baseline — create-if-absent **без** `ALTER` (R2): синхронизация пароля — через `.env`/DSN, не перетирание атрибутов соседней истории.
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; беклог — BL-NN-файл]
+  - S75 — split-профиль (второй PG 5433) и `infra-migrate-control/-business` на отдельных DSN; S74 — реестр подключений; отзыв грантов планёра на бизнес-таблицы — волна 2.6 (комментарий-маркер в business baseline).
