@@ -318,10 +318,36 @@ def test_fill_revision_wins_over_probe() -> None:
     tracer = RecordingTracer()
     cache = SnapshotCatalogCache(reader, tracer=tracer)
 
-    cache.columns_catalog(frozenset({"orders"}))
+    result = cache.columns_catalog(frozenset({"orders"}))
 
+    assert result == {"orders": frozenset({"id"})}
     assert tracer.events[-1].payload[PAYLOAD_CATALOG_REVISION] == "rev-2"
     assert tracer.events[-1].payload[PAYLOAD_REASON] == "revision_change"
+
+
+def test_revision_flip_during_fill_returns_full_requested_set() -> None:
+    """Ревью S81 I1 (регресс): флип указателя не теряет уже кэшированные таблицы.
+
+    `orders` закэширована под rev-1; заполнение `products` идёт уже под rev-2.
+    Наивный код писал бы под rev-2 только `missing` и ронял `orders` из выдачи —
+    потребитель (validate_sql) увидел бы живую таблицу как отсутствующую.
+    """
+    reader = _FakeSnapshotReader("rev-1", {"orders": {"id"}})
+    cache = SnapshotCatalogCache(reader)
+    assert cache.columns_catalog(frozenset({"orders"})) == {"orders": frozenset({"id"})}
+
+    # Заполнение пойдёт под rev-2: содержимое сменилось, указатель переключился.
+    reader.fill_revision = "rev-2"
+    reader.columns = {
+        "orders": frozenset({"id", "total"}),
+        "products": frozenset({"id", "sku"}),
+    }
+    result = cache.columns_catalog(frozenset({"orders", "products"}))
+
+    assert result == {
+        "orders": frozenset({"id", "total"}),
+        "products": frozenset({"id", "sku"}),
+    }
 
 
 def test_cache_read_failure_is_fail_closed_without_stale() -> None:

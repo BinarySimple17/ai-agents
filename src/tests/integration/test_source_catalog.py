@@ -852,3 +852,34 @@ def test_snapshot_catalog_fail_closed_without_current(
                 (snapshot_id,),
             )
         control_admin_conn.commit()
+
+
+def test_snapshot_catalog_empty_snapshot_is_fail_closed(
+    planner_dsn: str, control_admin_conn
+) -> None:
+    """R1: текущий снимок без таблиц — дефект ingest, не пустой мир (fail-closed).
+
+    Отдельная схема-ключ с пустым текущим снимком: `_HAS_TABLES_SQL` отличает
+    «объявленной таблицы нет» (семантика S33) от «снимок пуст» — вторая ветка
+    без этого теста не исполнялась.
+    """
+    schema = f"s81_empty_{uuid.uuid4().hex[:8]}"
+    with control_admin_conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO agent_source_snapshots "
+            "(ds_id, schema_name, revision, status, is_current) "
+            "VALUES (%s, %s, 'v1:s81-empty', 'complete', true)",
+            (DEFAULT_DS_ID, schema),
+        )
+    control_admin_conn.commit()
+    try:
+        reader = PgSnapshotCatalogReader(planner_dsn, world_schema=schema)
+        with pytest.raises(RightsUnavailableError, match="не содержит таблиц"):
+            reader.revision_and_columns(frozenset({"orders"}))
+    finally:
+        with control_admin_conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM agent_source_snapshots WHERE ds_id = %s AND schema_name = %s",
+                (DEFAULT_DS_ID, schema),
+            )
+        control_admin_conn.commit()

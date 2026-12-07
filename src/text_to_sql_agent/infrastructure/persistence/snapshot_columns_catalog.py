@@ -216,9 +216,17 @@ class SnapshotCatalogCache:
             else:
                 fill_revision, filled = self._reader.revision_and_columns(missing)
                 if fill_revision != self._revision:
-                    # Указатель переключился между пробой и заполнением: кэш — под
-                    # ревизией транзакции заполнения, старые записи не смешиваем.
+                    # Указатель переключился между пробой и заполнением: `missing`
+                    # считался по срезу прошлой ревизии — запрашиваем ВСЁ заново
+                    # под ревизией заполнения. Иначе уже кэшированные запрошенные
+                    # таблицы выпали бы из результата (ложный `columns_catalog_miss`
+                    # → fail-closed, ревью S81 I1).
                     reason = self._sync_revision(fill_revision) or "revision_change"
+                    fill_revision, filled = self._reader.revision_and_columns(requested)
+                    if fill_revision != self._revision:
+                        # Ещё один флип: данные повторного чтения целостны для
+                        # своей ревизии — ключ и кэш ставим по ней.
+                        reason = self._sync_revision(fill_revision) or reason
                 self._columns.update(filled)
                 self._emit(
                     EVENT_SOURCE_CATALOG_CACHE_MISS,

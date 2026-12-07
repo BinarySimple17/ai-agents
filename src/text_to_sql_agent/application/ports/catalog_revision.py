@@ -10,7 +10,11 @@
 GRANT-дрейфт); имя `CatalogRevision` source-агностично и переживает смену семантики
 в волне 2.
 
-Контракт A′ до split (R5, поправка владельца 2026-12-01; §7 отчёта):
+Контракт A′ — историческая механика до split (R5, поправка владельца 2026-12-01;
+§7 отчёта), заменена в S81/R5: порт отдаёт `SnapshotCatalogCache` — ревизия
+текущего снимка control plane (`agent_source_snapshots.revision`), ревизия и
+колонки — из одной `READ ONLY REPEATABLE READ` транзакции. Описание A′ ниже
+сохраняется как история решения:
 `md5(string_agg(table_name, column_name, ordinal_position, data_type ORDER BY table_name,
 ordinal_position))` по `information_schema.columns` в скоупе мира (те же таблицы, что у
 `data_catalog()` (`PermissionStore`) и `columns_catalog()` (`ColumnsCatalog`, S71)),
@@ -43,6 +47,8 @@ TTL — только ограничитель частоты пробы (вар�
   контракт (ревизия снимка как ключ кэша + проба источника с компонентом привилегий
   `has_*_privilege`); метод `revision()` сохраняется — фейки и потребители не
   переписываются.
+- S81 (2.6, реализовано): ревизия — `agent_source_snapshots.revision` текущего
+  снимка; отдельный сигнал устаревания снимка (reconciliation) — S82.
 """
 
 from typing import Protocol, runtime_checkable

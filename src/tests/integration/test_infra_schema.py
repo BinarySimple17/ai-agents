@@ -436,6 +436,13 @@ def test_planner_business_grants_revoked(business_admin_conn):
             cur.execute("SELECT has_table_privilege('agent_ro', 'orders', 'SELECT')").fetchone()[0]
             is True
         )
+        # Инвариант миграции: отозван только SELECT таблиц — USAGE схемы у роли остаётся.
+        assert (
+            cur.execute(
+                "SELECT has_schema_privilege('agent_planner', 'public', 'USAGE')"
+            ).fetchone()[0]
+            is True
+        ), "planner сохраняет USAGE на public (S81/R3): отозван только SELECT бизнес-таблиц"
     # Метаданные под ролью исполнителя (на ней же строится снимок ingest).
     with business_admin_conn.transaction():
         business_admin_conn.execute("SET LOCAL ROLE agent_ro")
