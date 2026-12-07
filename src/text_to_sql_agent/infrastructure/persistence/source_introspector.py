@@ -21,6 +21,8 @@ single — planner, co-located). `pg_catalog` привилегиями не фи
   (прецедент S76/R5): повисший источник не блокирует ingest S79.
 """
 
+import hashlib
+import json
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -152,6 +154,72 @@ def evaluate_grant_drift(
         missing_select=tuple(sorted(name for name in missing if name)),
         extra_visible=tuple(sorted(extras - set(declared))),
     )
+
+
+# Ревизия снимка (R1 ARCH-GATE S79): префикс версии схемы канонического JSON —
+# смена состава hash-контракта = новая ревизия у того же мира, а не тихое
+# сравнение разных форм.
+_REVISION_PREFIX = "v1:"
+
+
+def snapshot_revision(introspection: SourceIntrospection) -> str:
+    """Fingerprint снимка: `v1:` + sha256 канонического JSON (R1 S79).
+
+    Входит всё, что ingest сохраняет в `agent_source_*` (поля DTO 1:1 колонкам
+    `ctrl_0003/ctrl_0004`), плюс отчёт GRANT-дрейфа: ревизия обязана меняться при
+    отзыве/выдаче SELECT, хотя сами гранты в снимке не хранятся (обещание
+    feat-037 behavior). Не входят `snapshot_id`/`taken_at`/`status`/`is_current`/
+    `reconciliation` — это состояние очереди снимков, а не мира.
+
+    Нормализация: коллекции сортируются в Python (кодовые точки, независимо от
+    SQL-коллации); массивы ключей — в исходном порядке (порядок = часть
+    идентичности, ADR-006 §4.1); `None` и `''` различаются. Функция чистая —
+    её же зовёт проба устаревания S82; `PgCatalogRevision` (md5 в SQL) живёт
+    отдельно и снимком не пользуется.
+    """
+    payload = {
+        "schema_name": introspection.schema_name,
+        "tables": [
+            {
+                "name": table.name,
+                "comment": table.comment,
+                "columns": [
+                    {
+                        "name": column.name,
+                        "ordinal_position": column.ordinal_position,
+                        "data_type": column.data_type,
+                        "is_nullable": column.is_nullable,
+                        "column_default": column.column_default,
+                        "comment": column.comment,
+                    }
+                    for column in sorted(table.columns, key=lambda item: item.name)
+                ],
+                "constraints": [
+                    {
+                        "name": constraint.name,
+                        "kind": constraint.kind,
+                        "columns": list(constraint.columns),
+                        "referenced_table": constraint.referenced_table,
+                        "referenced_columns": (
+                            None
+                            if constraint.referenced_columns is None
+                            else list(constraint.referenced_columns)
+                        ),
+                        "on_delete": constraint.on_delete,
+                        "on_update": constraint.on_update,
+                    }
+                    for constraint in sorted(table.constraints, key=lambda item: item.name)
+                ],
+            }
+            for table in sorted(introspection.tables, key=lambda item: item.name)
+        ],
+        "grants": {
+            "missing_select": sorted(introspection.grants.missing_select),
+            "extra_visible": sorted(introspection.grants.extra_visible),
+        },
+    }
+    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return _REVISION_PREFIX + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 # --- SQL чтения (скоуп — allowlist реестра; см. модуль _source_scope_sql) ---
@@ -393,9 +461,13 @@ def _group_constraints(
             SourceConstraint(
                 name=str(name),
                 kind=constraint_type,
-                columns=_text_tuple(columns),
-                referenced_table=_text_or_none(ref_table),
-                referenced_columns=(_text_tuple(ref_columns) if ref_columns is not None else None),
+                # R3 S79: имена — в той же нормализации, что таблицы/колонки
+                # снимка (information_schema приводит их к нижнему регистру);
+                # иначе для имён в кавычках ключ FK-кандидата разошёлся бы с
+                # agent_source_columns. Порядок массива сохраняется.
+                columns=_lower_tuple(columns),
+                referenced_table=_lower_or_none(ref_table),
+                referenced_columns=(_lower_tuple(ref_columns) if ref_columns is not None else None),
                 on_delete=_text_or_none(on_delete),
                 on_update=_text_or_none(on_update),
             )
@@ -406,10 +478,18 @@ def _group_constraints(
     }
 
 
-def _text_tuple(value: Any) -> tuple[str, ...]:
+def _lower_tuple(value: Any) -> tuple[str, ...]:
+    """Идентификаторы ключа — как в снимке колонок: strip + lower (R3 S79)."""
     if not value:
         return ()
-    return tuple(str(item) for item in value)
+    return tuple(str(item).strip().lower() for item in value)
+
+
+def _lower_or_none(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    return text or None
 
 
 __all__ = [
@@ -420,4 +500,5 @@ __all__ = [
     "SourceIntrospection",
     "SourceTable",
     "evaluate_grant_drift",
+    "snapshot_revision",
 ]

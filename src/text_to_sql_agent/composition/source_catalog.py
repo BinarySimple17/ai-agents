@@ -22,7 +22,19 @@ from text_to_sql_agent.application.ports.permission_store import (
     EmptySourceScopeError,
     PermissionStore,
 )
-from text_to_sql_agent.config.settings import Settings
+from text_to_sql_agent.config.settings import Settings, load_settings
+from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
+from text_to_sql_agent.infrastructure.persistence.source_introspector import PgSourceIntrospector
+from text_to_sql_agent.infrastructure.persistence.source_snapshot_writer import (
+    ACTION_CREATED,
+    ACTION_NOOP,
+    ACTION_REACTIVATED,
+    PgSourceSnapshotWriter,
+    SnapshotWriteResult,
+    SourceIngestAlreadyRunningError,
+    SourceSnapshotIncompleteError,
+    SourceSnapshotWriteError,
+)
 
 # Каналы, которыми разрешено объявлять источник (R3): до появления внешних
 # источников (ADR-011 §4.5) физика одна — data plane; имя канала — декларация.
@@ -94,3 +106,96 @@ def declared_scopes(
         SourceScope(conn_ref=ref, schema_name=schema, tables=frozenset(tables))
         for (ref, schema), tables in sorted(groups.items())
     )
+
+
+@dataclass(frozen=True, slots=True)
+class SourceIngestOutcome:
+    """Итог ingest: по одному исходу на скоуп (схему источника), R2/R5."""
+
+    results: tuple[SnapshotWriteResult, ...]
+
+
+class SourceIngestRunner:
+    """Интроспекция скоупов реестра → одна транзакция записи снимка (S79/R5).
+
+    Слой ведёт только оркестровку: DSN/скруг — composition, чтение физики —
+    `PgSourceIntrospector`, запись/идемпотентность/очередь — писатель. Все
+    интроспекции завершаются до открытия транзакции записи: источник не держит
+    транзакцию control, а снимок — один атомарный набор скоупов (R4).
+    """
+
+    def __init__(
+        self,
+        *,
+        writer: PgSourceSnapshotWriter,
+        introspectors: dict[str, PgSourceIntrospector],
+        scopes: tuple[SourceScope, ...],
+        ds_id: str = DEFAULT_DS_ID,
+    ) -> None:
+        self._writer = writer
+        self._introspectors = introspectors
+        self._scopes = scopes
+        self._ds_id = ds_id
+
+    def run(self) -> SourceIngestOutcome:
+        introspections = tuple(
+            self._introspectors[scope.conn_ref].introspect(scope.schema_name, scope.tables)
+            for scope in self._scopes
+        )
+        return SourceIngestOutcome(results=self._writer.write(self._ds_id, introspections))
+
+
+def build_source_ingest(
+    settings: Settings,
+    *,
+    store: PermissionStore | None = None,
+    writer: PgSourceSnapshotWriter | None = None,
+) -> SourceIngestRunner:
+    """Собрать ingest (S79/R5): allowlist — planner-control, физика — канал
+    каталога, запись — сервисный DSN. `store`/`writer` — швы тестов wiring."""
+    permission_store = store or PgPermissionStore(settings.agent_planner_dsn.get_secret_value())
+    scopes = declared_scopes(permission_store, settings)
+    introspectors = {
+        scope.conn_ref: PgSourceIntrospector(resolve_introspection_dsn(scope.conn_ref, settings))
+        for scope in scopes
+    }
+    return SourceIngestRunner(
+        writer=writer or PgSourceSnapshotWriter(settings.postgres_dsn.get_secret_value()),
+        introspectors=introspectors,
+        scopes=scopes,
+    )
+
+
+def build_source_ingest_from_env(
+    *,
+    store: PermissionStore | None = None,
+    writer: PgSourceSnapshotWriter | None = None,
+) -> SourceIngestRunner:
+    """Ingest из окружения (точка запуска `apps`): Settings читает composition.
+
+    F1 S30: `apps` не импортирует `config`/`infrastructure` напрямую — точка
+    входа зовёт эту функцию и ловит ошибки, ре-экспортированные ниже.
+    """
+    return build_source_ingest(load_settings(), store=store, writer=writer)
+
+
+# Ре-экспорт для точки входа (F1 S30): apps ловит ошибки и печатает исход,
+# не импортируя infrastructure напрямую.
+__all__ = [
+    "ACTION_CREATED",
+    "ACTION_NOOP",
+    "ACTION_REACTIVATED",
+    "INTROSPECTION_CONN_REFS",
+    "SourceIngestAlreadyRunningError",
+    "SourceIngestOutcome",
+    "SourceIngestRunner",
+    "SourceScope",
+    "SourceSnapshotIncompleteError",
+    "SourceSnapshotWriteError",
+    "UnknownConnectionRefError",
+    "build_source_ingest",
+    "build_source_ingest_from_env",
+    "catalog_channel_dsn",
+    "declared_scopes",
+    "resolve_introspection_dsn",
+]

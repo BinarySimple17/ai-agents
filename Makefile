@@ -3,7 +3,7 @@
 
 SHELL := /bin/bash
 
-.PHONY: setup dev check check-topologies check-topologies-split test lint lint-imports e2e infra-up infra-down infra-split-up infra-split-down infra-split-migrate infra-split-gateway-up infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-migrate-control infra-migrate-business infra-migrate-legacy infra-gateway-up infra-gateway-down hw06-smoke auth-keys index-knowledge sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
+.PHONY: setup dev check check-topologies check-topologies-split test lint lint-imports e2e infra-up infra-down infra-split-up infra-split-down infra-split-migrate infra-split-gateway-up infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-migrate-control infra-migrate-business infra-migrate-legacy infra-gateway-up infra-gateway-down hw06-smoke auth-keys index-knowledge ingest-source-catalog sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
 
 # Полная установка + верификация с чистого состояния
 # (в Makefile — через `bash init.sh`: на Windows make гоняет рецепты через
@@ -55,6 +55,12 @@ dev:
 # идемпотентно по source_ref — повторный запуск обновляет, не дублирует
 index-knowledge:
 	uv run --env-file .env python -m apps.index_knowledge
+
+# Снимок каталога источника (S79, BL-067 2.3–2.4): офлайн ingest allowlist'а
+# agent_data_sources — одна транзакция control, идемпотентно (та же ревизия — no-op),
+# FK → очередь agent_fk_candidates. LLM/шлюз не нужен; секретов в выводе нет.
+ingest-source-catalog:
+	uv run --env-file .env python -m apps.ingest_source_catalog
 
 # Синк графовой памяти (S07, feat-007): активные строки реестра → Neo4j (только
 # топология, ADR-003 v2.1); запускать после правки реестра и перед тестами путей
