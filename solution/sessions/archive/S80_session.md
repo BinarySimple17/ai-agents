@@ -1,6 +1,6 @@
 # S80 — BL-067 2.5: DDL-доки из снимка вместо миграции
 
-Этап: V6 (выпускная) — волна 2 BL-067, продолжает feat-037 | Владелец: агент | Зависимости: S79 | Оценка: 1.0 | Статус: ◐ в работе
+Этап: V6 (выпускная) — волна 2 BL-067, продолжает feat-037 | Владелец: агент | Зависимости: S79 | Оценка: 1.0 | Статус: ✅ 2026-12-07
 Фичи: feat-037 — BL-067 волна 2: SourceCatalog — снимок схемы, ingest, FK-кандидаты, DDL-доки и каталог из снимка; их dependencies уже в passing
 Роль по фиче: продолжает feat-037 — промежуточная, фича остаётся active
 
@@ -53,8 +53,8 @@ reconciliation и порог устаревания (S82), изменения `g
   и возвращает код 1 (без traceback), text безопасен (без DSN/комментариев).
 - **R6 — fail-closed различение**: пустой реестр → нет строки `is_current` для скоупа →
   снимок без таблиц/колонок → таблица реестра отсутствует в текущем снимке («снимок устарел
-  относительно реестра»). Пост-условие composition: число DDL-доков = числу таблиц реестра
-  («0 документов, всё ок» недостижимо).
+  относительно реестра»). Reader и рендер падают типизированной ошибкой; отдельного
+  пост-условия в composition нет — «0 документов, всё ок» недостижимо by construction.
 
 ## Предусловия
 
@@ -83,8 +83,9 @@ reconciliation и порог устаревания (S82), изменения `g
 - Драйвер таблиц — `declared_scopes` (реестр), таблицы снимка вне реестра не рендерятся;
   таблица реестра без колонок или отсутствующая в текущем снимке — ошибка (R6).
 - `composition/knowledge_docs.py`: убрать `_MIGRATION_0001` и путь чтения файла; собрать
-  скоупы реестра, текущий снимок — через reader (DSN control), пост-условие «DDL-доков =
-  таблиц реестра» (R6). Нет снимка — ошибка с подсказкой `make ingest-source-catalog`, не fallback.
+  скоупы реестра, текущий снимок — через reader (DSN control); fail-closed держат reader и
+  рендер (R6), отдельного пост-условия нет. Нет снимка — ошибка с подсказкой
+  `make ingest-source-catalog`, не fallback.
   `business_tables` для markdown/noise/guard — из тех же скоупов (единый читатель реестра).
 - `apps/index_knowledge.py` — docstring/сообщения под новый порядок (ingest → index) и
   перехват ошибок снимка с кодом 1 вместо traceback (R5).
@@ -144,15 +145,15 @@ docker compose exec -T postgres psql -U postgres -d agent -c "SELECT count(*) FR
 
 ## Критерии приёмки
 
-- [ ] DDL-доки строятся из текущего снимка; файл миграции в пути DDL-доков не участвует
-- [ ] Тест фиксирует состав таблиц/колонок против замороженного оракула и явный список ожидаемых потерь (R1)
-- [ ] FK-фрагменты не попадают в контент; guard `check_declared_references` работает и на снимке
-- [ ] Нет снимка / пустой снимок / отставшая таблица → разные явные ошибки с указанием ingest, без fallback; пустой мир не маскируется
-- [ ] Сид `agent_source_descriptions` восстановил потерянные знания; описания попадают в DDL-доки
-- [ ] `make index-knowledge` проходит после ingest; повторная индексация идемпотентна
-- [ ] Канон синхронизирован тем же коммитом (ADR-013 §4a.6, model-card, Makefile, docstring — R4)
-- [ ] `make check` и `make check-topologies` зелёные; feat-037 остаётся `active`; `hw-06/**` не изменён
-- [ ] Отчёт сессии, REVIEW-GATE, clean-state allowlist заполнены
+- [x] DDL-доки строятся из текущего снимка; файл миграции в пути DDL-доков не участвует
+- [x] Тест фиксирует состав таблиц/колонок против замороженного оракула и явный список ожидаемых потерь (R1)
+- [x] FK-фрагменты не попадают в контент; guard `check_declared_references` работает и на снимке
+- [x] Нет снимка / пустой снимок / отставшая таблица → разные явные ошибки с указанием ingest, без fallback; пустой мир не маскируется
+- [x] Сид `agent_source_descriptions` восстановил потерянные знания; описания попадают в DDL-доки
+- [x] `make index-knowledge` проходит после ingest; повторная индексация идемпотентна
+- [x] Канон синхронизирован тем же коммитом (ADR-013 §4a.6, model-card, Makefile, docstring — R4)
+- [x] `make check` и `make check-topologies` зелёные; feat-037 остаётся `active`; `hw-06/**` не изменён
+- [x] Отчёт сессии, REVIEW-GATE, clean-state allowlist заполнены
 
 ## Ловушки
 
@@ -167,14 +168,54 @@ docker compose exec -T postgres psql -U postgres -d agent -c "SELECT count(*) FR
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: ✅ needs-decision → решения R1–R6 приняты и внесены в план: R1 снимок не расширяем + явный список потерь в тесте; R2 сид `agent_source_descriptions` (Task 3); R3 `make check-topologies`; R4 канон тем же коммитом; R5 reader/adapter, рендер-чистая функция, драйвер `declared_scopes`, ошибки снимка; R6 порядок fail-closed «нет снимка ≠ пустой мир» + пост-условие docs=registry. (architect canon-check 2026-12-07)
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- ARCH-GATE: ✅ needs-decision → решения R1–R6 приняты и внесены в план: R1 снимок не расширяем + явный список потерь в тесте; R2 сид `agent_source_descriptions` (Task 3); R3 `make check-topologies`; R4 канон тем же коммитом; R5 reader/adapter, рендер-чистая функция, драйвер `declared_scopes`, ошибки снимка; R6 fail-closed «нет снимка ≠ пустой мир ≠ устарел», подсказка ingest. (architect canon-check 2026-12-07; ADR-013 v1.7 §4a.6)
+- REVIEW-GATE: ✅ Ready to merge — Yes (scoped re-review 0C/0I; 2 Minor закрыты в сессии) + `a50095e..9551bce`
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - **Task 1 (DDL из снимка):** новый `infrastructure/persistence/source_snapshot_reader.py`
+    (`PgSourceSnapshotReader`, DTO `SourceSnapshot`/`SourceDescription`, ошибки
+    `SourceSnapshotReadError`/`MissingError`/`EmptyError`; сервисный `POSTGRES_DSN`,
+    одна `READ ONLY REPEATABLE READ`, `snapshot_id` отдельным запросом);
+    `snapshot_ddl_documents` в `knowledge_sources` (детерминированный рендер:
+    типы/ordinal/NOT NULL/DEFAULT, PK/UNIQUE, комментарии и кураторские описания,
+    кавычки удвоением; FK/CHECK не рендерятся); `composition/knowledge_docs` —
+    DDL через `declared_scopes` + reader, файл миграции удалён из пути;
+    `apps/index_knowledge` ловит ошибки снимка/реестра → код 1 без traceback.
+    Live: `make ingest-source-catalog` (no-op, снимок 385) → `make index-knowledge`
+    **325 док.** (ddl 7/relationship 5/glossary 8/few_shot 5/noise 300), повтор
+    идемпотентен; `ddl:orders` содержит описания и не содержит FK/REFERENCES.
+  - **Task 2 (тесты):** `test_knowledge_sources.py` переписан на DTO снимка —
+    frozen-оракул 7 таблиц/31 колонка, явный список потерь (typmod/CHECK/identity/
+    inline-комментарии), FK-ACL, комментарии/описания, детерминизм (включая
+    отсутствие `snapshot_id`/`revision` в тексте), кавычки, guard на снимке;
+    15 unit. Integration `-k ddl/snapshot_reader` — 4 теста (живой снимок,
+    per-table сверка с интроспекцией, missing/stale/empty/columnless).
+    `test_infra_schema` изолирован от сида пробной таблицей.
+  - **Task 3 (сид и канон):** `ctrl_0006_desc_seed` — 12 кураторских описаний
+    (PII, enum-значения, формат периода, смысл NULL, typmod), `ON CONFLICT DO NOTHING`;
+    ADR-013 v1.7 §4a.6 (R1–R6), ER v1.19, model-card §3, Makefile, docstring
+    `source_introspector`, quality-document, BL-099/100/101.
+  - **Коммиты:** `e06e884` (код+тесты+канон+сид), `9551bce` (фикс-волна ревью).
+  - **Evidence:** `make check` EXIT=0 — 1592 passed/24 skipped (obs-профили
+    остановлены — Loki-тесты skip), contracts 10/0, guard 89, ritual 38;
+    `make check-topologies` EXIT=0 — single 102+2skip, split 104.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - Добавлен Task 3 (сид описаний) — ARCH-GATE R2: снимок не хранит inline-знания
+    файла 0001, без сида корпус терял бы PII-пометки/enum/форматы.
+  - Пост-условие composition «DDL-доков = таблиц реестра» удалено по ревью
+    (Important/Minor 4): reader и рендер уже fail-closed, дублирующая проверка
+    была мёртвой; формулировка R6 в плане синхронизирована.
+  - `business_tables_from_catalog` оставлен (используется integration-тестом
+    `test_vector_memory`) — второй reader реестра, вынесен в BL-099.
+  - `make check` baseline пришлось чинить остановкой профилей `gateway`/`obs`:
+    частично поднятый obs-стенд давал красный Loki-тест (8<10 сервисов) — это
+    environmental, код не менялся; S80 наблюдаемости не касается.
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/]
+  - BL-099 — второй reader реестра, `source_ref` без схемы (инвариант одной схемы
+    зафиксирован в ADR-013 §4a.6 R1), guard по именам-колонкам.
+  - BL-100 — typmod/identity/CHECK-предикаты и не-скалярные типы в снимке.
+  - BL-101 — политика подавления source-комментариев с чужими именами таблиц.
+  - S81 — BL-067 2.6: `columns_catalog` из снимка, кэш A-lite по ревизии, отзыв
+    унаследованных грантов планёра.

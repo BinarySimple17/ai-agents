@@ -33,4 +33,4 @@
 ## Затронутые файлы
 
 `knowledge_sources.py`, `tests/integration/test_vector_memory.py`,
-`ADB-013 §4a.6 R1`, `pgvector_store` (формат `source_ref`) — при ревизии.
+`ADR-013 §4a.6 R1`, `pgvector_store` (формат `source_ref`) — при ревизии.
