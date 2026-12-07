@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S80 — 2026-12-07: feat-037: фича active, продолжение зафиксировано в progress.md
+- Последняя ✅: S81 — 2026-12-07: feat-037: фича active, продолжение зафиксировано в progress.md
 
 ## Владельцы треков
 
@@ -120,7 +120,7 @@
 | S78 | [sessions/archive/S78_session.md](sessions/archive/S78_session.md) | BL-067 2.2: интроспекция со скоупом и GRANT-дрейф | агент | S77 | feat-037 — продолжает | 1.5 | P1 | ✅ 2026-12-07 |
 | S79 | [sessions/archive/S79_session.md](sessions/archive/S79_session.md) | BL-067 2.3+2.4: ingest-снимок и очередь FK-кандидатов | агент | S78 | feat-037 — продолжает | 1.5 | P1 | ✅ 2026-12-07 |
 | S80 | [sessions/archive/S80_session.md](sessions/archive/S80_session.md) | BL-067 2.5: DDL-доки из снимка вместо миграции | агент | S79 | feat-037 — продолжает | 1.0 | P1 | ✅ 2026-12-07 |
-| S81 | [sessions/S81_session.md](sessions/S81_session.md) | BL-067 2.6: каталог из снимка, кэш A-lite, отзыв грантов | агент | S80 | feat-037 — продолжает | 2.0 | P1 | ⬜ |
+| S81 | [sessions/archive/S81_session.md](sessions/archive/S81_session.md) | BL-067 2.6: каталог из снимка, кэш A-lite, отзыв грантов | агент | S80 | feat-037 — продолжает | 2.0 | P1 | ✅ 2026-12-07 |
 | S82 | [sessions/S82_session.md](sessions/S82_session.md) | BL-067 2.7+2.8: reconciliation, канон, закрытие feat-037 | агент | S81 | feat-037 — закрывает | 1.5 | P1 | ⬜ |
 
 Статусы: ⬜ не начата · ◐ в работе · ✅ завершена (+дата). Статус обновляется в этой таблице и в шапке файла сессии; при закрытии файл сессии переносится в [sessions/archive/](sessions/archive/) скриптом `make archive` (строка в таблице остаётся как история).

@@ -1,6 +1,6 @@
 # S81 — BL-067 2.6: каталог из снимка, кэш A-lite, отзыв грантов
 
-Этап: V6 (выпускная) — волна 2 BL-067, продолжает feat-037 | Владелец: агент | Зависимости: S80 | Оценка: 2.0 | Статус: ◐ в работе
+Этап: V6 (выпускная) — волна 2 BL-067, продолжает feat-037 | Владелец: агент | Зависимости: S80 | Оценка: 2.0 | Статус: ✅ 2026-12-07
 Фичи: feat-037 — BL-067 волна 2: SourceCatalog — снимок схемы, ingest, FK-кандидаты, DDL-доки и каталог из снимка; их dependencies уже в passing
 Роль по фиче: продолжает feat-037 — промежуточная, фича остаётся active
 
@@ -167,13 +167,13 @@ grep -rn "AGENT_CATALOG_DSN" src scripts .env.example docs | head
 
 ## Критерии приёмки
 
-- [ ] Runtime читает колонки/ревизию только из снимка (обе топологии); live-адаптеров нет
-- [ ] Кэш A-lite инвалидируется сменой ревизии; отсутствие таблицы не залипает между ревизиями
-- [ ] `agent_planner` лишён SELECT на бизнес-таблицах; ingest/пробы работают под `agent_ro`
-- [ ] Нет снимка/пустой/сбой — fail-closed `RightsUnavailableError` с подсказкой ingest
-- [ ] `AGENT_CATALOG_DSN` удалён из Settings/env/compose/split-env; канон синхронен
-- [ ] `make check-topologies` зелёный (обе топологии, с ingest); `hw-06/**` не изменён
-- [ ] feat-037 остаётся `active`; продолжение в `progress.md`; отчёт/REVIEW-GATE/allowlist заполнены
+- [x] Runtime читает колонки/ревизию только из снимка (обе топологии); live-адаптеров нет
+- [x] Кэш A-lite инвалидируется сменой ревизии; отсутствие таблицы не залипает между ревизиями
+- [x] `agent_planner` лишён SELECT на бизнес-таблицах; ingest/пробы работают под `agent_ro`
+- [x] Нет снимка/пустой/сбой — fail-closed `RightsUnavailableError` с подсказкой ingest
+- [x] `AGENT_CATALOG_DSN` удалён из Settings/env/compose/split-env; канон синхронен
+- [x] `make check-topologies` зелёный (обе топологии, с ingest); `hw-06/**` не изменён
+- [x] feat-037 остаётся `active`; продолжение в `progress.md`; отчёт/REVIEW-GATE/allowlist заполнены
 
 ## Ловушки
 
@@ -190,13 +190,54 @@ grep -rn "AGENT_CATALOG_DSN" src scripts .env.example docs | head
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ violations → рулинги R1–R6 приняты и внесены в план: R1 снимок — единственный источник, режимов нет; R2 live-адаптеры удалить, снимковые — под planner-DSN; R3 интроспекция под agent_ro, `AGENT_CATALOG_DSN` удалить; R4 drift по исполнителю; R5 кэш-декоратор в infrastructure, fill в одной транзакции, негативного кэша нет; R6 события `source_catalog.cache_*` в S81. (architect canon-check 2026-12-07; ADR-013 §4a.1/§4.3/§5)
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ Ready to merge (с фиксами) — ревью `6a507bf..d69ceea` (0C/1I/4M), Important I1 (полнота каталога при флипе ревизии) закрыт фикс-волной `4b17009` с bite-регрессом, Minor закрыты; `make check` 1580 passed, `check-topologies` single 99 / split 101.
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - **Task 1 (каталог из снимка):** новый
+    `infrastructure/persistence/snapshot_columns_catalog.py` — `SnapshotCatalogCache`
+    (оба порта: `columns_catalog`/`revision`) + `PgSnapshotCatalogReader` (control
+    plane под `AGENT_PLANNER_DSN`, одна `READ ONLY REPEATABLE READ` на fill);
+    отсутствующая таблица — отсутствует (S33), нет снимка/пусто/сбой —
+    `RightsUnavailableError` с подсказкой ingest. Live-адаптеры
+    `PgCatalogRevision`/`PgColumnsCatalog` и их тесты удалены (R2); container
+    собирает один экземпляр на оба порта; `AGENT_CATALOG_DSN` удалён из
+    Settings/`.env.example`/compose/`split-env.sh`; `resolve_introspection_dsn` →
+    `agent_ro` (R3); `SourceGrantDrift` — по исполнителю (R4).
+  - **Task 2 (A-lite):** кэш `{revision: {table: cols}}`, ревизия на каждый
+    вызов, смена — сброс, fill под ревизией транзакции; негативного кэша нет;
+    события `source_catalog.cache_hit|miss` (`reason=new|revision_change|partial`,
+    payload — ревизия и счётчики). 7 unit кэша + 3 integration (сверка с живой
+    видимостью `agent_ro`, absent-таблица, fail-closed без current).
+  - **Task 3 (гранты):** `biz_0002_revoke_planner_grants` — `REVOKE SELECT` на 7
+    бизнес-таблицах у `agent_planner`, обратимый `downgrade` (re-GRANT);
+    `test_planner_business_grants_revoked` (права + `information_schema` под
+    `agent_ro`); parity-тест baseline возвращает обе истории к base.
+  - **Инфраструктура:** `check-topologies.sh` и CI строят снимок до тестов
+    (split — через `.env.split`); `test_catalog_revision.py` убран из SUBSET.
+  - **Канон:** ADR-013 v1.8 §4a.7 (R1–R6), ADR-005 v1.13, security v2.11,
+    c4-l2 v2.6, observability v1.18 (события), quality-document.
+  - **Evidence:** `make check` EXIT=0 — 1580 passed/24 skipped (contracts 10/0);
+    `make check-topologies` EXIT=0 — single 99+2skip, split 101 (с ingest);
+    живой planner `select 1 from orders` → `InsufficientPrivilege` 42501; ingest
+    под `agent_ro` — snapshot 385 no-op (`v1:07a97df0…`).
+  - **Ревью S81 (fix-волна):** Important I1 — при флипе ревизии между пробой и
+    заполнением кэш терял уже закэшированные запрошенные таблицы; фикс — повторное
+    чтение ВСЕГО набора под ревизией заполнения + регрессионный тест
+    `test_revision_flip_during_fill_returns_full_requested_set`. Minor: докстринги
+    портов приведены к S81, аннотация ADR-013 §4a.5 R4 (`agent_ro`), тест пустого
+    снимка (`_HAS_TABLES_SQL`) и пин `USAGE` у `agent_planner`.
+  - **Коммит:** `d69ceea` (код+тесты+канон+миграция), далее фикс-волна ревью.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - `test_baseline_parity_with_legacy_chain` теперь откатывает обе истории до
+    своих baseline (не только control): `biz_0002` — намеренное post-baseline
+    расхождение с legacy-цепочкой, parity по контракту — только baseline.
+  - `check-topologies` в split вызывает ingest с `.env.split` напрямую: make-цель
+    `ingest-source-catalog` читает `.env` (single) и дала бы снимок чужого
+    инстанса.
+  - `test_catalog_revision.py` удалён из `SUBSET` вместе с адаптером (R2).
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/]
+  - S82 — reconciliation «объявлено/физика/гранты», порог устаревания снимка,
+    Prometheus-счётчики `source_catalog.cache_*` и дашборды (R6), закрытие
+    feat-037 через `make verify-feature`.
