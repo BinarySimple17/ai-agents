@@ -27,10 +27,19 @@ from text_to_sql_agent.application.ports.permission_store import (
 )
 from text_to_sql_agent.composition.source_catalog import declared_scopes
 from text_to_sql_agent.config.settings import load_settings
+from text_to_sql_agent.infrastructure.memory.knowledge_sources import (
+    check_declared_references,
+    snapshot_ddl_documents,
+)
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
 from text_to_sql_agent.infrastructure.persistence.source_introspector import (
     PgSourceIntrospector,
     SourceGrantDrift,
+)
+from text_to_sql_agent.infrastructure.persistence.source_snapshot_reader import (
+    PgSourceSnapshotReader,
+    SourceSnapshotEmptyError,
+    SourceSnapshotMissingError,
 )
 from text_to_sql_agent.infrastructure.persistence.source_snapshot_writer import (
     _INGEST_LOCK_KEY,
@@ -628,3 +637,122 @@ def test_permission_store_error_does_not_leak_endpoint(planner_dsn: str) -> None
     port = conninfo_to_dict(planner_dsn).get("port") or "5432"
     assert sentinel not in message
     assert "127.0.0.1" not in message and port not in message
+
+
+# --- DDL-доки из снимка (S80/BL-067 2.5) ---
+
+
+@pytest.fixture(scope="function")
+def ddl_ds_id(control_admin_conn):
+    """Отдельный ds_id на тест: снимок S80 не смешивается с боевым (R5)."""
+    ds_id = f"s80-test-{uuid.uuid4().hex[:8]}"
+    yield ds_id
+    with control_admin_conn.cursor() as cur:
+        cur.execute("DELETE FROM agent_source_snapshots WHERE ds_id = %s", (ds_id,))
+        cur.execute("DELETE FROM agent_source_descriptions WHERE ds_id = %s", (ds_id,))
+    control_admin_conn.commit()
+
+
+def _seed_descriptions(conn, ds_id: str, schema: str, rows: list[tuple[str, str | None, str]]):
+    with conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO agent_source_descriptions "
+            "(ds_id, schema_name, table_name, column_name, description) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            [(ds_id, schema, table, column, text) for table, column, text in rows],
+        )
+    conn.commit()
+
+
+def test_ddl_documents_from_current_snapshot(
+    planner_dsn: str,
+    catalog_dsn: str,
+    world_schema: str,
+    control_admin_conn,
+    ddl_ds_id: str,
+    snapshot_writer: PgSourceSnapshotWriter,
+) -> None:
+    """R1/R5: DDL из текущего снимка — состав, описания, без FK-утечки, guard держит."""
+    _, scope = _scope(planner_dsn, world_schema)
+    introspection = PgSourceIntrospector(catalog_dsn).introspect(scope.schema_name, scope.tables)
+    snapshot_writer.write(ddl_ds_id, [introspection])
+    _seed_descriptions(
+        control_admin_conn,
+        ddl_ds_id,
+        scope.schema_name,
+        [
+            ("orders", None, "Заказы клиентов"),
+            ("orders", "campaign_id", "NULL = вне кампаний"),
+        ],
+    )
+    reader = PgSourceSnapshotReader(_env("POSTGRES_DSN"))
+    snapshot = reader.read_current(ddl_ds_id, scope.schema_name, scope.tables)
+    assert snapshot.revision.startswith("v1:")
+    assert {table.name for table in snapshot.tables} == set(scope.tables)
+    assert sum(len(table.columns) for table in snapshot.tables) == sum(
+        len(table.columns) for table in introspection.tables
+    )
+    docs = snapshot_ddl_documents(
+        snapshot, model_version="test", business_tables=sorted(scope.tables)
+    )
+    assert len(docs) == len(scope.tables)
+    orders = next(doc for doc in docs if doc.table_name == "orders")
+    assert 'CREATE TABLE "orders" (' in orders.content
+    assert "REFERENCES" not in orders.content
+    assert "customers" not in orders.content and "campaigns" not in orders.content
+    assert "-- Описание: NULL = вне кампаний" in orders.content
+    # Описание таблицы и guard: текст ⊆ объявленных таблиц
+    check_declared_references(docs, business_tables=sorted(scope.tables))
+
+
+def test_snapshot_reader_missing_snapshot_is_explicit(
+    planner_dsn: str, world_schema: str, ddl_ds_id: str
+) -> None:
+    """R6: нет текущего снимка — ошибка с подсказкой ingest, не fallback."""
+    _, scope = _scope(planner_dsn, world_schema)
+    reader = PgSourceSnapshotReader(_env("POSTGRES_DSN"))
+    with pytest.raises(SourceSnapshotMissingError, match="make ingest-source-catalog"):
+        reader.read_current(ddl_ds_id, scope.schema_name, scope.tables)
+
+
+def test_snapshot_reader_stale_snapshot_is_explicit(
+    planner_dsn: str,
+    catalog_dsn: str,
+    world_schema: str,
+    ddl_ds_id: str,
+    snapshot_writer: PgSourceSnapshotWriter,
+) -> None:
+    """R6: таблица реестра отсутствует в снимке — «снимок устарел», не пустой мир."""
+    _, scope = _scope(planner_dsn, world_schema)
+    introspection = PgSourceIntrospector(catalog_dsn).introspect(scope.schema_name, {"orders"})
+    snapshot_writer.write(ddl_ds_id, [introspection])
+    reader = PgSourceSnapshotReader(_env("POSTGRES_DSN"))
+    with pytest.raises(SourceSnapshotEmptyError, match="устарел относительно реестра"):
+        reader.read_current(ddl_ds_id, scope.schema_name, {"orders", "bonuses"})
+
+
+def test_snapshot_reader_empty_or_columnless_snapshot_is_explicit(
+    planner_dsn: str, world_schema: str, control_admin_conn, ddl_ds_id: str
+) -> None:
+    """R6: пустой снимок и таблица без колонок — дефект стыка, не «0 документов»."""
+    _, scope = _scope(planner_dsn, world_schema)
+    with control_admin_conn.cursor() as cur:
+        snapshot_id = cur.execute(
+            "INSERT INTO agent_source_snapshots "
+            "(ds_id, schema_name, revision, status, is_current) "
+            "VALUES (%s, %s, %s, 'complete', true) RETURNING snapshot_id",
+            (ddl_ds_id, scope.schema_name, "v1:s80-empty"),
+        ).fetchone()[0]
+    control_admin_conn.commit()
+    reader = PgSourceSnapshotReader(_env("POSTGRES_DSN"))
+    with pytest.raises(SourceSnapshotEmptyError, match="не содержит таблиц"):
+        reader.read_current(ddl_ds_id, scope.schema_name, {"orders"})
+    with control_admin_conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO agent_source_tables (snapshot_id, table_name, comment) "
+            "VALUES (%s, 'orders', NULL)",
+            (snapshot_id,),
+        )
+    control_admin_conn.commit()
+    with pytest.raises(SourceSnapshotEmptyError, match="без колонок"):
+        reader.read_current(ddl_ds_id, scope.schema_name, {"orders"})

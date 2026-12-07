@@ -827,14 +827,20 @@ def test_source_snapshot_cascade_on_snapshot_delete(admin_conn):
 
 def test_source_descriptions_survive_snapshot_and_unique(admin_conn):
     """R3: описания — вне снимка (без snapshot_id) и уникальны частичными индексами:
-    NULL-колонка (описание таблицы) не даёт дублей — обычный PK/UNIQUE допустил бы их."""
+    NULL-колонка (описание таблицы) не даёт дублей — обычный PK/UNIQUE допустил бы их.
+
+    Таблица-проба изолирована от сида `ctrl_0006_desc_seed` (S80): счётчик
+    `left` — по своей таблице, а не по всем описаниям `orders`.
+    """
+    probe = "s80_descriptions_probe"
     with admin_conn.transaction(force_rollback=True):
         with admin_conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO agent_source_descriptions"
                 " (ds_id, schema_name, table_name, column_name, description)"
-                " VALUES ('pg', 'public', 'orders', NULL, 'Заказы'),"
-                "        ('pg', 'public', 'orders', 'id', 'Идентификатор заказа')"
+                " VALUES ('pg', 'public', %s, NULL, 'Заказы'),"
+                "        ('pg', 'public', %s, 'id', 'Идентификатор заказа')",
+                (probe, probe),
             )
             # Описание таблицы уникально (column_name IS NULL).
             with pytest.raises(psycopg.errors.UniqueViolation):
@@ -843,7 +849,8 @@ def test_source_descriptions_survive_snapshot_and_unique(admin_conn):
                         cur.execute(
                             "INSERT INTO agent_source_descriptions"
                             " (ds_id, schema_name, table_name, column_name, description)"
-                            " VALUES ('pg', 'public', 'orders', NULL, 'Дубль')"
+                            " VALUES ('pg', 'public', %s, NULL, 'Дубль')",
+                            (probe,),
                         )
             # Описание колонки уникально.
             with pytest.raises(psycopg.errors.UniqueViolation):
@@ -852,13 +859,15 @@ def test_source_descriptions_survive_snapshot_and_unique(admin_conn):
                         cur.execute(
                             "INSERT INTO agent_source_descriptions"
                             " (ds_id, schema_name, table_name, column_name, description)"
-                            " VALUES ('pg', 'public', 'orders', 'id', 'Дубль')"
+                            " VALUES ('pg', 'public', %s, 'id', 'Дубль')",
+                            (probe,),
                         )
             # Описания независимы от снимка: удаление снимков их не трогает.
             with admin_conn.cursor() as cur_after:
                 cur_after.execute("DELETE FROM agent_source_snapshots")
                 left = cur_after.execute(
                     "SELECT count(*) FROM agent_source_descriptions"
-                    " WHERE ds_id = 'pg' AND table_name = 'orders'"
+                    " WHERE ds_id = 'pg' AND table_name = %s",
+                    (probe,),
                 ).fetchone()[0]
         assert left == 2, "кураторские описания обязаны переживать ingest/удаление снимка"

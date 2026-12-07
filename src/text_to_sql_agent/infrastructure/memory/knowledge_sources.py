@@ -1,9 +1,10 @@
 """Сборщики кураторских документов знаний (S06 Task 6) — источники для индексации.
 
 Канон (ADR-003 §4): содержимое — кураторское, автонаполнение «успешным по
-трейсу» запрещено. Источники (hw-plan §3):
-1. ddl — миграция 0001 (CREATE TABLE с inline-комментариями: PG-каталог
-   inline-комменты не хранит, файл миграции — канон DDL; офлайн-тул репозитория);
+трейсу» запрещено. Источники (hw-plan §3, S80/BL-067 2.5):
+1. ddl — текущий снимок каталога источника (`agent_source_*`, control plane):
+   типы/порядок/NOT NULL/DEFAULT/ключи, комментарии снимка и кураторские
+   описания; файл миграции — не источник (на внешнем источнике его нет);
 2. relationship — вьюха agent_relationships_active (meaning/usage_notes);
 3. glossary — docs/glossary.md (термин → определение);
 4. few_shot — docs/few_shot.md («вопрос → SQL»).
@@ -33,6 +34,11 @@ from text_to_sql_agent.application.ports.vector_store import (
     VectorStoreError,
 )
 from text_to_sql_agent.infrastructure.memory.errors import shorten_error_message
+from text_to_sql_agent.infrastructure.persistence.source_introspector import (
+    SourceColumn,
+    SourceConstraint,
+)
+from text_to_sql_agent.infrastructure.persistence.source_snapshot_reader import SourceSnapshot
 
 
 def business_tables_from_catalog(dsn: str) -> tuple[str, ...]:
@@ -60,10 +66,6 @@ def business_tables_from_catalog(dsn: str) -> tuple[str, ...]:
         )
     return tables
 
-
-# Блок CREATE TABLE в SCHEMA_SQL миграции 0001: от заголовка до `\n);`
-# (DEFAULT now() внутри строки не мешает — конец блока всегда на своей строке)
-_CREATE_TABLE_RE = re.compile(r"CREATE TABLE (\w+) \(\n(.*?)\n\);", re.DOTALL)
 
 # Заголовок раздела glossary/few_shot: `## [термин: X] — таблица Y` (одна) или
 # `## [термин: X] — таблицы Y, Z` (кросс-табличный контент — ревью S06 C1)
@@ -129,46 +131,105 @@ def check_declared_references(
             )
 
 
-# FK-ссылка в DDL: ` REFERENCES customers(customer_id)` — вырезается из
-# индексируемого контента: имя чужой таблицы в DDL = утечка вне прав (C1);
-# семантику джойнов несёт relationship-док и граф связей (S07), не DDL
-_FK_REFERENCE_RE = re.compile(r"\s*REFERENCES \w+\s*\([^)]*\)")
+# Заголовок DDL-дока — якорь имени таблицы для эмбеддера и отладки
+# (`source_ref` остаётся `ddl:<table>`, bench_retrieval ищет по нему).
+_DDL_HEADER = "[таблица: {table}] DDL снимка каталога источника (PostgreSQL):"
+
+# Ключевые ограничения, которые воспроизводятся в DDL: PK и UNIQUE.
+# FK (`f`) не рендерится вовсе — имя чужой таблицы вне прав (NFR-4);
+# CHECK (`c`) в снимке без предиката (ctrl_0003 хранит только имена колонок).
+_KEY_CONSTRAINT_SQL = {"p": "PRIMARY KEY", "u": "UNIQUE"}
 
 
-def ddl_documents(
-    migration_path: Path, *, model_version: str, business_tables: Sequence[str]
-) -> list[KnowledgeDocument]:
-    """DDL бизнес-таблиц с комментариями колонок — из файла миграции 0001.
+def _quote_ident(name: str) -> str:
+    """SQL-идентификатор в двойных кавычках; `"` удваивается.
 
-    REFERENCES-фрагменты вырезаются из контента (см. _FK_REFERENCE_RE) — иначе
-    DDL orders проносил бы customers/campaigns в контекст пользователя без прав.
-    Список таблиц — из каталога agent_data_sources (BL-009 M1), не константой:
-    новая таблица в каталоге без CREATE TABLE в миграции падает ЗДЕСЬ.
+    Снимок хранит имена lower-case (нормализация интроспектора S78), но рендер
+    не доверяет источнику: кавычки/не-ASCII в имени не должны ломать DDL.
     """
-    sql = migration_path.read_text(encoding="utf-8")
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _comment_lines(text: str | None, label: str) -> list[str]:
+    """Многострочный комментарий/описание → `--`-строки; метка — у первой строки."""
+    if not text:
+        return []
+    lines = text.splitlines() or [""]
+    first = f"-- {label}: {lines[0]}".rstrip()
+    return [first, *(f"-- {line}".rstrip() for line in lines[1:])]
+
+
+def _column_definition(column: SourceColumn) -> str:
+    """`"col" тип [NOT NULL] [DEFAULT …]` — тип/дефолт ровно из снимка (R1)."""
+    parts = [_quote_ident(column.name), column.data_type]
+    if not column.is_nullable:
+        parts.append("NOT NULL")
+    if column.column_default:
+        parts.append(f"DEFAULT {column.column_default}")
+    return " ".join(parts)
+
+
+def _key_constraint_definition(constraint: SourceConstraint) -> str | None:
+    """PK/UNIQUE из ограничений снимка; FK/CHECK/прочие — None (не рендерятся)."""
+    prefix = _KEY_CONSTRAINT_SQL.get(constraint.kind)
+    if prefix is None or not constraint.columns:
+        return None
+    rendered = ", ".join(_quote_ident(column) for column in constraint.columns)
+    return f"{prefix} ({rendered})"
+
+
+def snapshot_ddl_documents(
+    snapshot: SourceSnapshot, *, model_version: str, business_tables: Sequence[str]
+) -> list[KnowledgeDocument]:
+    """DDL бизнес-таблиц из текущего снимка каталога источника (S80/BL-067 2.5).
+
+    Состав текста — R1 ARCH-GATE S80: заголовок, комментарий снимка и кураторское
+    описание таблицы, `CREATE TABLE`, колонки по `ordinal_position`
+    (`тип/NOT NULL/DEFAULT` + комментарий/описание), PK/UNIQUE. CHECK-предикаты,
+    identity, typmod и inline-комментарии файла миграции в снимке отсутствуют —
+    потерянные знания перенесены в `agent_source_descriptions` (ctrl_0006).
+
+    FK-фрагменты не рендерятся: имена чужих таблиц в DDL — утечка вне прав (C1);
+    семантику джойнов несёт relationship-док и граф связей (S07). Таблица без
+    колонок — дефект стыка, а не «пустая таблица» (R6).
+    """
     docs = []
-    for table, body in _CREATE_TABLE_RE.findall(sql):
-        if table not in business_tables:
-            continue
-        sanitized = _FK_REFERENCE_RE.sub("", body)
-        content = (
-            f"[таблица: {table}] DDL демо-схемы (PostgreSQL):\n"
-            f"CREATE TABLE {table} (\n{sanitized}\n);"
-        )
+    for table_name in sorted(business_tables):
+        table = snapshot.table(table_name)
+        if table is None or not table.columns:
+            raise ValueError(
+                f"снимок {snapshot.snapshot_id} не содержит колонок таблицы {table_name!r} — "
+                "дефект ingest/стыка (R6)"
+            )
+        lines = [_DDL_HEADER.format(table=table_name)]
+        lines += _comment_lines(table.comment, "Комментарий")
+        lines += _comment_lines(snapshot.description_for(table_name), "Описание")
+        lines.append(f"CREATE TABLE {_quote_ident(table.name)} (")
+        definitions: list[tuple[str, list[str]]] = []
+        for column in sorted(table.columns, key=lambda item: item.ordinal_position):
+            comments = _comment_lines(column.comment, "Комментарий") + _comment_lines(
+                snapshot.description_for(table_name, column.name), "Описание"
+            )
+            definitions.append((_column_definition(column), comments))
+        key_constraints = sorted(table.constraints, key=lambda item: (item.kind, item.columns))
+        for constraint in key_constraints:
+            definition = _key_constraint_definition(constraint)
+            if definition is not None:
+                definitions.append((definition, []))
+        for index, (definition, comments) in enumerate(definitions):
+            suffix = "" if index == len(definitions) - 1 else ","
+            lines.append(f"    {definition}{suffix}")
+            lines.extend(f"    {comment}" for comment in comments)
+        lines.append(");")
         docs.append(
             _doc(
                 DocKind.DDL,
-                content,
-                table_name=table,
-                referenced_tables=[table],
-                source_ref=f"ddl:{table}",
+                "\n".join(lines),
+                table_name=table_name,
+                referenced_tables=[table_name],
+                source_ref=f"ddl:{table_name}",
                 model_version=model_version,
             )
-        )
-    missing = set(business_tables) - {d.table_name for d in docs}
-    if missing:
-        raise ValueError(
-            f"миграция {migration_path.name}: не найдены CREATE TABLE для {sorted(missing)}"
         )
     return docs
 

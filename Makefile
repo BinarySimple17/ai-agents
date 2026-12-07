@@ -52,6 +52,7 @@ dev:
 	uv run python -m apps.cli --token "$(TOKEN)" "$(Q)"
 
 # Индексация кураторских знаний в pgvector (S06, feat-006): DDL/связи/глоссарий/few-shot;
+# DDL-доки — из текущего снимка (S80/BL-067 2.5): сначала make ingest-source-catalog;
 # идемпотентно по source_ref — повторный запуск обновляет, не дублирует
 index-knowledge:
 	uv run --env-file .env python -m apps.index_knowledge
