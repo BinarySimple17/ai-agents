@@ -7,7 +7,8 @@
   ключа — в исходном порядке, FK без referenced-стороны — отказ.
 """
 
-from dataclasses import replace
+from dataclasses import fields, replace
+from typing import get_args
 
 import pytest
 
@@ -23,6 +24,7 @@ from text_to_sql_agent.infrastructure.persistence.source_snapshot_writer import 
     ACTION_CREATED,
     ACTION_NOOP,
     ACTION_REACTIVATED,
+    SnapshotWriteResult,
     SourceSnapshotIncompleteError,
     fk_candidates_from,
 )
@@ -203,13 +205,12 @@ def test_replace_keeps_revision_contract() -> None:
 
 
 def test_action_constants_match_result_literal() -> None:
-    """Пин M5 (ревью S79): константы — единый runtime-источник значений action.
+    """Пин M5 (ревью S79): константы и `Literal[...]` поля `action` не разъедутся.
 
-    `SnapshotWriteResult.action` — `Literal[...]`; при правке константы тип
-    разъехался бы молча. Набор значений здесь — контракт CLI/тестов.
+    `SnapshotWriteResult.action` — статическое зеркало констант; правка одной
+    стороны без второй иначе прошла бы зелёной (сверка через `get_args`).
     """
-    assert {ACTION_CREATED, ACTION_REACTIVATED, ACTION_NOOP} == {
-        "created",
-        "reactivated",
-        "noop",
-    }
+    action_type = next(
+        field.type for field in fields(SnapshotWriteResult) if field.name == "action"
+    )
+    assert set(get_args(action_type)) == {ACTION_CREATED, ACTION_REACTIVATED, ACTION_NOOP}

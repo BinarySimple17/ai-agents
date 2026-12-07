@@ -557,6 +557,8 @@ def test_fk_candidates_not_duplicated_across_revisions(
     """
     introspection = _snapshot_introspection(planner_dsn, catalog_dsn, world_schema)
     first = snapshot_writer.write(ingest_ds_id, [introspection])[0]
+    # Самозащита: нулевая генерация кандидатов сделала бы равенство вырожденным.
+    assert first.fk_candidate_count > 0
     changed = replace(
         introspection,
         grants=SourceGrantDrift(extra_visible=("s79_extra_relation",)),
