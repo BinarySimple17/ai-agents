@@ -92,6 +92,24 @@ groups:
           summary: "Всплеск отказов по rate limit"
           description: "Экономическая атака или слишком тесный лимит (security §3)."
 
+      - alert: AgentSourceCatalogNotReady
+        # §4: каталог источника stale/incomplete/unavailable/refused — причина.
+        # Событие эмитится на смену вердикта, поэтому окно покрывает интервал
+        # пробы (30 мин); устойчивое состояние смотрится в /readyz.
+        expr: |
+          increase(
+            agent_source_catalog_events_total{
+              event=~"source_catalog\\.(stale|incomplete|unavailable|refused)"
+            }[35m]
+          ) > 0
+        for: 5m
+        labels:
+          severity: info
+          signal: cause
+        annotations:
+          summary: "Каталог источника не готов (смена вердикта)"
+          description: "make ingest-source-catalog, затем make index-knowledge; статус — /readyz; R-D5, ADR-013 §4a.8."
+
   - name: watch-the-watcher
     rules:
       - alert: TelemetryTargetDown

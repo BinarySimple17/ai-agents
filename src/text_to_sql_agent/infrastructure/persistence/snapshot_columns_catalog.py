@@ -10,7 +10,7 @@
   SELECT на `agent_source_snapshots/tables/columns` (ctrl_0003). `agent_source_
   constraints` не читаем (не грантован); сервисный `POSTGRES_DSN` в runtime не
   расширяем. Ключ снимка — `(DEFAULT_DS_ID, Settings.world_schema)`: расхождение
-  с реестром — fail-closed, сигнал reconciliation S82.
+  с реестром — fail-closed, проверяет reconciliation (S82, ADR-013 §4a.8).
 - **R5 — A-lite.** Кэш `{revision: {table: cols}}` в процессе; на каждый вызов
   читается текущая ревизия (дешёвый control-запрос), смена ревизии — сброс.
   Негативного кэша нет: отсутствующие таблицы не запоминаются — вызов с ними
@@ -19,10 +19,12 @@
   (гонка переключателя указателя, S79 R2). NFR-4: выдача только по запрошенным
   ключам, без перечисления мира.
 - **R6 — события** `source_catalog.cache_hit|miss`: ревизия и счётчики, без DSN
-  и текстов исключений; Prometheus-счётчики/дашборды — S82.
+  и текстов исключений; Prometheus-счётчик `agent_source_catalog_events_total`
+  и панель/алерт — S82 (ADR-013 §4a.8).
 """
 
 import threading
+from dataclasses import dataclass
 from typing import Protocol
 
 import psycopg
@@ -67,7 +69,43 @@ _COLUMNS_SQL = (
 # S33: отсутствие, не ошибка) и «снимок пуст» (дефект ingest, fail-closed).
 _HAS_TABLES_SQL = "SELECT 1 FROM agent_source_tables WHERE snapshot_id = %s LIMIT 1"
 
+# S82/R2: состояние текущего снимка для гейта устаревания — статус, возраст
+# на часах БД и отчёт reconciliation; имена таблиц — для сверки с реестром.
+_SNAPSHOT_STATE_SQL = (
+    "SELECT snapshot_id, revision, status, "
+    "EXTRACT(EPOCH FROM (now() - taken_at))::float8, reconciliation "
+    "FROM agent_source_snapshots "
+    "WHERE ds_id = %s AND schema_name = %s AND is_current"
+)
+_ALL_TABLE_NAMES_SQL = "SELECT table_name FROM agent_source_tables WHERE snapshot_id = %s"
+# R5 S82: служебная `incomplete`-строка новее текущего complete — указатель не
+# сдвинут, но мир изменился; гейт обязан отказать, а не молча жить на старом.
+_NEWER_INCOMPLETE_SQL = (
+    "SELECT 1 FROM agent_source_snapshots "
+    "WHERE ds_id = %s AND schema_name = %s AND status <> 'complete' "
+    "AND snapshot_id > %s ORDER BY snapshot_id DESC LIMIT 1"
+)
+
 _INGEST_HINT = "выполните `make ingest-source-catalog`"
+
+
+@dataclass(frozen=True, slots=True)
+class SnapshotState:
+    """Состояние текущего снимка для pre-flight гейта (S82/R2/R6).
+
+    `age_s` — на часах control-БД; `reconciliation` — отчёт S82 (None у
+    снимков до S82); `tables` — видимые таблицы снимка для сверки с реестром.
+    """
+
+    snapshot_id: int
+    revision: str
+    status: str
+    age_s: float
+    reconciliation: dict[str, object] | None
+    tables: frozenset[str]
+    # Есть более новый служебный `incomplete`-снимок (R5 S82): последний ingest
+    # не сдвинул указатель, но физика/реестр разошлись — гейт блокирует.
+    newer_incomplete: bool = False
 
 
 def _error_reason(exc: psycopg.Error) -> str:
@@ -122,6 +160,42 @@ class PgSnapshotCatalogReader:
                 f"ревизия снимка каталога недоступна ({_error_reason(exc)})"
             ) from exc
         return revision
+
+    def current_state(self) -> SnapshotState | None:
+        """Статус/возраст/отчёт/таблицы текущего снимка (S82/R2).
+
+        `None` — текущего снимка нет (не ошибка чтения: гейт различает
+        `missing` и `unavailable`). Сбой соединения/чтения —
+        `RightsUnavailableError` (fail-closed: недоступный control не «свеж»).
+        """
+        try:
+            with psycopg.connect(self._dsn, connect_timeout=self._connect_timeout_s) as conn:
+                conn.execute(_SNAPSHOT_SQL)
+                self._bound_statement_timeout(conn)
+                row = conn.execute(
+                    _SNAPSHOT_STATE_SQL, (self._ds_id, self._world_schema)
+                ).fetchone()
+                if row is None:
+                    return None
+                snapshot_id = int(row[0])
+                table_rows = conn.execute(_ALL_TABLE_NAMES_SQL, (snapshot_id,)).fetchall()
+                newer = conn.execute(
+                    _NEWER_INCOMPLETE_SQL, (self._ds_id, self._world_schema, snapshot_id)
+                ).fetchone()
+        except psycopg.Error as exc:
+            raise RightsUnavailableError(
+                f"состояние снимка каталога недоступно ({_error_reason(exc)})"
+            ) from exc
+        reconciliation = row[4] if isinstance(row[4], dict) else None
+        return SnapshotState(
+            snapshot_id=snapshot_id,
+            revision=str(row[1]),
+            status=str(row[2]),
+            age_s=float(row[3]),
+            reconciliation=reconciliation,
+            tables=frozenset(str(item[0]).strip().lower() for item in table_rows if item[0]),
+            newer_incomplete=newer is not None,
+        )
 
     def revision_and_columns(self, tables: frozenset[str]) -> tuple[str, dict[str, frozenset[str]]]:
         """Ревизия + колонки запрошенных таблиц из одной read-only транзакции."""
@@ -267,4 +341,9 @@ class SnapshotCatalogCache:
         self._tracer.record(Trace(event=event, payload=payload))
 
 
-__all__ = ["PgSnapshotCatalogReader", "SnapshotCatalogCache", "SnapshotCatalogReader"]
+__all__ = [
+    "PgSnapshotCatalogReader",
+    "SnapshotCatalogCache",
+    "SnapshotCatalogReader",
+    "SnapshotState",
+]

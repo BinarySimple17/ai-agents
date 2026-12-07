@@ -29,3 +29,10 @@ BUDGET_STOP_MESSAGE = (
 CAPABILITY_FAILED_MESSAGE = (
     "источник данных не прошёл проверку безопасности — повторите запрос позже"
 )
+
+# Снимок каталога источника устарел/неполон/недоступен (S82/BL-067 2.7–2.8,
+# R3): pre-flight отказ до LLM/SQL. Подсказка `make ingest-source-catalog` и
+# детали (age/revision_mismatch/классы) — только в трейсе/runbook, не в тексте.
+SOURCE_CATALOG_UNAVAILABLE_MESSAGE = (
+    "каталог источника данных устарел или недоступен — повторите запрос позже"
+)

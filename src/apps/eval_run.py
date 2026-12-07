@@ -35,7 +35,10 @@ from apps.eval_report import (
 )
 from apps.eval_verifier import verify_gold_against_state
 from text_to_sql_agent.application.ports.eval_metrics import TraceMetricsRecord
-from text_to_sql_agent.application.services.s9_messages import CAPABILITY_FAILED_MESSAGE
+from text_to_sql_agent.application.services.s9_messages import (
+    CAPABILITY_FAILED_MESSAGE,
+    SOURCE_CATALOG_UNAVAILABLE_MESSAGE,
+)
 from text_to_sql_agent.application.services.validate_sql_service import (
     SqlAuditError,
     build_sql_audit,
@@ -394,6 +397,13 @@ def main(argv: list[str] | None = None) -> int:
         monitor = getattr(container, "capability_monitor", None)
         if monitor is not None and monitor.blocks_run():
             print(CAPABILITY_FAILED_MESSAGE, file=sys.stderr)
+            return 2
+        # Свежесть снимка каталога (S82/R2/R3): устаревший/неполный снимок —
+        # весь набор не прогоняется до LLM/SQL; отчёт снят в build_eval_process.
+        freshness = getattr(container, "source_freshness_monitor", None)
+        if freshness is not None and freshness.blocks_run():
+            freshness.record_refusal()
+            print(SOURCE_CATALOG_UNAVAILABLE_MESSAGE, file=sys.stderr)
             return 2
         if container.eval_metrics_reader is None:
             print("читатель метрик eval (agent_analytics) не собран", file=sys.stderr)

@@ -37,7 +37,10 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
-from text_to_sql_agent.application.services.s9_messages import CAPABILITY_FAILED_MESSAGE
+from text_to_sql_agent.application.services.s9_messages import (
+    CAPABILITY_FAILED_MESSAGE,
+    SOURCE_CATALOG_UNAVAILABLE_MESSAGE,
+)
 from text_to_sql_agent.composition.answer_contract import (
     API_BOUNDARY_ERROR_CODE,
     API_BOUNDARY_ERROR_MESSAGE,
@@ -47,6 +50,7 @@ from text_to_sql_agent.composition.answer_contract import (
     GUARDRAIL_BLOCK_EVENT,
     RATE_LIMITED_EVENT,
     SESSION_OWNER_REJECTED_EVENT,
+    SOURCE_CATALOG_UNAVAILABLE_CODE,
     build_answer_contract,
     build_fail_contract,
 )
@@ -164,6 +168,11 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
         blocked = _capability_rejection(active)
         if blocked is not None:
             return blocked
+        # Свежесть снимка каталога (S82/R2/R3): stale/incomplete/missing/
+        # unavailable — отказ до гвардов/слота/графа, фиксированный S9-текст.
+        blocked = _snapshot_rejection(active)
+        if blocked is not None:
+            return blocked
         # Guardrails — до слота: отказ не занимает слот и не запускает граф.
         question = active.sanitize_input(payload.question)
         rejection = _guard_rejection(active, user_id=user_id, text=question)
@@ -197,6 +206,9 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
         user_id = _verified_user(active, request)
         # Capability-check (S76/R3): отказ источника — до гвардов/чекпоинта/слота.
         blocked = _capability_rejection(active)
+        if blocked is not None:
+            return blocked
+        blocked = _snapshot_rejection(active)
         if blocked is not None:
             return blocked
         # Порядок R1 canon-check S51: identity → санитайзер → длина → бакет →
@@ -248,6 +260,24 @@ def _capability_rejection(runtime: AppRuntime) -> JSONResponse | None:
     return JSONResponse(
         status_code=503,
         content={"code": CAPABILITY_FAILED_CODE, "message": CAPABILITY_FAILED_MESSAGE},
+    )
+
+
+def _snapshot_rejection(runtime: AppRuntime) -> JSONResponse | None:
+    """Снимок каталога устарел/неполон/недоступен → 503 до слота (S82/R2/R3).
+
+    Детали (возраст, revision_mismatch, классы reconciliation) — только в
+    трейсе `source_catalog.*` и `/readyz`; пользователю — фиксированный S9-текст.
+    """
+    if not runtime.snapshot_blocked():
+        return None
+    runtime.record_source_catalog_refusal()
+    return JSONResponse(
+        status_code=503,
+        content={
+            "code": SOURCE_CATALOG_UNAVAILABLE_CODE,
+            "message": SOURCE_CATALOG_UNAVAILABLE_MESSAGE,
+        },
     )
 
 

@@ -23,6 +23,7 @@ from text_to_sql_agent.application.ports.permission_store import (
 )
 from text_to_sql_agent.composition.source_catalog import (
     ACTION_CREATED,
+    ACTION_INCOMPLETE,
     ACTION_NOOP,
     ACTION_REACTIVATED,
     SourceSnapshotWriteError,
@@ -34,6 +35,7 @@ _ACTION_LABELS = {
     ACTION_CREATED: "создан",
     ACTION_REACTIVATED: "реактивирован (указатель переключён)",
     ACTION_NOOP: "без изменений (та же ревизия)",
+    ACTION_INCOMPLETE: "НЕПОЛНЫЙ (указатель не сдвинут; нужен разбор)",
 }
 
 
@@ -48,20 +50,28 @@ def main() -> int:
     ) as exc:
         print(f"ingest не выполнен: {exc}", file=sys.stderr)
         return 1
+    blocked = False
     for result in outcome.results:
         label = _ACTION_LABELS.get(result.action, result.action)
         print(
             f"{result.schema_name}: снимок {result.snapshot_id} — {label}; "
             f"ревизия {result.revision}"
         )
-        print(
-            f"  таблиц {result.table_count}, колонок {result.column_count}, "
-            f"ограничений {result.constraint_count}, "
-            f"FK-кандидатов к записи {result.fk_candidate_count}"
-        )
+        if result.status == "incomplete":
+            blocked = True
+            counts = ", ".join(
+                f"{name}={count}" for name, count in sorted(result.class_counts.items()) if count
+            )
+            print(f"  reconciliation: incomplete ({counts or 'без классов'})")
+        else:
+            print(
+                f"  таблиц {result.table_count}, колонок {result.column_count}, "
+                f"ограничений {result.constraint_count}, "
+                f"FK-кандидатов к записи {result.fk_candidate_count}"
+            )
         if result.extra_visible:
             print("  GRANT-дрейф: видимы вне allowlist: " + ", ".join(result.extra_visible))
-    return 0
+    return 1 if blocked else 0
 
 
 if __name__ == "__main__":

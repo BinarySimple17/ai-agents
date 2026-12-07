@@ -138,6 +138,8 @@ def test_load_ok_defaults_and_mapping(clean_env):
     assert settings.capability_check_enabled is True
     assert settings.capability_check_interval_s == 1800
     assert settings.capability_check_timeout_s == 5.0
+    # S82/BL-067 2.8 (R4): порог свежести снимка — 24 ч, границы 10 мин..7 сут
+    assert settings.source_snapshot_max_age_s == 86400
 
 
 def test_capability_check_bounds(clean_env):
@@ -147,6 +149,16 @@ def test_capability_check_bounds(clean_env):
         load_settings()
     _set_required(clean_env, CAPABILITY_CHECK_TIMEOUT_S="31")
     with pytest.raises(ValidationError, match="capability_check_timeout_s"):
+        load_settings()
+
+
+def test_source_snapshot_max_age_bounds(clean_env):
+    """R4: низ 600 s (не меньше цепочки ingest→index→smoke), верх 604800 s."""
+    _set_required(clean_env, SOURCE_SNAPSHOT_MAX_AGE_S="599")
+    with pytest.raises(ValidationError, match="source_snapshot_max_age_s"):
+        load_settings()
+    _set_required(clean_env, SOURCE_SNAPSHOT_MAX_AGE_S="604801")
+    with pytest.raises(ValidationError, match="source_snapshot_max_age_s"):
         load_settings()
 
 

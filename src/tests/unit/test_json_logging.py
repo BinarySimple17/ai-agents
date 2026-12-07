@@ -16,6 +16,9 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_GUARDRAIL_BLOCK,
     EVENT_LLM_TIMEOUT,
     EVENT_RESOLVE_RIGHTS_UNAVAILABLE,
+    EVENT_SOURCE_CATALOG_INCOMPLETE,
+    EVENT_SOURCE_CATALOG_REFUSED,
+    EVENT_SOURCE_CATALOG_STALE,
 )
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.observability.json_logging import (
@@ -151,3 +154,17 @@ def test_rights_unavailable_logged_as_warning() -> None:
     tracer.record(Trace(event=EVENT_RESOLVE_RIGHTS_UNAVAILABLE, payload={"user_id": "u_analyst"}))
     entry = _captured_line(stream.getvalue())
     assert entry["level"] == "WARNING"
+
+
+def test_source_catalog_failures_logged_as_warning() -> None:
+    """S82/R7: stale/incomplete/refused — WARNING, иначе алерт по уровню слеп."""
+    import io
+
+    for event in (
+        EVENT_SOURCE_CATALOG_STALE,
+        EVENT_SOURCE_CATALOG_INCOMPLETE,
+        EVENT_SOURCE_CATALOG_REFUSED,
+    ):
+        stream = io.StringIO()
+        _make_tracer(stream).record(Trace(event=event, payload={"status": "stale"}))
+        assert _captured_line(stream.getvalue())["level"] == "WARNING"
