@@ -1,0 +1,137 @@
+# S82 — BL-067 2.7+2.8: reconciliation, канон, закрытие feat-037
+
+Этап: V6 (выпускная) — волна 2 BL-067, закрывает feat-037 | Владелец: агент | Зависимости: S81 | Оценка: 1.5 | Статус: [ ] не начата
+Фичи: feat-037 — BL-067 волна 2: SourceCatalog — снимок схемы, ingest, FK-кандидаты, DDL-доки и каталог из снимка; их dependencies уже в passing
+Роль по фиче: закрывает feat-037 — финальная сессия, через make verify-feature
+
+## ⚠️ Прочитай перед началом
+
+Последняя сессия волны 2 и закрывающая `feat-037`. Снимок строится ingest-командой, DDL-доки и
+runtime-каталог читаются из снимка, кэш A-lite ключуется ревизией, гранты планёра отозваны
+(S77–S81). Осталось: отчёт reconciliation «объявлено / физика / гранты», fail-closed сигнал
+устаревания/неполноты снимка, канон-суммирование и закрытие фичи.
+
+**Сознательно НЕ делается:** волна 3 (CI-гейт через источник, S83–S85) и cutover (S86);
+вопрос-кэш feat-016; правки `hw-06/**` и `milestone/v5` (D-037).
+
+### Правила для исполнителя
+
+1. Ветка — `feat-037-reconciliation-canon` от `feature/db-separate`; merge — в неё; `milestone/*`, `hw-*` не трогать.
+2. Reconciliation читает **только метаданные и привилегии**, не строки бизнес-таблиц (PII вне проб); ошибки — без DSN/секретов.
+3. Устаревание/неполнота снимка — явный fail-closed сигнал (отказ/деградация с фиксированным
+   текстом до LLM/SQL), а не «продолжим на старом снимке»; порог — `Settings` с комментарием «почему».
+4. Канон — тем же коммитом, что код (R10): ADR-013 §4a.3/§5, ADR-011, ADR-003 §4, ADR-006 §4.4,
+   ER, observability, RISKS, ARCHITECTURE, onboarding-kit, runbook. `hw-06/**` не трогать.
+5. Закрытие — только через `make verify-feature F=feat-037` (не вручную); evidence — в
+   `feature_list.json` и отчёте сессии.
+
+## Предусловия
+
+- [ ] S81 закрыта: `grep -c '^| S81 |.*✅' solution/sessions.md` → `1`
+- [ ] `make check` зелёный; `make check-topologies` зелёный; feat-037 `active`
+- [ ] `make ingest-source-catalog` работает; каталог/DDL-доки из снимка; гранты планёра отозваны
+- [ ] eval-baseline с пином ревизии/модели/датасета доступен (вне `hw-06/`)
+- [ ] Сессия СТАРТУЕТ: шапка «◐ в работе», ARCH-GATE резолвлен ДО кода
+
+## Задачи
+
+### Task 1: Reconciliation «объявлено / физика / гранты»
+
+- Функция/команда reconciliation (место — по рулингу: composition + отчёт в снимке): сравнивает
+  `agent_data_sources` (объявлено), текущий снимок (физика на момент ingest) и живую пробу
+  привилегий/видимости под ролью каталога (гранты). Классы: объявлено-но-нет в снимке;
+  объявлено-но-нет SELECT; отношение схемы мира с SELECT вне allowlist; дрейф колонок/типов/
+  ограничений против предыдущего снимка; пустой allowlist.
+- Результат: `reconciliation jsonb` в `agent_source_snapshots` (колонка зарезервирована S77),
+  `status` снимка (`complete|incomplete|error`) и событие трейса (счётчики/классы, без PII).
+  `incomplete` — fail-closed: затронутые таблицы не выдаются каталогом как «нормальные».
+- Запуск: в составе ingest (по умолчанию) и отдельной командой/целью для диагностики; без записи
+  бизнес-данных.
+
+**✅ Самопроверка:**
+
+```bash
+make ingest-source-catalog && make infra-up
+uv run pytest src/tests/integration/test_source_catalog.py -q -k reconciliation
+uv run --env-file .env python -c "import os, psycopg; c=psycopg.connect(os.environ['POSTGRES_DSN']); print(c.execute('select status, reconciliation from agent_source_snapshots order by taken_at desc limit 1').fetchone())"
+```
+
+---
+
+### Task 2: Порог устаревания и гейт ответа
+
+`Settings.SOURCE_SNAPSHOT_MAX_AGE_S` (имя — по рулингу) с комментарием «почему такое значение» и
+нижним/верхним пределом. Если `now - taken_at > порог` или `status != complete` → событие
+`source_catalog.stale`/`incomplete`; путь ответа (`/ask`, resume, CLI, eval_run) до слота/LLM/SQL
+получает фиксированный отказ S9 либо явную деградацию — выбор и текст фиксирует ARCH-GATE.
+`/readyz` — по рулингу (сигнал может быть 503 или отдельное поле; в `/livez` не добавлять).
+Тесты: свежий снимок проходит; устаревший/неполный — отказ без LLM/executor; порог из Settings,
+не литерал.
+
+**✅ Самопроверка:**
+
+```bash
+uv run pytest src/tests/unit/test_source_snapshot.py -q -k stale
+uv run pytest src/tests/integration/test_source_catalog.py -q -k stale
+grep -rn "SOURCE_SNAPSHOT_MAX_AGE_S" src/text_to_sql_agent/config .env.example
+```
+
+---
+
+### Task 3: Канон и закрытие feat-037
+
+Канон (R10, тем же коммитом): ADR-013 §4a.3/§5 (снимок, ревизия, stale, отзыв грантов);
+ADR-011 (SourceCatalog реализован, ingest-роль); ADR-003 §4 (DDL-доки — снимок, не файл
+миграции); ADR-006 §4.4 (`agent_fk_candidates`); ER v1.17+; observability (события
+`source_catalog.*`, метрики); RISKS (новый риск «дрейф снимка схемы»); ARCHITECTURE/as-is;
+onboarding-kit (роль ingest, allowlist); runbook (`ingest → index → smoke`). Обновить
+`make hw06-smoke`/`check-topologies` так, чтобы ingest выполнялся до каталога/DDL-доков
+(согласование harness). Прогнать: `make check-topologies`, ingest + index, `make hw06-smoke`
+single и split, eval-baseline (критерий «сломано = ∅, unanswered ≤ baseline», без 5 %-гейта).
+`make verify-feature F=feat-037` → passing; BL-067 — волна 2 закрыта; progress.md (4 секции).
+
+**✅ Самопроверка:**
+
+```bash
+make check-topologies                                       # exit 0, обе топологии
+make ingest-source-catalog && make index-knowledge
+make hw06-smoke                                             # single; затем split
+make verify-feature F=feat-037                              # state=passing, evidence записан
+grep -n '"id": "feat-037"' -A 12 feature_list.json | grep state
+git diff --name-only | grep '^hw-06/' || echo "hw-06 untouched"
+```
+
+## Критерии приёмки
+
+- [ ] Reconciliation-отчёт строится по трём источникам, классы различимы, PII/строки данных не читаются
+- [ ] Неполный/устаревший снимок даёт явный fail-closed сигнал на всех входах; порог — Settings с «почему»
+- [ ] Канон синхронен коду (ADR-013/011/003/006, ER, observability, RISKS, ARCHITECTURE, onboarding-kit, runbook)
+- [ ] `make check-topologies`, ingest+index, `make hw06-smoke` (single/split) зелёные; eval без новых ложных галлюцинаций
+- [ ] `make verify-feature F=feat-037` → passing; evidence в `feature_list.json` и отчёте
+- [ ] `hw-06/**` и `milestone/v5` не изменены; репозиторий restartable (`./init.sh`)
+- [ ] Отчёт сессии, REVIEW-GATE, `progress.md` (4 секции), BL-067 обновлены
+
+## Ловушки
+
+1. **Reconciliation ≠ чтение данных.** Не выполняйте `SELECT` строк для «проверки»; только каталог/привилегии — иначе PII и стоимость.
+2. **Stale-порог на демо-стенде.** Маленький порог сломает `hw06-smoke` и eval; документируйте значение и не делайте его «секретным».
+3. **Ingest забыт в smoke.** После S81 каталог без снимка — fail-closed; обновите runbook и smoke, иначе L3 падает не по делу.
+4. **Canon-дрейф.** Не описывайте «split уже дефолт» — cutover S86; формулировки — в настоящем времени реализации, будущее — отдельной строкой.
+5. **Eval-критерий.** Не использовать абсолютный health-гейт 5 % при 41 % без ответа; сравнивать с пиннингованным baseline («сломано = ∅»).
+6. **`make verify-feature` требует `active`.** feat-037 active с S77; не переводить в passing вручную.
+7. **Ревью-диапазон.** Исключить `hw-06/**` и замороженные артефакты; BASE — merge-base с `feature/db-separate`/последний отревьюенный коммит.
+8. **Закрытие.** `make close-session` только после зелёного `make check` и заполненного отчёта; грязное дерево вне allowlist — отказ.
+
+## Гейты субагентов (заполняется по факту, до закрытия сессии)
+
+- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+
+## Отчёт по сессии (заполняется по факту)
+
+- Сделано:
+  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+- Отклонения от плана:
+  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+- Перенесено в другие сессии:
+  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/]

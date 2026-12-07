@@ -955,6 +955,40 @@
           "repair": "Inspect migrations/topology switch, capability-check event in trace, and smoke outcome; re-run."
         }
       ]
+    },
+    {
+      "id": "feat-037",
+      "name": "BL-067 волна 2: SourceCatalog — снимок схемы, ingest, FK-кандидаты, DDL-доки и каталог из снимка",
+      "description": "Реализация волны 2 BL-067 (ADR-013, ADR-011, D-048/D-049; план docs/plans/v6-db-separation-and-hw-safety.md §4, research §9 2.1–2.8): 2.1 DDL снимка каталога источника в control plane — таблицы/колонки/типы/ключи/FK/комментарии и слой кураторских описаний + ER; 2.2 интроспекция со скоупом (базовое множество — information_schema под ролью каталога по allowlist; комментарии/ограничения — pg_catalog/col_description, фильтр по тому же allowlist) + проба has_*_privilege и явный отчёт GRANT-дрейфа; 2.3 offline ingest (`apps/` → `composition`) — снимок одной транзакцией с fingerprint/ревизией; 2.4 FK → отдельная очередь `agent_fk_candidates` (R4, не agent_edge_proposals), дедуп, INSERT-only; 2.5 DDL-доки из снимка вместо файла миграции с сохранением вырезания FK и check_declared_references; 2.6 columns_catalog из снимка + проводка ревизии снимка, кэш каталога A-lite (ключ — ревизия снимка) и отзыв унаследованных грантов планёра на бизнес-таблицы отдельной миграцией бизнес-истории; 2.7 reconciliation «объявлено/физика/гранты» с fail-closed флагом устаревания снимка; 2.8 канон (ADR-013/ADR-011/ADR-003/ADR-006, ER, observability, RISKS). RLS на внешнем источнике — не гарантия агента; PII-значения не читаются. `hw-06/**` и `milestone/v5` не изменяются (D-037).",
+      "behavior": "Команда ingest читает allowlist agent_data_sources на control и интроспектирует data plane под ролью с явными грантами; снимок пишется одной транзакцией, ревизия (fingerprint) меняется при изменении схемы или GRANT-дрейфе; повторный ingest идемпотентен и не создаёт дублей FK-кандидатов; DDL-доки и columns_catalog читаются из снимка, а не из файла миграции/живого каталога, и при отзыве грантов планёра на бизнес-таблицы обе топологии остаются зелёными; устаревший или неполный снимок даёт явный fail-closed сигнал, а не тихий stale; кэш колонок инвалидируется сменой ревизии; eval-baseline не показывает новых ложных галлюцинаций.",
+      "verification": "make check-topologies",
+      "dependencies": [
+        "feat-036",
+        "feat-005",
+        "feat-006",
+        "feat-009",
+        "feat-032"
+      ],
+      "state": "not_started",
+      "status": "not-started",
+      "evidence": "",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run ruff format --check src && uv run lint-imports",
+          "repair": "Fix lint/format/import boundaries (snapshot adapter lives in infrastructure, wiring in composition); re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "make infra-up && make infra-migrate && uv run pytest src/tests/unit/test_source_snapshot.py src/tests/unit/test_source_introspection.py src/tests/integration/test_source_catalog.py src/tests/unit/test_knowledge_sources.py -q",
+          "repair": "Check control migrations, allowlist scoping, one-transaction ingest, dedup and snapshot catalog; re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "make check-topologies && make ingest-source-catalog && make index-knowledge && make hw06-smoke (single, затем split; L3 — реальный LLM, вне CI) + eval-baseline без новых ложных галлюцинаций",
+          "repair": "Inspect snapshot/staleness events, both topologies and smoke outcomes; rerun after ingest."
+        }
+      ]
     }
   ]
 }
