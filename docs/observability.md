@@ -283,6 +283,11 @@ best-effort — сбой приёмника не рвёт запрос). Сбо�
 | `validate_sql.verdict` | user_id, outcome, issues_count, enforced_limit[, issues] | Единый рубеж безопасности, ребро FSM (S11/feat-011; v1.6, BL-048/D-041: поле `contour` снято — его эмитил только тул-контур, «ОБОИХ контуров» S31 — история): issues_count — СЧЁТ нарушений, тексты — в state.validation для ретрая M1/diagnose, БЕЗ SQL-текста — D-022-аналог; denied → degrade без retry, hallucination → diagnose_error; константа — порт Tracer (EVENT_VALIDATE_SQL_VERDICT) |
 | `validate_sql.unavailable` | class, detail | Единый рубеж, ребро FSM (S11/feat-011: fail-closed дефект каркаса/стыка — identity/sql/скелет/план/хэш, каталог недоступен, контракт прав BL-014; v1.7 S33: +дефект стыка «каталог колонок не покрывает '*'-таблицу» (ruling R1 — GRANT-дрейф, ColumnsCatalogMissError домена → дефект columns_catalog_miss, не hallucination-цикл; классы дефектов не смешиваются с permissions_contract BL-014 — ревью S33 M-1); v1.6, BL-048/D-041: contour/tool-классы сняты с контуром); деталь оператору в JSONL, не пользователю/модели (S9); константа — порт Tracer (EVENT_VALIDATE_SQL_UNAVAILABLE) |
 | `catalog.revision` | catalog_revision, star_tables_count | FSM validate_sql (S70/BL-067 0.4; с S81 — ревизия текущего снимка, ADR-013 §4a.7): ревизия каталога мира — `revision` текущего снимка `agent_source_snapshots` (control plane под planner-DSN, схема Settings), не живой хэш `information_schema` (A′ удалён); проба — ровно в '*'-сцене, где узел читает каталог колонок, вердикт валидатора не меняет; ключ кэша каталога A-lite и сигнал GRANT-дрейфа (через новый ingest); сбой пробы — дефект `catalog_unavailable` (fail-closed, не глотается); константа — порт Tracer (EVENT_CATALOG_REVISION), ключ payload — PAYLOAD_CATALOG_REVISION |
+| `source_catalog.reconciled` | verdict, classes | Ingest снимка (S82/BL-067 2.7, R7): вердикт reconciliation и счётчики классов на каждый скоуп; событие пишет ingest-процесс (JSON-лог), без имён таблиц/DSN; константа — EVENT_SOURCE_CATALOG_RECONCILED |
+| `source_catalog.stale` | status, reason, age_s | `SourceFreshnessMonitor` (S82/R1/R7): возраст или живая ревизия — WARNING при смене вердикта; payload без имён таблиц; константа — EVENT_SOURCE_CATALOG_STALE |
+| `source_catalog.incomplete` | status, reason, classes | `SourceFreshnessMonitor` (S82/R5/R7): блокирующие классы reconciliation, реестр не вложен или более новый `incomplete` — WARNING; константа — EVENT_SOURCE_CATALOG_INCOMPLETE |
+| `source_catalog.unavailable` | status, reason | Ingest/монитор (S82/R7): сбой интроспекции на ingest или живой пробы (UNKNOWN, `probe_error`); fail-open для пробы, fail-closed для чтения снимка; без sqlstate/DSN; константа — EVENT_SOURCE_CATALOG_UNAVAILABLE |
+| `source_catalog.refused` | status, reason, age_s | Гейт composition (S82/R3/R7): прогон отклонён до слота/LLM/SQL — WARNING, `message` пользователю фиксированный (S9); константа — EVENT_SOURCE_CATALOG_REFUSED |
 | `source_catalog.cache_hit` | catalog_revision, tables_count, fresh_tables_count | `SnapshotCatalogCache` (S81/BL-067 2.6, R6): все запрошенные таблицы обслужены из A-lite без чтения колонок снимка (ревизия проверена control-запросом); payload без DSN/текстов исключений; константа — EVENT_SOURCE_CATALOG_CACHE_HIT |
 | `source_catalog.cache_miss` | catalog_revision, tables_count, fresh_tables_count, reason | `SnapshotCatalogCache` (S81/BL-067 2.6, R6): заполнение из снимка; `reason=new` — кэша не было, `revision_change` — смена ревизии, `partial` — новые таблицы при той же ревизии (негативного кэша нет — отсутствие не запоминается); константа — EVENT_SOURCE_CATALOG_CACHE_MISS |
 | `diagnose.verdict` | user_id, error_class, retry_futile, llm_calls | FSM (S14/feat-014; v1.7 S33, аудит A3/A4: ТРИ контура — futile-классы (permissions/connection) и semantics («объекта не существует» — validate_hallucination и SQLFailureClass.SEMANTICS с уровня БД) — подсказку строит КОД из фактов (issues валидатора, сырой текст БД error["detail"], каталог колонок) БЕЗ LLM; LLM остался только timeout/empty/прочий syntax; enum тула report_diagnosis БЕЗ futile-классов — модель не может задать бесполезный класс, retry_futile — только решение кода); подсказка регенерации — в state.diagnosis (retry-контекст generate_sql, D-016), БЕЗ SQL-текста (D-022-аналог); константа — порт Tracer (EVENT_DIAGNOSE_VERDICT) |
@@ -355,7 +360,7 @@ cause-сигналы — дашборд/тикет, разбор на вехе. 
 | breaker / rate-limit | причина | `agent_breaker_open`, `agent_rate_limited_total` | > N за час | дашборд → разбор R-C4 |
 | overflow / decomposition rate | причина | `query_trace`, логи | вне окон R-D1 | калибровка T1/T2 |
 | ложные cache hit'ы | симптом | `agent_cache_hits_total{result="assumption_miss"}` | > 1% hit'ов (R-Q5) | разбор вопросных допущений clarify (ADR-009 п. 6; близость исключена с v1.2) |
-| каталог источника не готов | причина | `agent_source_catalog_events_total{event="stale"\|"incomplete"\|"unavailable"\|"refused"}` | > 0 (порог снимка — 24 ч) | уведомление → `make ingest-source-catalog`, затем `make index-knowledge` (ADR-013 §4a.8) |
+| каталог источника не готов | причина | `agent_source_catalog_events_total{event=~"source_catalog\\.(stale\|incomplete\|unavailable\|refused)"}` | смена вердикта за 35 мин (порог снимка — 24 ч) | уведомление → `make ingest-source-catalog`, затем `make index-knowledge`; устойчивое состояние — `/readyz` (ADR-013 §4a.8) |
 
 ## 5. Health checks
 
@@ -364,9 +369,12 @@ cause-сигналы — дашборд/тикет, разбор на вехе. 
   отдаёт тот же HTTP-сервер долгоживущего процесса — `agent-api` (построен S50,
   BL-047/ADR-012). С S76 — ещё `capability` (статусы проверок источника): FAIL
   обязательной проверки → 503, UNKNOWN — готовность не блокирует; причины — в
-  трейсе, тело — только статусы. С S82 — ещё `source_catalog` (статус и причина;
-  stale/incomplete/missing/unavailable → 503): гейт прогона срабатывает в
-  composition до слота/LLM/SQL, тело — статусы, причина — в событии/трейсе. С S54 оба endpoint'а — внутренние: дверь Envoy отвечает на них
+  трейсе, тело — только статусы. С S82 — ещё `source_catalog` (статус и код
+  причины; stale/incomplete/missing/unavailable → 503, unknown — fail-open):
+  гейт прогона срабатывает в composition до слота/LLM/SQL, тело — статус и
+  `reason` без имён таблиц, подробности — в событии/трейсе. При блокирующем
+  вердикте `/readyz` перепроверяет пробу, поэтому починка (`make
+  ingest-source-catalog`) снимает 503 без ожидания цикла. С S54 оба endpoint'а — внутренние: дверь Envoy отвечает на них
   404, ими пользуются healthcheck контейнера/оркестратора, не браузер. Свои
   healthchecks — у всех контейнеров профиля `gateway` (`frontend` — `/login`,
   `auth` — `/auth/livez`, `agent-api` — `/livez`, `envoy` — `envoy --mode validate`).

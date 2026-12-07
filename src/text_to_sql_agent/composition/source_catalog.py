@@ -34,6 +34,12 @@ from text_to_sql_agent.application.ports.tracer import (
 )
 from text_to_sql_agent.config.settings import Settings, load_settings
 from text_to_sql_agent.domain.entities import Trace
+from text_to_sql_agent.infrastructure.observability.json_logging import (
+    LOG_FORMAT_CONSOLE,
+    JsonLogTracer,
+    configure_logging,
+    resolve_log_format,
+)
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
 from text_to_sql_agent.infrastructure.persistence.source_introspector import PgSourceIntrospector
 from text_to_sql_agent.infrastructure.persistence.source_reconciliation import (
@@ -234,8 +240,17 @@ def build_source_ingest_from_env(
 
     F1 S30: `apps` не импортирует `config`/`infrastructure` напрямую — точка
     входа зовёт эту функцию и ловит ошибки, ре-экспортированные ниже.
+
+    S82/R7 (ревью I2): ingest — отдельный процесс, но события
+    `source_catalog.reconciled|unavailable` обязаны попадать оператору. Формат
+    логов — как у CLI (console по умолчанию), чтобы stdout остался под отчёт
+    ingest; `LOG_FORMAT` в Settings по-прежнему главнее.
     """
-    return build_source_ingest(load_settings(), store=store, writer=writer, tracer=tracer)
+    settings = load_settings()
+    if tracer is None:
+        configure_logging(resolve_log_format(settings.log_format, default=LOG_FORMAT_CONSOLE))
+        tracer = JsonLogTracer()
+    return build_source_ingest(settings, store=store, writer=writer, tracer=tracer)
 
 
 @dataclass(frozen=True, slots=True)

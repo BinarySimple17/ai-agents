@@ -37,6 +37,9 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_RATE_LIMITED,
     EVENT_RESOLVE_RIGHTS_UNAVAILABLE,
     EVENT_SESSION_OWNER_REJECTED,
+    EVENT_SOURCE_CATALOG_INCOMPLETE,
+    EVENT_SOURCE_CATALOG_REFUSED,
+    EVENT_SOURCE_CATALOG_STALE,
     EVENT_TRACE_WRITE_FAILED,
     Tracer,
 )
@@ -66,6 +69,10 @@ _WARNING_EVENTS = frozenset(
         EVENT_CAPABILITY_FAIL,
         EVENT_API_BOUNDARY_FAIL,
         EVENT_SESSION_OWNER_REJECTED,
+        # S82/R7: свежесть/целостность каталога — WARNING, не INFO.
+        EVENT_SOURCE_CATALOG_STALE,
+        EVENT_SOURCE_CATALOG_INCOMPLETE,
+        EVENT_SOURCE_CATALOG_REFUSED,
         # суффикс `_unavailable` (подчёркивание) — не покрыт эвристикой ниже.
         EVENT_RESOLVE_RIGHTS_UNAVAILABLE,
     }

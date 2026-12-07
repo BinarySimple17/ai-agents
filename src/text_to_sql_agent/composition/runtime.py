@@ -268,8 +268,14 @@ class AppRuntime:
                 body["status"] = "not_ready"
         # S82/R3: статус свежести снимка каталога — отдельным полем; stale/
         # incomplete/missing/unavailable — `not_ready` (503), /livez не трогаем.
+        # Блокирующий вердикт перепроверяем: после внешнего `make
+        # ingest-source-catalog` монитор иначе держал бы старый отказ до цикла
+        # (до 30 мин). Стоимость — одна проба только при отказе.
         freshness = self._source_freshness_monitor()
         freshness_report = freshness.latest if freshness is not None else None
+        if freshness is not None and freshness_report is not None and freshness_report.blocks_run():
+            freshness.refresh_once()
+            freshness_report = freshness.latest
         if freshness_report is not None:
             source_catalog = {"status": freshness_report.status.value}
             if freshness_report.reason is not None:

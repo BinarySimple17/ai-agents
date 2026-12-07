@@ -90,6 +90,7 @@ class SourceFreshnessStatus(StrEnum):
     """Вердикт pre-flight гейта (R3/R6): тело `/readyz` — только статусы."""
 
     OK = "ok"
+    UNKNOWN = "unknown"
     STALE = "stale"
     INCOMPLETE = "incomplete"
     MISSING = "missing"
@@ -108,8 +109,12 @@ class SourceFreshnessReport:
     classes: dict[str, int] | None = None
 
     def blocks_run(self) -> bool:
-        """Отказ до LLM/SQL: stale/incomplete/missing/unavailable (R3)."""
-        return self.status is not SourceFreshnessStatus.OK
+        """Отказ до LLM/SQL: stale/incomplete/missing/unavailable (R3).
+
+        UNKNOWN — сбой самой живой пробы: fail-open, как UNKNOWN capability-check
+        (R2/D-053); оператор видит статус и `reason=probe_error`, но прогон идёт.
+        """
+        return self.status not in (SourceFreshnessStatus.OK, SourceFreshnessStatus.UNKNOWN)
 
     def payload(self) -> dict[str, object]:
         """Безопасный payload события/readyz: статус и код, без имён и DSN."""
@@ -216,9 +221,10 @@ class PgSourceFreshnessProbe:
             introspection = self._introspector.introspect(self._world_schema, declared)
         except Exception:
             # Сбой живой пробы — UNKNOWN, гейт не включаем (fail-open R2/R3):
-            # возраст/статус/реестр уже проверены выше.
+            # возраст/статус/реестр уже проверены выше. Отдельный статус, чтобы
+            # оператор отличал «проверено и свежо» от «проверка не выполнялась».
             return SourceFreshnessReport(
-                status=SourceFreshnessStatus.OK,
+                status=SourceFreshnessStatus.UNKNOWN,
                 reason=REASON_PROBE_ERROR,
                 snapshot_id=state.snapshot_id,
                 probe_failed=True,
@@ -260,7 +266,7 @@ class SourceFreshnessMonitor:
         probe: SourceFreshnessProbe,
         tracer: Tracer,
         *,
-        interval_s: float = 1800.0,
+        interval_s: float,
     ) -> None:
         self._probe = probe
         self._tracer = tracer
@@ -347,11 +353,14 @@ class SourceFreshnessMonitor:
 
 
 def _event_for(report: SourceFreshnessReport) -> str | None:
-    """Событие смены вердикта (R7): OK/UNKNOWN-проба событий не дают."""
+    """Событие смены вердикта (R7): OK событий не даёт."""
     if report.status is SourceFreshnessStatus.STALE:
         return EVENT_SOURCE_CATALOG_STALE
     if report.status is SourceFreshnessStatus.INCOMPLETE:
         return EVENT_SOURCE_CATALOG_INCOMPLETE
+    if report.status is SourceFreshnessStatus.UNKNOWN:
+        # Сбой живой пробы — fail-open, но оператору нужен WARNING (не «тихо ok»).
+        return EVENT_SOURCE_CATALOG_UNAVAILABLE
     if report.status is SourceFreshnessStatus.UNAVAILABLE:
         return EVENT_SOURCE_CATALOG_UNAVAILABLE
     return None

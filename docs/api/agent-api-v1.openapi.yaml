@@ -741,20 +741,22 @@ components:
           additionalProperties: false
           required: [status]
           description: |
-            Свежесть каталога источника (S82/BL-067 2.8): только статус и
+            Свежесть каталога источника (S82/BL-067 2.8): статус и
             машиночитаемая причина. stale/incomplete/missing/unavailable →
-            `status: not_ready` (503); причина — в событии `source_catalog.*`,
-            не в теле. Имён таблиц и DSN в теле нет.
+            `status: not_ready` (503); `unknown` (сбой самой живой пробы) —
+            fail-open, готовность не блокирует. Имён таблиц и DSN в теле нет;
+            подробности — в событиях `source_catalog.*`.
           properties:
             status:
               type: string
-              enum: [ok, stale, incomplete, missing, unavailable]
+              enum: [ok, unknown, stale, incomplete, missing, unavailable]
             reason:
               type: string
               description: |
                 `age` | `revision_mismatch` | `declared_missing` |
-                `declared_without_select` | `incomplete_attempt` | `empty_registry` |
-                `header_unavailable`
+                `registry_empty` | `registry_unavailable` | `reconciliation` |
+                `incomplete_attempt` | `header_unavailable` | `no_current` |
+                `probe_error`
         version:
           type: string
           description: Версия сборки/приложения

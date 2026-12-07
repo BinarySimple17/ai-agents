@@ -3,7 +3,7 @@
 Пины ARCH-GATE S82:
 - R1: две причины stale — возраст и `revision_mismatch` живой ревизии;
 - R2: заголовок/реестр недоступны — fail-closed (`unavailable` блокирует),
-  сбой самой живой пробы — fail-open (`OK`, `probe_failed`);
+  сбой самой живой пробы — fail-open (`UNKNOWN`, `probe_failed`);
 - R5/R6: `newer_incomplete` служебной строки и блокирующие классы отчёта текущего
   снимка блокируют прогон; событие эмитится по смене вердикта, не каждый цикл.
 """
@@ -219,7 +219,7 @@ def test_live_probe_failure_is_fail_open() -> None:
     introspector = _Introspector()
     introspector.fail = True
     report = _probe(_Store(), _Reader(_state()), introspector).probe()
-    assert report.status is SourceFreshnessStatus.OK
+    assert report.status is SourceFreshnessStatus.UNKNOWN
     assert report.reason == REASON_PROBE_ERROR
     assert report.probe_failed is True
     assert not report.blocks_run()
@@ -253,7 +253,9 @@ def _ok() -> SourceFreshnessReport:
 
 def test_monitor_publishes_on_verdict_change_only() -> None:
     tracer = RecordingTracer()
-    monitor = SourceFreshnessMonitor(_SequenceProbe([_stale(), _stale(), _ok()]), tracer)
+    monitor = SourceFreshnessMonitor(
+        _SequenceProbe([_stale(), _stale(), _ok()]), tracer, interval_s=60
+    )
     monitor.refresh()
     monitor.refresh()
     assert [trace.event for trace in tracer.events] == [EVENT_SOURCE_CATALOG_STALE]
@@ -263,7 +265,7 @@ def test_monitor_publishes_on_verdict_change_only() -> None:
 
 def test_monitor_blocks_and_records_refusal() -> None:
     tracer = RecordingTracer()
-    monitor = SourceFreshnessMonitor(_SequenceProbe([_stale()]), tracer)
+    monitor = SourceFreshnessMonitor(_SequenceProbe([_stale()]), tracer, interval_s=60)
     assert monitor.refresh().blocks_run()
     assert monitor.blocks_run()
     monitor.record_refusal()
@@ -285,7 +287,7 @@ def test_monitor_incomplete_and_unavailable_events() -> None:
             status=SourceFreshnessStatus.UNAVAILABLE, reason=REASON_HEADER_UNAVAILABLE
         ),
     ]
-    monitor = SourceFreshnessMonitor(_SequenceProbe(reports), tracer)
+    monitor = SourceFreshnessMonitor(_SequenceProbe(reports), tracer, interval_s=60)
     monitor.refresh()
     monitor.refresh()
     assert [trace.event for trace in tracer.events] == [
@@ -293,3 +295,17 @@ def test_monitor_incomplete_and_unavailable_events() -> None:
         EVENT_SOURCE_CATALOG_UNAVAILABLE,
     ]
     assert tracer.events[0].payload["classes"] == {"declared_without_select": 2}
+
+
+def test_monitor_probe_failure_is_unknown_warning() -> None:
+    tracer = RecordingTracer()
+    report = SourceFreshnessReport(
+        status=SourceFreshnessStatus.UNKNOWN,
+        reason=REASON_PROBE_ERROR,
+        probe_failed=True,
+    )
+    monitor = SourceFreshnessMonitor(_SequenceProbe([report]), tracer, interval_s=60)
+    monitor.refresh()
+    assert monitor.blocks_run() is False
+    assert [trace.event for trace in tracer.events] == [EVENT_SOURCE_CATALOG_UNAVAILABLE]
+    assert tracer.events[0].payload[PAYLOAD_REASON] == REASON_PROBE_ERROR

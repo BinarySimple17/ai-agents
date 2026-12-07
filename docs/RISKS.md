@@ -320,10 +320,12 @@
   SQL падает после генерации или, хуже, цифры считаются по устаревшей семантике;
   либо неполный ingest молча подменяет каталог и «теряет» таблицы.
 - **Митигация:** снимок — только `complete` в указателе, неполный ingest пишет
-  служебную строку `incomplete` и не двигает указатель; гейт composition до
-  слота/LLM/SQL по возрасту (`SOURCE_SNAPSHOT_MAX_AGE_S` = 24 ч), живой ревизии
-  источника и блокирующим классам reconciliation; отказ — фиксированный текст S9 /
-  503, события `source_catalog.stale|incomplete|unavailable|refused` и алерт
+  служебную строку `incomplete` и не двигает указатель; успешный complete-ingest
+  (включая no-op) разрешает эти строки, иначе гейт залип бы после восстановления
+  гранта; гейт composition до слота/LLM/SQL по возрасту
+  (`SOURCE_SNAPSHOT_MAX_AGE_S` = 24 ч), живой ревизии источника и блокирующим
+  классам reconciliation; отказ — фиксированный текст S9 / 503, события
+  `source_catalog.stale|incomplete|unavailable|refused` и алерт
   (ADR-013 §4a.8, observability §2.2/§4).
 - **Ранний индикатор:** `agent_source_catalog_events_total{event=...}` > 0,
   `source_catalog` в `/readyz`; лечение — `make ingest-source-catalog` →

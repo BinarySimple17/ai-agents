@@ -398,7 +398,9 @@ GRANT — поправка владельца к R5), молчаливое ос�
 - **R2 — гейт composition, без нового порта/узла.** Pre-flight порядок: identity →
   capability → source_catalog → guardrails → слот. Чтение заголовка/реестра —
   fail-closed (`unavailable` блокирует); сбой самой живой пробы — fail-open
-  (`unknown`), как UNKNOWN capability-check (S76/R3).
+  (`unknown`, `reason=probe_error`), как UNKNOWN capability-check (S76/R3); в
+  `/readyz` это отдельный статус, чтобы «проверено и свежо» не смешивалось с
+  «проверка не выполнялась».
 - **R3 — отказ и readyz.** Фиксированный S9-текст (`SOURCE_CATALOG_UNAVAILABLE_MESSAGE`),
   HTTP 503 `source_catalog_unavailable` на `/ask` и `/resume` до слота; `/readyz` —
   503 + поле `source_catalog: {status, reason?}`; `/livez` не трогаем.
@@ -413,16 +415,23 @@ GRANT — поправка владельца к R5), молчаливое ос�
   дрейф колонок/типов/ограничений — информационный класс (новая ревизия). База
   дрейфа — предыдущий `complete`-снимок (не последняя строка по `taken_at`).
   `SourceGrantDrift` дополнен `absent`/`no_select` по тем же строкам пробы; контракт
-  `snapshot_revision` не менялся.
+  `snapshot_revision` не менялся. **Разрешение:** успешный complete-ingest
+  (создание, ре-активация или no-op той же ревизии) в той же транзакции удаляет
+  служебные строки `status <> 'complete'` для `(ds_id, schema_name)`; иначе после
+  восстановления гранта/реестра гейт навсегда видел бы «более новый incomplete»
+  (ревью S82 C1). Это уточняет R2 S79 «no-op — ноль записей снимка»: ноль новых
+  строк снимка/детей/очереди, но разрешение служебных строк — часть операции.
 - **R6 — рантайм-вердикт.** `current` всегда `complete` (CHECK `ctrl_0003`), поэтому
   «status != complete на пути ответа» недостижим; блокируют: реестр не вложен в
   таблицы снимка, блокирующие классы `reconciliation` текущего снимка, более новый
   `incomplete`-снимок, `revision_mismatch`, возраст. Имена таблиц в события не уходят.
 - **R7 — события и метрики.** `source_catalog.stale{reason, age_s}`,
   `source_catalog.incomplete{classes}`, `source_catalog.reconciled{verdict, classes}`,
-  `source_catalog.unavailable`, `source_catalog.refused` — WARNING/INFO по смене
-  вердикта, не каждый цикл; счётчик `agent_source_catalog_events_total{event, reason}`
-  (включая cache hit/miss S81), панель `agent-overview`, алерт.
+  `source_catalog.unavailable` (включая сбой живой пробы `probe_error`),
+  `source_catalog.refused` — WARNING/INFO по смене вердикта, не каждый цикл; ingest
+  публикует `reconciled|unavailable` через JSON-лог процесса; счётчик
+  `agent_source_catalog_events_total{event, reason}` (включая cache hit/miss S81),
+  панель `agent-overview`, алерт.
 - **R8 — порт и проба.** Нового порта нет: оркестрация — composition, живая проба —
   существующий `PgSourceIntrospector` без нового SQL; диагностическая команда —
   read-only. `reconciliation` — версионированный JSONB (`version`, `verdict`,

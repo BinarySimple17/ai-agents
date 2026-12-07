@@ -26,6 +26,11 @@ from text_to_sql_agent.application.services.s9_messages import (
 from text_to_sql_agent.application.use_cases.answer_question import FSMResult
 from text_to_sql_agent.composition.capability import CapabilityMonitor
 from text_to_sql_agent.composition.runtime import AppRuntime
+from text_to_sql_agent.composition.source_freshness import (
+    REASON_AGE,
+    SourceFreshnessReport,
+    SourceFreshnessStatus,
+)
 from text_to_sql_agent.config.settings import Settings
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.observability.sse_sink_tracer import SseSinkTracer
@@ -712,11 +717,14 @@ class _CliAuth:
 class _CliAnswerQuestion:
     def __init__(self, result: FSMResult) -> None:
         self._result = result
+        self.calls: list[tuple[str, str, str | None]] = []
 
     def run(self, question: str, *, user_id: str = "", thread_id: str | None = None) -> FSMResult:
+        self.calls.append(("run", question, thread_id))
         return self._result
 
     def resume(self, answer: str, *, thread_id: str, question: str | None = None) -> FSMResult:
+        self.calls.append(("resume", answer, thread_id))
         return self._result
 
 
@@ -780,13 +788,32 @@ def test_ask_blocked_by_capability_fail_refuses_before_graph(tmp_path) -> None:
 class _FakeFreshnessMonitor:
     """Двойник монитора свежести снимка (S82/R2): вердикт и запись отказа."""
 
-    def __init__(self, blocked: bool) -> None:
+    def __init__(
+        self,
+        blocked: bool,
+        *,
+        recover_on_refresh: bool = False,
+    ) -> None:
         self._blocked = blocked
+        self._recover_on_refresh = recover_on_refresh
         self.refusals = 0
-        self.latest = None
+        self.refreshes = 0
+        self.latest: SourceFreshnessReport | None = (
+            SourceFreshnessReport(
+                status=SourceFreshnessStatus.STALE, reason=REASON_AGE, age_s=90000.0
+            )
+            if blocked
+            else None
+        )
 
     def blocks_run(self) -> bool:
         return self._blocked
+
+    def refresh_once(self) -> None:
+        self.refreshes += 1
+        if self._recover_on_refresh:
+            self._blocked = False
+            self.latest = SourceFreshnessReport(status=SourceFreshnessStatus.OK)
 
     def record_refusal(self) -> None:
         self.refusals += 1
@@ -854,6 +881,34 @@ def test_readyz_unknown_does_not_block(tmp_path) -> None:
     assert body["capability"]["status"] == "unknown"
 
 
+def test_readyz_blocked_snapshot_is_503_with_source_catalog(tmp_path) -> None:
+    """S82/R3: stale снимок — 503 и поле source_catalog со статусом/причиной."""
+    runtime, container = _runtime(tmp_path, [])
+    monitor = _FakeFreshnessMonitor(True)
+    container.source_freshness_monitor = monitor
+    client = TestClient(create_app(runtime=runtime))
+    response = client.get("/readyz")
+    assert response.status_code == 503
+    body = response.json()
+    assert body["status"] == "not_ready"
+    assert body["source_catalog"] == {"status": "stale", "reason": REASON_AGE}
+    assert monitor.refreshes == 1  # блокирующий вердикт перепроверен
+
+
+def test_readyz_recovers_after_snapshot_fix_without_waiting_for_cycle(tmp_path) -> None:
+    """S82: ingest починил снимок — /readyz перепроверяет и снимает 503 сразу."""
+    runtime, container = _runtime(tmp_path, [])
+    monitor = _FakeFreshnessMonitor(True, recover_on_refresh=True)
+    container.source_freshness_monitor = monitor
+    client = TestClient(create_app(runtime=runtime))
+    response = client.get("/readyz")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ready"
+    assert body["source_catalog"] == {"status": "ok"}
+    assert monitor.refreshes == 1
+
+
 def test_cli_blocked_by_capability_fail_refuses_without_run(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -865,3 +920,65 @@ def test_cli_blocked_by_capability_fail_refuses_without_run(
     out = capsys.readouterr().out
     assert code == 1
     assert CAPABILITY_FAILED_MESSAGE in out
+
+
+def test_cli_blocked_by_stale_snapshot_refuses_without_run(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """S82/R3: CLI — тот же фиксированный отказ до FSM, что и API."""
+    from apps.cli import _run_fsm
+
+    container = _CliContainer(_result("done"))
+    monitor = _FakeFreshnessMonitor(True)
+    container.source_freshness_monitor = monitor
+    code = _run_fsm(container, "вопрос", token=_TOKEN)  # type: ignore[arg-type]
+    out = capsys.readouterr().out
+    assert code == 1
+    assert SOURCE_CATALOG_UNAVAILABLE_MESSAGE in out
+    assert monitor.refusals == 1
+    assert container.answer_question.calls == []
+
+
+def test_eval_blocked_by_stale_snapshot_refuses_without_run(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """S82/R3: eval — весь набор не прогоняется, код 2 и S9-текст в stderr."""
+    from types import SimpleNamespace
+
+    import apps.eval_run as eval_module
+
+    monitor = _FakeFreshnessMonitor(True)
+    container = SimpleNamespace(
+        capability_monitor=None,
+        source_freshness_monitor=monitor,
+        eval_metrics_reader=None,
+        close=lambda: None,
+    )
+    env = SimpleNamespace(
+        container=container,
+        dev_tokens={
+            u: "t"
+            for u in (
+                "u_analyst",
+                "u_boris",
+                "u_hr",
+                "u_logist",
+            )
+        },
+        analytics_configured=True,
+    )
+    monkeypatch.setattr(eval_module, "build_eval_process", lambda: env)
+    code = eval_module.main(
+        [
+            "--dataset",
+            "src/tests/eval/datasets/hw06/evaluation.json",
+            "--out",
+            str(tmp_path),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 2
+    assert SOURCE_CATALOG_UNAVAILABLE_MESSAGE in captured.err
+    assert monitor.refusals == 1

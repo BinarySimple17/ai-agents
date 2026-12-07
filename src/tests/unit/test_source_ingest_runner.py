@@ -4,7 +4,11 @@
 живая сквозная проверка — `test_source_catalog.py` (обе топологии).
 """
 
-from text_to_sql_agent.application.ports.permission_store import DEFAULT_DS_ID
+from tests.unit.fakes import RecordingTracer
+from text_to_sql_agent.application.ports.permission_store import (
+    DEFAULT_DS_ID,
+    RightsUnavailableError,
+)
 from text_to_sql_agent.composition.source_catalog import SourceIngestRunner, SourceScope
 from text_to_sql_agent.infrastructure.persistence.source_introspector import (
     SourceColumn,
@@ -51,6 +55,11 @@ class _FakeIntrospector:
         self._events.append(f"introspect:{self._name}")
         self.calls.append((schema_name, tuple(sorted(tables))))
         return self._results[schema_name]
+
+
+class _FailingIntrospector:
+    def introspect(self, schema_name: str, tables: frozenset[str]) -> SourceIntrospection:
+        raise RightsUnavailableError("источник недоступен")
 
 
 class _FakePreviousReader:
@@ -116,3 +125,41 @@ def test_runner_introspects_all_scopes_before_single_write() -> None:
     ]
     assert all(candidate.reconciliation is not None for candidate in writer.calls[0][1])
     assert outcome.results == ("result",)
+
+
+def test_runner_emits_reconciled_event_for_scope() -> None:
+    """R7/ревью S82 I2: ingest публикует вердикт reconciliation, не тишина."""
+    events: list[str] = []
+    scope = SourceScope(conn_ref="AGENT_RO_DSN", schema_name="public", tables=frozenset({"orders"}))
+    tracer = RecordingTracer()
+    runner = SourceIngestRunner(
+        writer=_FakeWriter(events),
+        introspectors={
+            "AGENT_RO_DSN": _FakeIntrospector("a", events, {"public": _introspection("public")})
+        },
+        scopes=(scope,),
+        previous_reader=_FakePreviousReader(events),
+        tracer=tracer,
+    )
+    runner.run()
+    assert [trace.event for trace in tracer.events] == ["source_catalog.reconciled"]
+    assert tracer.events[0].payload["verdict"] == "complete"
+
+
+def test_runner_emits_unavailable_on_introspection_failure() -> None:
+    """R7/ревью S82 I2: сбой интроспекции — событие source_catalog.unavailable."""
+    import pytest
+
+    scope = SourceScope(conn_ref="AGENT_RO_DSN", schema_name="public", tables=frozenset({"orders"}))
+    tracer = RecordingTracer()
+    runner = SourceIngestRunner(
+        writer=_FakeWriter([]),
+        introspectors={"AGENT_RO_DSN": _FailingIntrospector()},
+        scopes=(scope,),
+        previous_reader=_FakePreviousReader([]),
+        tracer=tracer,
+    )
+    with pytest.raises(RightsUnavailableError):
+        runner.run()
+    assert [trace.event for trace in tracer.events] == ["source_catalog.unavailable"]
+    assert tracer.events[0].payload["reason"] == "RightsUnavailableError"

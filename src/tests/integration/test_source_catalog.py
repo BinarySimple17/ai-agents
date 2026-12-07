@@ -29,6 +29,7 @@ from text_to_sql_agent.composition.source_catalog import declared_scopes
 from text_to_sql_agent.composition.source_freshness import (
     REASON_AGE,
     REASON_DECLARED_MISSING,
+    REASON_INCOMPLETE_ATTEMPT,
     REASON_REVISION_MISMATCH,
     PgSourceFreshnessProbe,
     SourceFreshnessStatus,
@@ -1099,4 +1100,56 @@ def test_stale_gate_blocks_declared_table_missing_from_snapshot(
     finally:
         with control_admin_conn.cursor() as cur:
             cur.execute("DELETE FROM agent_data_sources WHERE table_name = %s", (ghost,))
+        control_admin_conn.commit()
+
+
+def test_incomplete_snapshot_resolves_after_successful_ingest(
+    planner_dsn: str,
+    catalog_dsn: str,
+    world_schema: str,
+    control_admin_conn,
+    snapshot_writer: PgSourceSnapshotWriter,
+) -> None:
+    """Регресс C1 ревью S82: успешный complete-ingest снимает служебные строки.
+
+    До фикса `_NEWER_INCOMPLETE_SQL` видел старую `incomplete` вечно (NOOP не
+    писал ничего), и гейт оставался 503 после восстановления гранта.
+    """
+    introspection = _snapshot_introspection(planner_dsn, catalog_dsn, world_schema)
+    snapshot_writer.write(DEFAULT_DS_ID, [introspection])
+    target = introspection.tables[0].name
+    incomplete = replace(
+        introspection,
+        tables=tuple(table for table in introspection.tables if table.name != target),
+        grants=SourceGrantDrift(
+            missing_select=(target,),
+            absent=(target,),
+            no_select=(),
+        ),
+    )
+    snapshot_writer.write(DEFAULT_DS_ID, [incomplete])
+    probe = _freshness_probe(planner_dsn, catalog_dsn, world_schema)
+    try:
+        report = probe.probe()
+        assert report.status is SourceFreshnessStatus.INCOMPLETE
+        assert report.reason == REASON_INCOMPLETE_ATTEMPT
+        assert report.blocks_run()
+
+        result = snapshot_writer.write(DEFAULT_DS_ID, [introspection])[0]
+        assert result.action in (ACTION_NOOP, ACTION_REACTIVATED, ACTION_CREATED)
+        with control_admin_conn.cursor() as cur:
+            stale_rows = cur.execute(
+                "SELECT count(*) FROM agent_source_snapshots "
+                "WHERE ds_id = %s AND schema_name = %s AND status <> 'complete'",
+                (DEFAULT_DS_ID, world_schema),
+            ).fetchone()[0]
+        assert stale_rows == 0
+        assert probe.probe().status is SourceFreshnessStatus.OK
+    finally:
+        with control_admin_conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM agent_source_snapshots "
+                "WHERE ds_id = %s AND schema_name = %s AND status <> 'complete'",
+                (DEFAULT_DS_ID, world_schema),
+            )
         control_admin_conn.commit()

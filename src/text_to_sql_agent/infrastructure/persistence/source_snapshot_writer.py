@@ -79,6 +79,14 @@ _INSERT_SNAPSHOT_SQL = (
 
 _SET_CURRENT_SQL = "UPDATE agent_source_snapshots SET is_current = true WHERE snapshot_id = %s"
 
+# Служебные строки (incomplete/error) разрешаются успешным complete-ingest: иначе
+# после восстановления гранта/реестра гейт свежести навсегда видит «более новый
+# incomplete» и блокирует прогоны (ревью S82 C1). Удаляем в той же транзакции.
+_CLEAR_SERVICE_ROWS_SQL = (
+    "DELETE FROM agent_source_snapshots "
+    "WHERE ds_id = %s AND schema_name = %s AND status <> 'complete'"
+)
+
 _INSERT_TABLE_SQL = (
     "INSERT INTO agent_source_tables (snapshot_id, table_name, comment) VALUES (%s, %s, %s)"
 )
@@ -220,7 +228,7 @@ def _fallback_report(introspection: SourceIntrospection) -> ReconciliationReport
     даёт reconciliation. Полный отчёт с дрейфом строит composition.
     """
     classes = {
-        CLASS_DECLARED_MISSING: list(introspection.grants.missing_select),
+        CLASS_DECLARED_MISSING: list(introspection.grants.absent),
         CLASS_DECLARED_WITHOUT_SELECT: list(introspection.grants.no_select),
         CLASS_VISIBLE_OUTSIDE_ALLOWLIST: list(introspection.grants.extra_visible),
     }
@@ -315,7 +323,9 @@ class PgSourceSnapshotWriter:
         if existing is not None:
             snapshot_id, is_current = int(existing[0]), bool(existing[1])
             if is_current:
-                # R2: та же ревизия уже текущая — ноль записей, включая очередь.
+                # R2: та же ревизия уже текущая — ноль записей снимка, включая
+                # очередь; служебные строки прошлых инцидентов разрешаем (C1).
+                conn.execute(_CLEAR_SERVICE_ROWS_SQL, (ds_id, schema))
                 return SnapshotWriteResult(
                     ds_id=ds_id,
                     schema_name=schema,
@@ -329,6 +339,7 @@ class PgSourceSnapshotWriter:
                 )
             conn.execute(_CLEAR_CURRENT_SQL, (ds_id, schema))
             conn.execute(_SET_CURRENT_SQL, (snapshot_id,))
+            conn.execute(_CLEAR_SERVICE_ROWS_SQL, (ds_id, schema))
             return SnapshotWriteResult(
                 ds_id=ds_id,
                 schema_name=schema,
@@ -372,6 +383,7 @@ class PgSourceSnapshotWriter:
             ],
         )
         conn.execute(_SET_CURRENT_SQL, (snapshot_id,))
+        conn.execute(_CLEAR_SERVICE_ROWS_SQL, (ds_id, schema))
         return SnapshotWriteResult(
             ds_id=ds_id,
             schema_name=schema,
