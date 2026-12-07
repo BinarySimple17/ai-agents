@@ -123,30 +123,26 @@ def temp_catalog(data_admin_conn, world_schema):
         data_admin_conn.commit()
 
 
-def _scope(planner_dsn: str):
-    store = PgPermissionStore(planner_dsn, world_schema=_world_schema())
+def _scope(planner_dsn: str, world_schema: str):
+    store = PgPermissionStore(planner_dsn, world_schema=world_schema)
     scopes = declared_scopes(store, load_settings())
     assert len(scopes) == 1, scopes
     return store, scopes[0]
-
-
-def _world_schema() -> str:
-    return os.getenv("WORLD_SCHEMA", "public").strip().lower() or "public"
 
 
 def _introspect(catalog_dsn: str, scope):
     return PgSourceIntrospector(catalog_dsn).introspect(scope.schema_name, scope.tables)
 
 
-def test_introspect_seeded_world(planner_dsn: str, catalog_dsn: str) -> None:
+def test_introspect_seeded_world(planner_dsn: str, catalog_dsn: str, world_schema: str) -> None:
     """R1/R2: видимая физика всех объявленных таблиц, дрейфа нет, ключи/FK целы."""
-    _, scope = _scope(planner_dsn)
-    assert scope.schema_name == _world_schema()  # декларация реестра = runtime-схема
+    _, scope = _scope(planner_dsn, world_schema)
+    assert scope.schema_name == world_schema  # декларация реестра = runtime-схема
     assert scope.tables == _SEEDED_TABLES
 
     result = _introspect(catalog_dsn, scope)
     assert set(result.table_names) == _SEEDED_TABLES
-    assert result.schema_name == _world_schema()
+    assert result.schema_name == world_schema
     assert result.grants == SourceGrantDrift(), result.grants
 
     orders = next(table for table in result.tables if table.name == "orders")
@@ -172,7 +168,7 @@ def test_revoked_select_is_explicit_missing_drift(
 ) -> None:
     """R4: отзыв SELECT у роли каталога → missing_select непуст, extra пуст."""
     role, dsn = temp_catalog
-    _, scope = _scope(planner_dsn)
+    _, scope = _scope(planner_dsn, world_schema)
     assert _introspect(dsn, scope).grants == SourceGrantDrift()
     try:
         with data_admin_conn.cursor() as cur:
@@ -217,7 +213,7 @@ def test_extra_visible_and_foreign_comment_do_not_leak(
         _grant_select(data_admin_conn, world_schema, foreign, role)
         data_admin_conn.commit()
 
-        _, scope = _scope(planner_dsn)
+        _, scope = _scope(planner_dsn, world_schema)
         result = _introspect(dsn, scope)
         assert foreign in result.grants.extra_visible
         assert foreign not in result.table_names
@@ -268,7 +264,7 @@ def test_fk_outside_allowlist_is_not_reported(
             )
         control_admin_conn.commit()
 
-        _, scope = _scope(planner_dsn)
+        _, scope = _scope(planner_dsn, world_schema)
         assert child in scope.tables
         result = _introspect(dsn, scope)
         child_table = next(table for table in result.tables if table.name == child)
@@ -293,7 +289,7 @@ def test_fk_outside_allowlist_is_not_reported(
 
 
 def test_declared_ghost_is_missing_not_extra(
-    planner_dsn: str, catalog_dsn: str, control_admin_conn
+    planner_dsn: str, catalog_dsn: str, control_admin_conn, world_schema: str
 ) -> None:
     """R2/R4: реестр задаёт скоуп; объявленная, но отсутствующая таблица — missing."""
     ghost = f"s78_ghost_{uuid.uuid4().hex[:8]}"
@@ -306,7 +302,7 @@ def test_declared_ghost_is_missing_not_extra(
             )
         control_admin_conn.commit()
 
-        _, scope = _scope(planner_dsn)
+        _, scope = _scope(planner_dsn, world_schema)
         assert ghost in scope.tables
         result = _introspect(catalog_dsn, scope)
         assert ghost in result.grants.missing_select
@@ -318,10 +314,14 @@ def test_declared_ghost_is_missing_not_extra(
         control_admin_conn.commit()
 
 
-def test_unavailable_channel_does_not_leak_dsn(planner_dsn: str, catalog_dsn: str) -> None:
-    """R5: сбой соединения — RightsUnavailableError, сентинел пароля не в тексте."""
-    _, scope = _scope(planner_dsn)
+def test_unavailable_channel_does_not_leak_dsn(
+    planner_dsn: str, catalog_dsn: str, world_schema: str
+) -> None:
+    """R5: сбой соединения — RightsUnavailableError без DSN/host/порта в тексте."""
+    _, scope = _scope(planner_dsn, world_schema)
     bad_dsn = make_conninfo(catalog_dsn, password=_DSN_SENTINEL)
     with pytest.raises(RightsUnavailableError) as exc:
         _introspect(bad_dsn, scope)
-    assert _DSN_SENTINEL not in str(exc.value)
+    message = str(exc.value)
+    assert _DSN_SENTINEL not in message
+    assert "127.0.0.1" not in message and "5432" not in message

@@ -142,10 +142,21 @@ def test_grant_drift_absent_relation_is_missing_not_extra() -> None:
     assert drift.extra_visible == ()
 
 
-def test_grant_drift_visible_columns_override_privilege_row() -> None:
+def test_grant_drift_without_visible_columns_is_missing() -> None:
     """SELECT есть, но колонок не видно — тоже недостающее (снимок не строится молча)."""
     drift = evaluate_grant_drift(frozenset({"orders"}), [("orders", True, True)], set(), [])
     assert drift.missing_select == ("orders",)
+
+
+def test_grant_drift_accepts_generator_of_visible_tables() -> None:
+    """Iterable-контракт: генератор не должен «опустеть» между обращениями."""
+    drift = evaluate_grant_drift(
+        frozenset({"orders"}),
+        [("orders", True, True)],
+        (name for name in ("orders",)),
+        [],
+    )
+    assert drift.missing_select == ()
 
 
 def test_grant_drift_clean_scope() -> None:

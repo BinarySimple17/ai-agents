@@ -45,10 +45,13 @@ from text_to_sql_agent.application.ports.tracer import (
 )
 from text_to_sql_agent.domain.sql_validation import PUBLIC_SCHEMA
 
-# Запрос скоупа allowlist общий с интроспектором снимка (S78): одна семантика
-# «объявлено ↔ видимо» на оба рубежа (present/can_select).
+# Запросы скоупа allowlist общие с интроспектором снимка (S78): одна семантика
+# «объявлено ↔ видимо» и «лишние отношения» на оба рубежа.
 from text_to_sql_agent.infrastructure.persistence._source_scope_sql import (
     SELECT_PRIVILEGE_SQL as _GRANTS_SQL,
+)
+from text_to_sql_agent.infrastructure.persistence._source_scope_sql import (
+    VISIBLE_RELATIONS_SQL as _EXTRA_GRANTS_SQL,
 )
 
 # Имена проверок — единый источник для payload событий, `/readyz` и тестов
@@ -291,16 +294,6 @@ _TIMEOUT_SQL = "SELECT setting, unit FROM pg_settings WHERE name = 'statement_ti
 
 _SEARCH_PATH_SQL = "SELECT current_schema()"
 
-# allowlist — SQL-массив; имя отношения собирается через quote_ident (не f-string):
-# таблица из реестра не может инжектировать SQL. to_regclass возвращает NULL для
-# отсутствующей таблицы — «не существует» и «нет SELECT» различаем по present.
-_EXTRA_GRANTS_SQL = (
-    "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-    "WHERE n.nspname = %s AND c.relkind IN ('r', 'p', 'v', 'm', 'f') "
-    "AND (has_table_privilege(current_user, c.oid, 'SELECT') "
-    "OR has_any_column_privilege(current_user, c.oid, 'SELECT')) ORDER BY c.relname"
-)
-
 # Запись в данных недопустима даже при read_only=on: проверяем и права (R4) —
 # роль-дефолт снимается дрейфом, а GRANT может вернуться. Привилегии перечислены
 # по одной: список через запятую у has_table_privilege = «любая из», смешал бы.
@@ -462,7 +455,7 @@ class PgCapabilityProbe:
         ]
         status, reason, detail = evaluate_grants(allowlist, observed)
         if status is CapabilityStatus.PASS:
-            extra_rows = conn.execute(_EXTRA_GRANTS_SQL, (self._world_schema,)).fetchall()
+            extra_rows = conn.execute(_EXTRA_GRANTS_SQL, (self._world_schema, [], [])).fetchall()
             extra_status, extra_reason, extra_detail = evaluate_extra_grants(
                 allowlist, [str(row[0]) for row in extra_rows]
             )

@@ -38,6 +38,7 @@ from text_to_sql_agent.application.ports.sql_executor import (
 )
 from text_to_sql_agent.infrastructure.persistence._source_scope_sql import (
     SELECT_PRIVILEGE_SQL,
+    VISIBLE_RELATIONS_SQL,
 )
 
 # Предел самой интроспекции (Settings в S79 сможет сузить): каталог источника —
@@ -142,7 +143,8 @@ def evaluate_grant_drift(
         for table, present, can_select in privilege_rows
         if not (present and can_select)
     }
-    missing |= {table for table in declared if table not in set(visible_tables)}
+    visible = {str(table).strip().lower() for table in visible_tables}
+    missing |= {table for table in declared if table not in visible}
     extras = {
         str(relation).strip().lower() for relation in extra_relations if str(relation).strip()
     }
@@ -209,16 +211,10 @@ _CONSTRAINTS_SQL = (
     "ORDER BY c.relname, con.conname"
 )
 
-# «Лишние» — отношения схемы мира с SELECT вне allowlist (семантика S76/R6) плюс
-# исключение контроль-объектов агента в single (R4): иначе co-located стенд давал
-# бы ложный дрейф на agent_*/settings_version, которые не являются источником.
-_EXTRA_VISIBLE_SQL = (
-    "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-    "WHERE n.nspname = %s AND c.relkind IN ('r', 'p', 'v', 'm', 'f') "
-    "AND c.relname NOT LIKE %s AND c.relname NOT LIKE %s AND c.relname <> %s "
-    "AND (has_table_privilege(current_user, c.oid, 'SELECT') "
-    "OR has_any_column_privilege(current_user, c.oid, 'SELECT')) ORDER BY c.relname"
-)
+# «Лишние» — отношения схемы мира с SELECT (таблица или колонка) вне allowlist;
+# исключения контроль-объектов агента в single (R4) передаются параметрами:
+# иначе co-located стенд давал бы ложный дрейф на agent_*/settings_version.
+_EXTRA_VISIBLE_SQL = VISIBLE_RELATIONS_SQL
 
 
 # Паттерны LIKE — из тех же констант, что исключение (один источник правила R4):
@@ -233,8 +229,25 @@ _EXCLUDED_LIKE_PATTERNS = tuple(
 )
 
 
-def _shorten(message: object) -> str:
-    return " ".join(str(message).split())
+def _error_reason(exc: psycopg.Error) -> str:
+    """Безопасная причина сбоя: sqlstate (код), без текста исключения/host/user."""
+    sqlstate = getattr(exc, "sqlstate", None)
+    return f"sqlstate={sqlstate}" if sqlstate else "connection_error"
+
+
+def _require_declared_scope(
+    rows: Iterable[tuple[Any, ...]], declared: frozenset[str], kind: str
+) -> None:
+    """Страховка NFR-4: прочитанные строки не выходят за allowlist (R5).
+
+    Сообщение — только счётчик, без имён чужих объектов. Срабатывает, если
+    SQL-фильтр скоупа потерян: отказ вместо тихой утечки метаданных.
+    """
+    leaked = {str(row[0]).strip().lower() for row in rows} - declared
+    if leaked:
+        raise RightsUnavailableError(
+            f"интроспекция: {kind} вне allowlist ({len(leaked)}) — отказ, не утечка"
+        )
 
 
 def _text_or_none(value: Any) -> str | None:
@@ -295,14 +308,20 @@ class PgSourceIntrospector:
                 privilege_rows = conn.execute(SELECT_PRIVILEGE_SQL, (requested, schema)).fetchall()
                 extra_rows = conn.execute(
                     _EXTRA_VISIBLE_SQL,
-                    (schema, *_EXCLUDED_LIKE_PATTERNS, *_EXCLUDED_RELATIONS),
+                    (schema, list(_EXCLUDED_LIKE_PATTERNS), list(_EXCLUDED_RELATIONS)),
                 ).fetchall()
         except psycopg.Error as exc:
-            # Текст исключения psycopg не содержит DSN/пароль (R2 S72); всё же
-            # отдаём только сжатую форму — без адресов источника в событиях.
+            # Правило 4 плана: без str(exc) — текст psycopg содержит host/port/user
+            # (пароля нет). В сообщение уходит только sqlstate/класс сбоя.
             raise RightsUnavailableError(
-                f"интроспекция источника недоступна: {_shorten(exc)}"
+                f"интроспекция источника недоступна ({_error_reason(exc)})"
             ) from exc
+        # R5/NFR-4: страховка скоупа. Если SQL-фильтр комментариев/ограничений
+        # потеряет allowlist, строки чужих объектов не попадут даже в map —
+        # отказ вместо тихой утечки (делает регресс-тест bite-способным).
+        _require_declared_scope(column_comments, declared, "комментарии колонок")
+        _require_declared_scope(table_comments, declared, "комментарии таблиц")
+        _require_declared_scope(constraint_rows, declared, "ограничения")
 
         columns_by_table: dict[str, list[SourceColumn]] = {}
         column_comment_map = {

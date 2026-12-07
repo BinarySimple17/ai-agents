@@ -22,4 +22,17 @@ SELECT_PRIVILEGE_SQL = (
     "ORDER BY t.table_name"
 )
 
-__all__ = ["SELECT_PRIVILEGE_SQL"]
+# Отношения схемы мира, видимые роли хотя бы на уровне колонки — база отчёта
+# «лишних» на двух рубежах (capability-check S76/R6 и интроспектор S78/R4):
+# одна семантика дрейфа, иначе рубежи разъедутся при правке. Исключения
+# (контроль-объекты агента в single) — параметрами; пустые массивы = без исключений
+# (`NOT LIKE ALL('{}')` и `<> ALL('{}')` истинны).
+VISIBLE_RELATIONS_SQL = (
+    "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE n.nspname = %s AND c.relkind IN ('r', 'p', 'v', 'm', 'f') "
+    "AND c.relname NOT LIKE ALL(%s) AND c.relname <> ALL(%s) "
+    "AND (has_table_privilege(current_user, c.oid, 'SELECT') "
+    "OR has_any_column_privilege(current_user, c.oid, 'SELECT')) ORDER BY c.relname"
+)
+
+__all__ = ["SELECT_PRIVILEGE_SQL", "VISIBLE_RELATIONS_SQL"]

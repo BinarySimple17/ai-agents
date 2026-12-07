@@ -237,7 +237,9 @@ GRANT — поправка владельца к R5), молчаливое ос�
 - **R4 — дрейф явный.** `SourceGrantDrift(missing_select, extra_visible)`:
   missing — объявленная таблица без `has_table_privilege(SELECT)` или без видимых
   колонок (отсутствующее отношение — тоже missing, не extra); extra — отношения
-  схемы мира с SELECT вне allowlist (`relkind r/p/v/m/f`, семантика S76/R6).
+  схемы мира с SELECT (таблица или колонка) вне allowlist (`relkind r/p/v/m/f`,
+  семантика S76/R6). Общий запрос «видимые отношения схемы» — один на capability-check
+  и интроспектор (`VISIBLE_RELATIONS_SQL`), иначе семантика дрейфа разъедется.
   FK объявленной таблицы на отношение вне allowlist **не отдаётся**:
   `referenced_table`/`referenced_columns` — имена чужого объекта, а `pg_catalog`
   привилегиями не фильтруется (NFR-4).
@@ -250,6 +252,8 @@ GRANT — поправка владельца к R5), молчаливое ос�
   не читаем, текст комментариев в события/логи не уходит. SQL — константы модуля с
   комментарием скоупа; bind-параметры + `quote_ident`/`to_regclass`; запрос
   «объявлено ↔ видимо» общий с capability-check (`_source_scope_sql.py`).
+  Страховка скоупа: прочитанные строки комментариев/ограничений обязаны быть
+  подмножеством allowlist — иначе отказ (`RightsUnavailableError`), не утечка.
 - **R6 — таймауты и снимок.** Соединение на вызов; один read-only
   `REPEATABLE READ`-снимок каталога (метаданные колонок/ограничений/дрейфа из
   одного состояния схемы) с `SET LOCAL statement_timeout` (security §2.1;
