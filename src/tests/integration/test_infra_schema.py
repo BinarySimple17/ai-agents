@@ -53,6 +53,11 @@ AGENT_TABLES = (
     "agent_edge_proposals",
     "agent_data_sources",
     "agent_knowledge",  # векторная память знаний (S06, feat-006)
+    "agent_source_snapshots",  # снимок каталога источника (S77, BL-067 2.1)
+    "agent_source_tables",
+    "agent_source_columns",
+    "agent_source_constraints",
+    "agent_source_descriptions",
     "settings_version",
     "query_trace",
     "agent_audit",
@@ -188,7 +193,7 @@ def test_alembic_histories_idempotent(postgres_available, topology):
 
 
 def test_schema_tables_exist(admin_conn, business_admin_conn):
-    """Таблицы обеих плоскостей: 9 служебных на control, 7 бизнес — на data plane.
+    """Таблицы обеих плоскостей: 14 служебных на control, 7 бизнес — на data plane.
 
     single: обе группы на одном PG; split: контроль — control-PG, бизнес —
     business-PG (S75; разделение проверяется фактом разных DSN).
@@ -574,3 +579,171 @@ def test_migration_0010_downgrade_survives_noise_rows(postgres_available):
                 assert noise_left == 0, "downgrade обязан удалить noise-строки перед CHECK"
         finally:
             conn.rollback()  # транзакционный DDL — схема и данные не тронуты
+
+
+# === S77/BL-067 2.1: снимок каталога источника (control plane, ADR-013 §4a.3) ===
+
+_SOURCE_PLANNER_READ_TABLES = (
+    "agent_source_snapshots",
+    "agent_source_tables",
+    "agent_source_columns",
+    "agent_source_descriptions",
+)
+
+
+def _insert_snapshot(
+    cur,
+    *,
+    ds_id: str = "pg",
+    schema_name: str = "public",
+    revision: str = "rev-a",
+    status: str = "complete",
+    is_current: bool = False,
+) -> int:
+    row = cur.execute(
+        "INSERT INTO agent_source_snapshots"
+        " (ds_id, schema_name, revision, status, is_current)"
+        " VALUES (%s, %s, %s, %s, %s) RETURNING snapshot_id",
+        (ds_id, schema_name, revision, status, is_current),
+    ).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_source_snapshot_tables_and_grants(admin_conn):
+    """R1/R4 (canon-check S77): снимок — control-объекты, planner читает снимок,
+    но не constraints; записи у planner нет, agent_ro (business) не видит вовсе."""
+    with admin_conn.cursor() as cur:
+        cur.execute(
+            "SELECT tablename FROM pg_tables"
+            " WHERE schemaname = 'public' AND tablename LIKE 'agent_source_%'"
+        )
+        assert {row[0] for row in cur.fetchall()} == {
+            "agent_source_snapshots",
+            "agent_source_tables",
+            "agent_source_columns",
+            "agent_source_constraints",
+            "agent_source_descriptions",
+        }, "состав объектов снимка разошёлся с DDL ctrl_0003"
+        for table in _SOURCE_PLANNER_READ_TABLES:
+            allowed = cur.execute(
+                "SELECT has_table_privilege('agent_planner', %s, 'SELECT')", (table,)
+            ).fetchone()[0]
+            assert allowed is True, f"planner обязан читать {table}"
+        constraints_allowed = cur.execute(
+            "SELECT has_table_privilege('agent_planner', 'agent_source_constraints', 'SELECT')"
+        ).fetchone()[0]
+        assert constraints_allowed is False, "constraints — офлайн-доки, не planner (R4)"
+        insert_allowed = cur.execute(
+            "SELECT has_table_privilege('agent_planner', 'agent_source_snapshots', 'INSERT')"
+        ).fetchone()[0]
+        assert insert_allowed is False, "запись снимка — сервисный DSN, не planner (R4)"
+        agent_ro_exists = cur.execute(
+            "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'agent_ro')"
+        ).fetchone()[0]
+        if agent_ro_exists:
+            # single: роль business-истории живёт на том же кластере; split — её нет
+            # на control, тогда гранта заведомо нет (отсутствие роли = отсутствие прав).
+            agent_ro_allowed = cur.execute(
+                "SELECT has_table_privilege('agent_ro', 'agent_source_snapshots', 'SELECT')"
+            ).fetchone()[0]
+            assert agent_ro_allowed is False, (
+                "снимок — control plane, agent_ro грантов не имеет (R1)"
+            )
+
+
+def test_source_snapshot_current_and_revision_uniqueness(admin_conn):
+    """R2/V1: один текущий снимок на (ds_id, schema_name); ревизия уникальна только
+    для complete — перезапуск после incomplete/error не блокируется."""
+    with admin_conn.transaction(force_rollback=True):
+        with admin_conn.cursor() as cur:
+            _insert_snapshot(cur, revision="rev-current", is_current=True)
+            _insert_snapshot(cur, revision="rev-history")
+            _insert_snapshot(cur, revision="rev-fail-1", status="incomplete")
+            _insert_snapshot(cur, revision="rev-fail-1", status="incomplete")
+        # Второй «текущий» на тот же (ds_id, schema_name) — уникальный индекс.
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            with admin_conn.transaction():
+                with admin_conn.cursor() as cur:
+                    _insert_snapshot(cur, revision="rev-current-2", is_current=True)
+        # Дубль успешной ревизии запрещён (идемпотентность ingest).
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            with admin_conn.transaction():
+                with admin_conn.cursor() as cur:
+                    _insert_snapshot(cur, revision="rev-history")
+        # Текущим может быть только complete (иначе читатели получат неполный каталог).
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with admin_conn.transaction():
+                with admin_conn.cursor() as cur:
+                    _insert_snapshot(cur, revision="rev-bad", status="incomplete", is_current=True)
+
+
+def test_source_snapshot_cascade_on_snapshot_delete(admin_conn):
+    """V2: snapshot → tables → columns/constraints — composite FK ON DELETE CASCADE;
+    удаление снимка не оставляет orphan-строк (ER v1.17 = DDL)."""
+    with admin_conn.transaction(force_rollback=True):
+        with admin_conn.cursor() as cur:
+            snapshot_id = _insert_snapshot(cur)
+            cur.execute(
+                "INSERT INTO agent_source_tables (snapshot_id, table_name) VALUES (%s, 'orders')",
+                (snapshot_id,),
+            )
+            cur.execute(
+                "INSERT INTO agent_source_columns"
+                " (snapshot_id, table_name, column_name, ordinal_position, data_type, is_nullable)"
+                " VALUES (%s, 'orders', 'id', 1, 'integer', false)",
+                (snapshot_id,),
+            )
+            cur.execute(
+                "INSERT INTO agent_source_constraints"
+                " (snapshot_id, table_name, constraint_name, constraint_type, columns)"
+                " VALUES (%s, 'orders', 'orders_pkey', 'p', '{id}')",
+                (snapshot_id,),
+            )
+            cur.execute("DELETE FROM agent_source_snapshots WHERE snapshot_id = %s", (snapshot_id,))
+            counts = cur.execute(
+                "SELECT (SELECT count(*) FROM agent_source_tables WHERE snapshot_id = %s),"
+                " (SELECT count(*) FROM agent_source_columns WHERE snapshot_id = %s),"
+                " (SELECT count(*) FROM agent_source_constraints WHERE snapshot_id = %s)",
+                (snapshot_id, snapshot_id, snapshot_id),
+            ).fetchone()
+        assert counts == (0, 0, 0), f"каскад не сработал: осталось {counts}"
+
+
+def test_source_descriptions_survive_snapshot_and_unique(admin_conn):
+    """R3: описания — вне снимка (без snapshot_id) и уникальны частичными индексами:
+    NULL-колонка (описание таблицы) не даёт дублей — обычный PK/UNIQUE допустил бы их."""
+    with admin_conn.transaction(force_rollback=True):
+        with admin_conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO agent_source_descriptions"
+                " (ds_id, schema_name, table_name, column_name, description)"
+                " VALUES ('pg', 'public', 'orders', NULL, 'Заказы'),"
+                "        ('pg', 'public', 'orders', 'id', 'Идентификатор заказа')"
+            )
+            # Описание таблицы уникально (column_name IS NULL).
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                with admin_conn.transaction():
+                    with admin_conn.cursor() as cur:
+                        cur.execute(
+                            "INSERT INTO agent_source_descriptions"
+                            " (ds_id, schema_name, table_name, column_name, description)"
+                            " VALUES ('pg', 'public', 'orders', NULL, 'Дубль')"
+                        )
+            # Описание колонки уникально.
+            with pytest.raises(psycopg.errors.UniqueViolation):
+                with admin_conn.transaction():
+                    with admin_conn.cursor() as cur:
+                        cur.execute(
+                            "INSERT INTO agent_source_descriptions"
+                            " (ds_id, schema_name, table_name, column_name, description)"
+                            " VALUES ('pg', 'public', 'orders', 'id', 'Дубль')"
+                        )
+            # Описания независимы от снимка: удаление снимков их не трогает.
+            with admin_conn.cursor() as cur_after:
+                cur_after.execute("DELETE FROM agent_source_snapshots")
+                left = cur_after.execute(
+                    "SELECT count(*) FROM agent_source_descriptions"
+                    " WHERE ds_id = 'pg' AND table_name = 'orders'"
+                ).fetchone()[0]
+        assert left == 2, "кураторские описания обязаны переживать ingest/удаление снимка"

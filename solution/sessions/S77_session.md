@@ -1,6 +1,6 @@
 # S77 — BL-067 2.1: DDL снимка каталога источника и ER
 
-Этап: V6 (выпускная) — волна 2 BL-067, продолжает feat-037 | Владелец: агент | Зависимости: S76 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: V6 (выпускная) — волна 2 BL-067, продолжает feat-037 | Владелец: агент | Зависимости: S76 | Оценка: 1.5 | Статус: ◐ в работе
 Фичи: feat-037 — BL-067 волна 2: SourceCatalog — снимок схемы, ingest, FK-кандидаты, DDL-доки и каталог из снимка; их dependencies уже в passing
 Роль по фиче: продолжает feat-037 — промежуточная, фича остаётся active
 
@@ -35,19 +35,20 @@ split-стенд и capability-check. Начинается волна 2 — `Sou
 
 ## Предусловия
 
-- [ ] S76 закрыта: `grep -c '^| S76 |.*✅' solution/sessions.md` → `1`
-- [ ] `make check` зелёный (baseline репозитория)
-- [ ] Зависимости feat-037 в `passing`: `feat-036`, `feat-005`, `feat-006`, `feat-009`, `feat-032` (сверка `feature_list.json`)
-- [ ] `make infra-up && make infra-migrate` — стенд на обеих histories; `alembic_version_control = ctrl_0002_registry_connections`
-- [ ] Сессия СТАРТУЕТ: статус шапки → «◐ в работе», ARCH-GATE резолвлен ДО кода
+- [x] S76 закрыта: `grep -c '^| S76 |.*✅' solution/sessions.md` → `1`
+- [x] `make check` зелёный (baseline репозитория) — 2026-12-07: 1544 passed / 2 skipped, contracts 10/0, guard 89, ritual 38
+- [x] Зависимости feat-037 в `passing`: `feat-036`, `feat-005`, `feat-006`, `feat-009`, `feat-032` (сверка `feature_list.json`)
+- [x] `make infra-up && make infra-migrate` — стенд на обеих histories; `alembic_version_control = ctrl_0002_registry_connections` (проверено 2026-12-07: control `ctrl_0002_registry_connections`, business `biz_0001_baseline`, повторный migrate — no-op)
+- [x] Сессия СТАРТУЕТ: статус шапки → «◐ в работе», ARCH-GATE резолвлен ДО кода
 
 ## Задачи
 
 ### Task 1: Control-миграция `ctrl_0003` — снимок каталога источника
 
 Новая ревизия `src/migrations/control/versions/20261207_0003_source_catalog_snapshot.py`
-(`down_revision = "ctrl_0002_registry_connections"`). Состав (имена — предмет рулинга ARCH-GATE,
-ниже — рабочий минимум):
+(`down_revision = "ctrl_0002_registry_connections"`). Состав (с учётом рулингов ARCH-GATE S77 —
+раздел «Рулинги ARCH-GATE S77»; в частности, R2 заменяет отдельную таблицу указателя на
+`is_current`, V1 — partial unique вместо UNIQUE по `revision`, V2 — composite FK с CASCADE):
 
 - `agent_source_snapshots` — одна строка на ingest: `snapshot_id`, `ds_id`, `schema_name`,
   `revision` (fingerprint, непустой), `taken_at`, `status` (`complete|incomplete|error`),
@@ -100,12 +101,12 @@ make check
 
 ## Критерии приёмки
 
-- [ ] Новая control-ревизия применяется на fresh- и существующем томе (`stamp`-путь S73 не сломан); повторный `make infra-migrate` — no-op
-- [ ] Снимок/описания/указатель созданы; `agent_planner` имеет только SELECT, запись — сервисная роль
-- [ ] Кураторские описания не привязаны к `snapshot_id` и не затираются будущим ingest
-- [ ] ER v1.17 и ADR-013 §4a.3 синхронны DDL; `hw-06/**` и `milestone/v5` не изменены
-- [ ] `make check` зелёный; feat-037 остаётся `active`, продолжение записано в `progress.md`
-- [ ] Отчёт сессии, REVIEW-GATE, clean-state allowlist (`bash scripts/clean-state-check.sh . feat-037`) заполнены
+- [x] Новая control-ревизия применяется на fresh- и существующем томе (`stamp`-путь S73 не сломан); повторный `make infra-migrate` — no-op
+- [x] Снимок/описания/указатель созданы; `agent_planner` имеет только SELECT, запись — сервисная роль
+- [x] Кураторские описания не привязаны к `snapshot_id` и не затираются будущим ingest
+- [x] ER v1.17 и ADR-013 §4a.3 синхронны DDL; `hw-06/**` и `milestone/v5` не изменены
+- [x] `make check` зелёный; feat-037 остаётся `active`, продолжение записано в `progress.md`
+- [ ] Отчёт сессии, REVIEW-GATE, clean-state allowlist (`bash scripts/clean-state-check.sh . feat-037`) заполнены — закрытие S77
 
 ## Ловушки
 
@@ -120,14 +121,71 @@ make check
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: ✅ needs-decision → рулинги R1–R6 и поправки V1–V4 приняты и записаны (canon-check S77 по плану сессии; вердикт получен ролью canon-check на general-purpose — штатный architect-провайдер GLM-5.4/zai недоступен; см. «Рулинги ARCH-GATE S77»)
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+
+### Рулинги ARCH-GATE S77 (canon-check, до кода)
+
+- **R1 (плоскость/имена):** control-история `ctrl_0003`, объекты `agent_source_*`; в
+  `agent_data_sources` не вносить, `agent_ro` не грантовать; связь с `agent_data_sources` —
+  логическая (скоуп ingest = его строки `ds_id+schema_name`), не FK (ADR-013 §4a.1; research §9 2.1).
+- **R2 (текущий/retention):** без отдельной таблицы — `is_current bool` + partial unique
+  `(ds_id, schema_name) WHERE is_current` + CHECK `is_current → status='complete'`; хранить все
+  снимки (append-only; S82 сравнивает дрейф с предыдущим), прунинг — не в V6.
+- **R3 (описания):** два partial unique — корректно (NULL в PG не уникален; PK/UNIQUE для
+  «описание таблицы» дал бы дубли); писатель — только куратор/сервисный DSN, ingest не пишет/не удаляет.
+- **R4 (гранты):** planner — только SELECT на snapshots/tables/columns/descriptions; `constraints`
+  planner не грантовать (нужны офлайн-докам/ревью S80/S82); запись — `POSTGRES_DSN` (прецедент W1 S06);
+  downgrade — REVOKE (security §2.1/§2.2).
+- **R5 (DDL):** типы приемлемы; обязательны CHECK на `status`, `p|u|f|c`, referential actions;
+  `text[]` сохраняют порядок ключа (задокументировать, валидировать membership в ingest);
+  `revision` — fingerprint `CatalogRevision` с пином режима видимости (ADR-013 §4.3).
+- **R6 (синхронно, R10):** ER v1.17 (объекты, plane=control, логическая связь с `agent_data_sources`,
+  строка ревизий), ADR-013 §4a.3 (R1–R5), **security §2.1** (перечень каналов чтения planner
+  меняется грантами уже сейчас).
+- **V1 (fix):** `UNIQUE (ds_id,schema_name,revision)` при retention-all блокирует перезапуск после
+  `incomplete|error` → partial unique `WHERE status='complete'`; failed-строки сохраняются для диагностики.
+- **V2 (fix):** объявить composite FK `(snapshot_id[,table_name])` ON DELETE CASCADE от
+  snapshot→tables→columns/constraints, иначе ER v1.17 ≠ DDL (orphan-строки).
+- **V3 (fix):** «`agent_data_sources` → снимок» как FK невозможен (у реестра нет ключа
+  `(ds_id,schema_name)`) → в ER — логическая связь; новую source-таблицу в S77 не вводить.
+- **V4 (fix):** гарантия «снимок вне мира агента» формулируется как «нет гранта + нет в
+  `agent_permissions`», а не «`agent_`-префикс» (валидатор держит allowlist схем + permissions).
+- **Имена S78–S82 заморожены:** `agent_source_fk_candidates`, `agent_source_descriptions`;
+  S77 FK-очередь не создаёт.
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - **Task 1** — control-ревизия `ctrl_0003_source_snapshot`
+    (`src/migrations/control/versions/20261207_0003_source_catalog_snapshot.py`):
+    `agent_source_snapshots` (`revision`, `status`, `reconciliation jsonb`, `is_current`
+    + partial unique + CHECK «текущий только complete», partial unique ревизии для
+    `complete` — V1), `agent_source_tables`/`_columns`/`_constraints` (composite FK
+    `(snapshot_id[, table_name])` ON DELETE CASCADE — V2; CHECK типов `p|u|f|c` и
+    referential actions; `text[]` ключей с сохранением порядка), кураторские
+    `agent_source_descriptions` (без `snapshot_id`, два partial unique — R3), индексы
+    чтения, гранты planner (SELECT кроме `constraints` — R4), COMMENT ON, обратимый
+    downgrade. Live: control `ctrl_0002 → ctrl_0003`, повторный `make infra-migrate` —
+    no-op; `downgrade -1` → таблиц нет → `upgrade head` — применено.
+  - **Task 2** — ER v1.17 (объекты снимка, plane=control, логические связи с
+    `agent_data_sources`, строка ревизий), ADR-013 §4a.3 (рулинги R1–R5/V1–V2),
+    security v2.9 §2.1 (канал чтения planner).
+  - Тесты: +4 integration в `test_infra_schema.py` (состав/гранты, уникальность
+    текущего и ревизии, каскад удаления, частичные unique описаний); `AGENT_TABLES`
+    расширен до 14 control-таблиц.
+  - Evidence: `make check` EXIT=0 — 1548 passed / 2 skipped, contracts 10/0,
+    guard 89, ritual 38; `make check-topologies` EXIT=0 — single 82 passed + 1 skipped,
+    split 83 passed; повторный `make check-topologies-split` — 83 passed;
+    `pytest src/tests/integration/test_infra_schema.py -q` — 22 passed / 1 skipped.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - `revision` сокращён до `ctrl_0003_source_snapshot`: `alembic_version.version_num`
+    — varchar(32), первый прогон упал `StringDataRightTruncation`; имя файла — по плану.
+  - Текущий указатель — `is_current` + partial unique (рулинг R2; план допускал
+    эквивалент с частичным индексом); уникальность ревизии — partial по статусу (V1).
+  - `agent_source_constraints` не грантована planner (R4) — уточнение к тексту задачи.
+  - В split-тесте грантов проверка `agent_ro` условна по существованию роли: на
+    control-кластере роли нет (отсутствие роли = отсутствие прав).
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/]
+  - нет; S78 (2.2: интроспекция со скоупом и GRANT-дрейф) — следующая, имена
+    `agent_source_fk_candidates` (S79) и `agent_source_descriptions` заморожены.
