@@ -38,7 +38,10 @@ from text_to_sql_agent.infrastructure.persistence.source_introspector import (
     SourceColumn,
     SourceConstraint,
 )
-from text_to_sql_agent.infrastructure.persistence.source_snapshot_reader import SourceSnapshot
+from text_to_sql_agent.infrastructure.persistence.source_snapshot_reader import (
+    SourceSnapshot,
+    SourceSnapshotEmptyError,
+)
 
 
 def business_tables_from_catalog(dsn: str) -> tuple[str, ...]:
@@ -197,7 +200,7 @@ def snapshot_ddl_documents(
     for table_name in sorted(business_tables):
         table = snapshot.table(table_name)
         if table is None or not table.columns:
-            raise ValueError(
+            raise SourceSnapshotEmptyError(
                 f"снимок {snapshot.snapshot_id} не содержит колонок таблицы {table_name!r} — "
                 "дефект ingest/стыка (R6)"
             )

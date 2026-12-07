@@ -650,6 +650,8 @@ def ddl_ds_id(control_admin_conn):
     with control_admin_conn.cursor() as cur:
         cur.execute("DELETE FROM agent_source_snapshots WHERE ds_id = %s", (ds_id,))
         cur.execute("DELETE FROM agent_source_descriptions WHERE ds_id = %s", (ds_id,))
+        # Очередь FK-кандидатов — отдельная таблица без FK на снимок (ctrl_0005)
+        cur.execute("DELETE FROM agent_fk_candidates WHERE ds_id = %s", (ds_id,))
     control_admin_conn.commit()
 
 
@@ -689,9 +691,19 @@ def test_ddl_documents_from_current_snapshot(
     snapshot = reader.read_current(ddl_ds_id, scope.schema_name, scope.tables)
     assert snapshot.revision.startswith("v1:")
     assert {table.name for table in snapshot.tables} == set(scope.tables)
-    assert sum(len(table.columns) for table in snapshot.tables) == sum(
-        len(table.columns) for table in introspection.tables
-    )
+    # Per-table сверка с интроспекцией: имена, типы, nullable, default — без
+    # компенсации потерь в одной таблице выигрышем в другой.
+    live = {table.name: table for table in snapshot.tables}
+    introspected = {table.name: table for table in introspection.tables}
+    assert live.keys() == introspected.keys()
+    for table_name, intro_table in introspected.items():
+        assert [
+            (column.name, column.data_type, column.is_nullable, column.column_default)
+            for column in live[table_name].columns
+        ] == [
+            (column.name, column.data_type, column.is_nullable, column.column_default)
+            for column in intro_table.columns
+        ]
     docs = snapshot_ddl_documents(
         snapshot, model_version="test", business_tables=sorted(scope.tables)
     )

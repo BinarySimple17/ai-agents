@@ -31,6 +31,7 @@ from text_to_sql_agent.infrastructure.persistence.source_introspector import (
 from text_to_sql_agent.infrastructure.persistence.source_snapshot_reader import (
     SourceDescription,
     SourceSnapshot,
+    SourceSnapshotEmptyError,
 )
 
 # Таблицы демо-схемы (сид каталога agent_data_sources, миграция 0003) —
@@ -194,7 +195,9 @@ def test_snapshot_ddl_explicit_expected_losses() -> None:
     assert "CHECK" not in content  # предикат CHECK в снимке не хранится
     assert "GENERATED" not in content  # identity не снимается интроспектором
     assert "REFERENCES" not in content  # FK не рендерится (ACL)
-    assert "синтетика v1" not in content  # inline-комментарии 0001 не в PG-каталоге
+    # Снимок без комментариев/описаний не содержит `--`-строк: inline-комментарии
+    # 0001 сюда не попадают, их возвращает сид agent_source_descriptions (R2).
+    assert "--" not in content
 
 
 def test_snapshot_ddl_never_renders_foreign_tables() -> None:
@@ -256,8 +259,8 @@ def test_snapshot_ddl_render_is_deterministic() -> None:
     snapshot = SourceSnapshot(
         ds_id="pg",
         schema_name="public",
-        snapshot_id=1,
-        revision="v1:test",
+        snapshot_id=42,
+        revision="v1:other-revision",
         tables=(shuffled,),
         descriptions=(),
     )
@@ -266,6 +269,10 @@ def test_snapshot_ddl_render_is_deterministic() -> None:
     )
     forward_doc = next(doc for doc in forward if doc.table_name == "orders")
     assert reversed_doc.content == forward_doc.content
+    # R1/trap 4: состояние снимка (id/ревизия) в текст не попадает
+    assert "42" not in reversed_doc.content
+    assert "v1:other-revision" not in reversed_doc.content
+    assert "v1:test" not in reversed_doc.content
 
 
 def test_snapshot_ddl_quotes_identifiers_and_multiline_comments() -> None:
@@ -302,7 +309,7 @@ def test_snapshot_ddl_quotes_identifiers_and_multiline_comments() -> None:
 
 def test_snapshot_ddl_missing_table_or_columns_rejected() -> None:
     snapshot = _demo_snapshot(tables=("orders",))
-    with pytest.raises(ValueError, match="дефект ingest"):
+    with pytest.raises(SourceSnapshotEmptyError, match="дефект ingest"):
         snapshot_ddl_documents(snapshot, model_version="m", business_tables=("orders", "bonuses"))
     empty = SourceSnapshot(
         ds_id="pg",
@@ -312,7 +319,7 @@ def test_snapshot_ddl_missing_table_or_columns_rejected() -> None:
         tables=(SourceTable(name="orders", comment=None, columns=(), constraints=()),),
         descriptions=(),
     )
-    with pytest.raises(ValueError, match="без колонок|не содержит колонок"):
+    with pytest.raises(SourceSnapshotEmptyError, match="без колонок|не содержит колонок"):
         snapshot_ddl_documents(empty, model_version="m", business_tables=("orders",))
 
 

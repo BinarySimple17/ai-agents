@@ -106,7 +106,7 @@ class SourceSnapshot:
         return None
 
     def description_for(self, table_name: str, column_name: str | None = None) -> str | None:
-        """Описание таблицы (`column_name=None`) или колонки; последнее — выигрывает."""
+        """Описание таблицы (`column_name=None`) или колонки; partial unique — единственное."""
         for item in self.descriptions:
             if item.table_name == table_name and item.column_name == column_name:
                 return item.description

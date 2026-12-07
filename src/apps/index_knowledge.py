@@ -28,7 +28,12 @@ import sys
 
 from text_to_sql_agent.application.ports.vector_store import DocKind
 from text_to_sql_agent.composition.container import build_container
-from text_to_sql_agent.composition.knowledge_docs import SourceSnapshotReadError, build_documents
+from text_to_sql_agent.composition.knowledge_docs import (
+    EmptySourceScopeError,
+    SourceSnapshotReadError,
+    UnknownConnectionRefError,
+    build_documents,
+)
 
 # Батч эмбеддинга: LM Studio принимает списки, но большой батч на одну просьбу
 # рискует таймаутом шлюза (llm_request_timeout_s); 16 чанков — безопасный размер
@@ -39,7 +44,7 @@ def main() -> int:
     container = build_container(knowledge_writer=True)
     try:
         docs = build_documents(container)
-    except SourceSnapshotReadError as exc:
+    except (SourceSnapshotReadError, EmptySourceScopeError, UnknownConnectionRefError) as exc:
         print(f"индексация не выполнена: {exc}", file=sys.stderr)
         return 1
     vectors: list[list[float]] = []

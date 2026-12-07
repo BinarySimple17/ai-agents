@@ -15,10 +15,13 @@ S80/BL-067 2.5: DDL-доки строятся из текущего снимка
 
 from pathlib import Path
 
-from text_to_sql_agent.application.ports.permission_store import DEFAULT_DS_ID
+from text_to_sql_agent.application.ports.permission_store import (
+    DEFAULT_DS_ID,
+    EmptySourceScopeError,
+)
 from text_to_sql_agent.application.ports.vector_store import DocKind, KnowledgeDocument
 from text_to_sql_agent.composition.container import Container
-from text_to_sql_agent.composition.source_catalog import declared_scopes
+from text_to_sql_agent.composition.source_catalog import UnknownConnectionRefError, declared_scopes
 from text_to_sql_agent.infrastructure.memory.knowledge_sources import (
     check_declared_references,
     markdown_documents,
@@ -44,8 +47,8 @@ def build_documents(container: Container) -> list[KnowledgeDocument]:
 
     Порядок — кураторские знания первыми, шум после (Task 4): неймспейсы одной
     replace-коллекции; шум участвует в ранжировании, в промпт не попадает.
-    DDL — из текущего снимка; пост-условие R6: число DDL-доков = числу таблиц
-    реестра («0 документов, всё ок» недостижимо).
+    DDL — из текущего снимка; fail-closed гарантирует reader (R6): нет снимка /
+    пустой / устаревший — типизированная ошибка, «0 документов, всё ок» недостижимо.
     """
     model_version = container.settings.embedding_model
     service_dsn = container.settings.postgres_dsn.get_secret_value()
@@ -55,15 +58,9 @@ def build_documents(container: Container) -> list[KnowledgeDocument]:
     business_tables = tuple(sorted({table for scope in scopes for table in scope.tables}))
     for scope in scopes:
         snapshot = reader.read_current(DEFAULT_DS_ID, scope.schema_name, scope.tables)
-        scope_docs = snapshot_ddl_documents(
+        docs += snapshot_ddl_documents(
             snapshot, model_version=model_version, business_tables=sorted(scope.tables)
         )
-        if {doc.table_name for doc in scope_docs} != set(scope.tables):
-            raise SourceSnapshotEmptyError(
-                f"снимок {snapshot.snapshot_id}: DDL-доков не совпадает с числом таблиц "
-                f"реестра схемы {scope.schema_name!r} — дефект стыка (R6)"
-            )
-        docs += scope_docs
     docs += relationship_documents(service_dsn, model_version=model_version)
     docs += markdown_documents(
         _GLOSSARY_MD,
@@ -87,8 +84,10 @@ def build_documents(container: Container) -> list[KnowledgeDocument]:
 # Ре-экспорт для точки входа (F1 S30): apps ловит ошибки снимка и печатает
 # понятное сообщение вместо traceback, не импортируя infrastructure напрямую.
 __all__ = [
+    "EmptySourceScopeError",
     "SourceSnapshotEmptyError",
     "SourceSnapshotMissingError",
     "SourceSnapshotReadError",
+    "UnknownConnectionRefError",
     "build_documents",
 ]
