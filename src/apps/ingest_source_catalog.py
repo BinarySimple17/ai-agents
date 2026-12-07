@@ -57,7 +57,7 @@ def main() -> int:
         print(
             f"  таблиц {result.table_count}, колонок {result.column_count}, "
             f"ограничений {result.constraint_count}, "
-            f"FK-кандидатов вставлено {result.fk_candidate_count}"
+            f"FK-кандидатов в источнике {result.fk_candidate_count}"
         )
         if result.extra_visible:
             print("  GRANT-дрейф: видимы вне allowlist: " + ", ".join(result.extra_visible))

@@ -51,8 +51,15 @@ _SOURCES_SQL = (
 )
 
 
-def _shorten(message: str) -> str:
-    return " ".join(str(message).split())
+def _error_reason(exc: psycopg.Error) -> str:
+    """Безопасный текст сбоя: sqlstate/класс, без host/port/user из `str(exc)`.
+
+    S79 review (Important 1): текст этих отказов печатает CLI
+    `make ingest-source-catalog`; контракт команды — без DSN/endpoint/user
+    (прецедент `_error_reason` писателя/интроспектора S78/S79).
+    """
+    sqlstate = getattr(exc, "sqlstate", None) or "unknown"
+    return f"sqlstate={sqlstate}, {type(exc).__name__}"
 
 
 def _normalize_columns(raw: str, table_name: str) -> tuple[str, ...]:
@@ -109,7 +116,7 @@ class PgPermissionStore:
                 return _read_versions(conn)
         except psycopg.Error as exc:
             raise RightsUnavailableError(
-                f"счётчики settings_version недоступны: {_shorten(exc)}"
+                f"счётчики settings_version недоступны: {_error_reason(exc)}"
             ) from exc
 
     def fetch_rights(self, user_id: str) -> UserRights:
@@ -129,7 +136,7 @@ class PgPermissionStore:
                         )
         except psycopg.Error as exc:
             raise RightsUnavailableError(
-                f"таблицы настроек прав недоступны: {_shorten(exc)}"
+                f"таблицы настроек прав недоступны: {_error_reason(exc)}"
             ) from exc
         return UserRights(
             user_id=user_id,
@@ -152,7 +159,7 @@ class PgPermissionStore:
                 rows = conn.execute(_SOURCES_SQL, (ds_id,)).fetchall()
         except psycopg.Error as exc:
             raise RightsUnavailableError(
-                f"реестр agent_data_sources недоступен: {_shorten(exc)}"
+                f"реестр agent_data_sources недоступен: {_error_reason(exc)}"
             ) from exc
         return tuple(
             SourceDeclaration(
@@ -174,7 +181,7 @@ class PgPermissionStore:
                 rows = conn.execute(_CATALOG_SQL, (ds_id,)).fetchall()
         except psycopg.Error as exc:
             raise RightsUnavailableError(
-                f"каталог agent_data_sources недоступен: {_shorten(exc)}"
+                f"каталог agent_data_sources недоступен: {_error_reason(exc)}"
             ) from exc
         names = {str(row[0]).strip().lower() for row in rows}
         return frozenset(name for name in names if name)

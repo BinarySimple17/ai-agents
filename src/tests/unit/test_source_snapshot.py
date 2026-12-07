@@ -20,6 +20,9 @@ from text_to_sql_agent.infrastructure.persistence.source_introspector import (
     snapshot_revision,
 )
 from text_to_sql_agent.infrastructure.persistence.source_snapshot_writer import (
+    ACTION_CREATED,
+    ACTION_NOOP,
+    ACTION_REACTIVATED,
     SourceSnapshotIncompleteError,
     fk_candidates_from,
 )
@@ -125,6 +128,8 @@ def test_revision_independent_of_collection_order() -> None:
         _introspection((_table(columns=(_column(ordinal=2),)),)),
         _introspection((_table(columns=(_column(data_type="bigint"),)),)),
         _introspection((_table(columns=(_column(column_default="0"),)),)),
+        # Ловушка 3 сессии: смена только ограничений (PK/FK) обязана сменить ревизию.
+        _introspection((_table(constraints=(_fk(),)),)),
         _introspection(grants=SourceGrantDrift(missing_select=("products",))),
         _introspection(grants=SourceGrantDrift(extra_visible=("audit_log",))),
     ],
@@ -195,3 +200,16 @@ def test_replace_keeps_revision_contract() -> None:
     base = _introspection()
     broken = replace(base, grants=SourceGrantDrift(missing_select=("ghost",)))
     assert snapshot_revision(base) != snapshot_revision(broken)
+
+
+def test_action_constants_match_result_literal() -> None:
+    """Пин M5 (ревью S79): константы — единый runtime-источник значений action.
+
+    `SnapshotWriteResult.action` — `Literal[...]`; при правке константы тип
+    разъехался бы молча. Набор значений здесь — контракт CLI/тестов.
+    """
+    assert {ACTION_CREATED, ACTION_REACTIVATED, ACTION_NOOP} == {
+        "created",
+        "reactivated",
+        "noop",
+    }

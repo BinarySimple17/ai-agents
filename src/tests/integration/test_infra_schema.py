@@ -58,6 +58,7 @@ AGENT_TABLES = (
     "agent_source_columns",
     "agent_source_constraints",
     "agent_source_descriptions",
+    "agent_fk_candidates",  # очередь FK-кандидатов (S79, BL-067 2.4)
     "settings_version",
     "query_trace",
     "agent_audit",
@@ -193,7 +194,7 @@ def test_alembic_histories_idempotent(postgres_available, topology):
 
 
 def test_schema_tables_exist(admin_conn, business_admin_conn):
-    """Таблицы обеих плоскостей: 14 служебных на control, 7 бизнес — на data plane.
+    """Таблицы обеих плоскостей: 15 служебных на control, 7 бизнес — на data plane.
 
     single: обе группы на одном PG; split: контроль — control-PG, бизнес —
     business-PG (S75; разделение проверяется фактом разных DSN).
@@ -644,6 +645,26 @@ def test_source_snapshot_tables_and_grants(admin_conn):
             " WHERE grantee = 'agent_ro' AND table_name LIKE 'agent_source_%'"
         ).fetchone()[0]
         assert agent_ro_grants == 0, "снимок — control plane, agent_ro грантов не имеет (R1)"
+
+
+def test_fk_candidates_queue_has_no_agent_grants(admin_conn):
+    """R3/R4 (S79): очередь FK-кандидатов — только владелец/сервисный DSN.
+
+    Грант агентной роли на очередь размыл бы append-only-контракт и решения
+    владельца; проба негативная, как у снимка (S77)."""
+    with admin_conn.cursor() as cur:
+        for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+            allowed = cur.execute(
+                "SELECT has_table_privilege('agent_planner', 'agent_fk_candidates', %s)",
+                (privilege,),
+            ).fetchone()[0]
+            assert allowed is False, f"planner {privilege} на agent_fk_candidates запрещён (S79)"
+        # role_table_grants работает и без роли в кластере (split: agent_ro — business-PG).
+        agent_ro_grants = cur.execute(
+            "SELECT count(*) FROM information_schema.role_table_grants"
+            " WHERE grantee = 'agent_ro' AND table_name = 'agent_fk_candidates'"
+        ).fetchone()[0]
+        assert agent_ro_grants == 0, "очередь — control plane, agent_ro грантов не имеет"
 
 
 def test_source_snapshot_reserved_columns(admin_conn):

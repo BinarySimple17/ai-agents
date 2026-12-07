@@ -461,10 +461,9 @@ def _group_constraints(
             SourceConstraint(
                 name=str(name),
                 kind=constraint_type,
-                # R3 S79: имена — в той же нормализации, что таблицы/колонки
-                # снимка (information_schema приводит их к нижнему регистру);
-                # иначе для имён в кавычках ключ FK-кандидата разошёлся бы с
-                # agent_source_columns. Порядок массива сохраняется.
+                # R3 S79: имена приводятся к той же форме, что таблицы/колонки
+                # снимка (strip+lower в Python; quoted-идентификаторы PostgreSQL
+                # сохраняет, поэтому выравниваем сами). Порядок массива сохраняется.
                 columns=_lower_tuple(columns),
                 referenced_table=_lower_or_none(ref_table),
                 referenced_columns=(_lower_tuple(ref_columns) if ref_columns is not None else None),

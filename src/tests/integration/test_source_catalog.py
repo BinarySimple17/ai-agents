@@ -33,10 +33,12 @@ from text_to_sql_agent.infrastructure.persistence.source_introspector import (
     SourceGrantDrift,
 )
 from text_to_sql_agent.infrastructure.persistence.source_snapshot_writer import (
+    _INGEST_LOCK_KEY,
     ACTION_CREATED,
     ACTION_NOOP,
     ACTION_REACTIVATED,
     PgSourceSnapshotWriter,
+    SourceIngestAlreadyRunningError,
     SourceSnapshotIncompleteError,
 )
 
@@ -538,3 +540,89 @@ def test_ingest_writes_control_plane_only_in_split(
                 business.execute("SELECT to_regclass(%s)", (f"public.{table}",)).fetchone()[0]
                 is None
             ), table
+
+
+def test_fk_candidates_not_duplicated_across_revisions(
+    planner_dsn: str,
+    catalog_dsn: str,
+    world_schema: str,
+    control_admin_conn,
+    ingest_ds_id: str,
+    snapshot_writer: PgSourceSnapshotWriter,
+) -> None:
+    """R3: новая ревизия (дрейф) при тех же FK — ON CONFLICT DO NOTHING, дублей нет.
+
+    No-op эту ветку не исполняет: здесь реально повторяется INSERT тех же
+    кандидатов в новой транзакции — опечатка в constraint/колонках падает.
+    """
+    introspection = _snapshot_introspection(planner_dsn, catalog_dsn, world_schema)
+    first = snapshot_writer.write(ingest_ds_id, [introspection])[0]
+    changed = replace(
+        introspection,
+        grants=SourceGrantDrift(extra_visible=("s79_extra_relation",)),
+    )
+    second = snapshot_writer.write(ingest_ds_id, [changed])[0]
+    assert second.action == ACTION_CREATED
+    assert second.revision != first.revision
+    assert second.fk_candidate_count == first.fk_candidate_count
+
+    with control_admin_conn.cursor() as cur:
+        assert (
+            cur.execute(
+                "SELECT count(*) FROM agent_source_snapshots WHERE ds_id = %s",
+                (ingest_ds_id,),
+            ).fetchone()[0]
+            == 2
+        )
+        assert (
+            cur.execute(
+                "SELECT count(*) FROM agent_fk_candidates WHERE ds_id = %s",
+                (ingest_ds_id,),
+            ).fetchone()[0]
+            == first.fk_candidate_count
+        )
+
+
+def test_ingest_refuses_when_advisory_lock_is_held(
+    planner_dsn: str,
+    catalog_dsn: str,
+    world_schema: str,
+    control_admin_conn,
+    ingest_ds_id: str,
+    snapshot_writer: PgSourceSnapshotWriter,
+) -> None:
+    """R2: чужой ingest держит advisory-lock — отказ без ожидания и без записей."""
+    introspection = _snapshot_introspection(planner_dsn, catalog_dsn, world_schema)
+    with psycopg.connect(_env("POSTGRES_DSN")) as lock_conn:
+        lock_conn.execute("SELECT pg_advisory_lock(%s)", (_INGEST_LOCK_KEY,))
+        try:
+            with pytest.raises(SourceIngestAlreadyRunningError):
+                snapshot_writer.write(ingest_ds_id, [introspection])
+        finally:
+            lock_conn.execute("SELECT pg_advisory_unlock(%s)", (_INGEST_LOCK_KEY,))
+            lock_conn.commit()
+    with control_admin_conn.cursor() as cur:
+        assert (
+            cur.execute(
+                "SELECT count(*) FROM agent_source_snapshots WHERE ds_id = %s",
+                (ingest_ds_id,),
+            ).fetchone()[0]
+            == 0
+        )
+
+
+def test_permission_store_error_does_not_leak_endpoint(planner_dsn: str) -> None:
+    """S79 review (Important 1): отказ реестра не печатает host/port/user.
+
+    CLI `make ingest-source-catalog` выводит `RightsUnavailableError` как есть;
+    прежний текст `str(exc)` psycopg содержал endpoint/user (пароль — нет).
+    """
+    sentinel = "S79-PERMISSION-SENTINEL"
+    bad_dsn = make_conninfo(planner_dsn, password=sentinel)
+    store = PgPermissionStore(bad_dsn)
+    with pytest.raises(RightsUnavailableError) as exc:
+        store.data_sources()
+    message = str(exc.value)
+    port = conninfo_to_dict(planner_dsn).get("port") or "5432"
+    assert sentinel not in message
+    assert "127.0.0.1" not in message and port not in message

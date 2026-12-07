@@ -24,6 +24,7 @@ from text_to_sql_agent.infrastructure.persistence.source_introspector import (
     PgSourceIntrospector,
     SourceColumn,
     SourceGrantDrift,
+    _group_constraints,
     _require_declared_scope,
     evaluate_grant_drift,
 )
@@ -205,3 +206,31 @@ def test_introspect_empty_scope_fails_before_connecting(
     introspector = PgSourceIntrospector(_DUMMY_DSN)
     with pytest.raises(EmptySourceScopeError):
         introspector.introspect(schema, tables)
+
+
+def test_constraint_identifiers_normalized_like_snapshot_columns() -> None:
+    """R3 S79: колонки ограничений — в той же форме, что колонки снимка.
+
+    `information_schema` приводит unquoted-имена к нижнему регистру, quoted —
+    сохраняет; без нормализации в Python ключ FK-кандидата разошёлся бы с
+    `agent_source_columns` (`CustomerID` vs `customerid`). Порядок ключа — часть
+    идентичности и сохраняется.
+    """
+    rows = [
+        (
+            "Orders",
+            "orders_customer_fk",
+            "f",
+            ["CustomerID", "LineNo"],
+            "Customers",
+            ["CustomerID", "LineNo"],
+            "a",
+            "a",
+        )
+    ]
+    grouped = _group_constraints(rows)
+    assert set(grouped) == {"orders"}
+    constraint = grouped["orders"][0]
+    assert constraint.columns == ("customerid", "lineno")
+    assert constraint.referenced_table == "customers"
+    assert constraint.referenced_columns == ("customerid", "lineno")
