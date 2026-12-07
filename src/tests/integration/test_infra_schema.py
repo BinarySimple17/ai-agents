@@ -625,31 +625,44 @@ def test_source_snapshot_tables_and_grants(admin_conn):
             "agent_source_constraints",
             "agent_source_descriptions",
         }, "состав объектов снимка разошёлся с DDL ctrl_0003"
-        for table in _SOURCE_PLANNER_READ_TABLES:
-            allowed = cur.execute(
+        for table in (*_SOURCE_PLANNER_READ_TABLES, "agent_source_constraints"):
+            expected_select = table in _SOURCE_PLANNER_READ_TABLES
+            select_allowed = cur.execute(
                 "SELECT has_table_privilege('agent_planner', %s, 'SELECT')", (table,)
             ).fetchone()[0]
-            assert allowed is True, f"planner обязан читать {table}"
-        constraints_allowed = cur.execute(
-            "SELECT has_table_privilege('agent_planner', 'agent_source_constraints', 'SELECT')"
-        ).fetchone()[0]
-        assert constraints_allowed is False, "constraints — офлайн-доки, не planner (R4)"
-        insert_allowed = cur.execute(
-            "SELECT has_table_privilege('agent_planner', 'agent_source_snapshots', 'INSERT')"
-        ).fetchone()[0]
-        assert insert_allowed is False, "запись снимка — сервисный DSN, не planner (R4)"
-        agent_ro_exists = cur.execute(
-            "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'agent_ro')"
-        ).fetchone()[0]
-        if agent_ro_exists:
-            # single: роль business-истории живёт на том же кластере; split — её нет
-            # на control, тогда гранта заведомо нет (отсутствие роли = отсутствие прав).
-            agent_ro_allowed = cur.execute(
-                "SELECT has_table_privilege('agent_ro', 'agent_source_snapshots', 'SELECT')"
-            ).fetchone()[0]
-            assert agent_ro_allowed is False, (
-                "снимок — control plane, agent_ro грантов не имеет (R1)"
+            assert select_allowed is expected_select, (
+                f"planner SELECT на {table}: {select_allowed}, ожидалось {expected_select} (R4)"
             )
+            for privilege in ("INSERT", "UPDATE", "DELETE"):
+                allowed = cur.execute(
+                    "SELECT has_table_privilege('agent_planner', %s, %s)", (table, privilege)
+                ).fetchone()[0]
+                assert allowed is False, f"planner {privilege} на {table} запрещён (R4)"
+        # role_table_grants работает и без роли в кластере (split: agent_ro — business-PG).
+        agent_ro_grants = cur.execute(
+            "SELECT count(*) FROM information_schema.role_table_grants"
+            " WHERE grantee = 'agent_ro' AND table_name LIKE 'agent_source_%'"
+        ).fetchone()[0]
+        assert agent_ro_grants == 0, "снимок — control plane, agent_ro грантов не имеет (R1)"
+
+
+def test_source_snapshot_reserved_columns(admin_conn):
+    """Task 1: `reconciliation` — резерв под 2.7 (jsonb, nullable), `taken_at` —
+    DEFAULT now(), `revision` — NOT NULL; иначе S82 не запишет отчёт без новой DDL."""
+    with admin_conn.cursor() as cur:
+        cur.execute(
+            "SELECT column_name, data_type, is_nullable, column_default"
+            " FROM information_schema.columns"
+            " WHERE table_name = 'agent_source_snapshots'"
+            "   AND column_name IN ('reconciliation', 'taken_at', 'revision', 'is_current')"
+        )
+        columns = {row[0]: row[1:] for row in cur.fetchall()}
+    assert columns["reconciliation"][:2] == ("jsonb", "YES"), "reconciliation — jsonb, nullable"
+    assert columns["taken_at"][2] and columns["taken_at"][2].startswith("now()"), (
+        "taken_at обязан иметь DEFAULT now()"
+    )
+    assert columns["revision"][1] == "NO", "revision — NOT NULL"
+    assert columns["is_current"][2] in ("false", "false::boolean"), "is_current DEFAULT false"
 
 
 def test_source_snapshot_current_and_revision_uniqueness(admin_conn):
@@ -672,10 +685,83 @@ def test_source_snapshot_current_and_revision_uniqueness(admin_conn):
                 with admin_conn.cursor() as cur:
                     _insert_snapshot(cur, revision="rev-history")
         # Текущим может быть только complete (иначе читатели получат неполный каталог).
+        # Схема alt — чтобы сработал именно CHECK current_complete, а не partial unique.
         with pytest.raises(psycopg.errors.CheckViolation):
             with admin_conn.transaction():
                 with admin_conn.cursor() as cur:
-                    _insert_snapshot(cur, revision="rev-bad", status="incomplete", is_current=True)
+                    _insert_snapshot(
+                        cur,
+                        schema_name="alt",
+                        revision="rev-bad",
+                        status="incomplete",
+                        is_current=True,
+                    )
+
+
+def test_source_snapshot_check_contract(admin_conn):
+    """R5 (ревью S77): CHECK-и снимка не декоративны — негативная проба каждой формы.
+
+    Без этих проб удаление/ослабление CHECK прошло бы зелёным (прецедент S74 —
+    негативные CHECK-пробы ctrl_0002).
+    """
+    with admin_conn.transaction(force_rollback=True):
+        with admin_conn.cursor() as cur:
+            snapshot_id = _insert_snapshot(cur)
+            cur.execute(
+                "INSERT INTO agent_source_tables (snapshot_id, table_name) VALUES (%s, 'orders')",
+                (snapshot_id,),
+            )
+        for case in (
+            {"revision": ""},  # revision nonempty
+            {"revision": "r", "status": "unknown"},  # status-коллекция
+            {"revision": "r", "schema_name": "Public"},  # формат схемы
+        ):
+            with pytest.raises(psycopg.errors.CheckViolation):
+                with admin_conn.transaction():
+                    with admin_conn.cursor() as cur:
+                        _insert_snapshot(cur, **case)
+        # ordinal_position > 0
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with admin_conn.transaction():
+                with admin_conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO agent_source_columns"
+                        " (snapshot_id, table_name, column_name, ordinal_position,"
+                        "  data_type, is_nullable)"
+                        " VALUES (%s, 'orders', 'id', 0, 'integer', false)",
+                        (snapshot_id,),
+                    )
+        # Форма constraint-строки: тип, FK-поля и actions (ctrl_0004).
+        constraint_cases = (
+            ("bad-type", "x", ["id"], None, None, None, None),
+            ("fk-no-table", "f", ["id"], None, ["id"], "a", "a"),
+            ("fk-no-cols", "f", ["id"], "orders", None, "a", "a"),
+            ("fk-no-delete", "f", ["id"], "orders", ["id"], None, "a"),
+            ("fk-no-update", "f", ["id"], "orders", ["id"], "a", None),
+            ("nonfk-ref", "p", ["id"], "orders", ["id"], None, None),
+            ("nonfk-actions", "p", ["id"], None, None, "a", "a"),
+        )
+        for name, ctype, cols, ref_table, ref_cols, on_delete, on_update in constraint_cases:
+            with pytest.raises(psycopg.errors.CheckViolation):
+                with admin_conn.transaction():
+                    with admin_conn.cursor() as cur:
+                        cur.execute(
+                            "INSERT INTO agent_source_constraints"
+                            " (snapshot_id, table_name, constraint_name, constraint_type,"
+                            "  columns, referenced_table, referenced_columns,"
+                            "  on_delete, on_update)"
+                            " VALUES (%s, 'orders', %s, %s, %s, %s, %s, %s, %s)",
+                            (
+                                snapshot_id,
+                                name,
+                                ctype,
+                                cols,
+                                ref_table,
+                                ref_cols,
+                                on_delete,
+                                on_update,
+                            ),
+                        )
 
 
 def test_source_snapshot_cascade_on_snapshot_delete(admin_conn):
