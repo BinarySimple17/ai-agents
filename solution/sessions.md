@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S77 — 2026-12-07: feat-037: фича active, продолжение зафиксировано в progress.md
+- Последняя ✅: S78 — 2026-12-07: feat-037: фича active, продолжение зафиксировано в progress.md
 
 ## Владельцы треков
 
@@ -117,7 +117,7 @@
 | S75 | [sessions/archive/S75_session.md](sessions/archive/S75_session.md) | BL-067 1.4: второй PG, split-профиль, обе топологии в тестах | агент | S74 | feat-036 — продолжает | 2.5 | P1 | ✅ 2026-12-06 |
 | S76 | [sessions/archive/S76_session.md](sessions/archive/S76_session.md) | BL-067 1.5: capability-check источника с честным статусом | агент | S75 | feat-036 — закрывает | 1 | P1 | ✅ 2026-12-06 |
 | S77 | [sessions/archive/S77_session.md](sessions/archive/S77_session.md) | BL-067 2.1: DDL снимка каталога источника и ER | агент | S76 | feat-037 — продолжает | 1.5 | P1 | ✅ 2026-12-07 |
-| S78 | [sessions/S78_session.md](sessions/S78_session.md) | BL-067 2.2: интроспекция со скоупом и GRANT-дрейф | агент | S77 | feat-037 — продолжает | 1.5 | P1 | ⬜ |
+| S78 | [sessions/archive/S78_session.md](sessions/archive/S78_session.md) | BL-067 2.2: интроспекция со скоупом и GRANT-дрейф | агент | S77 | feat-037 — продолжает | 1.5 | P1 | ✅ 2026-12-07 |
 | S79 | [sessions/S79_session.md](sessions/S79_session.md) | BL-067 2.3+2.4: ingest-снимок и очередь FK-кандидатов | агент | S78 | feat-037 — продолжает | 1.5 | P1 | ⬜ |
 | S80 | [sessions/S80_session.md](sessions/S80_session.md) | BL-067 2.5: DDL-доки из снимка вместо миграции | агент | S79 | feat-037 — продолжает | 1.0 | P1 | ⬜ |
 | S81 | [sessions/S81_session.md](sessions/S81_session.md) | BL-067 2.6: каталог из снимка, кэш A-lite, отзыв грантов | агент | S80 | feat-037 — продолжает | 2.0 | P1 | ⬜ |
