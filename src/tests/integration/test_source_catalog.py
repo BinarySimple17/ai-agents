@@ -14,6 +14,7 @@ baseline красным при падении процесса между REVOKE
 
 import os
 import uuid
+from dataclasses import replace
 
 import psycopg
 import pytest
@@ -30,6 +31,13 @@ from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgP
 from text_to_sql_agent.infrastructure.persistence.source_introspector import (
     PgSourceIntrospector,
     SourceGrantDrift,
+)
+from text_to_sql_agent.infrastructure.persistence.source_snapshot_writer import (
+    ACTION_CREATED,
+    ACTION_NOOP,
+    ACTION_REACTIVATED,
+    PgSourceSnapshotWriter,
+    SourceSnapshotIncompleteError,
 )
 
 _SEEDED_TABLES = frozenset(
@@ -326,3 +334,207 @@ def test_unavailable_channel_does_not_leak_dsn(
     assert _DSN_SENTINEL not in message
     port = conninfo_to_dict(catalog_dsn).get("port") or "5432"
     assert "127.0.0.1" not in message and port not in message
+
+
+# --- Ingest-снимок и очередь FK-кандидатов (S79/BL-067 2.3–2.4) ---
+
+_FAKE_REVISION = "v1:s79-test-newer"
+
+
+@pytest.fixture(scope="function")
+def ingest_ds_id(control_admin_conn):
+    """Отдельный ds_id на тест: снимки/очередь S79 не смешиваются с боевыми."""
+    ds_id = f"s79-test-{uuid.uuid4().hex[:8]}"
+    yield ds_id
+    with control_admin_conn.cursor() as cur:
+        cur.execute("DELETE FROM agent_source_snapshots WHERE ds_id = %s", (ds_id,))
+        cur.execute("DELETE FROM agent_fk_candidates WHERE ds_id = %s", (ds_id,))
+    control_admin_conn.commit()
+
+
+@pytest.fixture(scope="function")
+def snapshot_writer(postgres_available):
+    """Писатель снимка — сервисный DSN control (R4)."""
+    return PgSourceSnapshotWriter(_env("POSTGRES_DSN"))
+
+
+def _snapshot_introspection(planner_dsn: str, catalog_dsn: str, world_schema: str):
+    _, scope = _scope(planner_dsn, world_schema)
+    return PgSourceIntrospector(catalog_dsn).introspect(scope.schema_name, scope.tables)
+
+
+def test_ingest_creates_snapshot_and_fk_queue(
+    planner_dsn: str,
+    catalog_dsn: str,
+    world_schema: str,
+    control_admin_conn,
+    ingest_ds_id: str,
+    snapshot_writer: PgSourceSnapshotWriter,
+) -> None:
+    """R1/R2/R3: снимок complete+current, дочерние строки и FK-очередь записаны."""
+    introspection = _snapshot_introspection(planner_dsn, catalog_dsn, world_schema)
+    result = snapshot_writer.write(ingest_ds_id, [introspection])[0]
+    assert result.action == ACTION_CREATED
+    assert result.table_count == len(introspection.tables)
+    assert result.column_count == sum(len(table.columns) for table in introspection.tables)
+    assert result.constraint_count == sum(len(table.constraints) for table in introspection.tables)
+    assert result.fk_candidate_count > 0
+
+    with control_admin_conn.cursor() as cur:
+        snapshot = cur.execute(
+            "SELECT status, is_current, revision FROM agent_source_snapshots "
+            "WHERE snapshot_id = %s",
+            (result.snapshot_id,),
+        ).fetchone()
+        assert snapshot == ("complete", True, result.revision)
+        child_counts = cur.execute(
+            "SELECT (SELECT count(*) FROM agent_source_tables WHERE snapshot_id = %s), "
+            "(SELECT count(*) FROM agent_source_columns WHERE snapshot_id = %s), "
+            "(SELECT count(*) FROM agent_source_constraints WHERE snapshot_id = %s)",
+            (result.snapshot_id,) * 3,
+        ).fetchone()
+        assert child_counts == (
+            result.table_count,
+            result.column_count,
+            result.constraint_count,
+        )
+        open_candidates = cur.execute(
+            "SELECT left_columns, right_columns FROM agent_fk_candidates "
+            "WHERE ds_id = %s AND status = 'open'",
+            (ingest_ds_id,),
+        ).fetchall()
+        assert len(open_candidates) == result.fk_candidate_count
+        assert all(left and right for left, right in open_candidates)
+
+
+def test_ingest_second_run_is_noop(
+    planner_dsn: str,
+    catalog_dsn: str,
+    world_schema: str,
+    control_admin_conn,
+    ingest_ds_id: str,
+    snapshot_writer: PgSourceSnapshotWriter,
+) -> None:
+    """R2: та же ревизия — ноль записей, включая очередь; снимок один."""
+    introspection = _snapshot_introspection(planner_dsn, catalog_dsn, world_schema)
+    first = snapshot_writer.write(ingest_ds_id, [introspection])[0]
+    second = snapshot_writer.write(ingest_ds_id, [introspection])[0]
+    assert first.action == ACTION_CREATED
+    assert second.action == ACTION_NOOP
+    assert second.snapshot_id == first.snapshot_id
+    assert second.fk_candidate_count == 0
+
+    with control_admin_conn.cursor() as cur:
+        assert (
+            cur.execute(
+                "SELECT count(*) FROM agent_source_snapshots WHERE ds_id = %s",
+                (ingest_ds_id,),
+            ).fetchone()[0]
+            == 1
+        )
+        assert (
+            cur.execute(
+                "SELECT count(*) FROM agent_fk_candidates WHERE ds_id = %s",
+                (ingest_ds_id,),
+            ).fetchone()[0]
+            == first.fk_candidate_count
+        )
+
+
+def test_ingest_reactivates_historical_revision(
+    planner_dsn: str,
+    catalog_dsn: str,
+    world_schema: str,
+    control_admin_conn,
+    ingest_ds_id: str,
+    snapshot_writer: PgSourceSnapshotWriter,
+) -> None:
+    """R2: возврат мира к прежней ревизии — переключение указателя, без вставок."""
+    introspection = _snapshot_introspection(planner_dsn, catalog_dsn, world_schema)
+    first = snapshot_writer.write(ingest_ds_id, [introspection])[0]
+    # Имитация более новой ревизии B: снять указатель с A и поставить B текущей.
+    with control_admin_conn.cursor() as cur:
+        cur.execute(
+            "UPDATE agent_source_snapshots SET is_current = false WHERE snapshot_id = %s",
+            (first.snapshot_id,),
+        )
+        cur.execute(
+            "INSERT INTO agent_source_snapshots "
+            "(ds_id, schema_name, revision, status, is_current) "
+            "VALUES (%s, %s, %s, 'complete', true)",
+            (ingest_ds_id, first.schema_name, _FAKE_REVISION),
+        )
+    control_admin_conn.commit()
+
+    again = snapshot_writer.write(ingest_ds_id, [introspection])[0]
+    assert again.action == ACTION_REACTIVATED
+    assert again.snapshot_id == first.snapshot_id
+    assert again.fk_candidate_count == 0
+
+    with control_admin_conn.cursor() as cur:
+        current = cur.execute(
+            "SELECT snapshot_id FROM agent_source_snapshots WHERE ds_id = %s AND is_current",
+            (ingest_ds_id,),
+        ).fetchall()
+        assert current == [(first.snapshot_id,)]
+        assert (
+            cur.execute(
+                "SELECT count(*) FROM agent_source_snapshots WHERE ds_id = %s",
+                (ingest_ds_id,),
+            ).fetchone()[0]
+            == 2
+        )
+        assert (
+            cur.execute(
+                "SELECT count(*) FROM agent_fk_candidates WHERE ds_id = %s",
+                (ingest_ds_id,),
+            ).fetchone()[0]
+            == first.fk_candidate_count
+        )
+
+
+def test_ingest_missing_select_refuses_and_keeps_pointer(
+    planner_dsn: str,
+    catalog_dsn: str,
+    world_schema: str,
+    control_admin_conn,
+    ingest_ds_id: str,
+    snapshot_writer: PgSourceSnapshotWriter,
+) -> None:
+    """R4: missing_select непуст — отказ до записи, снимка/указателя нет."""
+    introspection = _snapshot_introspection(planner_dsn, catalog_dsn, world_schema)
+    broken = replace(
+        introspection,
+        grants=SourceGrantDrift(missing_select=("ghost_table",)),
+    )
+    with pytest.raises(SourceSnapshotIncompleteError):
+        snapshot_writer.write(ingest_ds_id, [broken])
+    with control_admin_conn.cursor() as cur:
+        assert (
+            cur.execute(
+                "SELECT count(*) FROM agent_source_snapshots WHERE ds_id = %s",
+                (ingest_ds_id,),
+            ).fetchone()[0]
+            == 0
+        )
+
+
+def test_ingest_writes_control_plane_only_in_split(
+    planner_dsn: str,
+    catalog_dsn: str,
+    world_schema: str,
+    topology: str,
+    ingest_ds_id: str,
+    snapshot_writer: PgSourceSnapshotWriter,
+) -> None:
+    """R5: split — снимок и очередь на control (5432), на business (5433) их нет."""
+    if topology != "split":
+        pytest.skip("пин split-топологии: в single control и data plane co-located")
+    introspection = _snapshot_introspection(planner_dsn, catalog_dsn, world_schema)
+    snapshot_writer.write(ingest_ds_id, [introspection])
+    with psycopg.connect(_env("BUSINESS_POSTGRES_DSN")) as business:
+        for table in ("agent_source_snapshots", "agent_fk_candidates"):
+            assert (
+                business.execute("SELECT to_regclass(%s)", (f"public.{table}",)).fetchone()[0]
+                is None
+            ), table

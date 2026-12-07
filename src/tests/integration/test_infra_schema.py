@@ -668,30 +668,38 @@ def test_source_snapshot_reserved_columns(admin_conn):
 def test_source_snapshot_current_and_revision_uniqueness(admin_conn):
     """R2/V1: один текущий снимок на (ds_id, schema_name); ревизия уникальна только
     для complete — перезапуск после incomplete/error не блокируется."""
+    # Изоляция от реального текущего снимка (S79: `make ingest-source-catalog`
+    # оставляет current на (pg, public)) — своя временная схема, не мировой state.
+    schema = f"s79_{uuid.uuid4().hex[:8]}"
     with admin_conn.transaction(force_rollback=True):
         with admin_conn.cursor() as cur:
-            _insert_snapshot(cur, revision="rev-current", is_current=True)
-            _insert_snapshot(cur, revision="rev-history")
-            _insert_snapshot(cur, revision="rev-fail-1", status="incomplete")
-            _insert_snapshot(cur, revision="rev-fail-1", status="incomplete")
+            _insert_snapshot(cur, schema_name=schema, revision="rev-current", is_current=True)
+            _insert_snapshot(cur, schema_name=schema, revision="rev-history")
+            _insert_snapshot(cur, schema_name=schema, revision="rev-fail-1", status="incomplete")
+            _insert_snapshot(cur, schema_name=schema, revision="rev-fail-1", status="incomplete")
         # Второй «текущий» на тот же (ds_id, schema_name) — уникальный индекс.
         with pytest.raises(psycopg.errors.UniqueViolation):
             with admin_conn.transaction():
                 with admin_conn.cursor() as cur:
-                    _insert_snapshot(cur, revision="rev-current-2", is_current=True)
+                    _insert_snapshot(
+                        cur,
+                        schema_name=schema,
+                        revision="rev-current-2",
+                        is_current=True,
+                    )
         # Дубль успешной ревизии запрещён (идемпотентность ingest).
         with pytest.raises(psycopg.errors.UniqueViolation):
             with admin_conn.transaction():
                 with admin_conn.cursor() as cur:
-                    _insert_snapshot(cur, revision="rev-history")
+                    _insert_snapshot(cur, schema_name=schema, revision="rev-history")
         # Текущим может быть только complete (иначе читатели получат неполный каталог).
-        # Схема alt — чтобы сработал именно CHECK current_complete, а не partial unique.
+        # Другая схема — чтобы сработал именно CHECK current_complete, не partial unique.
         with pytest.raises(psycopg.errors.CheckViolation):
             with admin_conn.transaction():
                 with admin_conn.cursor() as cur:
                     _insert_snapshot(
                         cur,
-                        schema_name="alt",
+                        schema_name=f"{schema}_bad",
                         revision="rev-bad",
                         status="incomplete",
                         is_current=True,
