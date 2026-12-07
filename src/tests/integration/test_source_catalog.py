@@ -1,0 +1,327 @@
+"""Интроспекция источника и GRANT-дрейф (S78/BL-067 2.2) — живой адаптер, обе топологии.
+
+Проверяем на реальном стенде (single co-located и split — subset
+`make check-topologies`): скоуп из реестра, физика под каналом каталога, явный
+GRANT-дрейф (отзыв SELECT → `missing_select`; лишнее видимое отношение →
+`extra_visible`), FK на объект вне allowlist не отдаётся, комментарии вне
+allowlist не читаются, недоступный канал — fail-closed без DSN в тексте.
+
+Тесты дрейфа работают под временной ролью каталога (SELECT только по объявленному
+allowlist): отзыв гранта у реального `agent_planner` на общем стенде оставил бы
+baseline красным при падении процесса между REVOKE и GRANT (ревью S78).
+Скипаются без инфры (conftest).
+"""
+
+import os
+import uuid
+
+import psycopg
+import pytest
+from psycopg import sql as pgsql
+from psycopg.conninfo import make_conninfo
+
+from text_to_sql_agent.application.ports.permission_store import (
+    DEFAULT_DS_ID,
+    RightsUnavailableError,
+)
+from text_to_sql_agent.composition.source_catalog import declared_scopes
+from text_to_sql_agent.config.settings import load_settings
+from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
+from text_to_sql_agent.infrastructure.persistence.source_introspector import (
+    PgSourceIntrospector,
+    SourceGrantDrift,
+)
+
+_SEEDED_TABLES = frozenset(
+    {"customers", "campaigns", "orders", "order_items", "products", "employees", "bonuses"}
+)
+_FOREIGN_COMMENT = "S78-FOREIGN-COMMENT"
+_DSN_SENTINEL = "S78-INTROSPECTION-SENTINEL"
+
+
+def _env(name: str) -> str:
+    value = os.getenv(name)
+    if not value:
+        pytest.skip(f"{name} не задан — скопируйте .env.example в .env")
+    return value
+
+
+@pytest.fixture(scope="session")
+def world_schema() -> str:
+    return os.getenv("WORLD_SCHEMA", "public").strip().lower() or "public"
+
+
+@pytest.fixture(scope="session")
+def planner_dsn(postgres_available) -> str:
+    return _env("AGENT_PLANNER_DSN")
+
+
+@pytest.fixture(scope="session")
+def catalog_dsn(postgres_available) -> str:
+    """Канал интроспекции (S75/R1): пусто в single → planner co-located."""
+    return os.getenv("AGENT_CATALOG_DSN") or _env("AGENT_PLANNER_DSN")
+
+
+@pytest.fixture(scope="function")
+def data_admin_conn(postgres_available, topology):
+    """Админ data plane: control в single, business-PG в split (S75)."""
+    dsn = _env("BUSINESS_POSTGRES_DSN") if topology == "split" else _env("POSTGRES_DSN")
+    with psycopg.connect(dsn) as conn:
+        yield conn
+
+
+@pytest.fixture(scope="function")
+def control_admin_conn(postgres_available):
+    """Админ control plane — реестр `agent_data_sources` живёт только здесь (split)."""
+    with psycopg.connect(_env("POSTGRES_DSN")) as conn:
+        yield conn
+
+
+def _grant_select(conn, schema: str, table: str, role: str) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            pgsql.SQL("GRANT SELECT ON {}.{} TO {}").format(
+                pgsql.Identifier(schema), pgsql.Identifier(table), pgsql.Identifier(role)
+            )
+        )
+
+
+@pytest.fixture(scope="function")
+def temp_catalog(data_admin_conn, world_schema):
+    """Временная роль каталога с SELECT по объявленному миру (+ DSN на data plane).
+
+    Роль не трогает `agent_planner`; `DROP OWNED` в cleanup снимает гранты,
+    поэтому падение теста не оставляет baseline с отозванным доступом.
+    """
+    role = f"s78_catalog_{uuid.uuid4().hex[:8]}"
+    password = uuid.uuid4().hex
+    with data_admin_conn.cursor() as cur:
+        cur.execute(
+            pgsql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+                pgsql.Identifier(role), pgsql.Literal(password)
+            )
+        )
+        cur.execute(
+            pgsql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(
+                pgsql.Identifier(world_schema), pgsql.Identifier(role)
+            )
+        )
+    for table in sorted(_SEEDED_TABLES):
+        _grant_select(data_admin_conn, world_schema, table, role)
+    data_admin_conn.commit()
+    dsn = make_conninfo(
+        os.getenv("AGENT_CATALOG_DSN") or _env("AGENT_PLANNER_DSN"),
+        user=role,
+        password=password,
+    )
+    try:
+        yield role, dsn
+    finally:
+        with data_admin_conn.cursor() as cur:
+            cur.execute(pgsql.SQL("DROP OWNED BY {}").format(pgsql.Identifier(role)))
+            cur.execute(pgsql.SQL("DROP ROLE {}").format(pgsql.Identifier(role)))
+        data_admin_conn.commit()
+
+
+def _scope(planner_dsn: str):
+    store = PgPermissionStore(planner_dsn, world_schema=_world_schema())
+    scopes = declared_scopes(store, load_settings())
+    assert len(scopes) == 1, scopes
+    return store, scopes[0]
+
+
+def _world_schema() -> str:
+    return os.getenv("WORLD_SCHEMA", "public").strip().lower() or "public"
+
+
+def _introspect(catalog_dsn: str, scope):
+    return PgSourceIntrospector(catalog_dsn).introspect(scope.schema_name, scope.tables)
+
+
+def test_introspect_seeded_world(planner_dsn: str, catalog_dsn: str) -> None:
+    """R1/R2: видимая физика всех объявленных таблиц, дрейфа нет, ключи/FK целы."""
+    _, scope = _scope(planner_dsn)
+    assert scope.schema_name == _world_schema()  # декларация реестра = runtime-схема
+    assert scope.tables == _SEEDED_TABLES
+
+    result = _introspect(catalog_dsn, scope)
+    assert set(result.table_names) == _SEEDED_TABLES
+    assert result.schema_name == _world_schema()
+    assert result.grants == SourceGrantDrift(), result.grants
+
+    orders = next(table for table in result.tables if table.name == "orders")
+    columns = {column.name for column in orders.columns}
+    assert {"order_id", "customer_id", "total"}.issubset(columns)
+    primary = [item for item in orders.constraints if item.kind == "p"]
+    assert primary and primary[0].columns == ("order_id",)
+    assert all(column.ordinal_position > 0 for column in orders.columns)
+
+    order_items = next(table for table in result.tables if table.name == "order_items")
+    fk_to_orders = [
+        item
+        for item in order_items.constraints
+        if item.kind == "f" and item.referenced_table == "orders"
+    ]
+    assert fk_to_orders, order_items.constraints
+    assert fk_to_orders[0].referenced_columns == ("order_id",)
+    assert fk_to_orders[0].on_delete and fk_to_orders[0].on_update
+
+
+def test_revoked_select_is_explicit_missing_drift(
+    planner_dsn: str, temp_catalog, data_admin_conn, world_schema: str
+) -> None:
+    """R4: отзыв SELECT у роли каталога → missing_select непуст, extra пуст."""
+    role, dsn = temp_catalog
+    _, scope = _scope(planner_dsn)
+    assert _introspect(dsn, scope).grants == SourceGrantDrift()
+    try:
+        with data_admin_conn.cursor() as cur:
+            cur.execute(
+                pgsql.SQL("REVOKE SELECT ON {}.{} FROM {}").format(
+                    pgsql.Identifier(world_schema),
+                    pgsql.Identifier("products"),
+                    pgsql.Identifier(role),
+                )
+            )
+        data_admin_conn.commit()
+
+        result = _introspect(dsn, scope)
+        assert "products" in result.grants.missing_select
+        assert "products" not in result.table_names
+        assert result.grants.extra_visible == ()
+    finally:
+        _grant_select(data_admin_conn, world_schema, "products", role)
+        data_admin_conn.commit()
+
+
+def test_extra_visible_and_foreign_comment_do_not_leak(
+    planner_dsn: str, temp_catalog, data_admin_conn, world_schema: str
+) -> None:
+    """R4/R5: отношение вне allowlist видно как extra, но его комментарий не читается."""
+    role, dsn = temp_catalog
+    foreign = f"s78_extra_{uuid.uuid4().hex[:8]}"
+    try:
+        with data_admin_conn.cursor() as cur:
+            cur.execute(
+                pgsql.SQL("CREATE TABLE {}.{} (id integer)").format(
+                    pgsql.Identifier(world_schema), pgsql.Identifier(foreign)
+                )
+            )
+            cur.execute(
+                pgsql.SQL("COMMENT ON TABLE {}.{} IS {}").format(
+                    pgsql.Identifier(world_schema),
+                    pgsql.Identifier(foreign),
+                    pgsql.Literal(_FOREIGN_COMMENT),
+                )
+            )
+        _grant_select(data_admin_conn, world_schema, foreign, role)
+        data_admin_conn.commit()
+
+        _, scope = _scope(planner_dsn)
+        result = _introspect(dsn, scope)
+        assert foreign in result.grants.extra_visible
+        assert foreign not in result.table_names
+        assert _FOREIGN_COMMENT not in repr(result)
+    finally:
+        with data_admin_conn.cursor() as cur:
+            cur.execute(
+                pgsql.SQL("DROP TABLE IF EXISTS {}.{}").format(
+                    pgsql.Identifier(world_schema), pgsql.Identifier(foreign)
+                )
+            )
+        data_admin_conn.commit()
+
+
+def test_fk_outside_allowlist_is_not_reported(
+    planner_dsn: str, temp_catalog, data_admin_conn, control_admin_conn, world_schema: str
+) -> None:
+    """R4: FK объявленной таблицы на отношение вне allowlist не утекает (NFR-4)."""
+    role, dsn = temp_catalog
+    parent = f"s78_parent_{uuid.uuid4().hex[:8]}"
+    child = f"s78_child_{uuid.uuid4().hex[:8]}"
+    try:
+        with data_admin_conn.cursor() as cur:
+            cur.execute(
+                pgsql.SQL("CREATE TABLE {}.{} (id integer PRIMARY KEY)").format(
+                    pgsql.Identifier(world_schema), pgsql.Identifier(parent)
+                )
+            )
+            cur.execute(
+                pgsql.SQL(
+                    "CREATE TABLE {}.{} (id integer PRIMARY KEY, "
+                    "parent_id integer REFERENCES {}.{}(id))"
+                ).format(
+                    pgsql.Identifier(world_schema),
+                    pgsql.Identifier(child),
+                    pgsql.Identifier(world_schema),
+                    pgsql.Identifier(parent),
+                )
+            )
+        _grant_select(data_admin_conn, world_schema, child, role)  # parent — вне allowlist
+        data_admin_conn.commit()
+
+        with control_admin_conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO agent_data_sources (table_name, ds_id, protocol) "
+                "VALUES (%s, %s, 'sql') ON CONFLICT (table_name) DO NOTHING",
+                (child, DEFAULT_DS_ID),
+            )
+        control_admin_conn.commit()
+
+        _, scope = _scope(planner_dsn)
+        assert child in scope.tables
+        result = _introspect(dsn, scope)
+        child_table = next(table for table in result.tables if table.name == child)
+        assert [item for item in child_table.constraints if item.kind == "f"] == []
+        assert parent not in repr(result)  # имя чужого отношения не утекло
+    finally:
+        with control_admin_conn.cursor() as cur:
+            cur.execute("DELETE FROM agent_data_sources WHERE table_name = %s", (child,))
+        control_admin_conn.commit()
+        with data_admin_conn.cursor() as cur:
+            cur.execute(
+                pgsql.SQL("DROP TABLE IF EXISTS {}.{}").format(
+                    pgsql.Identifier(world_schema), pgsql.Identifier(child)
+                )
+            )
+            cur.execute(
+                pgsql.SQL("DROP TABLE IF EXISTS {}.{}").format(
+                    pgsql.Identifier(world_schema), pgsql.Identifier(parent)
+                )
+            )
+        data_admin_conn.commit()
+
+
+def test_declared_ghost_is_missing_not_extra(
+    planner_dsn: str, catalog_dsn: str, control_admin_conn
+) -> None:
+    """R2/R4: реестр задаёт скоуп; объявленная, но отсутствующая таблица — missing."""
+    ghost = f"s78_ghost_{uuid.uuid4().hex[:8]}"
+    try:
+        with control_admin_conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO agent_data_sources (table_name, ds_id, protocol) "
+                "VALUES (%s, %s, 'sql') ON CONFLICT (table_name) DO NOTHING",
+                (ghost, DEFAULT_DS_ID),
+            )
+        control_admin_conn.commit()
+
+        _, scope = _scope(planner_dsn)
+        assert ghost in scope.tables
+        result = _introspect(catalog_dsn, scope)
+        assert ghost in result.grants.missing_select
+        assert ghost not in result.grants.extra_visible
+        assert ghost not in result.table_names
+    finally:
+        with control_admin_conn.cursor() as cur:
+            cur.execute("DELETE FROM agent_data_sources WHERE table_name = %s", (ghost,))
+        control_admin_conn.commit()
+
+
+def test_unavailable_channel_does_not_leak_dsn(planner_dsn: str, catalog_dsn: str) -> None:
+    """R5: сбой соединения — RightsUnavailableError, сентинел пароля не в тексте."""
+    _, scope = _scope(planner_dsn)
+    bad_dsn = make_conninfo(catalog_dsn, password=_DSN_SENTINEL)
+    with pytest.raises(RightsUnavailableError) as exc:
+        _introspect(bad_dsn, scope)
+    assert _DSN_SENTINEL not in str(exc.value)

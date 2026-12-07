@@ -3,7 +3,7 @@
 #
 # single (co-located, .env) → split (control-PG + business-PG, .env.split):
 # каждая топология поднимается, мигрирует и прогоняет общий интеграционный
-# subset (схема/права/каталог, executor, реестр источников). fail-closed:
+# subset (схема/права/каталог, executor, реестр источников, интроспекция S78). fail-closed:
 # любой шаг zero → exit != 0. Тома не удаляются (`down -v` запрещён, D-048).
 #
 # Режим: `both` (дефолт), `single`, `split` — для CI-шага и локальной отладки.
@@ -22,6 +22,7 @@ SUBSET=(
     src/tests/integration/test_source_registry.py
     src/tests/integration/test_catalog_revision.py
     src/tests/integration/test_capability_check.py
+    src/tests/integration/test_source_catalog.py
 )
 
 run_single() {

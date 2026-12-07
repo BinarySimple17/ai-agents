@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from text_to_sql_agent.application.ports.permission_store import (
     DEFAULT_DS_ID,
     RightsUnavailableError,
+    SourceDeclaration,
     UserRights,
     require_default_ds_id,
 )
@@ -67,6 +68,7 @@ class FakePermissionStore:
         catalog: frozenset[str] | None = None,
         known: bool = True,
         error: Exception | None = None,
+        sources: tuple[SourceDeclaration, ...] | None = None,
     ) -> None:
         self._tables = (
             dict(tables) if tables is not None else {"orders": ("*",), "customers": ("*",)}
@@ -74,6 +76,7 @@ class FakePermissionStore:
         self._catalog = catalog if catalog is not None else frozenset(self._tables)
         self._known = known
         self._error = error
+        self._sources = sources
         self.calls: list[str] = []
         self.ds_ids: list[str] = []  # источник вызова (S71: R9-пин)
 
@@ -98,6 +101,19 @@ class FakePermissionStore:
         if isinstance(self._error, RightsUnavailableError):
             raise self._error
         return self._catalog
+
+    def data_sources(self, ds_id: str = DEFAULT_DS_ID) -> tuple[SourceDeclaration, ...]:
+        """S78/R2: объявленный мир полной строкой — схема public, канал data plane."""
+        require_default_ds_id(ds_id)
+        self.ds_ids.append(ds_id)
+        if isinstance(self._error, RightsUnavailableError):
+            raise self._error
+        if self._sources is not None:
+            return self._sources
+        return tuple(
+            SourceDeclaration(table_name=name, schema_name="public", conn_ref="AGENT_RO_DSN")
+            for name in sorted(self._catalog)
+        )
 
 
 class FakeColumnsCatalog:

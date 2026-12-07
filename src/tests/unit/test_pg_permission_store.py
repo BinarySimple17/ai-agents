@@ -111,6 +111,13 @@ class _RecordingConn:
             return _Result([("analyst",)])
         if "agent_permissions" in sql:
             return _Result([("orders", "id,name")])
+        if "schema_name, conn_ref" in sql:
+            return _Result(
+                [
+                    ("Orders", "Public", "AGENT_RO_DSN"),
+                    ("order_items", "public", "AGENT_RO_DSN"),
+                ]
+            )
         if "agent_data_sources" in sql:
             return _Result([("Orders",), ("order_items",)])
         raise AssertionError(f"неожиданный SQL: {sql}")
@@ -157,4 +164,25 @@ class TestCatalogDsIdParameterization:
         conn = _RecordingConn()
         with pytest.raises(ValueError, match="ds_id"):
             _store(monkeypatch, conn, "public").data_catalog("sap")
+        assert conn.calls == []
+
+
+class TestDataSourcesScope:
+    """S78/R2: скоуп снимка — полная строка реестра (схема-декларация + канал)."""
+
+    def test_data_sources_reads_schema_and_conn_ref(self, monkeypatch) -> None:
+        conn = _RecordingConn()
+        sources = _store(monkeypatch, conn, "public").data_sources()
+        sql, params = conn.calls[-1]
+        assert "schema_name, conn_ref" in sql and "WHERE ds_id = %s" in sql
+        assert params == ("pg",)  # DEFAULT_DS_ID
+        assert [(item.table_name, item.schema_name, item.conn_ref) for item in sources] == [
+            ("orders", "public", "AGENT_RO_DSN"),
+            ("order_items", "public", "AGENT_RO_DSN"),
+        ]
+
+    def test_foreign_ds_id_refused_without_connection(self, monkeypatch) -> None:
+        conn = _RecordingConn()
+        with pytest.raises(ValueError, match="ds_id"):
+            _store(monkeypatch, conn, "public").data_sources("sap")
         assert conn.calls == []

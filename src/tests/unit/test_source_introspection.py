@@ -1,0 +1,183 @@
+"""Скоуп интроспекции и GRANT-дрейф (S78/BL-067 2.2, рулинги R1–R6).
+
+Герметичные unit-тесты: группировка реестра, fail-closed резолв `conn_ref`,
+чистая оценка дрейфа и fail-closed пустого скоупа (без БД; живой адаптер —
+`test_source_catalog.py`).
+"""
+
+import pytest
+
+from tests.unit.fakes import FakePermissionStore
+from tests.unit.test_settings import REQUIRED_ENV
+from text_to_sql_agent.application.ports.permission_store import (
+    EmptySourceScopeError,
+    SourceDeclaration,
+)
+from text_to_sql_agent.composition.source_catalog import (
+    UnknownConnectionRefError,
+    declared_scopes,
+    resolve_introspection_dsn,
+)
+from text_to_sql_agent.config.settings import Settings
+from text_to_sql_agent.infrastructure.persistence.source_introspector import (
+    PgSourceIntrospector,
+    SourceColumn,
+    SourceGrantDrift,
+    evaluate_grant_drift,
+)
+
+_DUMMY_DSN = "postgresql://catalog:catalog@127.0.0.1:5432/agent"
+
+
+def _settings(**overrides: object) -> Settings:
+    """Single-топология герметично (не зависит от .env.split прогона).
+
+    Ключи полей — нижним регистром: init-kwargs pydantic-settings перекрывают
+    env; верхний регистр (env-имена) kwargs не задаёт и оставил бы значения
+    из `.env` стенда (в split-прогоне — 5433).
+    """
+    base: dict[str, object] = {name.lower(): value for name, value in REQUIRED_ENV.items()}
+    base.update({"db_topology": "single", "agent_catalog_dsn": ""})
+    base.update(overrides)
+    return Settings(_env_file=None, **base)  # type: ignore[arg-type]
+
+
+def _sources(*rows: tuple[str, str, str]) -> tuple[SourceDeclaration, ...]:
+    return tuple(
+        SourceDeclaration(table_name=table, schema_name=schema, conn_ref=ref)
+        for table, schema, ref in rows
+    )
+
+
+# --- R2: скоуп из реестра ---
+
+
+def test_declared_scopes_groups_by_conn_ref_and_schema() -> None:
+    store = FakePermissionStore(
+        catalog=frozenset(),
+        sources=_sources(
+            ("Orders", "Public", "AGENT_RO_DSN"),
+            ("customers", "public", "AGENT_RO_DSN"),
+            ("events", "analytics", "AGENT_CATALOG_DSN"),
+        ),
+    )
+    scopes = declared_scopes(store, _settings())
+    assert [(scope.conn_ref, scope.schema_name) for scope in scopes] == [
+        ("AGENT_CATALOG_DSN", "analytics"),
+        ("AGENT_RO_DSN", "public"),
+    ]
+    by_schema = {scope.schema_name: scope for scope in scopes}
+    assert by_schema["public"].tables == frozenset({"orders", "customers"})
+    assert by_schema["analytics"].tables == frozenset({"events"})
+
+
+def test_declared_scopes_empty_registry_is_fail_closed() -> None:
+    store = FakePermissionStore(catalog=frozenset(), sources=())
+    with pytest.raises(EmptySourceScopeError):
+        declared_scopes(store, _settings())
+
+
+def test_declared_scopes_unknown_conn_ref_fails_without_echoing_dsn() -> None:
+    sentinel = "S78-SECRET-SENTINEL"
+    store = FakePermissionStore(
+        catalog=frozenset(),
+        sources=_sources(("orders", "public", "POSTGRES_DSN")),
+    )
+    with pytest.raises(UnknownConnectionRefError) as exc:
+        declared_scopes(
+            store,
+            _settings(postgres_dsn=f"postgresql://postgres:{sentinel}@127.0.0.1:5432/agent"),
+        )
+    assert "POSTGRES_DSN" in str(exc.value)
+    assert sentinel not in str(exc.value)
+
+
+# --- R3: резолв conn_ref (allowlist, пин канала каталога) ---
+
+
+def test_resolve_pins_catalog_channel_in_single() -> None:
+    settings = _settings()
+    planner_dsn = settings.agent_planner_dsn.get_secret_value()
+    assert resolve_introspection_dsn("AGENT_RO_DSN", settings) == planner_dsn
+    assert resolve_introspection_dsn("AGENT_CATALOG_DSN", settings) == planner_dsn
+
+
+def test_resolve_pins_catalog_channel_in_split() -> None:
+    settings = _settings(
+        db_topology="split",
+        agent_ro_dsn="postgresql://agent_ro:pw@127.0.0.1:5433/agent",
+        agent_planner_dsn="postgresql://agent_planner:pw@127.0.0.1:5432/agent",
+        agent_catalog_dsn="postgresql://agent_planner:pw@127.0.0.1:5433/agent",
+    )
+    assert (
+        resolve_introspection_dsn("AGENT_RO_DSN", settings)
+        == settings.agent_catalog_dsn.get_secret_value()
+    )
+
+
+@pytest.mark.parametrize("ref", ["POSTGRES_DSN", "AGENT_PLANNER_DSN", "AGENT_TRACE_DSN", ""])
+def test_resolve_rejects_channels_outside_allowlist(ref: str) -> None:
+    with pytest.raises(UnknownConnectionRefError):
+        resolve_introspection_dsn(ref, _settings())
+
+
+# --- R4: отчёт дрейфа (чистая оценка) ---
+
+
+def test_grant_drift_distinguishes_missing_and_extra() -> None:
+    drift = evaluate_grant_drift(
+        frozenset({"orders", "products"}),
+        [("orders", True, True), ("products", True, False)],
+        {"orders"},
+        ["employees", "orders", ""],
+    )
+    assert drift.missing_select == ("products",)
+    assert drift.extra_visible == ("employees",)
+    assert drift.has_drift is True
+
+
+def test_grant_drift_absent_relation_is_missing_not_extra() -> None:
+    drift = evaluate_grant_drift(frozenset({"orders"}), [("orders", False, False)], set(), [])
+    assert drift.missing_select == ("orders",)
+    assert drift.extra_visible == ()
+
+
+def test_grant_drift_visible_columns_override_privilege_row() -> None:
+    """SELECT есть, но колонок не видно — тоже недостающее (снимок не строится молча)."""
+    drift = evaluate_grant_drift(frozenset({"orders"}), [("orders", True, True)], set(), [])
+    assert drift.missing_select == ("orders",)
+
+
+def test_grant_drift_clean_scope() -> None:
+    assert SourceGrantDrift() == evaluate_grant_drift(
+        frozenset({"orders"}), [("orders", True, True)], {"orders"}, []
+    )
+    assert SourceGrantDrift().has_drift is False
+
+
+# --- R1/R5: DTO и пустой скоуп ---
+
+
+def test_source_column_is_frozen() -> None:
+    column = SourceColumn(
+        name="id",
+        ordinal_position=1,
+        data_type="integer",
+        is_nullable=False,
+        column_default=None,
+        comment=None,
+    )
+    with pytest.raises((AttributeError, TypeError)):
+        column.name = "other"  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    ("schema", "tables"),
+    [("public", frozenset()), ("", frozenset({"orders"}))],
+)
+def test_introspect_empty_scope_fails_before_connecting(
+    schema: str, tables: frozenset[str]
+) -> None:
+    introspector = PgSourceIntrospector(_DUMMY_DSN)
+    with pytest.raises(EmptySourceScopeError):
+        introspector.introspect(schema, tables)
