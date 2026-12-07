@@ -124,7 +124,7 @@ class SnapshotWriteResult:
     table_count: int
     column_count: int
     constraint_count: int
-    # FK-строк в снимке источника (вставка идемпотентна: конфликт с очередью — DO NOTHING).
+    # Кандидатов, отправленных в очередь: при no-op/ре-активации — 0 (R2: ноль записей).
     fk_candidate_count: int
     extra_visible: tuple[str, ...] = ()
 
