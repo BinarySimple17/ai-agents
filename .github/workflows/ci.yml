@@ -83,6 +83,11 @@ jobs:
       - name: Migrate database (two Alembic histories)
         run: make infra-migrate
 
+      # S81/BL-067 2.6: runtime-каталог читает снимок control plane — без ingest
+      # snapshot-путь уходит в fail-closed, а init.sh проверял бы не тот контур.
+      - name: Build source catalog snapshot
+        run: make ingest-source-catalog
+
       # Ревью S30 C1 (второй рубеж): на раннере нет глобального git-identity, а
       # init.sh гоняет self-test'ы, делающие git-коммиты (ritual-scripts в
       # worktree-песочнице). Сами self-test'ы герметичны (env-identity внутри),

@@ -40,26 +40,27 @@ def test_runner_introspects_all_scopes_before_single_write() -> None:
         tables=frozenset({"orders", "customers"}),
     )
     scope_b = SourceScope(
-        conn_ref="AGENT_CATALOG_DSN",
-        schema_name="public",
+        conn_ref="AGENT_RO_DSN",
+        schema_name="analytics",
         tables=frozenset({"products"}),
     )
     introspection_a = object()
-    introspection_b = object()
     introspector_a = _FakeIntrospector("a", events, introspection_a)
-    introspector_b = _FakeIntrospector("b", events, introspection_b)
     writer = _FakeWriter(events)
     runner = SourceIngestRunner(
         writer=writer,
-        introspectors={"AGENT_RO_DSN": introspector_a, "AGENT_CATALOG_DSN": introspector_b},
+        introspectors={"AGENT_RO_DSN": introspector_a},
         scopes=(scope_a, scope_b),
     )
 
     outcome = runner.run()
 
     # R5: источник не держит транзакцию control — интроспекции завершены до записи.
-    assert events == ["introspect:a", "introspect:b", "write"]
-    assert introspector_a.calls == [("public", ("customers", "orders"))]
-    assert introspector_b.calls == [("public", ("products",))]
-    assert writer.calls == [(DEFAULT_DS_ID, (introspection_a, introspection_b))]
+    # С S81/R3 канал один (agent_ro), скоупы различаются схемой.
+    assert events == ["introspect:a", "introspect:a", "write"]
+    assert introspector_a.calls == [
+        ("public", ("customers", "orders")),
+        ("analytics", ("products",)),
+    ]
+    assert writer.calls == [(DEFAULT_DS_ID, (introspection_a, introspection_a))]
     assert outcome.results == ("result",)

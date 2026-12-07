@@ -12,6 +12,18 @@ from typing import get_args
 
 import pytest
 
+from tests.unit.fakes import RecordingTracer
+from text_to_sql_agent.application.ports.columns_catalog import RightsUnavailableError
+from text_to_sql_agent.application.ports.tracer import (
+    EVENT_SOURCE_CATALOG_CACHE_HIT,
+    EVENT_SOURCE_CATALOG_CACHE_MISS,
+    PAYLOAD_CATALOG_REVISION,
+    PAYLOAD_REASON,
+    PAYLOAD_TABLES_COUNT,
+)
+from text_to_sql_agent.infrastructure.persistence.snapshot_columns_catalog import (
+    SnapshotCatalogCache,
+)
 from text_to_sql_agent.infrastructure.persistence.source_introspector import (
     SourceColumn,
     SourceConstraint,
@@ -214,3 +226,123 @@ def test_action_constants_match_result_literal() -> None:
         field.type for field in fields(SnapshotWriteResult) if field.name == "action"
     )
     assert set(get_args(action_type)) == {ACTION_CREATED, ACTION_REACTIVATED, ACTION_NOOP}
+
+
+# --- S81/BL-067 2.6: A-lite кэш по ревизии снимка (R5/R6) ---
+
+
+class _FakeSnapshotReader:
+    """Двойник шва чтения: управляемая ревизия и содержимое без БД."""
+
+    def __init__(self, revision: str = "rev-1", columns: dict | None = None) -> None:
+        self.revision = revision
+        self.columns = {table: frozenset(cols) for table, cols in (columns or {}).items()}
+        self.fill_revision: str | None = None
+        self.revision_calls = 0
+        self.fill_calls: list[frozenset[str]] = []
+        self.fail_revision = False
+
+    def current_revision(self) -> str:
+        self.revision_calls += 1
+        if self.fail_revision:
+            raise RightsUnavailableError("ревизия снимка недоступна")
+        return self.revision
+
+    def revision_and_columns(self, tables: frozenset[str]) -> tuple[str, dict[str, frozenset[str]]]:
+        self.fill_calls.append(frozenset(tables))
+        if self.fail_revision:
+            raise RightsUnavailableError("снимок каталога недоступен")
+        revision = self.fill_revision or self.revision
+        # Указатель переключился внутри транзакции заполнения (S79 R2).
+        self.revision = revision
+        return revision, {t: self.columns[t] for t in tables if t in self.columns}
+
+
+def test_cache_fills_once_then_hits() -> None:
+    reader = _FakeSnapshotReader("rev-1", {"orders": {"id", "customer_id"}})
+    tracer = RecordingTracer()
+    cache = SnapshotCatalogCache(reader, tracer=tracer)
+
+    first = cache.columns_catalog(frozenset({"orders"}))
+    second = cache.columns_catalog(frozenset({"orders"}))
+
+    assert first == {"orders": frozenset({"id", "customer_id"})}
+    assert second == first
+    assert reader.fill_calls == [frozenset({"orders"})]
+    assert tracer.names() == [EVENT_SOURCE_CATALOG_CACHE_MISS, EVENT_SOURCE_CATALOG_CACHE_HIT]
+    assert tracer.events[0].payload[PAYLOAD_REASON] == "new"
+    assert tracer.events[0].payload[PAYLOAD_CATALOG_REVISION] == "rev-1"
+    assert tracer.events[0].payload[PAYLOAD_TABLES_COUNT] == 1
+    assert tracer.events[1].payload[PAYLOAD_CATALOG_REVISION] == "rev-1"
+
+
+def test_revision_change_invalidates_cache() -> None:
+    reader = _FakeSnapshotReader("rev-1", {"orders": {"id"}})
+    tracer = RecordingTracer()
+    cache = SnapshotCatalogCache(reader, tracer=tracer)
+    cache.columns_catalog(frozenset({"orders"}))
+
+    reader.revision = "rev-2"
+    reader.columns = {"orders": frozenset({"id", "total"})}
+    result = cache.columns_catalog(frozenset({"orders"}))
+
+    assert result == {"orders": frozenset({"id", "total"})}
+    assert len(reader.fill_calls) == 2
+    assert tracer.names()[-1] == EVENT_SOURCE_CATALOG_CACHE_MISS
+    assert tracer.events[-1].payload[PAYLOAD_REASON] == "revision_change"
+    assert tracer.events[-1].payload[PAYLOAD_CATALOG_REVISION] == "rev-2"
+
+
+def test_absent_table_not_cached_as_absent() -> None:
+    """Отсутствие не кэшируется: «нет при R1» не значит «нет при R2» (R5)."""
+    reader = _FakeSnapshotReader("rev-1", {"orders": {"id"}})
+    tracer = RecordingTracer()
+    cache = SnapshotCatalogCache(reader, tracer=tracer)
+
+    first = cache.columns_catalog(frozenset({"orders", "ghost"}))
+    assert first == {"orders": frozenset({"id"})}
+    # Повторный запрос отсутствующей таблицы снова идёт в снимок (negative cache нет).
+    assert cache.columns_catalog(frozenset({"ghost"})) == {}
+    assert reader.fill_calls == [frozenset({"orders", "ghost"}), frozenset({"ghost"})]
+    assert tracer.events[-1].payload[PAYLOAD_REASON] == "partial"
+
+    reader.revision = "rev-2"
+    reader.columns = {"orders": frozenset({"id"}), "ghost": frozenset({"id"})}
+    assert cache.columns_catalog(frozenset({"ghost"})) == {"ghost": frozenset({"id"})}
+
+
+def test_fill_revision_wins_over_probe() -> None:
+    """Гонка переключателя: кэш пишется под ревизией транзакции заполнения."""
+    reader = _FakeSnapshotReader("rev-1", {"orders": {"id"}})
+    reader.fill_revision = "rev-2"
+    tracer = RecordingTracer()
+    cache = SnapshotCatalogCache(reader, tracer=tracer)
+
+    cache.columns_catalog(frozenset({"orders"}))
+
+    assert tracer.events[-1].payload[PAYLOAD_CATALOG_REVISION] == "rev-2"
+    assert tracer.events[-1].payload[PAYLOAD_REASON] == "revision_change"
+
+
+def test_cache_read_failure_is_fail_closed_without_stale() -> None:
+    reader = _FakeSnapshotReader("rev-1", {"orders": {"id"}})
+    cache = SnapshotCatalogCache(reader)
+    assert cache.columns_catalog(frozenset({"orders"})) == {"orders": frozenset({"id"})}
+
+    reader.fail_revision = True
+    with pytest.raises(RightsUnavailableError):
+        cache.columns_catalog(frozenset({"orders"}))
+
+
+def test_cache_empty_tables_do_not_touch_reader() -> None:
+    reader = _FakeSnapshotReader()
+    cache = SnapshotCatalogCache(reader)
+    assert cache.columns_catalog(frozenset()) == {}
+    assert reader.revision_calls == 0
+    assert reader.fill_calls == []
+
+
+def test_cache_rejects_foreign_ds_id() -> None:
+    cache = SnapshotCatalogCache(_FakeSnapshotReader())
+    with pytest.raises(ValueError, match="ds_id"):
+        cache.columns_catalog(frozenset({"orders"}), ds_id="sap")

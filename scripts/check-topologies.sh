@@ -20,24 +20,29 @@ SUBSET=(
     src/tests/integration/test_resolve_access.py
     src/tests/integration/test_execute_sql.py
     src/tests/integration/test_source_registry.py
-    src/tests/integration/test_catalog_revision.py
     src/tests/integration/test_capability_check.py
     src/tests/integration/test_source_catalog.py
 )
 
 run_single() {
-    echo "== single: up + migrate + pytest =="
+    echo "== single: up + migrate + ingest + pytest =="
     make infra-up
     make infra-migrate
+    # S81/BL-067 2.6: runtime-каталог читает снимок — без ingest snapshot-путь
+    # не тестируется (нет снимка → fail-closed, а не «тихо зелено»).
+    make ingest-source-catalog
     DB_TOPOLOGY=single uv run --env-file .env pytest -q "${SUBSET[@]}"
     echo "OK: single"
 }
 
 run_split() {
-    echo "== split: env + up + migrate + pytest =="
+    echo "== split: env + up + migrate + ingest + pytest =="
     bash scripts/split-env.sh
     make infra-split-up
     make infra-split-migrate
+    # Снимок — из split-карты DSN: agent_ro@business-PG (make-цель читает .env
+    # single и дала бы снимок чужого инстанса).
+    uv run --env-file .env.split python -m apps.ingest_source_catalog
     DB_TOPOLOGY=split uv run --env-file .env.split pytest -q "${SUBSET[@]}"
     echo "OK: split"
 }

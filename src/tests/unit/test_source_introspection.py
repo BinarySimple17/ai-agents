@@ -40,7 +40,7 @@ def _settings(**overrides: object) -> Settings:
     из `.env` стенда (в split-прогоне — 5433).
     """
     base: dict[str, object] = {name.lower(): value for name, value in REQUIRED_ENV.items()}
-    base.update({"db_topology": "single", "agent_catalog_dsn": ""})
+    base.update({"db_topology": "single"})
     base.update(overrides)
     return Settings(_env_file=None, **base)  # type: ignore[arg-type]
 
@@ -61,12 +61,12 @@ def test_declared_scopes_groups_by_conn_ref_and_schema() -> None:
         sources=_sources(
             ("Orders", "Public", "AGENT_RO_DSN"),
             ("customers", "public", "AGENT_RO_DSN"),
-            ("events", "analytics", "AGENT_CATALOG_DSN"),
+            ("events", "analytics", "AGENT_RO_DSN"),
         ),
     )
     scopes = declared_scopes(store, _settings())
     assert [(scope.conn_ref, scope.schema_name) for scope in scopes] == [
-        ("AGENT_CATALOG_DSN", "analytics"),
+        ("AGENT_RO_DSN", "analytics"),
         ("AGENT_RO_DSN", "public"),
     ]
     by_schema = {scope.schema_name: scope for scope in scopes}
@@ -95,30 +95,33 @@ def test_declared_scopes_unknown_conn_ref_fails_without_echoing_dsn() -> None:
     assert sentinel not in str(exc.value)
 
 
-# --- R3: резолв conn_ref (allowlist, пин канала каталога) ---
+# --- R3 (S81): резолв conn_ref — роль исполнителя в обеих топологиях ---
 
 
-def test_resolve_pins_catalog_channel_in_single() -> None:
+def test_resolve_pins_executor_role_in_single() -> None:
     settings = _settings()
-    planner_dsn = settings.agent_planner_dsn.get_secret_value()
-    assert resolve_introspection_dsn("AGENT_RO_DSN", settings) == planner_dsn
-    assert resolve_introspection_dsn("AGENT_CATALOG_DSN", settings) == planner_dsn
+    assert (
+        resolve_introspection_dsn("AGENT_RO_DSN", settings)
+        == settings.agent_ro_dsn.get_secret_value()
+    )
 
 
-def test_resolve_pins_catalog_channel_in_split() -> None:
+def test_resolve_pins_executor_role_in_split() -> None:
     settings = _settings(
         db_topology="split",
         agent_ro_dsn="postgresql://agent_ro:pw@127.0.0.1:5433/agent",
         agent_planner_dsn="postgresql://agent_planner:pw@127.0.0.1:5432/agent",
-        agent_catalog_dsn="postgresql://agent_planner:pw@127.0.0.1:5433/agent",
     )
     assert (
         resolve_introspection_dsn("AGENT_RO_DSN", settings)
-        == settings.agent_catalog_dsn.get_secret_value()
+        == settings.agent_ro_dsn.get_secret_value()
     )
 
 
-@pytest.mark.parametrize("ref", ["POSTGRES_DSN", "AGENT_PLANNER_DSN", "AGENT_TRACE_DSN", ""])
+@pytest.mark.parametrize(
+    "ref",
+    ["POSTGRES_DSN", "AGENT_PLANNER_DSN", "AGENT_TRACE_DSN", "AGENT_CATALOG_DSN", ""],
+)
 def test_resolve_rejects_channels_outside_allowlist(ref: str) -> None:
     with pytest.raises(UnknownConnectionRefError):
         resolve_introspection_dsn(ref, _settings())

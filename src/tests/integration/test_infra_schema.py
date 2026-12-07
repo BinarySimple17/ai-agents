@@ -417,21 +417,32 @@ def test_business_tables_rls_single_allowed_tables_policy(business_admin_conn):
         assert policyname != "agent_ro_requires_user_id"
 
 
-def test_agent_planner_business_tables_default_deny(postgres_available):
-    """Канон-находка canon-check S35 (warning 1): грант SELECT планёра (0002:75-79)
-    на 7 бизнес-таблицах есть, но политика — только `TO agent_ro`; RLS default-deny
-    даёт планёру 0 строк — осознанная граница, не поломка. Каталог колонок
-    (`information_schema`, S33 columns_catalog) RLS не фильтрует — жив.
+def test_planner_business_grants_revoked(business_admin_conn):
+    """S81/R3 (business-ревизия 2.6): SELECT планёра на 7 бизнес-таблицах отозван.
+
+    До 2.6 грант был нужен live-каталогу; после — runtime читает снимок control
+    plane, интроспекция ingest идёт под ролью исполнителя `agent_ro`. Роль
+    `agent_planner` на business сохраняет USAGE (в single это planner кластера),
+    но бизнес-таблицы ей больше не видны; `information_schema.columns` под
+    `agent_ro` остаётся читаемым (RLS фильтрует строки, не метаданные).
     """
-    # S72/BL-067 1.1: явный DSN канала — подстановка роли не собирается.
-    # S75/R1: в split планер бизнес-таблиц — канал каталога (business-PG).
-    dsn = os.getenv("AGENT_CATALOG_DSN") or _required_dsn("AGENT_PLANNER_DSN")
-    with psycopg.connect(dsn) as conn:
-        assert conn.execute("SELECT count(*) FROM orders").fetchone()[0] == 0
-        columns = conn.execute(
+    with business_admin_conn.cursor() as cur:
+        for table in _business_tables_from_migration():
+            allowed = cur.execute(
+                "SELECT has_table_privilege('agent_planner', %s, 'SELECT')", (table,)
+            ).fetchone()[0]
+            assert allowed is False, f"planner SELECT на {table} должен быть отозван (S81/R3)"
+        assert (
+            cur.execute("SELECT has_table_privilege('agent_ro', 'orders', 'SELECT')").fetchone()[0]
+            is True
+        )
+    # Метаданные под ролью исполнителя (на ней же строится снимок ingest).
+    with business_admin_conn.transaction():
+        business_admin_conn.execute("SET LOCAL ROLE agent_ro")
+        columns = business_admin_conn.execute(
             "SELECT count(*) FROM information_schema.columns WHERE table_name = 'orders'"
         ).fetchone()[0]
-    assert columns > 0, "information_schema.columns под RLS обязан остаться читаемым"
+    assert columns > 0, "information_schema.columns под agent_ro обязан остаться читаемым"
 
 
 def test_agent_ro_read_only_session(agent_ro_conn):

@@ -107,6 +107,16 @@ EVENT_VALIDATE_SQL_UNAVAILABLE = "validate_sql.unavailable"
 # payload: catalog_revision, tables_count; константа ключа — PAYLOAD_CATALOG_REVISION.
 EVENT_CATALOG_REVISION = "catalog.revision"
 PAYLOAD_CATALOG_REVISION = "catalog_revision"
+# SourceCatalog A-lite (S81/BL-067 2.6, R6): кэш колонок по ревизии снимка.
+# hit — все запрошенные таблицы из кэша; miss — заполнение из снимка (`reason`:
+# new — кэша не было, revision_change — смена ревизии, partial — новые таблицы
+# при той же ревизии). payload: catalog_revision, tables_count,
+# fresh_tables_count, reason (у miss); без DSN и текстов исключений.
+EVENT_SOURCE_CATALOG_CACHE_HIT = "source_catalog.cache_hit"
+EVENT_SOURCE_CATALOG_CACHE_MISS = "source_catalog.cache_miss"
+PAYLOAD_REASON = "reason"
+PAYLOAD_TABLES_COUNT = "tables_count"
+PAYLOAD_FRESH_TABLES_COUNT = "fresh_tables_count"
 # Capability-check источника (S76/BL-067 1.5, R11): честный статус рубежа 5 на
 # внешнем источнике. `capability.check` — INFO-снимок на старте и при смене
 # снимка (имя, статус, причина; не каждый цикл); `capability.fail` — WARNING при

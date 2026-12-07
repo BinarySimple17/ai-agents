@@ -490,8 +490,8 @@ class DiagnoseService:
         # budget_remaining_roubles — шов бюджета (ruling Q7 ARCH-GATE S09):
         # None = бюджетный контур не подключён — эскалация без проверки
         # (документированный fallback до S15 BudgetGuard, прецедент generate_sql)
-        # columns_catalog — шов каталога колонок (S33 R2: тот же PgColumnsCatalog,
-        # отдельный порт data plane с S71):
+        # columns_catalog — шов каталога колонок (S33 R2; S81: снимковый адаптер,
+        # отдельный порт с S71):
         # None = подсказка semantics без раздела «доступные колонки» (честный
         # fallback — facts из detail/issues остаются)
         self._llm = llm

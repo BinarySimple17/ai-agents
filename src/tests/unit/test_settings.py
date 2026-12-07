@@ -36,8 +36,6 @@ ENV_NAMES = (
     "POSTGRES_DSN",
     "AGENT_RO_DSN",
     "AGENT_PLANNER_DSN",
-    # S75/R1: канал каталога (пусто в single, planner@business в split)
-    "AGENT_CATALOG_DSN",
     "AGENT_TRACE_DSN",
     "AGENT_ANALYTICS_DSN",
     "AUTH_OWNER_DSN",
@@ -255,67 +253,12 @@ def test_split_topology_requires_separate_data_plane(clean_env):
         clean_env,
         DB_TOPOLOGY="split",
         AGENT_RO_DSN="postgresql://agent_ro:agent_ro@127.0.0.1:5433/agent",
-        # R1 S75: канал каталога — planner на том же business-PG.
-        AGENT_CATALOG_DSN="postgresql://agent_planner:agent_planner@127.0.0.1:5433/agent",
     )
     assert load_settings().db_topology == "split"
     # co-located (тот же endpoint) в split — не топология разделения
-    _set_required(
-        clean_env,
-        DB_TOPOLOGY="split",
-        AGENT_CATALOG_DSN="postgresql://agent_planner:agent_planner@127.0.0.1:5433/agent",
-    )
+    _set_required(clean_env, DB_TOPOLOGY="split")
     with pytest.raises(ValidationError, match="DB_TOPOLOGY=split"):
         load_settings()
-
-
-def test_split_topology_requires_catalog_channel(clean_env):
-    """R1 S75: без канала каталога split-каталог читает control — отказ сборки."""
-    _set_required(
-        clean_env,
-        DB_TOPOLOGY="split",
-        AGENT_RO_DSN="postgresql://agent_ro:agent_ro@127.0.0.1:5433/agent",
-    )
-    with pytest.raises(ValidationError, match="agent_catalog_dsn"):
-        load_settings()
-
-
-def test_split_catalog_must_share_data_plane(clean_env):
-    """R1 S75/R9: каталог и исполнитель — один data plane (host, port, db)."""
-    _set_required(
-        clean_env,
-        DB_TOPOLOGY="split",
-        AGENT_RO_DSN="postgresql://agent_ro:agent_ro@127.0.0.1:5433/agent",
-        AGENT_CATALOG_DSN="postgresql://agent_planner:agent_planner@127.0.0.1:5434/agent",
-    )
-    with pytest.raises(ValidationError, match="тот же.*data plane"):
-        load_settings()
-
-
-def test_single_topology_rejects_catalog_channel(clean_env):
-    """R1 S75: в single канал каталога пуст — fallback planner (co-located)."""
-    _set_required(
-        clean_env,
-        AGENT_CATALOG_DSN="postgresql://agent_planner:agent_planner@127.0.0.1:5432/agent",
-    )
-    with pytest.raises(ValidationError, match="agent_catalog_dsn"):
-        load_settings()
-
-
-def test_same_role_on_two_endpoints_is_legal(clean_env):
-    """R1 S75: planner на control и planner на business — разные endpoint'ы.
-
-    Ключ проверки учёток — (endpoint, account): одно имя роли на двух инстансах
-    легально, одна роль на одном endpoint'е у двух каналов — нет (S72 R2).
-    """
-    _set_required(
-        clean_env,
-        DB_TOPOLOGY="split",
-        AGENT_RO_DSN="postgresql://agent_ro:agent_ro@127.0.0.1:5433/agent",
-        AGENT_CATALOG_DSN="postgresql://agent_planner:agent_planner@127.0.0.1:5433/agent",
-    )
-    settings = load_settings()
-    assert settings.agent_catalog_dsn.get_secret_value().endswith("@127.0.0.1:5433/agent")
 
 
 def test_dsn_channels_must_not_share_role(clean_env):

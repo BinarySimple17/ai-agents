@@ -152,43 +152,40 @@ def test_columns_catalog_injected(tmp_path) -> None:
     assert container.columns_catalog is catalog
 
 
-def test_catalog_revision_pins_planner_dsn_and_world_schema(tmp_path) -> None:
-    # R5 (canon-check S70/S71): в single канал каталога пуст — ревизия, права и
-    # каталог колонок читаются одним planner-DSN и одной схемой Settings.
+def test_catalog_pins_planner_dsn_and_world_schema(tmp_path) -> None:
+    # R2 (canon-check S81): снимок каталога, права и ревизия — один planner-DSN
+    # и одна схема Settings; live-адаптеров после 2.6 нет.
     settings = _settings(tmp_path)
     container = build_container(settings, checkpointer=_mem_ckpt())
+    reader = container.columns_catalog._reader  # noqa: SLF001 — инвариант сборки
     assert (
-        container.catalog_revision._scope_dsn  # noqa: SLF001 — инвариант сборки
-        == container.catalog_revision._catalog_dsn  # noqa: SLF001
-        == container.columns_catalog._catalog_dsn  # noqa: SLF001
+        reader._dsn  # noqa: SLF001
         == container.permission_store._planner_dsn  # noqa: SLF001
+        == settings.agent_planner_dsn.get_secret_value()
     )
     assert (
-        container.catalog_revision._world_schema  # noqa: SLF001
-        == container.columns_catalog._world_schema  # noqa: SLF001
+        reader._world_schema  # noqa: SLF001
         == container.permission_store._world_schema  # noqa: SLF001
         == settings.world_schema
     )
 
 
-def test_split_routes_catalog_to_data_plane_scope_stays_control(tmp_path) -> None:
-    """R1 S75: в split скоуп ревизии — control (planner), колонки — канал каталога.
+def test_runtime_catalog_reads_snapshot_under_planner(tmp_path) -> None:
+    """S81/R1/R2: каталог и ревизия — один снимковый адаптер, planner-DSN.
 
-    Перепутанные пути (ревизия/каталог на control) дали бы fail-closed на каждом
-    '*'-праве — пин сборки, а не только интеграционного сентинела.
+    После 2.6 live-адаптеров нет, путь от топологии не зависит: снимок control
+    plane один в обеих топологиях (ADR-013 §4a.1). Один экземпляр обслуживает оба
+    порта — ключ A-lite и колонки из одного среза.
     """
     settings = _settings(
         tmp_path,
         db_topology="split",
         agent_ro_dsn="postgresql://agent_ro:pw@127.0.0.1:5433/agent",
-        agent_catalog_dsn="postgresql://agent_planner:pw@127.0.0.1:5433/agent",
     )
     container = build_container(settings, checkpointer=_mem_ckpt())
-    catalog_dsn = settings.agent_catalog_dsn.get_secret_value()
     planner_dsn = settings.agent_planner_dsn.get_secret_value()
-    assert container.columns_catalog._catalog_dsn == catalog_dsn  # noqa: SLF001
-    assert container.catalog_revision._catalog_dsn == catalog_dsn  # noqa: SLF001
-    assert container.catalog_revision._scope_dsn == planner_dsn  # noqa: SLF001
+    assert container.columns_catalog is container.catalog_revision
+    assert container.columns_catalog._reader._dsn == planner_dsn  # noqa: SLF001
     assert container.permission_store._planner_dsn == planner_dsn  # noqa: SLF001
 
 

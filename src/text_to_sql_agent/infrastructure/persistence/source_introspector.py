@@ -5,9 +5,10 @@ BL-067 2.2: чтение метаданных объявленного мира 
 комментарии/ограничения из `pg_catalog` и пробы привилегий — PII не читается.
 
 Пин режима видимости (research §7, A′): базовое множество — `information_schema`
-под ролью канала каталога (в split — planner@business, `AGENT_CATALOG_DSN`; в
-single — planner, co-located). `pg_catalog` привилегиями не фильтруется, поэтому
-каждый запрос к нему ограничен тем же allowlist'ом из реестра (NFR-4, ACL-leak = 0).
+под ролью исполнителя `agent_ro` (S81/R3: гранты планёра на бизнес-таблицы
+отозваны; видимость интроспекции = видимость исполнителя, drift R4). `pg_catalog`
+привилегиями не фильтруется, поэтому каждый запрос к нему ограничен тем же
+allowlist'ом из реестра (NFR-4, ACL-leak = 0).
 
 Рулинги ARCH-GATE S78 (R1/R4/R5/R6):
 - DTO — frozen/slots, поля 1:1 колонкам `ctrl_0003/ctrl_0004` (ingest S79 пишет
@@ -174,8 +175,8 @@ def snapshot_revision(introspection: SourceIntrospection) -> str:
     Нормализация: коллекции сортируются в Python (кодовые точки, независимо от
     SQL-коллации); массивы ключей — в исходном порядке (порядок = часть
     идентичности, ADR-006 §4.1); `None` и `''` различаются. Функция чистая —
-    её же зовёт проба устаревания S82; `PgCatalogRevision` (md5 в SQL) живёт
-    отдельно и снимком не пользуется.
+    её же зовёт проба устаревания S82; runtime-каталог (`SnapshotCatalogCache`)
+    ключуется этой ревизией снимка, а не живым `information_schema`.
     """
     payload = {
         "schema_name": introspection.schema_name,
@@ -324,11 +325,11 @@ def _text_or_none(value: Any) -> str | None:
 
 
 class PgSourceIntrospector:
-    """Интроспекция объявленного мира под каналом каталога (S78/BL-067 2.2).
+    """Интроспекция объявленного мира под ролью исполнителя (S78/BL-067 2.2).
 
-    `catalog_dsn` — канал каталога (composition: `AGENT_CATALOG_DSN` в split,
-    planner в single; рулинг R3 — роль интроспекции не `agent_ro` и не сервисный
-    DSN). Схема приходит из реестра (декларация), не из `Settings` (R2).
+    `catalog_dsn` — DSN data plane (composition: `AGENT_RO_DSN` в обеих
+    топологиях, S81/R3; роль исполнителя, не сервисный DSN). Схема приходит из
+    реестра (декларация), не из `Settings` (R2).
     """
 
     def __init__(

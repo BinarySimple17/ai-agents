@@ -378,17 +378,21 @@ def test_baseline_parity_with_legacy_chain(postgres_available):
         _legacy_upgrade(_with_percent_param(legacy_dsn))
         migrate(_with_percent_param(two_history_dsn))
 
-        # Parity — только baseline: post-baseline ревизии (S74) законно добавляют
-        # объекты поверх final-state 0001–0015. Возврат control к baseline-ревизии
-        # (`get_base()` = ctrl_0001_baseline, не alembic-«base» — иначе parity
-        # потерял бы сам baseline) — штатным downgrade (заодно проверяет обратимость).
+        # Parity — только baseline: post-baseline ревизии (S74, S79–S81) законно
+        # меняют состояние поверх final-state 0001–0015. Обе истории возвращаются
+        # к своей baseline-ревизии (`get_base()` = ctrl_0001/biz_0001, не
+        # alembic-«base» — иначе parity потерял бы сам baseline) штатным
+        # downgrade (заодно проверяет обратимость, включая re-GRANT biz_0002).
         # DSN — явным url: окружение не должно уводить деструктивный шаг на живой том.
         _assert_scratch_db(two_history_dsn)
-        control_config = Config(str(REPO_ROOT / "alembic.ini"))
-        control_config.set_main_option(
-            "sqlalchemy.url", _with_percent_param(two_history_dsn).replace("%", "%%")
-        )
-        command.downgrade(control_config, ScriptDirectory.from_config(control_config).get_base())
+        for ini in ("alembic.ini", "alembic-business.ini"):
+            history_config = Config(str(REPO_ROOT / ini))
+            history_config.set_main_option(
+                "sqlalchemy.url", _with_percent_param(two_history_dsn).replace("%", "%%")
+            )
+            command.downgrade(
+                history_config, ScriptDirectory.from_config(history_config).get_base()
+            )
 
         legacy_snapshot = _schema_snapshot(legacy_dsn)
         fresh_snapshot = _schema_snapshot(two_history_dsn)

@@ -44,7 +44,6 @@ def test_container_dsns_are_explicit_not_password_substitution() -> None:
     dsn_keys = (
         "POSTGRES_DSN",
         "AGENT_RO_DSN",
-        "AGENT_CATALOG_DSN",
         "AGENT_PLANNER_DSN",
         "AGENT_TRACE_DSN",
         "AGENT_ANALYTICS_DSN",

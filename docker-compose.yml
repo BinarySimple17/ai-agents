@@ -37,9 +37,6 @@ x-app-env: &app-env
   # строку DSN убрана — один источник у хоста и контейнера, без дрейфа).
   POSTGRES_DSN: ${POSTGRES_CONTAINER_DSN:?POSTGRES_CONTAINER_DSN не задан в .env}
   AGENT_RO_DSN: ${AGENT_RO_CONTAINER_DSN:?AGENT_RO_CONTAINER_DSN не задан в .env}
-  # Канал каталога (R1 S75): пусто в single (fallback planner); в split — planner
-  # на business-PG, иначе интроспекция колонок читает control и '*' падает.
-  AGENT_CATALOG_DSN: ${AGENT_CATALOG_CONTAINER_DSN:-}
   AGENT_PLANNER_DSN: ${AGENT_PLANNER_CONTAINER_DSN:?AGENT_PLANNER_CONTAINER_DSN не задан в .env}
   AGENT_TRACE_DSN: ${AGENT_TRACE_CONTAINER_DSN:?AGENT_TRACE_CONTAINER_DSN не задан в .env}
   AGENT_ANALYTICS_DSN: ${AGENT_ANALYTICS_CONTAINER_DSN:?AGENT_ANALYTICS_CONTAINER_DSN не задан в .env}

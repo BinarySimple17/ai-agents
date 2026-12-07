@@ -1,6 +1,6 @@
 """Скоуп снимка каталога источника (S78/BL-067 2.2): реестр → группы, канал → DSN.
 
-Рулинги R2/R3 ARCH-GATE S78:
+Рулинги R2/R3 ARCH-GATE S78 (+ правка S81/R3):
 
 - скоуп — реестр `agent_data_sources` (таблица, схема, канал), группировка по
   `(conn_ref, schema_name)`; схема — декларация источника, `Settings.world_schema`
@@ -9,10 +9,11 @@
   `POSTGRES_DSN` (сервисный DSN не интроспектирует) и `AGENT_PLANNER_DSN`
   (control plane в split — не цель источника) в allowlist не входят; неизвестное
   имя — `UnknownConnectionRefError`, не «попробуем DSN по умолчанию»;
-- роль интроспекции — канал каталога (S75/R1), не `agent_ro` пользовательского
-  SQL: объявленный data-plane канал подтверждает источник, credentials чтения
-  каталога — каталог. Эквивалентность endpoint'ов держит model_validator
-  `Settings` (S72/ADR-013 §4a.1) — здесь не дублируется.
+- роль интроспекции с S81 (2.6) — `agent_ro`: гранты `agent_planner` на
+  бизнес-таблицы отозваны, контракт внешнего источника даёт только роль
+  исполнителя (ADR-013 §4.4), видимость интроспекции = видимость исполнителя
+  (drift R4). Эквивалентность endpoint'ов держит model_validator `Settings`
+  (S72/ADR-013 §4a.1) — здесь не дублируется.
 """
 
 from dataclasses import dataclass
@@ -38,7 +39,9 @@ from text_to_sql_agent.infrastructure.persistence.source_snapshot_writer import 
 
 # Каналы, которыми разрешено объявлять источник (R3): до появления внешних
 # источников (ADR-011 §4.5) физика одна — data plane; имя канала — декларация.
-INTROSPECTION_CONN_REFS = frozenset({"AGENT_RO_DSN", "AGENT_CATALOG_DSN"})
+# S81/R3: контракт внешнего источника даёт только роль исполнителя (`agent_ro`);
+# канал каталога удалён — объявление с ним — явный отказ, не тихая подстановка.
+INTROSPECTION_CONN_REFS = frozenset({"AGENT_RO_DSN"})
 
 
 class UnknownConnectionRefError(ValueError):
@@ -54,30 +57,22 @@ class SourceScope:
     tables: frozenset[str]
 
 
-def catalog_channel_dsn(settings: Settings) -> str:
-    """DSN канала каталога: split — `AGENT_CATALOG_DSN`, single — planner (S75/R1)."""
-    return (
-        settings.agent_catalog_dsn.get_secret_value().strip()
-        or settings.agent_planner_dsn.get_secret_value()
-    )
-
-
 def resolve_introspection_dsn(conn_ref: str, settings: Settings) -> str:
-    """`conn_ref` → DSN интроспекции (R3): allowlist-членство + пин роли каталога.
+    """`conn_ref` → DSN интроспекции (R3): allowlist-членство + роль исполнителя.
 
     Имя канала из реестра — декларация источника, а не выбор роли: строка реестра
     не перенаправляет DSN (allowlist — проверка членства, не резолв имени в
-    произвольную переменную). В split `agent_ro` и planner@business смотрят в
-    один инстанс, но интроспекция выполняется под ролью каталога — ADR-013 §4a.1
-    (один data plane, R9). Срок действия пина — до 2.5; в S81 (отзыв грантов
-    планёра, 2.6) роль интроспекции и смысл дрейфа R4 переподтверждаются.
-    DSN — секрет: в тексты ошибок и события не попадает.
+    произвольную переменную). С S81 (2.6) гранты `agent_planner` на бизнес-таблицы
+    отозваны: контракт внешнего источника даёт только роль `agent_ro` (ADR-013
+    §4.4), интроспекция идёт под ней же — видимость интроспекции совпадает с
+    видимостью исполнителя (drift R4). DSN — секрет: в тексты ошибок и события
+    не попадает.
     """
     if conn_ref not in INTROSPECTION_CONN_REFS:
         raise UnknownConnectionRefError(
-            f"conn_ref={conn_ref!r} вне allowlist {sorted(INTROSPECTION_CONN_REFS)} (S78/R3)"
+            f"conn_ref={conn_ref!r} вне allowlist {sorted(INTROSPECTION_CONN_REFS)} (S81/R3)"
         )
-    return catalog_channel_dsn(settings)
+    return settings.agent_ro_dsn.get_secret_value()
 
 
 def declared_scopes(
@@ -195,7 +190,6 @@ __all__ = [
     "UnknownConnectionRefError",
     "build_source_ingest",
     "build_source_ingest_from_env",
-    "catalog_channel_dsn",
     "declared_scopes",
     "resolve_introspection_dsn",
 ]

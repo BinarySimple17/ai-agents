@@ -32,6 +32,10 @@ from text_to_sql_agent.infrastructure.memory.knowledge_sources import (
     snapshot_ddl_documents,
 )
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
+from text_to_sql_agent.infrastructure.persistence.snapshot_columns_catalog import (
+    PgSnapshotCatalogReader,
+    SnapshotCatalogCache,
+)
 from text_to_sql_agent.infrastructure.persistence.source_introspector import (
     PgSourceIntrospector,
     SourceGrantDrift,
@@ -77,8 +81,8 @@ def planner_dsn(postgres_available) -> str:
 
 @pytest.fixture(scope="session")
 def catalog_dsn(postgres_available) -> str:
-    """Канал интроспекции (S75/R1): пусто в single → planner co-located."""
-    return os.getenv("AGENT_CATALOG_DSN") or _env("AGENT_PLANNER_DSN")
+    """Канал интроспекции (S81/R3): роль исполнителя agent_ro на data plane."""
+    return _env("AGENT_RO_DSN")
 
 
 @pytest.fixture(scope="function")
@@ -129,7 +133,7 @@ def temp_catalog(data_admin_conn, world_schema):
         _grant_select(data_admin_conn, world_schema, table, role)
     data_admin_conn.commit()
     dsn = make_conninfo(
-        os.getenv("AGENT_CATALOG_DSN") or _env("AGENT_PLANNER_DSN"),
+        _env("AGENT_RO_DSN"),
         user=role,
         password=password,
     )
@@ -768,3 +772,83 @@ def test_snapshot_reader_empty_or_columnless_snapshot_is_explicit(
     control_admin_conn.commit()
     with pytest.raises(SourceSnapshotEmptyError, match="без колонок"):
         reader.read_current(ddl_ds_id, scope.schema_name, {"orders"})
+
+
+# --- S81/BL-067 2.6: runtime-каталог из снимка (R1/R2/R5) ---
+
+
+def _current_snapshot_header(conn, schema_name: str):
+    return conn.execute(
+        "SELECT snapshot_id, revision FROM agent_source_snapshots "
+        "WHERE ds_id = %s AND schema_name = %s AND is_current",
+        (DEFAULT_DS_ID, schema_name),
+    ).fetchone()
+
+
+def _require_current_snapshot(conn, schema_name: str):
+    header = _current_snapshot_header(conn, schema_name)
+    if header is None:
+        pytest.skip("нет текущего снимка — выполните make ingest-source-catalog")
+    return header
+
+
+def test_snapshot_catalog_matches_executor_view(
+    planner_dsn: str, catalog_dsn: str, world_schema: str, control_admin_conn
+) -> None:
+    """R1/R2: колонки из снимка совпадают с живой видимостью исполнителя."""
+    _, scope = _scope(planner_dsn, world_schema)
+    snapshot_id, revision = _require_current_snapshot(control_admin_conn, scope.schema_name)
+    live = PgSourceIntrospector(catalog_dsn).introspect(scope.schema_name, scope.tables)
+    cache = SnapshotCatalogCache(PgSnapshotCatalogReader(planner_dsn, world_schema=world_schema))
+
+    catalog = cache.columns_catalog(scope.tables)
+
+    expected = {
+        table.name: frozenset(column.name for column in table.columns) for table in live.tables
+    }
+    assert catalog == expected
+    assert cache.revision() == revision
+    assert snapshot_id > 0
+
+
+def test_snapshot_catalog_absent_table_is_not_an_error(
+    planner_dsn: str, world_schema: str, control_admin_conn
+) -> None:
+    """Семантика S33: объявленной таблицы нет в снимке — её нет в результате."""
+    _, scope = _scope(planner_dsn, world_schema)
+    _require_current_snapshot(control_admin_conn, scope.schema_name)
+    cache = SnapshotCatalogCache(PgSnapshotCatalogReader(planner_dsn, world_schema=world_schema))
+
+    catalog = cache.columns_catalog(scope.tables | {"ghost_table"})
+
+    assert "ghost_table" not in catalog
+    assert set(catalog) == set(scope.tables)
+    assert all(columns for columns in catalog.values())
+
+
+def test_snapshot_catalog_fail_closed_without_current(
+    planner_dsn: str, world_schema: str, control_admin_conn
+) -> None:
+    """R1: нет текущего снимка — отказ с подсказкой ingest, не пустой каталог."""
+    _, scope = _scope(planner_dsn, world_schema)
+    snapshot_id, _ = _require_current_snapshot(control_admin_conn, scope.schema_name)
+    cache = SnapshotCatalogCache(PgSnapshotCatalogReader(planner_dsn, world_schema=world_schema))
+    with control_admin_conn.cursor() as cur:
+        cur.execute(
+            "UPDATE agent_source_snapshots SET is_current = false "
+            "WHERE ds_id = %s AND schema_name = %s AND is_current",
+            (DEFAULT_DS_ID, scope.schema_name),
+        )
+    control_admin_conn.commit()
+    try:
+        with pytest.raises(RightsUnavailableError, match="ingest-source-catalog"):
+            cache.revision()
+        with pytest.raises(RightsUnavailableError, match="ingest-source-catalog"):
+            cache.columns_catalog(frozenset({"orders"}))
+    finally:
+        with control_admin_conn.cursor() as cur:
+            cur.execute(
+                "UPDATE agent_source_snapshots SET is_current = true WHERE snapshot_id = %s",
+                (snapshot_id,),
+            )
+        control_admin_conn.commit()

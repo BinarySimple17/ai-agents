@@ -1,6 +1,6 @@
 # ADR-013 — Разделение control plane / data plane: топология двух БД принята, реализация — после ДЗ-06
 
-- **Статус:** Принято (2026-12-02; решение владельца — рулинги R1–R11 по research S44, 2026-12-01); v1.7 (2026-12-07, S80/BL-067 2.5) — DDL-доки из текущего снимка (`source_snapshot_reader`, рендер в `knowledge_sources`, сид описаний `ctrl_0006_desc_seed`), рулинги R1–R6 в §4a.6; v1.6 (2026-12-07, S79/BL-067 2.3+2.4) — ingest-снимок (`v1:`+sha256, идемпотентность no-op/ре-активация/новая строка) и очередь FK-кандидатов `agent_fk_candidates` (`ctrl_0005`), рулинги R1–R5 в §4a.5; v1.5 (2026-12-07, S78/BL-067 2.2) — интроспекция источника со скоупом и GRANT-дрейф (`PgSourceIntrospector`, резолв `conn_ref` в composition), рулинги R1–R6 в §4a.4; v1.4 (2026-12-07, S77/BL-067 2.1) — снимок каталога источника в control plane (`ctrl_0003_source_snapshot`, уточнение `ctrl_0004_source_fk_check`), рулинги R1–R5 в §4a.3; v1.3 (2026-12-06, S76/BL-067 1.5) — capability-check источника: декларативные пробы, FAIL = `/readyz` 503 + отказ прогона S9, рулинги R1–R11 в §4a.2; v1.2 (2026-12-06, S75/BL-067 1.4) — второй PG и split-профиль, канал каталога `AGENT_CATALOG_DSN`, обе топологии в тестах; v1.1 (2026-12-06) — §4a: переходный режим и cutover
+- **Статус:** Принято (2026-12-02; решение владельца — рулинги R1–R11 по research S44, 2026-12-01); v1.8 (2026-12-07, S81/BL-067 2.6) — runtime-каталог из снимка (`SnapshotCatalogCache`, A-lite по ревизии), удаление live-адаптеров A′, интроспекция под `agent_ro`, отзыв грантов планёра `biz_0002_revoke_planner_grants`, `AGENT_CATALOG_DSN` удалён, рулинги R1–R6 в §4a.7; v1.7 (2026-12-07, S80/BL-067 2.5) — DDL-доки из текущего снимка (`source_snapshot_reader`, рендер в `knowledge_sources`, сид описаний `ctrl_0006_desc_seed`), рулинги R1–R6 в §4a.6; v1.6 (2026-12-07, S79/BL-067 2.3+2.4) — ingest-снимок (`v1:`+sha256, идемпотентность no-op/ре-активация/новая строка) и очередь FK-кандидатов `agent_fk_candidates` (`ctrl_0005`), рулинги R1–R5 в §4a.5; v1.5 (2026-12-07, S78/BL-067 2.2) — интроспекция источника со скоупом и GRANT-дрейф (`PgSourceIntrospector`, резолв `conn_ref` в composition), рулинги R1–R6 в §4a.4; v1.4 (2026-12-07, S77/BL-067 2.1) — снимок каталога источника в control plane (`ctrl_0003_source_snapshot`, уточнение `ctrl_0004_source_fk_check`), рулинги R1–R5 в §4a.3; v1.3 (2026-12-06, S76/BL-067 1.5) — capability-check источника: декларативные пробы, FAIL = `/readyz` 503 + отказ прогона S9, рулинги R1–R11 в §4a.2; v1.2 (2026-12-06, S75/BL-067 1.4) — второй PG и split-профиль, канал каталога `AGENT_CATALOG_DSN`, обе топологии в тестах; v1.1 (2026-12-06) — §4a: переходный режим и cutover
 - **Требования prd.md:** §3 (сегодня одна БД — не-цель №1 снимается суперсессией при реализации, R10), FR-6 (RBAC/рубежи), FR-13 (кэш вопросов); `.docs/hw-list.md` ДЗ-06 (дедлайн 17.01.2027)
 - **Связанные документы:** [solution/research/db-separation.md](../../solution/research/db-separation.md) — SoT исследования (факты F1–F9, гипотезы H1–H10, инварианты, волны 0–3, рулинги R1–R11, «сейчас»-список §10.1); ADR-003 (§2/§4 — одна БД: **в силе до реализации**, §4.6 здесь); ADR-005 (§4 — DSN-карта, роль исполнителя); ADR-011 (прецедент «решение сейчас — реализация позже»; `SourceCatalog` — импорт метаданных волны 2); BL-067 (трекер волн); security §2.1 (второй замок read-only — S45); docs/nvidia-report.md (I-7 — eval-фикстуры; I-1 — CI-пробы)
 - **Контекст принятия:** research S44 (read-only, отчёт — SoT) сверил код, миграции и канон: объекты агента и бизнес-таблицы живут в одной БД и одной истории миграций (4 из 10 миграций касаются data plane). Владелец принял топологию разделения и порядок реализации (R1, R6 — 2026-12-01) с двухшаговым каноном (R10): решение фиксируется сейчас, чтобы ближайшие сессии не переделывали ядро мимо принятой топологии, а канон текущей реализации не начал описывать два инстанса при одном в коде.
@@ -105,11 +105,10 @@ GRANT — поправка владельца к R5), молчаливое ос�
    Ключ endpoint в валидаторе конфигурации — `(hostname, port|5432, db)`: порт входит в
    ключ, потому что split-стенд делит тот же host и различается портом (S72/BL-067 1.1);
    `single` требует один endpoint у всех каналов, `split` — отдельный у `AGENT_RO_DSN`
-   (data plane) и у `AGENT_CATALOG_DSN` (S75/R1). Оба data-канала обязаны указывать на
-   один endpoint: executor и интроспекция колонок — один инстанс (R9). В `single`
-   канал каталога пуст — composition берёт planner-DSN (co-located). Интроспекция
-   data plane в split двухшаговая: скоуп таблиц — `agent_data_sources` на control,
-   хэш/колонки — на data-канале (`PgCatalogRevision`, `PgColumnsCatalog`).
+   (data plane; S81/R3: канал каталога удалён — интроспекция идёт под ролью
+   исполнителя). Интроспекция data plane в split: скоуп таблиц — `agent_data_sources`
+   на control, физика — на data-канале (`agent_ro`); runtime-каталог после 2.6
+   читает снимок control plane (`SnapshotCatalogCache`), live-адаптеров нет.
 2. **Две истории Alembic с S73** (R8): control baseline + business history. Применённые
    миграции не правятся (D-028); существующий том **однократно конвертируется**: `stamp`
    обоих baseline. Отзыв унаследованных грантов планёра на бизнес-таблицы — **не** в 1.3,
@@ -137,9 +136,10 @@ GRANT — поправка владельца к R5), молчаливое ос�
    (fail-closed); R4 — миграция новой ревизией `ctrl_0002_registry_connections`
    (`down_revision = ctrl_0001_baseline`), обратимый `downgrade`, backfill не нужен
    (PG 17: `ADD COLUMN … NOT NULL DEFAULT` не переписывает таблицу).
-   **Рулинги S75 (реализация 1.4):** R1 — канал каталога `AGENT_CATALOG_DSN` (split:
-   planner@business-PG, single: пусто → fallback planner; уникальность учёток —
-   по ключу `(endpoint, account)`); R2 — `business-postgres` в профиле `split`
+   **Рулинги S75 (реализация 1.4; R1 канала каталога снят S81/R3):** R1 — канал
+   каталога `AGENT_CATALOG_DSN` (историческая механика: split — planner@business-PG,
+   single — пусто → fallback planner; уникальность учёток — по ключу
+   `(endpoint, account)`; после 2.6 переменная удалена, интроспекция под `agent_ro`); R2 — `business-postgres` в профиле `split`
    базового compose (vanilla `postgres:17`, `127.0.0.1:5433`, отдельная сеть
    `business`: только business-PG и `agent-api`); R3 — split-проверка в CI — шаг
    существующей job `check` (D-035); R4 — контейнерные DSN `*_CONTAINER_DSN` явные,
@@ -225,15 +225,14 @@ GRANT — поправка владельца к R5), молчаливое ос�
   `Settings.world_schema` её не подменяет (runtime-истина до 2.6), расхождение —
   сигнал reconciliation S82. Пустой скоуп — `EmptySourceScopeError`, не «пустой мир».
 - **R3 — `conn_ref`.** Резолвится только composition по явному allowlist
-  `{AGENT_RO_DSN, AGENT_CATALOG_DSN}`: allowlist — проверка членства, не резолв
-  произвольного имени env в DSN (строка реестра не перенаправляет подключение);
-  `POSTGRES_DSN` (сервисный DSN не интроспектирует) и `AGENT_PLANNER_DSN`
-  (control plane в split — не цель источника) исключены; неизвестное имя —
-  `UnknownConnectionRefError`. Роль интроспекции — канал каталога
-  (planner@business в split, S75/R1), не `agent_ro` пользовательского SQL.
-  **Срок действия пина — до 2.5**: в S81 (2.6) гранты планёра отзываются, роль
-  интроспекции и смысл дрейфа R4 там переподтверждаются. Эквивалентность
-  endpoint'ов держит model_validator `Settings` (S72), не дублируется.
+  `{AGENT_RO_DSN}` (S81/R3: канал каталога удалён): allowlist — проверка членства,
+  не резолв произвольного имени env в DSN (строка реестра не перенаправляет
+  подключение); `POSTGRES_DSN` (сервисный DSN не интроспектирует) и
+  `AGENT_PLANNER_DSN` (control plane в split — не цель источника) исключены;
+  неизвестное имя — `UnknownConnectionRefError`. Роль интроспекции — исполнитель
+  `agent_ro` (S81/R3: пин канала каталога истёк; гранты планёра на бизнес-таблицы
+  отозваны — видимость интроспекции = видимость исполнителя, drift R4).
+  Эквивалентность endpoint'ов держит model_validator `Settings` (S72), не дублируется.
 - **R4 — дрейф явный.** `SourceGrantDrift(missing_select, extra_visible)`:
   missing — объявленная таблица без `has_table_privilege(SELECT)` или без видимых
   колонок (отсутствующее отношение — тоже missing, не extra); extra — отношения
@@ -274,8 +273,8 @@ GRANT — поправка владельца к R5), молчаливое ос�
   и при GRANT-дрейфе, хотя гранты в снимке не хранятся. Не входят `snapshot_id`/
   `taken_at`/`status`/`is_current`/`reconciliation`. Коллекции сортируются в Python
   (код-поинты, не SQL-коллация); массивы ключа — в исходном порядке; `None ≠ ''`.
-  Функция чистая, рядом с DTO; её же зовёт проба устаревания S82; A′
-  `PgCatalogRevision` (md5 в SQL) не трогается и снимком не пользуется.
+  Функция чистая, рядом с DTO; её же зовёт проба устаревания S82; live-адаптер
+  A′ `PgCatalogRevision` удалён в S81/R2 — ревизия снимка стала ключом A-lite.
 - **R2 — идемпотентность.** SELECT по `(ds_id, schema_name, revision)` среди
   `complete` под `pg_try_advisory_xact_lock` (занят — отказ без ожидания). Три
   исхода: текущая строка — no-op (ноль записей, включая очередь); историческая —
@@ -340,6 +339,45 @@ GRANT — поправка владельца к R5), молчаливое ос�
   реестра отсутствует в снимке» — разные ошибки с подсказкой
   `make ingest-source-catalog` («0 документов, всё ок» недостижимо).
 
+### 4a.7. Рулинги S81 — каталог из снимка, A-lite и отзыв грантов (волна 2, 2.6)
+
+- **R1 — режимов нет.** После 2.6 снимок — единственный runtime-источник
+  `ColumnsCatalog`/`CatalogRevision` в обеих топологиях (`SnapshotCatalogCache`).
+  Нет снимка / он пуст / чтение недоступно → `RightsUnavailableError` с подсказкой
+  `make ingest-source-catalog` (S80 R6). Ветвление по топологии запрещено:
+  ADR-013 §4a.1 («различия — только в карте DSN»), а отзыв грантов — business-
+  история, применяемая и в single (live там мёртв: planner бизнес-таблиц не видит).
+- **R2 — A′ удалён.** `PgCatalogRevision`/`PgColumnsCatalog` и их тесты удалены:
+  потребителя у live-адаптеров нет. Снимковый адаптер читает control plane под
+  `AGENT_PLANNER_DSN` (SELECT на `agent_source_snapshots/tables/columns` из
+  `ctrl_0003`); `agent_source_constraints` не читается (не грантован), сервисный
+  `POSTGRES_DSN` в runtime не расширяется. Ключ снимка —
+  `(DEFAULT_DS_ID, Settings.world_schema)`; расхождение с реестром — fail-closed,
+  сигнал reconciliation S82.
+- **R3 — интроспекция под `agent_ro`, `AGENT_CATALOG_DSN` удалён.** Пин канала
+  каталога (S78 R3) истёк: контракт внешнего источника даёт только роль
+  исполнителя (§4.4). `INTROSPECTION_CONN_REFS={AGENT_RO_DSN}`,
+  `resolve_introspection_dsn` → agent_ro-DSN; Settings/`.env.example`/compose/
+  `split-env.sh` синхронны. Новых ролей/грантов нет; `agent_planner` сохраняет
+  `USAGE ON SCHEMA public` (в single — planner того же кластера).
+- **R4 — смысл дрейфа.** Поля `SourceGrantDrift` не меняются, референсная роль —
+  исполнитель: `missing_select` = объявленная таблица, которую `agent_ro` не
+  читает (совпадает с FAIL capability-check); `extra_visible` = видимое
+  исполнителю сверх allowlist. GRANT-дрейф → новый ingest → новая ревизия → новый
+  ключ кэша; отдельного сигнала устаревания снимка в S81 нет (S82).
+- **R5 — A-lite.** In-process кэш `{revision: {table: cols}}` в
+  `infrastructure/persistence/snapshot_columns_catalog.py`; на каждый вызов читается
+  текущая ревизия, смена — сброс. Негативного кэша нет (отсутствие не
+  запоминается). Ревизия и колонки при заполнении — из одной `READ ONLY
+  REPEATABLE READ` транзакции. Один экземпляр обслуживает оба порта; Valkey нет;
+  ADR-009 (кэш вопросов) не затронут.
+- **R6 — события.** `source_catalog.cache_hit|miss` (`reason=new|revision_change|
+  partial`), payload — ревизия и счётчики, без DSN/текстов исключений;
+  Prometheus-счётчики и дашборды — S82 (FR-11).
+- **Миграция 2.6.** `biz_0002_revoke_planner_grants`: `REVOKE SELECT` на 7
+  бизнес-таблицах у `agent_planner`, обратимый `downgrade` (re-GRANT); применённые
+  миграции не правятся (D-028). ER не меняется (DCL).
+
 ## 5. Последствия
 
 **Положительные:**
@@ -392,6 +430,10 @@ GRANT — поправка владельца к R5), молчаливое ос�
 - **v1.7 (2026-12-07):** §4a.6 — рулинги S80 (DDL-доки из текущего снимка,
   `source_snapshot_reader`, сид `ctrl_0006_desc_seed`, `make check-topologies`);
   ER v1.19, model-card §3, Makefile.
+- **v1.8 (2026-12-07):** §4a.7 — рулинги S81 (каталог из снимка
+  `SnapshotCatalogCache` + A-lite по ревизии, удаление live-адаптеров A′,
+  интроспекция под `agent_ro`, `biz_0002_revoke_planner_grants`, удаление
+  `AGENT_CATALOG_DSN`; security §2.1, ADR-005, c4-l2, observability).
 - prd §3: пересмотр «не-цели №1» — суперсессией при реализации (R10), не этим ADR
 - FR-6 (рубежи), FR-13 (кэш вопросов: ключ — ревизия снапшота после split, §4.3)
 - RISKS R-P1 (eval-сет), R-Q6 (fan-out — вне затронутого)

@@ -41,7 +41,6 @@ from text_to_sql_agent.application.services.validate_sql_service import Validate
 from text_to_sql_agent.application.use_cases.answer_question import AnswerQuestion
 from text_to_sql_agent.composition.capability import CapabilityMonitor, CapabilityProbe
 from text_to_sql_agent.composition.graph_sync_runner import GraphSyncRunner
-from text_to_sql_agent.composition.source_catalog import catalog_channel_dsn
 from text_to_sql_agent.composition.trace_finalizer_runner import (
     RunFinalizer,
     TraceFinalizerRunner,
@@ -64,10 +63,12 @@ from text_to_sql_agent.infrastructure.observability.pg_trace_writer import PgTra
 from text_to_sql_agent.infrastructure.persistence.dev_token_auth import DevTokenAuth
 from text_to_sql_agent.infrastructure.persistence.edge_proposal_store import PgEdgeProposalStore
 from text_to_sql_agent.infrastructure.persistence.pg_capability_probe import PgCapabilityProbe
-from text_to_sql_agent.infrastructure.persistence.pg_catalog_revision import PgCatalogRevision
-from text_to_sql_agent.infrastructure.persistence.pg_columns_catalog import PgColumnsCatalog
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
 from text_to_sql_agent.infrastructure.persistence.postgres_executor import PostgresExecutor
+from text_to_sql_agent.infrastructure.persistence.snapshot_columns_catalog import (
+    PgSnapshotCatalogReader,
+    SnapshotCatalogCache,
+)
 from text_to_sql_agent.infrastructure.token_budget import TokenBudgetGuard
 from text_to_sql_agent.orchestration.interrupt_gate import LangGraphInterruptGate
 from text_to_sql_agent.orchestration.routing import FSMGuardCaps
@@ -97,11 +98,11 @@ class Container:
     # Права как публичный доступ CLI (S31 Task 3): снапшот прав прогона для
     # схемы промпта — ТЕ ЖЕ экземпляр и канал, что у тула и resolve_access
     permission_store: PermissionStore
-    # Ревизия каталога мира (S70/BL-067 0.4): скоуп — planner/control, колонки —
-    # канал каталога (single: planner; split: AGENT_CATALOG_DSN); схема Settings
+    # Ревизия каталога мира (S81/BL-067 2.6, R1): ревизия текущего снимка
+    # control plane (ключ A-lite); те же данные — из снимка, не live-интроспекция
     catalog_revision: CatalogRevision
-    # Интроспекция колонок (S71/BL-067 0.3): отдельный порт data plane; канал
-    # каталога и схема — каталог и ревизия читают один срез (R5/S75 R1)
+    # Интроспекция колонок (S81/BL-067 2.6, R1/R5): тот же снимковый адаптер с
+    # A-lite кэшем — каталог и ревизия читают один срез (ключ — ревизия снимка)
     columns_catalog: ColumnsCatalog
     # Capability-check источника (S76/BL-067 1.5, R1): проба — инфраструктурный
     # адаптер (data-канал), координатор — composition (поток/события/гейт)
@@ -197,11 +198,10 @@ def build_container(
     LLM (S00 правило 7 — LLM в тестах только моки; реальный контур собирает
     сервисы со швом бюджета Q7). `executor` — инъекция SQLExecutor (S14: узел
     execute_sql в FSM — юнит-тесты без БД; None → PostgresExecutor agent_ro).
-    `catalog_revision` — инъекция фейка ревизии каталога (S70/BL-067 0.4; None →
-    PgCatalogRevision: скоуп `agent_data_sources` — planner/control, колонки —
-    канал каталога (single: planner; split: `AGENT_CATALOG_DSN`), пин R5).
-    `columns_catalog` — инъекция фейка интроспекции колонок (S71/BL-067 0.3;
-    None → PgColumnsCatalog на том же канале каталога и схеме — один срез).
+    `catalog_revision` — инъекция фейка ревизии каталога (S81/BL-067 2.6; None →
+    `SnapshotCatalogCache`: ревизия текущего снимка control plane под planner-DSN).
+    `columns_catalog` — инъекция фейка интроспекции колонок (S81/BL-067 2.6;
+    None → тот же `SnapshotCatalogCache` с A-lite кэшем по ревизии снимка).
     `capability_probe` — инъекция фейка пробы способностей источника (S76/BL-067
     1.5; None → PgCapabilityProbe: data-канал agent_ro, allowlist — planner/control).
 
@@ -326,23 +326,19 @@ def build_container(
     permission_store = permission_store or PgPermissionStore(
         settings.agent_planner_dsn.get_secret_value(), world_schema=settings.world_schema
     )
-    # Канал интроспекции data plane (S75/R1): в single пуст → planner-DSN
-    # (co-located); в split — planner@business-PG. Скоуп таблиц остаётся на
-    # control (permission_store), колонки/хэш — на этом канале.
-    catalog_dsn = catalog_channel_dsn(settings)
-    # Ревизия каталога (S70/BL-067 0.4, R5): скоуп — planner (control), колонки —
-    # канал каталога; пин режима видимости (каталог колонок и хэш из одного среза).
-    catalog_revision = catalog_revision or PgCatalogRevision(
-        settings.agent_planner_dsn.get_secret_value(),
-        catalog_dsn=catalog_dsn,
-        world_schema=settings.world_schema,
-        ds_id=DEFAULT_DS_ID,
+    # Каталог и ревизия мира (S81/BL-067 2.6, R1/R2/R5): единственный источник —
+    # текущий снимок control plane под planner-DSN (SELECT на agent_source_* уже
+    # грантован); A-lite кэш по ревизии снимка — один экземпляр на оба порта.
+    snapshot_catalog = SnapshotCatalogCache(
+        PgSnapshotCatalogReader(
+            settings.agent_planner_dsn.get_secret_value(),
+            world_schema=settings.world_schema,
+            ds_id=DEFAULT_DS_ID,
+        ),
+        tracer=tracer,
     )
-    # Интроспекция колонок (S71/BL-067 0.3): отдельный порт data plane — канал
-    # каталога и схема из Settings (пин R5); source — R9 (один data plane).
-    columns_catalog = columns_catalog or PgColumnsCatalog(
-        catalog_dsn, world_schema=settings.world_schema
-    )
+    catalog_revision = catalog_revision or snapshot_catalog
+    columns_catalog = columns_catalog or snapshot_catalog
     # Capability-check (S76/BL-067 1.5, R1/R6): data-канал — agent_ro, allowlist —
     # реестр на control (planner); проба «как видит исполнитель», не сервисный DSN.
     capability_probe = capability_probe or PgCapabilityProbe(

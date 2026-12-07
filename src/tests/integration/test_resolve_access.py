@@ -24,7 +24,6 @@ from text_to_sql_agent.application.services.stub_nodes import initial_state
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.config.settings import Settings
 from text_to_sql_agent.infrastructure.persistence.dev_token_auth import DevTokenAuth
-from text_to_sql_agent.infrastructure.persistence.pg_columns_catalog import PgColumnsCatalog
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
 
 _DEMO_TOKENS = "u_analyst:dev-analyst-token,u_logist:dev-logist-token"
@@ -52,12 +51,6 @@ def planner_dsn(postgres_available) -> str:
     return _required_dsn("AGENT_PLANNER_DSN")
 
 
-@pytest.fixture(scope="session")
-def catalog_dsn(postgres_available) -> str:
-    """Канал колонок (S75/R1): пусто в single → planner (co-located)."""
-    return os.getenv("AGENT_CATALOG_DSN") or _required_dsn("AGENT_PLANNER_DSN")
-
-
 @pytest.fixture(scope="function")
 def admin_conn(postgres_available):
     # Канал правок настроек (bump-триггеры срабатывают любой роли с грантом)
@@ -83,8 +76,6 @@ def _settings(tmp_path: Path) -> Settings:
         postgres_dsn=SecretStr(_dsn("POSTGRES_DSN")),
         agent_ro_dsn=SecretStr(_dsn("AGENT_RO_DSN")),
         agent_planner_dsn=SecretStr(_required_dsn("AGENT_PLANNER_DSN")),
-        # R1 S75: в split обязателен; в single пусто → fallback planner.
-        agent_catalog_dsn=SecretStr(os.getenv("AGENT_CATALOG_DSN", "")),
         agent_trace_dsn=SecretStr(_dsn("AGENT_TRACE_DSN")),
         valkey_url="redis://127.0.0.1:6379/0",
         neo4j_uri="bolt://127.0.0.1:7687",
@@ -130,55 +121,6 @@ class TestPermissionStoreIntegration:
     def test_versions_carry_both_counters(self, planner_dsn) -> None:
         versions = PgPermissionStore(planner_dsn).settings_versions()
         assert set(versions) == {"permissions", "user_roles"}  # ruling R3: ОБА счётчика
-
-    def test_columns_catalog_covers_world_catalog(self, planner_dsn, catalog_dsn) -> None:
-        # Инвариант R1 S33: columns_catalog покрывает весь data_catalog()
-        # НЕПУСТО — GRANT-дрейф (таблица в мире без GRANT SELECT планировщику)
-        # иначе молча превращался бы в hallucination-цикл ретраев ('*' + пустой
-        # каталог колонок); дрейф ловится здесь, на стыке. S71: интроспекция —
-        # отдельный порт/адаптер, мир — из PermissionStore.
-        store = PgPermissionStore(planner_dsn)
-        columns = PgColumnsCatalog(catalog_dsn)
-        world = store.data_catalog()
-        assert world  # мир не пуст по определению (миграции 0002/0003)
-        catalog = columns.columns_catalog(frozenset(world))
-        assert set(catalog) == set(world)
-        assert all(cols for cols in catalog.values())
-
-    def test_columns_catalog_known_columns_lowercased(self, catalog_dsn) -> None:
-        # Сравнение валидатора — нижний регистр IR; seed 0003 создаёт orders.order_id
-        catalog = PgColumnsCatalog(catalog_dsn).columns_catalog(frozenset({"orders"}))
-        assert "order_id" in catalog["orders"]
-
-    def test_columns_catalog_empty_tables_no_connection(self, catalog_dsn) -> None:
-        # Нет '*'-прав — интроспекция не нужна: пустой результат без соединения
-        assert PgColumnsCatalog(catalog_dsn).columns_catalog(frozenset()) == {}
-
-    def test_columns_catalog_grant_drift_table_missing(self, catalog_dsn, admin_conn) -> None:
-        # R1 S33: таблица в мире/правах, но без GRANT SELECT планировщику —
-        # отсутствует в columns_catalog (дефект стыка решает вызывающий), не
-        # «пустая таблица»
-        catalog_adapter = PgColumnsCatalog(catalog_dsn)
-        try:
-            with admin_conn.cursor() as cur:
-                cur.execute(
-                    "INSERT INTO agent_data_sources (table_name, ds_id, protocol) "
-                    "VALUES ('integration_ghost_tbl', %s, 'sql') "
-                    "ON CONFLICT (table_name) DO NOTHING",
-                    (DEFAULT_DS_ID,),
-                )
-            admin_conn.commit()
-            catalog = catalog_adapter.columns_catalog(
-                frozenset({"integration_ghost_tbl", "orders"})
-            )
-            assert "orders" in catalog and catalog["orders"]
-            assert "integration_ghost_tbl" not in catalog
-        finally:
-            with admin_conn.cursor() as cur:
-                cur.execute(
-                    "DELETE FROM agent_data_sources WHERE table_name = 'integration_ghost_tbl'"
-                )
-            admin_conn.commit()
 
     def test_data_catalog_has_seeded_seven_tables(self, planner_dsn) -> None:
         # S71/0.2: поведение на стенде не изменилось — сид 0003 (ds_id='pg')

@@ -218,10 +218,11 @@ graph TB
 - **Точки роста за портами** (не меняя схему): `VectorStore` → отдельная векторная БД;
   `SchemaGraphStore` → альтернативное хранилище снапшота (BFS по adjacency — D-015);
   `AuthProvider` → корпоративный SSO; `SQLExecutor` → внешний источник SAP (QuerySpec по
-  HTTPS, ADR-011); `CatalogRevision` → ревизия каталога для A-lite (S47).
+  HTTPS, ADR-011); `CatalogRevision`/`ColumnsCatalog` → снимок каталога control plane
+  (`SnapshotCatalogCache`, A-lite по ревизии; S81, ADR-013 §4a.7).
 
 ---
 
 ## Трассировка
 
-Ревизии: v2.5 (S54: дверь Envoy, прокси снят) · v2.4 (S53: auth/JWT) · v2.0 (as-is / целевое, BL-053, S36) · v1.9 (пул agent_planner, заявки) · v1.8 (N1: agent-api/agent-worker, k8s, OTel) · Связанные ADR: ADR-002…011, ADR-013 · Канон: hw-01/README.md §3.2
+Ревизии: v2.6 (S81: каталог из снимка, A-lite, интроспекция под agent_ro) · v2.5 (S54: дверь Envoy, прокси снят) · v2.4 (S53: auth/JWT) · v2.0 (as-is / целевое, BL-053, S36) · v1.9 (пул agent_planner, заявки) · v1.8 (N1: agent-api/agent-worker, k8s, OTel) · Связанные ADR: ADR-002…011, ADR-013 · Канон: hw-01/README.md §3.2

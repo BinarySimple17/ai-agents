@@ -3,9 +3,10 @@
 #
 # Генерирует `.env.split` из `.env` (в git не попадает): явные DSN обеих
 # плоскостей, без подстановки паролей в compose. Различия split — только карта:
-#   - host-DSN каталога/исполнителя → 127.0.0.1:5433 (host-pytest, миграции);
-#   - container-DSN каталога/исполнителя → business-postgres:5432 (compose);
-#   - control-каналы остаются на control-PG (5432/postgres).
+#   - host/container-DSN исполнителя → business-PG (5433 / business-postgres:5432);
+#     с S81/R3 интроспекция снимка идёт под этой же ролью agent_ro;
+#   - control-каналы остаются на control-PG (5432/postgres); legacy-ключи
+#     AGENT_CATALOG_DSN вычищаются — канал каталога удалён.
 # Валидатор Settings дополнительно проверяет endpoint'ы (ADR-013 §4a.1).
 #
 # Идемпотентен: повторный запуск перезаписывает `.env.split` теми же значениями.
@@ -42,9 +43,7 @@ container_to_business() {
 }
 
 RO_DSN="$(value AGENT_RO_DSN)"; require AGENT_RO_DSN "$RO_DSN"
-PLANNER_DSN="$(value AGENT_PLANNER_DSN)"; require AGENT_PLANNER_DSN "$PLANNER_DSN"
 RO_CONTAINER_DSN="$(value AGENT_RO_CONTAINER_DSN)"; require AGENT_RO_CONTAINER_DSN "$RO_CONTAINER_DSN"
-PLANNER_CONTAINER_DSN="$(value AGENT_PLANNER_CONTAINER_DSN)"; require AGENT_PLANNER_CONTAINER_DSN "$PLANNER_CONTAINER_DSN"
 BUSINESS_DSN="$(value BUSINESS_POSTGRES_DSN)"; require BUSINESS_POSTGRES_DSN "$BUSINESS_DSN"
 BUSINESS_PASSWORD="$(value BUSINESS_POSTGRES_PASSWORD)"; require BUSINESS_POSTGRES_PASSWORD "$BUSINESS_PASSWORD"
 
@@ -54,39 +53,29 @@ case "$BUSINESS_DSN" in
 esac
 
 DATA_HOST_DSN="$(host_to_business "$RO_DSN")"
-CATALOG_HOST_DSN="$(host_to_business "$PLANNER_DSN")"
 DATA_CONTAINER_DSN="$(container_to_business "$RO_CONTAINER_DSN")"
-CATALOG_CONTAINER_DSN="$(container_to_business "$PLANNER_CONTAINER_DSN")"
 [ "$DATA_HOST_DSN" = "$RO_DSN" ] && {
     echo "FAIL: AGENT_RO_DSN не на 127.0.0.1:5432 — split-перезапись endpoint'а не применилась" >&2
-    exit 1
-}
-[ "$CATALOG_HOST_DSN" = "$PLANNER_DSN" ] && {
-    echo "FAIL: AGENT_PLANNER_DSN не на 127.0.0.1:5432 — канал каталога не переписан" >&2
     exit 1
 }
 [ "$DATA_CONTAINER_DSN" = "$RO_CONTAINER_DSN" ] && {
     echo "FAIL: AGENT_RO_CONTAINER_DSN не на postgres:5432 — split-перезапись endpoint'а не применилась" >&2
     exit 1
 }
-[ "$CATALOG_CONTAINER_DSN" = "$PLANNER_CONTAINER_DSN" ] && {
-    echo "FAIL: AGENT_PLANNER_CONTAINER_DSN не на postgres:5432 — канал каталога не переписан" >&2
-    exit 1
-}
 
 TMP="$(mktemp)"
 trap 'rm -f "$TMP"' EXIT
-# Всё из .env, кроме ключей, которые split переопределяет.
-grep -vE '^(DB_TOPOLOGY|AGENT_RO_DSN|AGENT_CATALOG_DSN|AGENT_RO_CONTAINER_DSN|AGENT_CATALOG_CONTAINER_DSN)=' \
+# Всё из .env, кроме ключей, которые split переопределяет/удаляет. Канал каталога
+# удалён S81/R3: legacy-ключи вычищаются из .env.split, чтобы не расходились с
+# картой DSN (интроспекция идёт под AGENT_RO_DSN).
+grep -vE '^(DB_TOPOLOGY|AGENT_RO_DSN|AGENT_RO_CONTAINER_DSN|AGENT_CATALOG_DSN|AGENT_CATALOG_CONTAINER_DSN)=' \
     "$SRC" > "$TMP"
 cat >> "$TMP" <<EOF
 
 # --- Сгенерировано scripts/split-env.sh (S75): split-топология ---
 DB_TOPOLOGY=split
 AGENT_RO_DSN=${DATA_HOST_DSN}
-AGENT_CATALOG_DSN=${CATALOG_HOST_DSN}
 AGENT_RO_CONTAINER_DSN=${DATA_CONTAINER_DSN}
-AGENT_CATALOG_CONTAINER_DSN=${CATALOG_CONTAINER_DSN}
 EOF
 mv "$TMP" "$OUT"
 echo "OK: .env.split (DB_TOPOLOGY=split, data plane → ${DATA_PORT}/business-postgres)"
