@@ -1,6 +1,6 @@
 # S77 — BL-067 2.1: DDL снимка каталога источника и ER
 
-Этап: V6 (выпускная) — волна 2 BL-067, продолжает feat-037 | Владелец: агент | Зависимости: S76 | Оценка: 1.5 | Статус: ◐ в работе
+Этап: V6 (выпускная) — волна 2 BL-067, продолжает feat-037 | Владелец: агент | Зависимости: S76 | Оценка: 1.5 | Статус: ✅ 2026-12-07
 Фичи: feat-037 — BL-067 волна 2: SourceCatalog — снимок схемы, ingest, FK-кандидаты, DDL-доки и каталог из снимка; их dependencies уже в passing
 Роль по фиче: продолжает feat-037 — промежуточная, фича остаётся active
 
@@ -106,7 +106,7 @@ make check
 - [x] Кураторские описания не привязаны к `snapshot_id` и не затираются будущим ingest
 - [x] ER v1.17 и ADR-013 §4a.3 синхронны DDL; `hw-06/**` и `milestone/v5` не изменены
 - [x] `make check` зелёный; feat-037 остаётся `active`, продолжение записано в `progress.md`
-- [ ] Отчёт сессии, REVIEW-GATE, clean-state allowlist (`bash scripts/clean-state-check.sh . feat-037`) заполнены — закрытие S77
+- [x] Отчёт сессии, REVIEW-GATE, clean-state allowlist (`bash scripts/clean-state-check.sh . feat-037`) заполнены — clean-state исполняется в `make close-session`
 
 ## Ловушки
 
@@ -122,7 +122,7 @@ make check
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ needs-decision → рулинги R1–R6 и поправки V1–V4 приняты и записаны (canon-check S77 по плану сессии; вердикт получен ролью canon-check на general-purpose — штатный architect-провайдер GLM-5.4/zai недоступен; см. «Рулинги ARCH-GATE S77»)
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ Yes (scoped после фикс-волны: 0C/1I/4M → Important закрыт, Minor — 3 закрыты, остаток BL-098) + ee1e6f8..8068f2d
 
 ### Рулинги ARCH-GATE S77 (canon-check, до кода)
 
@@ -171,21 +171,34 @@ make check
   - **Task 2** — ER v1.17 (объекты снимка, plane=control, логические связи с
     `agent_data_sources`, строка ревизий), ADR-013 §4a.3 (рулинги R1–R5/V1–V2),
     security v2.9 §2.1 (канал чтения planner).
-  - Тесты: +4 integration в `test_infra_schema.py` (состав/гранты, уникальность
-    текущего и ревизии, каскад удаления, частичные unique описаний); `AGENT_TABLES`
-    расширен до 14 control-таблиц.
-  - Evidence: `make check` EXIT=0 — 1548 passed / 2 skipped, contracts 10/0,
-    guard 89, ritual 38; `make check-topologies` EXIT=0 — single 82 passed + 1 skipped,
-    split 83 passed; повторный `make check-topologies-split` — 83 passed;
-    `pytest src/tests/integration/test_infra_schema.py -q` — 22 passed / 1 skipped.
+  - Тесты: +6 integration в `test_infra_schema.py` (состав/гранты, резервные колонки,
+    уникальность текущего и ревизии, контракт CHECK, каскад удаления, частичные
+    unique описаний); `AGENT_TABLES` расширен до 14 control-таблиц.
+  - Ревью `code-reviewer` (BASE `ee1e6f8`, HEAD `189bc26`; фиксы — `8068f2d`): **With fixes 0C/1I/4M**.
+    Important — `ck_..._fk_refs` допускал FK без `referenced_columns` (вход
+    очереди 2.4/S79) и actions у не-FK не запрещались; нет негативных CHECK-проб R5.
+    Fix — новая ревизия `ctrl_0004_source_fk_check` (применённая `ctrl_0003` не
+    правится, D-028): одна `ck_agent_source_constraints_fk_shape` (FK — все FK-поля
+    NOT NULL, не-FK — NULL) + 7 негативных CHECK-проб (status/revision/схема/ordinal/
+    тип/FK-поля/actions) и проба состава (`reconciliation` jsonb, `taken_at` DEFAULT).
+    Minor: гранты проверяются по 5 таблицам × 4 привилегиям, `agent_ro` — через
+    `information_schema.role_table_grants` (работает в split без роли); индексы
+    версий (`docs/adr/README.md` v1.4, `docs/arch-package.md` v1.16). Остаток
+    (именованные константы в иммутабельной `ctrl_0003`) → BL-098.
+  - Evidence: `make check` EXIT=0 — 1550 passed / 2 skipped, contracts 10/0,
+    guard 89, ritual 38; `make check-topologies` EXIT=0 — single 84 passed + 1 skipped,
+    split 85 passed; `pytest src/tests/integration/test_infra_schema.py -q` —
+    24 passed / 1 skipped; `ctrl_0004` downgrade/upgrade проверен.
 - Отклонения от плана:
   - `revision` сокращён до `ctrl_0003_source_snapshot`: `alembic_version.version_num`
     — varchar(32), первый прогон упал `StringDataRightTruncation`; имя файла — по плану.
-  - Текущий указатель — `is_current` + partial unique (рулинг R2; план допускал
+  - Важная находка ревью закрыта **новой** ревизией `ctrl_0004_source_fk_check`, а не
+    правкой применённой `ctrl_0003` (D-028 — любая правка новой ревизией).
+  - текущий указатель — `is_current` + partial unique (рулинг R2; план допускал
     эквивалент с частичным индексом); уникальность ревизии — partial по статусу (V1).
   - `agent_source_constraints` не грантована planner (R4) — уточнение к тексту задачи.
-  - В split-тесте грантов проверка `agent_ro` условна по существованию роли: на
-    control-кластере роли нет (отсутствие роли = отсутствие прав).
+  - в split-тесте грантов `agent_ro` проверяется через `role_table_grants` — на
+    control-кластере роли нет, прямой `has_table_privilege` бросил бы ошибку.
 - Перенесено в другие сессии:
   - нет; S78 (2.2: интроспекция со скоупом и GRANT-дрейф) — следующая, имена
     `agent_source_fk_candidates` (S79) и `agent_source_descriptions` заморожены.
