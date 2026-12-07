@@ -18,7 +18,7 @@ import uuid
 import psycopg
 import pytest
 from psycopg import sql as pgsql
-from psycopg.conninfo import make_conninfo
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from text_to_sql_agent.application.ports.permission_store import (
     DEFAULT_DS_ID,
@@ -324,4 +324,5 @@ def test_unavailable_channel_does_not_leak_dsn(
         _introspect(bad_dsn, scope)
     message = str(exc.value)
     assert _DSN_SENTINEL not in message
-    assert "127.0.0.1" not in message and "5432" not in message
+    port = conninfo_to_dict(catalog_dsn).get("port") or "5432"
+    assert "127.0.0.1" not in message and port not in message

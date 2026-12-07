@@ -11,6 +11,7 @@ from tests.unit.fakes import FakePermissionStore
 from tests.unit.test_settings import REQUIRED_ENV
 from text_to_sql_agent.application.ports.permission_store import (
     EmptySourceScopeError,
+    RightsUnavailableError,
     SourceDeclaration,
 )
 from text_to_sql_agent.composition.source_catalog import (
@@ -23,6 +24,7 @@ from text_to_sql_agent.infrastructure.persistence.source_introspector import (
     PgSourceIntrospector,
     SourceColumn,
     SourceGrantDrift,
+    _require_declared_scope,
     evaluate_grant_drift,
 )
 
@@ -149,14 +151,25 @@ def test_grant_drift_without_visible_columns_is_missing() -> None:
 
 
 def test_grant_drift_accepts_generator_of_visible_tables() -> None:
-    """Iterable-контракт: генератор не должен «опустеть» между обращениями."""
+    """Iterable-контракт: генератор не «опустеет» между обращениями (две таблицы)."""
     drift = evaluate_grant_drift(
-        frozenset({"orders"}),
-        [("orders", True, True)],
-        (name for name in ("orders",)),
+        frozenset({"orders", "products"}),
+        [("orders", True, True), ("products", True, True)],
+        (name for name in ("orders", "products")),
         [],
     )
     assert drift.missing_select == ()
+
+
+class TestScopeGuard:
+    """R5/NFR-4: страховка скоупа интроспектора (bite-тест самого guard'а)."""
+
+    def test_foreign_row_is_refused(self) -> None:
+        with pytest.raises(RightsUnavailableError):
+            _require_declared_scope([("foreign",)], frozenset({"orders"}), "комментарии")
+
+    def test_declared_row_passes(self) -> None:
+        _require_declared_scope([("orders",)], frozenset({"orders"}), "комментарии")
 
 
 def test_grant_drift_clean_scope() -> None:
