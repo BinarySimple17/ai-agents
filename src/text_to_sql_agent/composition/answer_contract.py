@@ -40,6 +40,9 @@ API_BOUNDARY_ERROR_MESSAGE = "прогон прерван на границе AP
 # Отказ по capability-check источника (S76/R3): HTTP 503 до слота/LLM/SQL —
 # отдельный код, чтобы клиент/оператор отличал от занятости слота.
 CAPABILITY_FAILED_CODE = "capability_failed"
+# Отказ по свежести снимка каталога (S82/R3): HTTP 503 до слота/LLM/SQL;
+# код отличим от capability_failed и занятости слота.
+SOURCE_CATALOG_UNAVAILABLE_CODE = "source_catalog_unavailable"
 
 
 def build_answer_contract(result: FSMResult) -> dict[str, Any]:

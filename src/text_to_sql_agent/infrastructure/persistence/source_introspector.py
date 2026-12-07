@@ -105,10 +105,19 @@ class SourceGrantDrift:
     `missing_select` — объявленные таблицы без `has_table_privilege(SELECT)`
     или без видимых колонок; `extra_visible` — отношения схемы мира с SELECT
     вне allowlist (контроль-объекты агента исключены). Пустые кортежи — дрейфа нет.
+
+    S82 (ADR-013 §4a.8, R5) добавляет детализацию уже полученных строк пробы —
+    без нового SQL и без изменения контракта ревизии (`snapshot_revision`
+    по-прежнему сериализует только `missing_select`/`extra_visible`):
+    `absent` — объявленные отношения, которых нет в источнике; `no_select` —
+    отношения есть, но без `SELECT`. `missing_select` остаётся объединением —
+    потребители S78/S79 не меняются; reconciliation различает причины.
     """
 
     missing_select: tuple[str, ...] = ()
     extra_visible: tuple[str, ...] = ()
+    absent: tuple[str, ...] = ()
+    no_select: tuple[str, ...] = ()
 
     @property
     def has_drift(self) -> bool:
@@ -141,19 +150,25 @@ def evaluate_grant_drift(
     SELECT, но без видимых колонок (information_schema фильтрует по привилегиям)
     также попадает в `missing_select` — иначе снимок молча терял бы колонки.
     """
-    missing = {
-        str(table).strip().lower()
+    rows = [
+        (str(table).strip().lower(), bool(present), bool(can_select))
         for table, present, can_select in privilege_rows
-        if not (present and can_select)
-    }
+    ]
+    missing = {table for table, present, can_select in rows if not (present and can_select)}
     visible = {str(table).strip().lower() for table in visible_tables}
     missing |= {table for table in declared if table not in visible}
     extras = {
         str(relation).strip().lower() for relation in extra_relations if str(relation).strip()
     }
+    # S82/R5: детализация по тем же строкам — причина «нет в источнике» vs
+    # «нет SELECT» различима для reconciliation; missing_select не меняется.
+    absent = {table for table, present, _ in rows if not present}
+    no_select = {table for table, present, can_select in rows if present and not can_select}
     return SourceGrantDrift(
         missing_select=tuple(sorted(name for name in missing if name)),
         extra_visible=tuple(sorted(extras - set(declared))),
+        absent=tuple(sorted(name for name in absent if name)),
+        no_select=tuple(sorted(name for name in no_select if name)),
     )
 
 

@@ -1,6 +1,10 @@
 # Observability — наблюдаемость Text-to-SQL Agent
 
-- **Статус:** Принято v1.18 (2026-12-07 — S81/BL-067 2.6: `catalog.revision` —
+- **Статус:** Принято v1.19 (2026-12-07 — S82/BL-067 2.7–2.8: события
+  `source_catalog.stale|incomplete|reconciled|unavailable|refused`; счётчик
+  `agent_source_catalog_events_total{event, reason}` (включая cache hit/miss S81);
+  панель `Agent overview` и алерт `AgentSourceCatalogNotReady`; `/readyz` — поле
+  `source_catalog`, блокирующий вердикт → 503; ADR-013 §4a.8). v1.18 (2026-12-07 — S81/BL-067 2.6: `catalog.revision` —
   ревизия текущего снимка (`SnapshotCatalogCache`, control plane под planner-DSN),
   не живой хэш `information_schema`; новые события `source_catalog.cache_hit|miss`
   A-lite (`reason=new|revision_change|partial`, payload — ревизия и счётчики, без
@@ -155,6 +159,14 @@ CLI); логи uvicorn идут в тот же root-handler (uvicorn запус�
   (имя→код), `details` (числа/имена таблиц схемы мира), `failed` (имена FAIL);
   DSN/пароля и текста исключений нет (security §2.1). Событие живёт вне прогона —
   OTel-спан не создаётся (`run is None`), JSON-лог/JSONL — да.
+- **Каталог источника (S81–S82, BL-067 2.6–2.8):** `source_catalog.cache_hit|miss` —
+  A-lite кэш каталога (S81); `source_catalog.reconciled` — INFO при ingest, payload
+  `verdict`, `classes` (имена классов и счётчики, не таблицы); `source_catalog.stale`
+  — WARNING, `reason=age|revision_mismatch`, `age_s`; `source_catalog.incomplete` —
+  WARNING, блокирующие классы; `source_catalog.unavailable` — WARNING, сбой чтения
+  снимка/заголовка (fail-closed); `source_catalog.refused` — WARNING, прогон отклонён
+  гейтом (`reason`). События идут по смене вердикта, не каждый цикл; имён таблиц,
+  DSN, SQL и текстов исключений в payload нет; вне прогона — спана нет (ADR-013 §4a.8).
 - **Guardrails (S51/feat-028):** имя события — `guardrail_block` без суффикса
   (S18 маппит «событие Tracer → инструмент» по имени); запись
   `guardrail_block(injection)` в security §3 — это **категория** payload'а, не имя.
@@ -228,6 +240,7 @@ composition (события «breaker закрыт» в потоке нет). Б
 | `agent_cache_hits_total` | counter | result: hit\|assumption_miss | R-Q5 индикатор |
 | `agent_breaker_open` | gauge | — | R-C4 |
 | `agent_rate_limited_total` | counter | — | экономическая атака |
+| `agent_source_catalog_events_total` | counter | event, reason | свежесть/целостность каталога источника: stale/incomplete/unavailable/refused + cache hit/miss (S81) |
 
 SQL-представления над `query_trace` (`v_metrics_daily`, `v_metrics_per_node`)
 **не выброшены** — это аналитический слой: отчёты по горизонту, eval-сет, сверка
@@ -342,6 +355,7 @@ cause-сигналы — дашборд/тикет, разбор на вехе. 
 | breaker / rate-limit | причина | `agent_breaker_open`, `agent_rate_limited_total` | > N за час | дашборд → разбор R-C4 |
 | overflow / decomposition rate | причина | `query_trace`, логи | вне окон R-D1 | калибровка T1/T2 |
 | ложные cache hit'ы | симптом | `agent_cache_hits_total{result="assumption_miss"}` | > 1% hit'ов (R-Q5) | разбор вопросных допущений clarify (ADR-009 п. 6; близость исключена с v1.2) |
+| каталог источника не готов | причина | `agent_source_catalog_events_total{event="stale"\|"incomplete"\|"unavailable"\|"refused"}` | > 0 (порог снимка — 24 ч) | уведомление → `make ingest-source-catalog`, затем `make index-knowledge` (ADR-013 §4a.8) |
 
 ## 5. Health checks
 
@@ -350,7 +364,9 @@ cause-сигналы — дашборд/тикет, разбор на вехе. 
   отдаёт тот же HTTP-сервер долгоживущего процесса — `agent-api` (построен S50,
   BL-047/ADR-012). С S76 — ещё `capability` (статусы проверок источника): FAIL
   обязательной проверки → 503, UNKNOWN — готовность не блокирует; причины — в
-  трейсе, тело — только статусы. С S54 оба endpoint'а — внутренние: дверь Envoy отвечает на них
+  трейсе, тело — только статусы. С S82 — ещё `source_catalog` (статус и причина;
+  stale/incomplete/missing/unavailable → 503): гейт прогона срабатывает в
+  composition до слота/LLM/SQL, тело — статусы, причина — в событии/трейсе. С S54 оба endpoint'а — внутренние: дверь Envoy отвечает на них
   404, ими пользуются healthcheck контейнера/оркестратора, не браузер. Свои
   healthchecks — у всех контейнеров профиля `gateway` (`frontend` — `/login`,
   `auth` — `/auth/livez`, `agent-api` — `/livez`, `envoy` — `envoy --mode validate`).
@@ -385,5 +401,5 @@ cause-сигналы — дашборд/тикет, разбор на вехе. 
 
 ## Трассировка
 
-Ревизии: v1.15 (S68: Loki + Alloy — централизованные логи, метки project/service/container, retention 14д, дашборд `app-logs`, trace↔logs) · v1.14 (S63: порт скрейпа `agent-api:8000` — инвариант топологии compose, BL-073.1; серии без эмитентов сверены — эмитентов нет до feat-016/кэша) · v1.13 (S62: `degrade.verdict` cause `generator` при исчерпании fuse; список cause +`plan_exhausted`) · v1.11 (S54: скрейп `agent-api:8000`, дверь не публикует `/metrics`) · v1.10 (S18: live-стек ADR-010 v1.4 — OTLP→Jaeger, метрики §2.3 на `agent-api`, JSON-логи, профиль observability, BL-023) · v1.9 (S36: источник /metrics — целевой agent-api, BL-047) · v1.8 (S35: graph.sync) · v1.7 (S33: diagnose.verdict/unavailable) · v1.6 (BL-048/D-041: agent.*/contour ретирены с тул-контуром) · Связанные ADR: ADR-002, ADR-007, **ADR-010** · Канон: hw-01/README.md §6 ·
+Ревизии: v1.19 (S82: события/счётчик каталога источника, гейт свежести, `source_catalog` в `/readyz`) · v1.15 (S68: Loki + Alloy — централизованные логи, метки project/service/container, retention 14д, дашборд `app-logs`, trace↔logs) · v1.14 (S63: порт скрейпа `agent-api:8000` — инвариант топологии compose, BL-073.1; серии без эмитентов сверены — эмитентов нет до feat-016/кэша) · v1.13 (S62: `degrade.verdict` cause `generator` при исчерпании fuse; список cause +`plan_exhausted`) · v1.11 (S54: скрейп `agent-api:8000`, дверь не публикует `/metrics`) · v1.10 (S18: live-стек ADR-010 v1.4 — OTLP→Jaeger, метрики §2.3 на `agent-api`, JSON-логи, профиль observability, BL-023) · v1.9 (S36: источник /metrics — целевой agent-api, BL-047) · v1.8 (S35: graph.sync) · v1.7 (S33: diagnose.verdict/unavailable) · v1.6 (BL-048/D-041: agent.*/contour ретирены с тул-контуром) · Связанные ADR: ADR-002, ADR-007, **ADR-010** · Канон: hw-01/README.md §6 ·
 Хранилище бизнес-трейса: er-data-model.md (`query_trace`) · Аудит S8: er-data-model.md (`agent_audit`) · Пороги: prd.md (NFR-1/2/6/8)

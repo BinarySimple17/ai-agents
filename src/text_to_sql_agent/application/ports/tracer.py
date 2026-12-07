@@ -114,7 +114,23 @@ PAYLOAD_CATALOG_REVISION = "catalog_revision"
 # fresh_tables_count, reason (у miss); без DSN и текстов исключений.
 EVENT_SOURCE_CATALOG_CACHE_HIT = "source_catalog.cache_hit"
 EVENT_SOURCE_CATALOG_CACHE_MISS = "source_catalog.cache_miss"
+# SourceCatalog reconciliation/свежесть (S82/BL-067 2.7–2.8, R7):
+# `reconciled` — INFO на ingest (verdict + счётчики классов); `stale` —
+# WARNING при устаревании (reason: age|revision_mismatch, age_s);
+# `incomplete` — WARNING при блокерах восстановления реестра/снимка
+# (classes: класс→счётчик); `unavailable` — WARNING сбоя заголовка/пробы;
+# `refused` — отказ прогона гейтом (status/reason). Имена таблиц/колонок в
+# payload НЕ уходят — только счётчики (они в reconciliation jsonb); DSN,
+# текстов исключений и комментариев нет.
+EVENT_SOURCE_CATALOG_STALE = "source_catalog.stale"
+EVENT_SOURCE_CATALOG_INCOMPLETE = "source_catalog.incomplete"
+EVENT_SOURCE_CATALOG_RECONCILED = "source_catalog.reconciled"
+EVENT_SOURCE_CATALOG_UNAVAILABLE = "source_catalog.unavailable"
+EVENT_SOURCE_CATALOG_REFUSED = "source_catalog.refused"
 PAYLOAD_REASON = "reason"
+PAYLOAD_STATUS = "status"
+PAYLOAD_AGE_S = "age_s"
+PAYLOAD_CLASSES = "classes"
 PAYLOAD_TABLES_COUNT = "tables_count"
 PAYLOAD_FRESH_TABLES_COUNT = "fresh_tables_count"
 # Capability-check источника (S76/BL-067 1.5, R11): честный статус рубежа 5 на

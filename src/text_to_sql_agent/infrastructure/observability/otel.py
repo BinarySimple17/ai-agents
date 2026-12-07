@@ -66,11 +66,13 @@ from text_to_sql_agent.application.ports.tracer import (
     PAYLOAD_LATENCY_MS,
     PAYLOAD_NODE,
     PAYLOAD_OUTCOME,
+    PAYLOAD_REASON,
     PAYLOAD_ROLE,
     PAYLOAD_ROW_COUNT,
     PAYLOAD_TIMEOUT_S,
     PAYLOAD_TRUNCATED,
     PAYLOAD_TTFT_MS,
+    PAYLOAD_VERDICT,
 )
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.observability.privacy import public_payload
@@ -269,6 +271,13 @@ class OtelTelemetry:
             "agent_rate_limited_total",
             description="Rejected requests due to per-user rate limit",
         )
+        # S82/FR-11: события SourceCatalog (cache hit/miss — долг S81,
+        # reconciled/stale/incomplete/unavailable/refused). Лейблы низкой
+        # кардинальности: event + reason (код/verdict), имена не в метрике.
+        self._source_catalog_events = meter.create_counter(
+            "agent_source_catalog_events_total",
+            description="SourceCatalog cache/reconciliation/freshness events by event and reason",
+        )
         self._breaker_gauge = meter.create_observable_gauge(
             "agent_breaker_open",
             callbacks=[self._observe_breaker],
@@ -362,6 +371,11 @@ class OtelTelemetry:
                 # Событие эмитится ДО прогона (guardrail границы API) — метрика
                 # не зависит от открытого корневого спана.
                 self._rate_limited.add(1)
+                return
+            if event.startswith("source_catalog."):
+                # S82: события каталога живут вне прогона (монитор/ingest/готовность) —
+                # счётчик не должен зависеть от корневого спана.
+                self._record_source_catalog(event, payload)
                 return
             run = self._current_run()
             if run is None:
@@ -568,6 +582,11 @@ class OtelTelemetry:
         if outcome != "ok":
             span.set_status(Status(StatusCode.ERROR, outcome))
         span.end(end_time=end_ns)
+
+    def _record_source_catalog(self, event: str, payload: Mapping[str, Any]) -> None:
+        """Счётчик события SourceCatalog: event + reason (verdict — для ingest)."""
+        reason = str(payload.get(PAYLOAD_REASON) or payload.get(PAYLOAD_VERDICT) or "")
+        self._source_catalog_events.add(1, {"event": event, "reason": reason})
 
     def _record_validator_verdict(self, payload: Mapping[str, Any]) -> None:
         outcome = str(payload.get(PAYLOAD_OUTCOME) or "")

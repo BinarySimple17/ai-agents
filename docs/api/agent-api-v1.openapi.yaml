@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Text-to-SQL Agent API
-  version: 1.4.0
+  version: 1.5.0
   summary: Синхронный HTTP-вход агента (этап V5) — SSE-прогон FSM и служебные маршруты
   description: |
     Контракт `agent-api` v1 (feat-027, S50; BL-047 этап 1, D-045/ADR-012).
@@ -100,7 +100,8 @@ paths:
         Запускает FSM для verified identity. Прогон ограничен FSM-гвардом
         (`fsm_deadline_s`), а не таймаутом HTTP-границы. Порядок: verify
         identity → capability-check источника (FAIL → 503 `capability_failed`,
-        S76/R3) → санитайзер I2 → лимит длины I1 → rate limit per user →
+        S76/R3) → гейт свежести каталога источника (stale/incomplete →
+        503 `source_catalog_unavailable`, S82) → санитайзер I2 → лимит длины I1 → rate limit per user →
         слот прогона → запуск (отказ гварда/пробы не запускает граф и не
         занимает слот). События из sink-трейсера: `status` на входе содержательных
         узлов (`graph.node`), `step` — телеметрия входа/выхода и панелей
@@ -175,9 +176,10 @@ paths:
         `200` + `result{outcome: clarification}` (синтез раннера, S08).
         `403` не используется: отказ не раскрывает существование (security §3).
         Порядок: verify identity → capability-check источника (FAIL → 503,
-        S76/R3) → санитайзер I2 → лимит длины I1 → rate limit per user →
-        владелец сессии (`404`) → слот прогона; отказ гварда/пробы не запускает
-        граф и не читает чекпоинт.
+        S76/R3) → гейт свежести каталога источника (stale/incomplete → 503
+        `source_catalog_unavailable`, S82) → санитайзер I2 → лимит длины I1 →
+        rate limit per user → владелец сессии (`404`) → слот прогона; отказ
+        гварда/пробы/гейта не запускает граф и не читает чекпоинт.
       parameters:
         - name: thread_id
           in: path
@@ -245,12 +247,15 @@ paths:
     get:
       tags: [ops]
       operationId: readiness
-      summary: Готовность — PG, Valkey и capability источника
+      summary: Готовность — PG, Valkey, capability и каталог источника
       description: |
         Зависимости проверяются только здесь, не в `/livez` (observability §5):
         перезапуск не лечит недоступный PG. С S76 — capability источника:
         FAIL обязательной проверки (`capability.status: fail`) — 503; UNKNOWN
-        (в т.ч. сбой пробы) готовность не блокирует. Ответ 503 — не готов.
+        (в т.ч. сбой пробы) готовность не блокирует. С S82 — свежесть каталога
+        источника (`source_catalog.status`): stale/incomplete/missing/unavailable
+        → 503 (`source_catalog_unavailable`); причина — в событии/трейсе, тело —
+        только статусы. Ответ 503 — не готов.
       security: []
       responses:
         "200":
@@ -261,8 +266,9 @@ paths:
                 $ref: "#/components/schemas/Readiness"
         "503":
           description: |
-            Хотя бы одна зависимость недоступна или FAIL обязательной проверки
-            capability источника (S76/R3)
+            Хотя бы одна зависимость недоступна, FAIL обязательной проверки
+            capability источника (S76/R3) или блокирующий вердикт каталога
+            источника (S82, `source_catalog_unavailable`)
           content:
             application/json:
               schema:
@@ -361,7 +367,10 @@ components:
         один прогон на процесс — ADR-012; повторить после `Retry-After`) или
         (б) FAIL обязательной проверки источника (`code: capability_failed`,
         S76/R3 — источник не read-only/без timeout/с лишними грантами; деталь
-        проверки — в операторском трейсе, `capability.fail`).
+        проверки — в операторском трейсе, `capability.fail`) или
+        (в) каталог источника устарел/неполон (`code: source_catalog_unavailable`,
+        S82 — возраст снимка, живая ревизия, блокирующие классы reconciliation;
+        деталь — в событиях `source_catalog.*`).
       headers:
         Retry-After:
           schema: {type: integer}
@@ -379,6 +388,10 @@ components:
               value:
                 code: capability_failed
                 message: источник данных не прошёл проверку безопасности — повторите запрос позже
+            source_catalog_unavailable:
+              value:
+                code: source_catalog_unavailable
+                message: каталог источника данных устарел или недоступен — повторите запрос позже
     RateLimited:
       description: |
         Превышен rate limit per user (token bucket `RATE_LIMIT_USER` в памяти
@@ -723,6 +736,25 @@ components:
               description: |
                 Имена проверок: `read_only`, `write_privileges`, `timeout`,
                 `grants`, `rls`, `role_attributes`, `search_path`
+        source_catalog:
+          type: object
+          additionalProperties: false
+          required: [status]
+          description: |
+            Свежесть каталога источника (S82/BL-067 2.8): только статус и
+            машиночитаемая причина. stale/incomplete/missing/unavailable →
+            `status: not_ready` (503); причина — в событии `source_catalog.*`,
+            не в теле. Имён таблиц и DSN в теле нет.
+          properties:
+            status:
+              type: string
+              enum: [ok, stale, incomplete, missing, unavailable]
+            reason:
+              type: string
+              description: |
+                `age` | `revision_mismatch` | `declared_missing` |
+                `declared_without_select` | `incomplete_attempt` | `empty_registry` |
+                `header_unavailable`
         version:
           type: string
           description: Версия сборки/приложения
@@ -741,4 +773,6 @@ components:
             rls: pass
             role_attributes: pass
             search_path: pass
+        source_catalog:
+          status: ok
         version: "0.1.0"

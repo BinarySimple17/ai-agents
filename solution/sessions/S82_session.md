@@ -1,6 +1,6 @@
 # S82 — BL-067 2.7+2.8: reconciliation, канон, закрытие feat-037
 
-Этап: V6 (выпускная) — волна 2 BL-067, закрывает feat-037 | Владелец: агент | Зависимости: S81 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: V6 (выпускная) — волна 2 BL-067, закрывает feat-037 | Владелец: агент | Зависимости: S81 | Оценка: 1.5 | Статус: ◐ в работе
 Фичи: feat-037 — BL-067 волна 2: SourceCatalog — снимок схемы, ingest, FK-кандидаты, DDL-доки и каталог из снимка; их dependencies уже в passing
 Роль по фиче: закрывает feat-037 — финальная сессия, через make verify-feature
 
@@ -31,7 +31,7 @@ runtime-каталог читаются из снимка, кэш A-lite клю�
 - [ ] `make check` зелёный; `make check-topologies` зелёный; feat-037 `active`
 - [ ] `make ingest-source-catalog` работает; каталог/DDL-доки из снимка; гранты планёра отозваны
 - [ ] eval-baseline с пином ревизии/модели/датасета доступен (вне `hw-06/`)
-- [ ] Сессия СТАРТУЕТ: шапка «◐ в работе», ARCH-GATE резолвлен ДО кода
+- [x] Сессия СТАРТУЕТ: шапка «◐ в работе», ARCH-GATE резолвлен ДО кода
 
 ## Задачи
 
@@ -124,7 +124,7 @@ git diff --name-only | grep '^hw-06/' || echo "hw-06 untouched"
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: ✅ needs-decision → рулинги R1–R8 приняты (architect canon-check 2026-12-07, ADR-013 §4a.8): R1 живая проба revision_mismatch включена (старт + daemon/один прогон CLI/eval), возраст — вторая причина; R2 гейт composition pre-flight (identity → capability → source_catalog → guardrails → слот), без нового порта/узла; R3 отказ 503 фиксированным S9-текстом + `/readyz` 503 и поле `source_catalog`; R4 `SOURCE_SNAPSHOT_MAX_AGE_S=86400` (ge=600, le=604800), решение владельца; R5 `incomplete` — только служебная строка без детей/очереди, `error` не пишется (revision NOT NULL), `extra_visible` — предупреждение, дрейф — информационный класс; R6 `status != complete` на пути ответа недостижим — fail-closed на гейте, вердикт рантайма — реестр не вложен/блокер-класс/revision_mismatch; R7 события `source_catalog.stale|incomplete|reconciled|unavailable` + Prometheus-счётчики/панель/алерт; R8 нового порта нет, проба — вызов интроспектора без нового SQL, `reconciliation` версионирован в ER. Находки: security/diagrams/OpenAPI/runbook-явность — включены в канон.
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)

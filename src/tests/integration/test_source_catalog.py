@@ -26,6 +26,13 @@ from text_to_sql_agent.application.ports.permission_store import (
     RightsUnavailableError,
 )
 from text_to_sql_agent.composition.source_catalog import declared_scopes
+from text_to_sql_agent.composition.source_freshness import (
+    REASON_AGE,
+    REASON_DECLARED_MISSING,
+    REASON_REVISION_MISMATCH,
+    PgSourceFreshnessProbe,
+    SourceFreshnessStatus,
+)
 from text_to_sql_agent.config.settings import load_settings
 from text_to_sql_agent.infrastructure.memory.knowledge_sources import (
     check_declared_references,
@@ -40,6 +47,10 @@ from text_to_sql_agent.infrastructure.persistence.source_introspector import (
     PgSourceIntrospector,
     SourceGrantDrift,
 )
+from text_to_sql_agent.infrastructure.persistence.source_reconciliation import (
+    CLASS_COLUMN_DRIFT,
+    build_reconciliation,
+)
 from text_to_sql_agent.infrastructure.persistence.source_snapshot_reader import (
     PgSourceSnapshotReader,
     SourceSnapshotEmptyError,
@@ -48,11 +59,12 @@ from text_to_sql_agent.infrastructure.persistence.source_snapshot_reader import 
 from text_to_sql_agent.infrastructure.persistence.source_snapshot_writer import (
     _INGEST_LOCK_KEY,
     ACTION_CREATED,
+    ACTION_INCOMPLETE,
     ACTION_NOOP,
     ACTION_REACTIVATED,
     PgSourceSnapshotWriter,
+    SnapshotCandidate,
     SourceIngestAlreadyRunningError,
-    SourceSnapshotIncompleteError,
 )
 
 _SEEDED_TABLES = frozenset(
@@ -508,7 +520,7 @@ def test_ingest_reactivates_historical_revision(
         )
 
 
-def test_ingest_missing_select_refuses_and_keeps_pointer(
+def test_ingest_missing_select_writes_incomplete_and_keeps_pointer(
     planner_dsn: str,
     catalog_dsn: str,
     world_schema: str,
@@ -516,18 +528,41 @@ def test_ingest_missing_select_refuses_and_keeps_pointer(
     ingest_ds_id: str,
     snapshot_writer: PgSourceSnapshotWriter,
 ) -> None:
-    """R4: missing_select непуст — отказ до записи, снимка/указателя нет."""
+    """R5: блокеры — служебная `incomplete`-строка без детей/очереди, указатель не сдвинут."""
     introspection = _snapshot_introspection(planner_dsn, catalog_dsn, world_schema)
     broken = replace(
         introspection,
-        grants=SourceGrantDrift(missing_select=("ghost_table",)),
+        grants=SourceGrantDrift(
+            missing_select=("ghost_table",),
+            absent=("ghost_table",),
+        ),
     )
-    with pytest.raises(SourceSnapshotIncompleteError):
-        snapshot_writer.write(ingest_ds_id, [broken])
+    result = snapshot_writer.write(ingest_ds_id, [broken])[0]
+    assert result.action == ACTION_INCOMPLETE
+    assert result.status == "incomplete"
+    assert result.class_counts["declared_missing"] == 1
     with control_admin_conn.cursor() as cur:
+        row = cur.execute(
+            "SELECT status, is_current, reconciliation FROM agent_source_snapshots "
+            "WHERE ds_id = %s",
+            (ingest_ds_id,),
+        ).fetchall()
+        assert len(row) == 1
+        status, is_current, reconciliation = row[0]
+        assert status == "incomplete"
+        assert is_current is False
+        assert reconciliation["verdict"] == "incomplete"
+        assert reconciliation["classes"]["declared_missing"] == ["ghost_table"]
         assert (
             cur.execute(
-                "SELECT count(*) FROM agent_source_snapshots WHERE ds_id = %s",
+                "SELECT count(*) FROM agent_source_tables WHERE snapshot_id = %s",
+                (result.snapshot_id,),
+            ).fetchone()[0]
+            == 0
+        )
+        assert (
+            cur.execute(
+                "SELECT count(*) FROM agent_fk_candidates WHERE ds_id = %s",
                 (ingest_ds_id,),
             ).fetchone()[0]
             == 0
@@ -882,4 +917,186 @@ def test_snapshot_catalog_empty_snapshot_is_fail_closed(
                 "DELETE FROM agent_source_snapshots WHERE ds_id = %s AND schema_name = %s",
                 (DEFAULT_DS_ID, schema),
             )
+        control_admin_conn.commit()
+
+
+# --- S82/BL-067 2.7–2.8: reconciliation и гейт свежести (обе топологии) ---
+
+
+def test_reconciliation_complete_report_stored_on_snapshot(
+    planner_dsn: str,
+    catalog_dsn: str,
+    world_schema: str,
+    control_admin_conn,
+    ingest_ds_id: str,
+    snapshot_writer: PgSourceSnapshotWriter,
+) -> None:
+    """R5/R8: complete-снимок хранит версионированный отчёт reconciliation."""
+    _, scope = _scope(planner_dsn, world_schema)
+    introspection = _snapshot_introspection(planner_dsn, catalog_dsn, world_schema)
+    report = build_reconciliation(declared=scope.tables, current=introspection, previous=None)
+    result = snapshot_writer.write(
+        ingest_ds_id, [SnapshotCandidate(introspection=introspection, reconciliation=report)]
+    )[0]
+    assert result.action == ACTION_CREATED
+    assert result.status == "complete"
+    row = control_admin_conn.execute(
+        "SELECT status, reconciliation FROM agent_source_snapshots WHERE ds_id = %s",
+        (ingest_ds_id,),
+    ).fetchone()
+    assert row[0] == "complete"
+    assert row[1]["version"] == 1
+    assert row[1]["verdict"] == "complete"
+    assert row[1]["compared_with"] is None
+    assert row[1]["counts"] == {
+        "declared_missing": 0,
+        "declared_without_select": 0,
+        "visible_outside_allowlist": 0,
+        "table_drift": 0,
+        "column_drift": 0,
+        "constraint_drift": 0,
+    }
+
+
+def test_reconciliation_drift_against_previous_snapshot(
+    planner_dsn: str,
+    catalog_dsn: str,
+    world_schema: str,
+    ingest_ds_id: str,
+    snapshot_writer: PgSourceSnapshotWriter,
+) -> None:
+    """R5: дрейф колонок против предыдущего complete — информационный класс."""
+    _, scope = _scope(planner_dsn, world_schema)
+    introspection = _snapshot_introspection(planner_dsn, catalog_dsn, world_schema)
+    snapshot_writer.write(ingest_ds_id, [introspection])
+    previous = PgSourceSnapshotReader(_env("POSTGRES_DSN")).read_current_any(
+        ingest_ds_id, scope.schema_name
+    )
+    assert previous is not None
+    first = introspection.tables[0]
+    changed_column = replace(first.columns[0], data_type="text")
+    changed_first = replace(first, columns=(changed_column, *first.columns[1:]))
+    changed = replace(
+        introspection,
+        tables=(changed_first, *introspection.tables[1:]),
+    )
+    report = build_reconciliation(declared=scope.tables, current=changed, previous=previous)
+    assert report.verdict == "complete"
+    assert report.classes[CLASS_COLUMN_DRIFT]
+    assert report.compared_with == {
+        "snapshot_id": previous.snapshot_id,
+        "revision": previous.revision,
+    }
+
+
+def _freshness_probe(
+    planner_dsn: str, catalog_dsn: str, world_schema: str, *, max_age_s: int = 86400
+) -> PgSourceFreshnessProbe:
+    return PgSourceFreshnessProbe(
+        store=PgPermissionStore(planner_dsn, world_schema=world_schema),
+        reader=PgSnapshotCatalogReader(planner_dsn, world_schema=world_schema),
+        introspector=PgSourceIntrospector(catalog_dsn),
+        world_schema=world_schema,
+        max_age_s=max_age_s,
+    )
+
+
+def test_stale_gate_blocks_old_snapshot_by_age(
+    planner_dsn: str,
+    catalog_dsn: str,
+    world_schema: str,
+    control_admin_conn,
+    snapshot_writer: PgSourceSnapshotWriter,
+) -> None:
+    """R1/R2: возраст на часах БД выше порога → stale/age, гейт блокирует."""
+    introspection = _snapshot_introspection(planner_dsn, catalog_dsn, world_schema)
+    snapshot_writer.write(DEFAULT_DS_ID, [introspection])
+    probe = _freshness_probe(planner_dsn, catalog_dsn, world_schema)
+    assert probe.probe().status is SourceFreshnessStatus.OK
+    with control_admin_conn.cursor() as cur:
+        cur.execute(
+            "UPDATE agent_source_snapshots SET taken_at = now() - interval '2 days' "
+            "WHERE ds_id = %s AND schema_name = %s AND is_current",
+            (DEFAULT_DS_ID, world_schema),
+        )
+    control_admin_conn.commit()
+    try:
+        report = probe.probe()
+        assert report.status is SourceFreshnessStatus.STALE
+        assert report.reason == REASON_AGE
+        assert report.blocks_run()
+    finally:
+        with control_admin_conn.cursor() as cur:
+            cur.execute(
+                "UPDATE agent_source_snapshots SET taken_at = now() "
+                "WHERE ds_id = %s AND schema_name = %s AND is_current",
+                (DEFAULT_DS_ID, world_schema),
+            )
+        control_admin_conn.commit()
+
+
+def test_stale_gate_blocks_revision_mismatch(
+    planner_dsn: str,
+    catalog_dsn: str,
+    world_schema: str,
+    control_admin_conn,
+    snapshot_writer: PgSourceSnapshotWriter,
+) -> None:
+    """R1: живая ревизия мира ≠ ревизия снимка → stale/revision_mismatch."""
+    introspection = _snapshot_introspection(planner_dsn, catalog_dsn, world_schema)
+    snapshot_writer.write(DEFAULT_DS_ID, [introspection])
+    original = control_admin_conn.execute(
+        "SELECT revision FROM agent_source_snapshots "
+        "WHERE ds_id = %s AND schema_name = %s AND is_current",
+        (DEFAULT_DS_ID, world_schema),
+    ).fetchone()[0]
+    with control_admin_conn.cursor() as cur:
+        cur.execute(
+            "UPDATE agent_source_snapshots SET revision = 'v1:s82-forced-mismatch' "
+            "WHERE ds_id = %s AND schema_name = %s AND is_current",
+            (DEFAULT_DS_ID, world_schema),
+        )
+    control_admin_conn.commit()
+    try:
+        report = _freshness_probe(planner_dsn, catalog_dsn, world_schema).probe()
+        assert report.status is SourceFreshnessStatus.STALE
+        assert report.reason == REASON_REVISION_MISMATCH
+        assert report.blocks_run()
+    finally:
+        with control_admin_conn.cursor() as cur:
+            cur.execute(
+                "UPDATE agent_source_snapshots SET revision = %s "
+                "WHERE ds_id = %s AND schema_name = %s AND is_current",
+                (original, DEFAULT_DS_ID, world_schema),
+            )
+        control_admin_conn.commit()
+
+
+def test_stale_gate_blocks_declared_table_missing_from_snapshot(
+    planner_dsn: str,
+    catalog_dsn: str,
+    world_schema: str,
+    control_admin_conn,
+    snapshot_writer: PgSourceSnapshotWriter,
+) -> None:
+    """R6: реестр не вложен в таблицы снимка → incomplete/declared_missing."""
+    introspection = _snapshot_introspection(planner_dsn, catalog_dsn, world_schema)
+    snapshot_writer.write(DEFAULT_DS_ID, [introspection])
+    ghost = f"s82_ghost_{uuid.uuid4().hex[:8]}"
+    with control_admin_conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO agent_data_sources (table_name, ds_id, protocol, conn_ref, schema_name) "
+            "VALUES (%s, %s, 'sql', 'AGENT_RO_DSN', %s)",
+            (ghost, DEFAULT_DS_ID, world_schema),
+        )
+    control_admin_conn.commit()
+    try:
+        report = _freshness_probe(planner_dsn, catalog_dsn, world_schema).probe()
+        assert report.status is SourceFreshnessStatus.INCOMPLETE
+        assert report.reason == REASON_DECLARED_MISSING
+        assert report.classes == {REASON_DECLARED_MISSING: 1}
+        assert report.blocks_run()
+    finally:
+        with control_admin_conn.cursor() as cur:
+            cur.execute("DELETE FROM agent_data_sources WHERE table_name = %s", (ghost,))
         control_admin_conn.commit()

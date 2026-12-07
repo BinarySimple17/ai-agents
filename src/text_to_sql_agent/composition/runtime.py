@@ -72,6 +72,8 @@ def build_cli_process(*, console_trace: bool) -> tuple[Container, OtelTelemetry]
     # Capability-check (S76/R2): CLI — один синхронный прогон без потока;
     # гейт прогона читает последний отчёт в `_run_fsm`.
     container.capability_monitor.refresh_if_enabled()
+    # Свежесть снимка (S82/R2): тот же режим «один прогон» перед FSM.
+    container.source_freshness_monitor.refresh_once()
     return container, observability.telemetry
 
 
@@ -99,6 +101,9 @@ def build_eval_process() -> EvalEnvironment:
     # Capability-check (S76/R2/R3): eval — один прогон на старте; FAIL гейтит
     # весь набор (источник не read-only/без timeout — прогон бессмыслен и опасен).
     container.capability_monitor.refresh_if_enabled()
+    # Свежесть снимка каталога (S82/R2): устаревший/неполный снимок гейтит
+    # набор до LLM/SQL тем же правилом, что /ask и CLI.
+    container.source_freshness_monitor.refresh_once()
     return EvalEnvironment(
         container=container,
         dev_tokens=settings.dev_token_map,
@@ -153,6 +158,12 @@ class AppRuntime:
         capability_monitor = getattr(container, "capability_monitor", None)
         if capability_monitor is not None:
             capability_monitor.start()
+        # Свежесть снимка каталога (S82/R1/R2): синхронный первый прогон +
+        # daemon-цикл; выключателя нет — инвариант пути ответа. Сбой заголовка
+        # даёт UNAVAILABLE (гейт блокирует), сбой живой пробы — fail-open.
+        source_freshness_monitor = getattr(container, "source_freshness_monitor", None)
+        if source_freshness_monitor is not None:
+            source_freshness_monitor.start()
         return cls(
             settings=settings,
             container=container,
@@ -255,12 +266,38 @@ class AppRuntime:
             }
             if report.overall is CapabilityStatus.FAIL:
                 body["status"] = "not_ready"
+        # S82/R3: статус свежести снимка каталога — отдельным полем; stale/
+        # incomplete/missing/unavailable — `not_ready` (503), /livez не трогаем.
+        freshness = self._source_freshness_monitor()
+        freshness_report = freshness.latest if freshness is not None else None
+        if freshness_report is not None:
+            source_catalog = {"status": freshness_report.status.value}
+            if freshness_report.reason is not None:
+                source_catalog["reason"] = freshness_report.reason
+            body["source_catalog"] = source_catalog
+            if freshness_report.blocks_run():
+                body["status"] = "not_ready"
         return body
 
     def capability_blocked(self) -> bool:
         """Гейт прогонов (S76/R3): FAIL обязательной проверки источника."""
         monitor = self._capability_monitor()
         return bool(monitor is not None and monitor.blocks_run())
+
+    def snapshot_blocked(self) -> bool:
+        """Гейт прогонов (S82/R2/R3): stale/incomplete/missing/unavailable снимка."""
+        monitor = self._source_freshness_monitor()
+        return bool(monitor is not None and monitor.blocks_run())
+
+    def record_source_catalog_refusal(self) -> None:
+        """Событие отказа гейта (S82/R7) — статус/причина, без имён и DSN."""
+        monitor = self._source_freshness_monitor()
+        if monitor is not None:
+            monitor.record_refusal()
+
+    def _source_freshness_monitor(self) -> Any:
+        """Монитор — атрибут контейнера; у фейков тестов его может не быть."""
+        return getattr(self.container, "source_freshness_monitor", None)
 
     def _capability_monitor(self) -> Any:
         """Монитор — атрибут контейнера; у фейков тестов его может не быть."""
@@ -279,6 +316,9 @@ class AppRuntime:
         monitor = self._capability_monitor()
         if monitor is not None:
             monitor.stop()
+        freshness = self._source_freshness_monitor()
+        if freshness is not None:
+            freshness.stop()
         close = getattr(self.container, "close", None)
         if callable(close):
             close()

@@ -1,6 +1,6 @@
 # ADR-013 — Разделение control plane / data plane: топология двух БД принята, реализация — после ДЗ-06
 
-- **Статус:** Принято (2026-12-02; решение владельца — рулинги R1–R11 по research S44, 2026-12-01); v1.8 (2026-12-07, S81/BL-067 2.6) — runtime-каталог из снимка (`SnapshotCatalogCache`, A-lite по ревизии), удаление live-адаптеров A′, интроспекция под `agent_ro`, отзыв грантов планёра `biz_0002_revoke_planner_grants`, `AGENT_CATALOG_DSN` удалён, рулинги R1–R6 в §4a.7; v1.7 (2026-12-07, S80/BL-067 2.5) — DDL-доки из текущего снимка (`source_snapshot_reader`, рендер в `knowledge_sources`, сид описаний `ctrl_0006_desc_seed`), рулинги R1–R6 в §4a.6; v1.6 (2026-12-07, S79/BL-067 2.3+2.4) — ingest-снимок (`v1:`+sha256, идемпотентность no-op/ре-активация/новая строка) и очередь FK-кандидатов `agent_fk_candidates` (`ctrl_0005`), рулинги R1–R5 в §4a.5; v1.5 (2026-12-07, S78/BL-067 2.2) — интроспекция источника со скоупом и GRANT-дрейф (`PgSourceIntrospector`, резолв `conn_ref` в composition), рулинги R1–R6 в §4a.4; v1.4 (2026-12-07, S77/BL-067 2.1) — снимок каталога источника в control plane (`ctrl_0003_source_snapshot`, уточнение `ctrl_0004_source_fk_check`), рулинги R1–R5 в §4a.3; v1.3 (2026-12-06, S76/BL-067 1.5) — capability-check источника: декларативные пробы, FAIL = `/readyz` 503 + отказ прогона S9, рулинги R1–R11 в §4a.2; v1.2 (2026-12-06, S75/BL-067 1.4) — второй PG и split-профиль, канал каталога `AGENT_CATALOG_DSN`, обе топологии в тестах; v1.1 (2026-12-06) — §4a: переходный режим и cutover
+- **Статус:** Принято (2026-12-02; решение владельца — рулинги R1–R11 по research S44, 2026-12-01); v1.9 (2026-12-07, S82/BL-067 2.7–2.8) — reconciliation «объявлено/физика/гранты» (`reconciliation` jsonb, `incomplete`-строки), гейт свежести снимка (возраст + живая ревизия `revision_mismatch`), `SOURCE_SNAPSHOT_MAX_AGE_S`, события/метрики, рулинги R1–R8 в §4a.8; v1.8 (2026-12-07, S81/BL-067 2.6) — runtime-каталог из снимка (`SnapshotCatalogCache`, A-lite по ревизии), удаление live-адаптеров A′, интроспекция под `agent_ro`, отзыв грантов планёра `biz_0002_revoke_planner_grants`, `AGENT_CATALOG_DSN` удалён, рулинги R1–R6 в §4a.7; v1.7 (2026-12-07, S80/BL-067 2.5) — DDL-доки из текущего снимка (`source_snapshot_reader`, рендер в `knowledge_sources`, сид описаний `ctrl_0006_desc_seed`), рулинги R1–R6 в §4a.6; v1.6 (2026-12-07, S79/BL-067 2.3+2.4) — ingest-снимок (`v1:`+sha256, идемпотентность no-op/ре-активация/новая строка) и очередь FK-кандидатов `agent_fk_candidates` (`ctrl_0005`), рулинги R1–R5 в §4a.5; v1.5 (2026-12-07, S78/BL-067 2.2) — интроспекция источника со скоупом и GRANT-дрейф (`PgSourceIntrospector`, резолв `conn_ref` в composition), рулинги R1–R6 в §4a.4; v1.4 (2026-12-07, S77/BL-067 2.1) — снимок каталога источника в control plane (`ctrl_0003_source_snapshot`, уточнение `ctrl_0004_source_fk_check`), рулинги R1–R5 в §4a.3; v1.3 (2026-12-06, S76/BL-067 1.5) — capability-check источника: декларативные пробы, FAIL = `/readyz` 503 + отказ прогона S9, рулинги R1–R11 в §4a.2; v1.2 (2026-12-06, S75/BL-067 1.4) — второй PG и split-профиль, канал каталога `AGENT_CATALOG_DSN`, обе топологии в тестах; v1.1 (2026-12-06) — §4a: переходный режим и cutover
 - **Требования prd.md:** §3 (сегодня одна БД — не-цель №1 снимается суперсессией при реализации, R10), FR-6 (RBAC/рубежи), FR-13 (кэш вопросов); `.docs/hw-list.md` ДЗ-06 (дедлайн 17.01.2027)
 - **Связанные документы:** [solution/research/db-separation.md](../../solution/research/db-separation.md) — SoT исследования (факты F1–F9, гипотезы H1–H10, инварианты, волны 0–3, рулинги R1–R11, «сейчас»-список §10.1); ADR-003 (§2/§4 — одна БД: **в силе до реализации**, §4.6 здесь); ADR-005 (§4 — DSN-карта, роль исполнителя); ADR-011 (прецедент «решение сейчас — реализация позже»; `SourceCatalog` — импорт метаданных волны 2); BL-067 (трекер волн); security §2.1 (второй замок read-only — S45); docs/nvidia-report.md (I-7 — eval-фикстуры; I-1 — CI-пробы)
 - **Контекст принятия:** research S44 (read-only, отчёт — SoT) сверил код, миграции и канон: объекты агента и бизнес-таблицы живут в одной БД и одной истории миграций (4 из 10 миграций касаются data plane). Владелец принял топологию разделения и порядок реализации (R1, R6 — 2026-12-01) с двухшаговым каноном (R10): решение фиксируется сейчас, чтобы ближайшие сессии не переделывали ядро мимо принятой топологии, а канон текущей реализации не начал описывать два инстанса при одном в коде.
@@ -189,14 +189,14 @@ GRANT — поправка владельца к R5), молчаливое ос�
   строки `ds_id+schema_name`), не FK: у реестра нет ключа `(ds_id, schema_name)` (V3).
 - **R2 — текущий снимок и retention.** Указатель — флаг `is_current` + partial unique
   `(ds_id, schema_name)`; текущим может быть только `complete` (CHECK); снимки хранятся
-  все (append-only: S82 сравнивает дрейф с предыдущим), прунинг — не в V6.
+  все (append-only: S82 сравнивает дрейф с предыдущим, §4a.8), прунинг — не в V6.
 - **R3 — кураторские описания.** `agent_source_descriptions` — без `snapshot_id`,
   переживают ingest; уникальность — два partial unique (NULL в PG не уникален: обычный
   PK/UNIQUE допустил бы дубли описания таблицы); писатель — куратор/сервисный DSN,
   ingest не пишет и не удаляет.
 - **R4 — гранты.** `agent_planner` — только SELECT на snapshots/tables/columns/
-  descriptions; `agent_source_constraints` planner не грантована (нужна офлайн-докам/
-  ревью S80/S82); запись — сервисный DSN `POSTGRES_DSN` (прецедент W1 S06);
+  descriptions; `agent_source_constraints` planner не грантована (нужна офлайн-докам
+  S80 и reconciliation S82, §4a.8); запись — сервисный DSN `POSTGRES_DSN` (прецедент W1 S06);
   downgrade снимает гранты вместе с объектами.
 - **R5 — DDL.** CHECK на `status`, `p|u|f|c`, referential actions (`a|r|c|n|d`);
   `text[]` сохраняют порядок ключа (валидирует ingest S79); `revision` — непустой
@@ -223,7 +223,8 @@ GRANT — поправка владельца к R5), молчаливое ос�
   `agent_data_sources`, тот же planner-канал control plane), группировка
   `(conn_ref, schema_name)` — в composition. Схема — декларация реестра;
   `Settings.world_schema` её не подменяет (runtime-истина до 2.6), расхождение —
-  сигнал reconciliation S82. Пустой скоуп — `EmptySourceScopeError`, не «пустой мир».
+  fail-closed сигнал reconciliation S82 (§4a.8). Пустой скоуп — `EmptySourceScopeError`,
+  не «пустой мир».
 - **R3 — `conn_ref`.** Резолвится только composition по явному allowlist
   `{AGENT_RO_DSN}` (S81/R3: канал каталога удалён): allowlist — проверка членства,
   не резолв произвольного имени env в DSN (строка реестра не перенаправляет
@@ -273,7 +274,7 @@ GRANT — поправка владельца к R5), молчаливое ос�
   и при GRANT-дрейфе, хотя гранты в снимке не хранятся. Не входят `snapshot_id`/
   `taken_at`/`status`/`is_current`/`reconciliation`. Коллекции сортируются в Python
   (код-поинты, не SQL-коллация); массивы ключа — в исходном порядке; `None ≠ ''`.
-  Функция чистая, рядом с DTO; её же зовёт проба устаревания S82; live-адаптер
+  Функция чистая, рядом с DTO; её же зовёт проба устаревания S82 (§4a.8); live-адаптер
   A′ `PgCatalogRevision` удалён в S81/R2 — ревизия снимка стала ключом A-lite.
 - **R2 — идемпотентность.** SELECT по `(ds_id, schema_name, revision)` среди
   `complete` под `pg_try_advisory_xact_lock` (занят — отказ без ожидания). Три
@@ -301,7 +302,8 @@ GRANT — поправка владельца к R5), молчаливое ос�
   интроспекции завершаются до транзакции записи. Одна транзакция control на все
   скоупы. `missing_select` непуст или сбой — откат, код выхода ≠ 0, указатель не
   двигается (текущим не станет снимок без объявленной таблицы); `extra_visible` —
-  в вывод. Ошибки — только sqlstate. Строки `incomplete/error` заводит S82.
+  в вывод. Ошибки — только sqlstate. S82 заводит служебные `incomplete`-строки;
+  `error` не пишется — при сбое интроспекции ревизии нет, а `revision NOT NULL` (§4a.8).
 - **R5 — слои и канон.** `apps` → `composition` → `infrastructure` (ошибки и
   константы ре-экспортируются из composition — F1 S30); нового порта нет
   (прецеденты S76/R1, S78/R2); миграция одна, в control-истории, business-история
@@ -354,7 +356,7 @@ GRANT — поправка владельца к R5), молчаливое ос�
   `ctrl_0003`); `agent_source_constraints` не читается (не грантован), сервисный
   `POSTGRES_DSN` в runtime не расширяется. Ключ снимка —
   `(DEFAULT_DS_ID, Settings.world_schema)`; расхождение с реестром — fail-closed,
-  сигнал reconciliation S82.
+  сигнал reconciliation S82 (§4a.8).
 - **R3 — интроспекция под `agent_ro`, `AGENT_CATALOG_DSN` удалён.** Пин канала
   каталога (S78 R3) истёк: контракт внешнего источника даёт только роль
   исполнителя (§4.4). `INTROSPECTION_CONN_REFS={AGENT_RO_DSN}`,
@@ -365,7 +367,7 @@ GRANT — поправка владельца к R5), молчаливое ос�
   исполнитель: `missing_select` = объявленная таблица, которую `agent_ro` не
   читает (совпадает с FAIL capability-check); `extra_visible` = видимое
   исполнителю сверх allowlist. GRANT-дрейф → новый ingest → новая ревизия → новый
-  ключ кэша; отдельного сигнала устаревания снимка в S81 нет (S82).
+  ключ кэша; отдельного сигнала устаревания снимка в S81 нет — добавлен §4a.8.
 - **R5 — A-lite.** In-process кэш `{revision: {table: cols}}` в
   `infrastructure/persistence/snapshot_columns_catalog.py`; на каждый вызов читается
   текущая ревизия, смена — сброс. Негативного кэша нет (отсутствие не
@@ -374,10 +376,57 @@ GRANT — поправка владельца к R5), молчаливое ос�
   ADR-009 (кэш вопросов) не затронут.
 - **R6 — события.** `source_catalog.cache_hit|miss` (`reason=new|revision_change|
   partial`), payload — ревизия и счётчики, без DSN/текстов исключений;
-  Prometheus-счётчики и дашборды — S82 (FR-11).
+  Prometheus-счётчики и дашборды реализованы S82 (§4a.8, FR-11).
 - **Миграция 2.6.** `biz_0002_revoke_planner_grants`: `REVOKE SELECT` на 7
   бизнес-таблицах у `agent_planner`, обратимый `downgrade` (re-GRANT); применённые
   миграции не правятся (D-028). ER не меняется (DCL).
+
+### 4a.8. Рулинги S82 — reconciliation и гейт свежести снимка (волна 2, 2.7–2.8)
+
+Реализация 2.7–2.8 — `infrastructure/persistence/source_reconciliation.py`
+(`build_reconciliation`, `ReconciliationReport`), `composition/source_freshness.py`
+(`PgSourceFreshnessProbe`, `SourceFreshnessMonitor`); писатель принимает
+`SnapshotCandidate`, состояние снимка для гейта — `SnapshotState`; диагностика —
+`make reconcile-source-catalog`:
+
+- **R1 — устаревание содержательное.** Две причины: возраст (`taken_at` на часах БД
+  > `SOURCE_SNAPSHOT_MAX_AGE_S`) и `revision_mismatch` — живая ревизия
+  `snapshot_revision(PgSourceIntrospector.introspect())` под `agent_ro` против ревизии
+  снимка. Проба — синхронно на старте + daemon-цикл (ритм capability-check S76);
+  CLI/eval — один прогон; `capability_check_enabled` на неё не распространяется.
+  Возраст — вторая причина, не единственный механизм: TTL не должен давать слепое окно.
+- **R2 — гейт composition, без нового порта/узла.** Pre-flight порядок: identity →
+  capability → source_catalog → guardrails → слот. Чтение заголовка/реестра —
+  fail-closed (`unavailable` блокирует); сбой самой живой пробы — fail-open
+  (`unknown`), как UNKNOWN capability-check (S76/R3).
+- **R3 — отказ и readyz.** Фиксированный S9-текст (`SOURCE_CATALOG_UNAVAILABLE_MESSAGE`),
+  HTTP 503 `source_catalog_unavailable` на `/ask` и `/resume` до слота; `/readyz` —
+  503 + поле `source_catalog: {status, reason?}`; `/livez` не трогаем.
+- **R4 — Settings.** `source_snapshot_max_age_s: int = 86400` (ge=600, le=604800):
+  24 ч — ритм ручного ingest; низ 10 мин — не меньше цепочки ingest → index →
+  smoke/eval; верх 7 сут — большее значение равно отключению гейта конфигом
+  (решение владельца 2026-12-07).
+- **R5 — incomplete-строки.** Блокеры (`declared_missing`, `declared_without_select`) →
+  служебная строка `incomplete` без tables/columns/constraints и без FK-очереди,
+  `is_current=false`, указатель не двигается; `error` не пишется — при сбое
+  интроспекции ревизии нет, а `revision NOT NULL`. `extra_visible` — предупреждение,
+  дрейф колонок/типов/ограничений — информационный класс (новая ревизия). База
+  дрейфа — предыдущий `complete`-снимок (не последняя строка по `taken_at`).
+  `SourceGrantDrift` дополнен `absent`/`no_select` по тем же строкам пробы; контракт
+  `snapshot_revision` не менялся.
+- **R6 — рантайм-вердикт.** `current` всегда `complete` (CHECK `ctrl_0003`), поэтому
+  «status != complete на пути ответа» недостижим; блокируют: реестр не вложен в
+  таблицы снимка, блокирующие классы `reconciliation` текущего снимка, более новый
+  `incomplete`-снимок, `revision_mismatch`, возраст. Имена таблиц в события не уходят.
+- **R7 — события и метрики.** `source_catalog.stale{reason, age_s}`,
+  `source_catalog.incomplete{classes}`, `source_catalog.reconciled{verdict, classes}`,
+  `source_catalog.unavailable`, `source_catalog.refused` — WARNING/INFO по смене
+  вердикта, не каждый цикл; счётчик `agent_source_catalog_events_total{event, reason}`
+  (включая cache hit/miss S81), панель `agent-overview`, алерт.
+- **R8 — порт и проба.** Нового порта нет: оркестрация — composition, живая проба —
+  существующий `PgSourceIntrospector` без нового SQL; диагностическая команда —
+  read-only. `reconciliation` — версионированный JSONB (`version`, `verdict`,
+  `compared_with`, `classes`, `counts`); DDL не менялся (поле зарезервировано S77).
 
 ## 5. Последствия
 
@@ -394,6 +443,13 @@ GRANT — поправка владельца к R5), молчаливое ос�
 - Период «решение ≠ код»: два инстанса канона до волн; снимается суперсессиями §8.2
   тем же коммитом, что код волн.
 - Окно реализации зависит от даты заморозки ДЗ-06 — при сдвиге пересчитывается (revisit).
+- **Ingest — обязательный шаг эксплуатации (S82):** снимок устаревает по определению;
+  без `make ingest-source-catalog` (и `make index-knowledge` для DDL-доков) путь ответа
+  fail-closed (`source_catalog_unavailable`). Это осознанная цена «не отвечаем по
+  старой схеме»; runbook — onboarding-kit §5, smoke выполняет ingest до прогона.
+- **Живая проба — дополнительная нагрузка на источник:** периодическая интроспекция
+  метаданных под `agent_ro` (тот же ритм, что capability-check) и только скоуп реестра;
+  бизнес-строк/PII нет.
 
 **Revisit-триггеры:**
 
@@ -428,6 +484,10 @@ GRANT — поправка владельца к R5), молчаливое ос�
 - **v1.6 (2026-12-07):** §4a.5 — рулинги S79 (ingest-снимок `v1:`+sha256, идемпотентность
   no-op/ре-активация/новая строка, очередь `agent_fk_candidates`, `ctrl_0005`, писатель
   `POSTGRES_DSN`; ER v1.18, ADR-006 §4.4, security §2.1).
+- **v1.9 (2026-12-07):** §4a.8 — рулинги S82 (reconciliation «объявлено/физика/гранты»,
+  `incomplete`-строки, гейт свежести возраст + `revision_mismatch`, Settings-порог,
+  события/метрики); §4.3/§5 — слепое окно TTL и обязательность ingest; ER v1.20,
+  security §2.1, observability §2.2/§2.3.
 - **v1.7 (2026-12-07):** §4a.6 — рулинги S80 (DDL-доки из текущего снимка,
   `source_snapshot_reader`, сид `ctrl_0006_desc_seed`, `make check-topologies`);
   ER v1.19, model-card §3, Makefile.

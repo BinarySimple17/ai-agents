@@ -41,6 +41,10 @@ from text_to_sql_agent.application.services.validate_sql_service import Validate
 from text_to_sql_agent.application.use_cases.answer_question import AnswerQuestion
 from text_to_sql_agent.composition.capability import CapabilityMonitor, CapabilityProbe
 from text_to_sql_agent.composition.graph_sync_runner import GraphSyncRunner
+from text_to_sql_agent.composition.source_freshness import (
+    PgSourceFreshnessProbe,
+    SourceFreshnessMonitor,
+)
 from text_to_sql_agent.composition.trace_finalizer_runner import (
     RunFinalizer,
     TraceFinalizerRunner,
@@ -69,6 +73,7 @@ from text_to_sql_agent.infrastructure.persistence.snapshot_columns_catalog impor
     PgSnapshotCatalogReader,
     SnapshotCatalogCache,
 )
+from text_to_sql_agent.infrastructure.persistence.source_introspector import PgSourceIntrospector
 from text_to_sql_agent.infrastructure.token_budget import TokenBudgetGuard
 from text_to_sql_agent.orchestration.interrupt_gate import LangGraphInterruptGate
 from text_to_sql_agent.orchestration.routing import FSMGuardCaps
@@ -108,6 +113,9 @@ class Container:
     # адаптер (data-канал), координатор — composition (поток/события/гейт)
     capability_probe: CapabilityProbe
     capability_monitor: CapabilityMonitor
+    # S82/BL-067 2.8: свежесть снимка каталога — тот же шов composition, гейт
+    # прогона/readyz до LLM/SQL (R2/R3); старт/остановка — AppRuntime.
+    source_freshness_monitor: SourceFreshnessMonitor
     resolve_access_service: ResolveAccessService
     # Писатель трейса (S49/feat-026, BL-021): None — DB-канал выключен Settings;
     # присутствие наружу — тесты wiring/интеграционные проверки
@@ -329,16 +337,32 @@ def build_container(
     # Каталог и ревизия мира (S81/BL-067 2.6, R1/R2/R5): единственный источник —
     # текущий снимок control plane под planner-DSN (SELECT на agent_source_* уже
     # грантован); A-lite кэш по ревизии снимка — один экземпляр на оба порта.
-    snapshot_catalog = SnapshotCatalogCache(
-        PgSnapshotCatalogReader(
-            settings.agent_planner_dsn.get_secret_value(),
-            world_schema=settings.world_schema,
-            ds_id=DEFAULT_DS_ID,
-        ),
-        tracer=tracer,
+    snapshot_reader = PgSnapshotCatalogReader(
+        settings.agent_planner_dsn.get_secret_value(),
+        world_schema=settings.world_schema,
+        ds_id=DEFAULT_DS_ID,
     )
+    snapshot_catalog = SnapshotCatalogCache(snapshot_reader, tracer=tracer)
     catalog_revision = catalog_revision or snapshot_catalog
     columns_catalog = columns_catalog or snapshot_catalog
+    # Свежесть снимка каталога (S82/BL-067 2.8, R1/R2/R6): тот же planner-канал
+    # для заголовка/реестра и интроспектор S78 под agent_ro для живой ревизии;
+    # порог — Settings, ритм — тот же, что capability-check (метаданные/права).
+    source_freshness_monitor = SourceFreshnessMonitor(
+        PgSourceFreshnessProbe(
+            store=permission_store,
+            reader=snapshot_reader,
+            introspector=PgSourceIntrospector(
+                settings.agent_ro_dsn.get_secret_value(),
+                statement_timeout_s=settings.capability_check_timeout_s,
+            ),
+            world_schema=settings.world_schema,
+            max_age_s=settings.source_snapshot_max_age_s,
+            ds_id=DEFAULT_DS_ID,
+        ),
+        tracer,
+        interval_s=settings.capability_check_interval_s,
+    )
     # Capability-check (S76/BL-067 1.5, R1/R6): data-канал — agent_ro, allowlist —
     # реестр на control (planner); проба «как видит исполнитель», не сервисный DSN.
     capability_probe = capability_probe or PgCapabilityProbe(
@@ -500,6 +524,7 @@ def build_container(
         columns_catalog=columns_catalog,
         capability_probe=capability_probe,
         capability_monitor=capability_monitor,
+        source_freshness_monitor=source_freshness_monitor,
         resolve_access_service=resolve_access_service,
         checkpointer=checkpointer,
         fsm_runner=fsm_runner,

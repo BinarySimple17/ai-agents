@@ -34,6 +34,7 @@ from text_to_sql_agent.infrastructure.persistence.source_introspector import (
 )
 from text_to_sql_agent.infrastructure.persistence.source_snapshot_writer import (
     ACTION_CREATED,
+    ACTION_INCOMPLETE,
     ACTION_NOOP,
     ACTION_REACTIVATED,
     SnapshotWriteResult,
@@ -225,7 +226,12 @@ def test_action_constants_match_result_literal() -> None:
     action_type = next(
         field.type for field in fields(SnapshotWriteResult) if field.name == "action"
     )
-    assert set(get_args(action_type)) == {ACTION_CREATED, ACTION_REACTIVATED, ACTION_NOOP}
+    assert set(get_args(action_type)) == {
+        ACTION_CREATED,
+        ACTION_REACTIVATED,
+        ACTION_NOOP,
+        ACTION_INCOMPLETE,
+    }
 
 
 # --- S81/BL-067 2.6: A-lite кэш по ревизии снимка (R5/R6) ---

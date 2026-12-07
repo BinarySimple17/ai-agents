@@ -389,6 +389,14 @@ class Settings(BaseSettings):
     # `close()` дольше connect_timeout (R5).
     capability_check_timeout_s: float = Field(default=5.0, gt=0, le=30)
 
+    # --- Свежесть снимка каталога источника (S82/BL-067 2.7–2.8; ADR-013 §4a.8, R4) ---
+    # Снимок старше порога — pre-flight отказ до LLM/SQL (не «продолжим на старом»,
+    # ADR-013 §4.3/R5). 86400 s (24 ч) — ритм ручного ingest на демо/eval-стенде;
+    # низ 600 s (10 мин) — не меньше цепочки ingest → index → smoke/eval, иначе
+    # гейт ломает штатный прогон; верх 604800 s (7 сут) — большее значение равно
+    # отключению гейта конфигом (R4 canon-check S82, решение владельца 2026-12-07).
+    source_snapshot_max_age_s: int = Field(default=86400, ge=600, le=604800)
+
     # --- Neo4j (граф связей, ADR-003) ---
     neo4j_uri: str
     neo4j_user: str

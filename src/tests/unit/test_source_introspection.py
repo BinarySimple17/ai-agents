@@ -146,6 +146,17 @@ def test_grant_drift_absent_relation_is_missing_not_extra() -> None:
     drift = evaluate_grant_drift(frozenset({"orders"}), [("orders", False, False)], set(), [])
     assert drift.missing_select == ("orders",)
     assert drift.extra_visible == ()
+    # S82/R5: причина различима — отношения нет в источнике.
+    assert drift.absent == ("orders",)
+    assert drift.no_select == ()
+
+
+def test_grant_drift_no_select_is_distinguished_from_absent() -> None:
+    """S82/R5: отношение есть, но SELECT отозван — другой класс для reconciliation."""
+    drift = evaluate_grant_drift(frozenset({"orders"}), [("orders", True, False)], set(), [])
+    assert drift.missing_select == ("orders",)
+    assert drift.absent == ()
+    assert drift.no_select == ("orders",)
 
 
 def test_grant_drift_without_visible_columns_is_missing() -> None:

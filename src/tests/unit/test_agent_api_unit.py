@@ -19,7 +19,10 @@ import apps.agent_api as agent_api_module
 from apps.agent_api import _start_run, create_app
 from tests.unit.fakes import RecordingTracer
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
-from text_to_sql_agent.application.services.s9_messages import CAPABILITY_FAILED_MESSAGE
+from text_to_sql_agent.application.services.s9_messages import (
+    CAPABILITY_FAILED_MESSAGE,
+    SOURCE_CATALOG_UNAVAILABLE_MESSAGE,
+)
 from text_to_sql_agent.application.use_cases.answer_question import FSMResult
 from text_to_sql_agent.composition.capability import CapabilityMonitor
 from text_to_sql_agent.composition.runtime import AppRuntime
@@ -772,6 +775,49 @@ def test_ask_blocked_by_capability_fail_refuses_before_graph(tmp_path) -> None:
     # Слот не занят отказом: следующий прогон может стартовать
     assert runtime.try_acquire_run() is True
     runtime.release_run()
+
+
+class _FakeFreshnessMonitor:
+    """Двойник монитора свежести снимка (S82/R2): вердикт и запись отказа."""
+
+    def __init__(self, blocked: bool) -> None:
+        self._blocked = blocked
+        self.refusals = 0
+        self.latest = None
+
+    def blocks_run(self) -> bool:
+        return self._blocked
+
+    def record_refusal(self) -> None:
+        self.refusals += 1
+
+
+def test_ask_blocked_by_stale_snapshot_refuses_before_slot(tmp_path) -> None:
+    """S82/R2/R3: stale/incomplete снимок — 503 source_catalog_unavailable до слота."""
+    runtime, container = _runtime(tmp_path, [_result("done")])
+    monitor = _FakeFreshnessMonitor(blocked=True)
+    container.source_freshness_monitor = monitor
+    client = TestClient(create_app(runtime=runtime))
+    response = client.post("/ask", json={"question": "вопрос"}, headers=_auth())
+    assert response.status_code == 503
+    assert response.json() == {
+        "code": "source_catalog_unavailable",
+        "message": SOURCE_CATALOG_UNAVAILABLE_MESSAGE,
+    }
+    assert container.answer_question.calls == []  # граф/LLM не запускались
+    assert monitor.refusals == 1
+    assert runtime.try_acquire_run() is True  # слот не занят
+    runtime.release_run()
+
+
+def test_resume_blocked_by_stale_snapshot_skips_checkpoint(tmp_path) -> None:
+    runtime, container = _runtime(tmp_path, [_result("done")], owners={"thread-1": _USER})
+    container.source_freshness_monitor = _FakeFreshnessMonitor(blocked=True)
+    client = TestClient(create_app(runtime=runtime))
+    response = client.post("/ask/thread-1/resume", json={"answer": "ответ"}, headers=_auth())
+    assert response.status_code == 503
+    assert response.json()["code"] == "source_catalog_unavailable"
+    assert container.answer_question.calls == []
 
 
 def test_resume_blocked_by_capability_fail_skips_checkpoint(tmp_path) -> None:

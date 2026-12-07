@@ -4,7 +4,7 @@
 
 - скоуп — реестр `agent_data_sources` (таблица, схема, канал), группировка по
   `(conn_ref, schema_name)`; схема — декларация источника, `Settings.world_schema`
-  её не подменяет (расхождение — сигнал reconciliation S82);
+  её не подменяет (расхождение проверяет reconciliation S82, ADR-013 §4a.8);
 - `conn_ref` резолвится только здесь, по явному allowlist полей Settings;
   `POSTGRES_DSN` (сервисный DSN не интроспектирует) и `AGENT_PLANNER_DSN`
   (control plane в split — не цель источника) в allowlist не входят; неизвестное
@@ -22,15 +22,34 @@ from text_to_sql_agent.application.ports.permission_store import (
     DEFAULT_DS_ID,
     EmptySourceScopeError,
     PermissionStore,
+    RightsUnavailableError,
+)
+from text_to_sql_agent.application.ports.tracer import (
+    EVENT_SOURCE_CATALOG_RECONCILED,
+    EVENT_SOURCE_CATALOG_UNAVAILABLE,
+    PAYLOAD_CLASSES,
+    PAYLOAD_REASON,
+    PAYLOAD_VERDICT,
+    Tracer,
 )
 from text_to_sql_agent.config.settings import Settings, load_settings
+from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
 from text_to_sql_agent.infrastructure.persistence.source_introspector import PgSourceIntrospector
+from text_to_sql_agent.infrastructure.persistence.source_reconciliation import (
+    build_reconciliation,
+)
+from text_to_sql_agent.infrastructure.persistence.source_snapshot_reader import (
+    PgSourceSnapshotReader,
+    SourceSnapshotReadError,
+)
 from text_to_sql_agent.infrastructure.persistence.source_snapshot_writer import (
     ACTION_CREATED,
+    ACTION_INCOMPLETE,
     ACTION_NOOP,
     ACTION_REACTIVATED,
     PgSourceSnapshotWriter,
+    SnapshotCandidate,
     SnapshotWriteResult,
     SourceIngestAlreadyRunningError,
     SourceSnapshotIncompleteError,
@@ -125,19 +144,59 @@ class SourceIngestRunner:
         writer: PgSourceSnapshotWriter,
         introspectors: dict[str, PgSourceIntrospector],
         scopes: tuple[SourceScope, ...],
+        previous_reader: PgSourceSnapshotReader,
         ds_id: str = DEFAULT_DS_ID,
+        tracer: Tracer | None = None,
     ) -> None:
         self._writer = writer
         self._introspectors = introspectors
         self._scopes = scopes
+        self._previous_reader = previous_reader
         self._ds_id = ds_id
+        self._tracer = tracer
 
     def run(self) -> SourceIngestOutcome:
-        introspections = tuple(
-            self._introspectors[scope.conn_ref].introspect(scope.schema_name, scope.tables)
-            for scope in self._scopes
-        )
-        return SourceIngestOutcome(results=self._writer.write(self._ds_id, introspections))
+        """Интроспекция → reconciliation против предыдущего complete-снимка → запись.
+
+        Сбой интроспекции — событие `source_catalog.unavailable` (reason — класс
+        ошибки, без sqlstate/DSN) и проброс: строка `error` не пишется (R5:
+        `revision NOT NULL`, ревизии при сбое нет), CLI вернёт код ≠ 0.
+        """
+        candidates: list[SnapshotCandidate] = []
+        for scope in self._scopes:
+            try:
+                introspection = self._introspectors[scope.conn_ref].introspect(
+                    scope.schema_name, scope.tables
+                )
+            except RightsUnavailableError as exc:
+                self._emit(
+                    EVENT_SOURCE_CATALOG_UNAVAILABLE,
+                    {PAYLOAD_REASON: type(exc).__name__},
+                )
+                raise
+            try:
+                previous = self._previous_reader.read_current_any(self._ds_id, scope.schema_name)
+            except SourceSnapshotReadError as exc:
+                # Диагностический дрейф не должен маскироваться под запись:
+                # предыдущий снимок — тоже control-чтение того же писателя.
+                raise SourceSnapshotWriteError(
+                    f"предыдущий снимок скоупа {scope.schema_name!r} недоступен"
+                ) from exc
+            report = build_reconciliation(
+                declared=scope.tables,
+                current=introspection,
+                previous=previous,
+            )
+            self._emit(
+                EVENT_SOURCE_CATALOG_RECONCILED,
+                {PAYLOAD_VERDICT: report.verdict, PAYLOAD_CLASSES: report.counts},
+            )
+            candidates.append(SnapshotCandidate(introspection=introspection, reconciliation=report))
+        return SourceIngestOutcome(results=self._writer.write(self._ds_id, candidates))
+
+    def _emit(self, event: str, payload: dict[str, object]) -> None:
+        if self._tracer is not None:
+            self._tracer.record(Trace(event=event, payload=payload))
 
 
 def build_source_ingest(
@@ -145,9 +204,11 @@ def build_source_ingest(
     *,
     store: PermissionStore | None = None,
     writer: PgSourceSnapshotWriter | None = None,
+    tracer: Tracer | None = None,
 ) -> SourceIngestRunner:
-    """Собрать ingest (S79/R5): allowlist — planner-control, физика — канал
-    каталога, запись — сервисный DSN. `store`/`writer` — швы тестов wiring."""
+    """Собрать ingest (S79/R5, S82/R5): allowlist — planner-control, физика —
+    канал исполнителя, запись — сервисный DSN, предыдущий снимок — control под
+    сервисным DSN. `store`/`writer` — швы тестов wiring."""
     permission_store = store or PgPermissionStore(settings.agent_planner_dsn.get_secret_value())
     scopes = declared_scopes(permission_store, settings)
     introspectors = {
@@ -158,6 +219,8 @@ def build_source_ingest(
         writer=writer or PgSourceSnapshotWriter(settings.postgres_dsn.get_secret_value()),
         introspectors=introspectors,
         scopes=scopes,
+        previous_reader=PgSourceSnapshotReader(settings.postgres_dsn.get_secret_value()),
+        tracer=tracer,
     )
 
 
@@ -165,31 +228,123 @@ def build_source_ingest_from_env(
     *,
     store: PermissionStore | None = None,
     writer: PgSourceSnapshotWriter | None = None,
+    tracer: Tracer | None = None,
 ) -> SourceIngestRunner:
     """Ingest из окружения (точка запуска `apps`): Settings читает composition.
 
     F1 S30: `apps` не импортирует `config`/`infrastructure` напрямую — точка
     входа зовёт эту функцию и ловит ошибки, ре-экспортированные ниже.
     """
-    return build_source_ingest(load_settings(), store=store, writer=writer)
+    return build_source_ingest(load_settings(), store=store, writer=writer, tracer=tracer)
+
+
+@dataclass(frozen=True, slots=True)
+class ReconciliationOutcome:
+    """Итог диагностического reconciliation одного скоупа (без записи)."""
+
+    schema_name: str
+    verdict: str
+    blocking: bool
+    counts: dict[str, int]
+    compared_with: dict[str, object] | None
+
+
+class SourceReconciliationRunner:
+    """Диагностика «объявлено/физика/гранты» без записи снимка (S82/R8).
+
+    Read-only: интроспектор S78 (agent_ro) + предыдущий complete-снимок
+    (control) → отчёт. Строки не обновляются и не создаются; для обновления
+    снимка — `make ingest-source-catalog`.
+    """
+
+    def __init__(
+        self,
+        *,
+        introspectors: dict[str, PgSourceIntrospector],
+        scopes: tuple[SourceScope, ...],
+        previous_reader: PgSourceSnapshotReader,
+        ds_id: str = DEFAULT_DS_ID,
+    ) -> None:
+        self._introspectors = introspectors
+        self._scopes = scopes
+        self._previous_reader = previous_reader
+        self._ds_id = ds_id
+
+    def run(self) -> tuple[ReconciliationOutcome, ...]:
+        outcomes: list[ReconciliationOutcome] = []
+        for scope in self._scopes:
+            introspection = self._introspectors[scope.conn_ref].introspect(
+                scope.schema_name, scope.tables
+            )
+            previous = self._previous_reader.read_current_any(self._ds_id, scope.schema_name)
+            report = build_reconciliation(
+                declared=scope.tables, current=introspection, previous=previous
+            )
+            outcomes.append(
+                ReconciliationOutcome(
+                    schema_name=scope.schema_name,
+                    verdict=report.verdict,
+                    blocking=report.is_blocking(),
+                    counts=report.counts,
+                    compared_with=report.as_json()["compared_with"],
+                )
+            )
+        return tuple(outcomes)
+
+
+def build_source_reconciliation(
+    settings: Settings,
+    *,
+    store: PermissionStore | None = None,
+    previous_reader: PgSourceSnapshotReader | None = None,
+) -> SourceReconciliationRunner:
+    """Собрать диагностику reconciliation (пороги/DSN — composition, R8)."""
+    permission_store = store or PgPermissionStore(settings.agent_planner_dsn.get_secret_value())
+    scopes = declared_scopes(permission_store, settings)
+    introspectors = {
+        scope.conn_ref: PgSourceIntrospector(resolve_introspection_dsn(scope.conn_ref, settings))
+        for scope in scopes
+    }
+    return SourceReconciliationRunner(
+        introspectors=introspectors,
+        scopes=scopes,
+        previous_reader=previous_reader
+        or PgSourceSnapshotReader(settings.postgres_dsn.get_secret_value()),
+    )
+
+
+def build_source_reconciliation_from_env(
+    *,
+    store: PermissionStore | None = None,
+    previous_reader: PgSourceSnapshotReader | None = None,
+) -> SourceReconciliationRunner:
+    """Диагностика из окружения (точка запуска `apps`); Settings читает composition."""
+    return build_source_reconciliation(
+        load_settings(), store=store, previous_reader=previous_reader
+    )
 
 
 # Ре-экспорт для точки входа (F1 S30): apps ловит ошибки и печатает исход,
 # не импортируя infrastructure напрямую.
 __all__ = [
     "ACTION_CREATED",
+    "ACTION_INCOMPLETE",
     "ACTION_NOOP",
     "ACTION_REACTIVATED",
     "INTROSPECTION_CONN_REFS",
     "SourceIngestAlreadyRunningError",
     "SourceIngestOutcome",
     "SourceIngestRunner",
+    "SourceReconciliationRunner",
     "SourceScope",
     "SourceSnapshotIncompleteError",
+    "SourceSnapshotReadError",
     "SourceSnapshotWriteError",
     "UnknownConnectionRefError",
     "build_source_ingest",
     "build_source_ingest_from_env",
+    "build_source_reconciliation",
+    "build_source_reconciliation_from_env",
     "declared_scopes",
     "resolve_introspection_dsn",
 ]

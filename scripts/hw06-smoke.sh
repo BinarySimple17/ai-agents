@@ -160,6 +160,9 @@ smoke_single() {
   echo "== stack (single) =="
   make infra-up >/dev/null || fail "make infra-up"
   make infra-migrate >/dev/null || fail "make infra-migrate"
+  # S82/BL-067 2.7–2.8: runtime-каталог читает снимок; без ingest гейт
+  # свежести даст 503 и smoke упадёт не по делу (runbook: ingest → index → smoke).
+  make ingest-source-catalog >/dev/null || fail "make ingest-source-catalog"
   make infra-obs-up >/dev/null || fail "make infra-obs-up"
   make infra-gateway-up >/dev/null || fail "make infra-gateway-up"
   ok "стек поднят (single)"
@@ -169,7 +172,11 @@ smoke_single() {
 smoke_split() {
   echo "== stack (split) =="
   make infra-split-up >/dev/null || fail "make infra-split-up"
+  bash scripts/split-env.sh
   make infra-split-migrate >/dev/null || fail "make infra-split-migrate"
+  # Снимок — из split-карты DSN (agent_ro@business-PG), не из single-.env.
+  uv run --env-file .env.split python -m apps.ingest_source_catalog >/dev/null \
+    || fail "ingest-source-catalog (split)"
   make infra-obs-up >/dev/null || fail "make infra-obs-up"
   make infra-split-gateway-up >/dev/null || fail "make infra-split-gateway-up"
   ok "стек поднят (split)"

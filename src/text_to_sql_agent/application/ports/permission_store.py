@@ -128,7 +128,8 @@ class PermissionStore(Protocol):
         Тот же реестр `agent_data_sources` (SoT существования), что у
         `data_catalog`, но полной строкой — скоуп интроспекции/снимка (волна 2).
         Схема читается из реестра (декларация), а не из `Settings`: снимок обязан
-        уважать объявленный мир; расхождение — сигнал reconciliation S82.
+        уважать объявленный мир; расхождение проверяет reconciliation (S82,
+        ADR-013 §4a.8).
         Пустой результат — легальный пустой реестр, решение о fail-closed
         принимает потребитель (composition: `EmptySourceScopeError`).
         Сбой чтения — `RightsUnavailableError`; чужой `ds_id` — ValueError (R9).
