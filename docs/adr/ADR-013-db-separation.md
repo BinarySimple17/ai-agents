@@ -1,6 +1,6 @@
 # ADR-013 — Разделение control plane / data plane: топология двух БД принята, реализация — после ДЗ-06
 
-- **Статус:** Принято (2026-12-02; решение владельца — рулинги R1–R11 по research S44, 2026-12-01); v1.4 (2026-12-07, S77/BL-067 2.1) — снимок каталога источника в control plane (`ctrl_0003_source_snapshot`, уточнение `ctrl_0004_source_fk_check`), рулинги R1–R5 в §4a.3; v1.3 (2026-12-06, S76/BL-067 1.5) — capability-check источника: декларативные пробы, FAIL = `/readyz` 503 + отказ прогона S9, рулинги R1–R11 в §4a.2; v1.2 (2026-12-06, S75/BL-067 1.4) — второй PG и split-профиль, канал каталога `AGENT_CATALOG_DSN`, обе топологии в тестах; v1.1 (2026-12-06) — §4a: переходный режим и cutover
+- **Статус:** Принято (2026-12-02; решение владельца — рулинги R1–R11 по research S44, 2026-12-01); v1.5 (2026-12-07, S78/BL-067 2.2) — интроспекция источника со скоупом и GRANT-дрейф (`PgSourceIntrospector`, резолв `conn_ref` в composition), рулинги R1–R6 в §4a.4; v1.4 (2026-12-07, S77/BL-067 2.1) — снимок каталога источника в control plane (`ctrl_0003_source_snapshot`, уточнение `ctrl_0004_source_fk_check`), рулинги R1–R5 в §4a.3; v1.3 (2026-12-06, S76/BL-067 1.5) — capability-check источника: декларативные пробы, FAIL = `/readyz` 503 + отказ прогона S9, рулинги R1–R11 в §4a.2; v1.2 (2026-12-06, S75/BL-067 1.4) — второй PG и split-профиль, канал каталога `AGENT_CATALOG_DSN`, обе топологии в тестах; v1.1 (2026-12-06) — §4a: переходный режим и cutover
 - **Требования prd.md:** §3 (сегодня одна БД — не-цель №1 снимается суперсессией при реализации, R10), FR-6 (RBAC/рубежи), FR-13 (кэш вопросов); `.docs/hw-list.md` ДЗ-06 (дедлайн 17.01.2027)
 - **Связанные документы:** [solution/research/db-separation.md](../../solution/research/db-separation.md) — SoT исследования (факты F1–F9, гипотезы H1–H10, инварианты, волны 0–3, рулинги R1–R11, «сейчас»-список §10.1); ADR-003 (§2/§4 — одна БД: **в силе до реализации**, §4.6 здесь); ADR-005 (§4 — DSN-карта, роль исполнителя); ADR-011 (прецедент «решение сейчас — реализация позже»; `SourceCatalog` — импорт метаданных волны 2); BL-067 (трекер волн); security §2.1 (второй замок read-only — S45); docs/nvidia-report.md (I-7 — eval-фикстуры; I-1 — CI-пробы)
 - **Контекст принятия:** research S44 (read-only, отчёт — SoT) сверил код, миграции и канон: объекты агента и бизнес-таблицы живут в одной БД и одной истории миграций (4 из 10 миграций касаются data plane). Владелец принял топологию разделения и порядок реализации (R1, R6 — 2026-12-01) с двухшаговым каноном (R10): решение фиксируется сейчас, чтобы ближайшие сессии не переделывали ядро мимо принятой топологии, а канон текущей реализации не начал описывать два инстанса при одном в коде.
@@ -208,6 +208,53 @@ GRANT — поправка владельца к R5), молчаливое ос�
   `referenced_columns`, `on_delete`, `on_update` NOT NULL; не-FK — все FK-поля
   NULL; форма фиксируется DDL, не дисциплиной ingest (S79).
 
+### 4a.4. Рулинги S78 — интроспекция источника и GRANT-дрейф (волна 2, 2.2)
+
+Реализация 2.2 — `PgSourceIntrospector` (`infrastructure/persistence/source_introspector.py`)
+и composition-резолвер скоупа (`composition/source_catalog.py`):
+
+- **R1 — DTO и место.** `SourceColumn/SourceConstraint/SourceTable/SourceGrantDrift/
+  SourceIntrospection` — frozen/slots в модуле адаптера (прецедент `CapabilityReport`,
+  S76/R1); состав полей 1:1 колонкам `ctrl_0003/ctrl_0004` (имена pythonic
+  `name`/`kind`, маппинг — ingest S79); DSN/секретов в DTO нет. Адаптер только
+  возвращает данные — запись снимка (S79) и кэш (S81) сюда не входят.
+- **R2 — скоуп из реестра.** `SourceDeclaration(table_name, schema_name, conn_ref)` +
+  `PermissionStore.data_sources(ds_id)` без нового порта (та же SoT-таблица
+  `agent_data_sources`, тот же planner-канал control plane), группировка
+  `(conn_ref, schema_name)` — в composition. Схема — декларация реестра;
+  `Settings.world_schema` её не подменяет (runtime-истина до 2.6), расхождение —
+  сигнал reconciliation S82. Пустой скоуп — `EmptySourceScopeError`, не «пустой мир».
+- **R3 — `conn_ref`.** Резолвится только composition по явному allowlist
+  `{AGENT_RO_DSN, AGENT_CATALOG_DSN}`: allowlist — проверка членства, не резолв
+  произвольного имени env в DSN (строка реестра не перенаправляет подключение);
+  `POSTGRES_DSN` (сервисный DSN не интроспектирует) и `AGENT_PLANNER_DSN`
+  (control plane в split — не цель источника) исключены; неизвестное имя —
+  `UnknownConnectionRefError`. Роль интроспекции — канал каталога
+  (planner@business в split, S75/R1), не `agent_ro` пользовательского SQL.
+  **Срок действия пина — до 2.5**: в S81 (2.6) гранты планёра отзываются, роль
+  интроспекции и смысл дрейфа R4 там переподтверждаются. Эквивалентность
+  endpoint'ов держит model_validator `Settings` (S72), не дублируется.
+- **R4 — дрейф явный.** `SourceGrantDrift(missing_select, extra_visible)`:
+  missing — объявленная таблица без `has_table_privilege(SELECT)` или без видимых
+  колонок (отсутствующее отношение — тоже missing, не extra); extra — отношения
+  схемы мира с SELECT вне allowlist (`relkind r/p/v/m/f`, семантика S76/R6).
+  FK объявленной таблицы на отношение вне allowlist **не отдаётся**:
+  `referenced_table`/`referenced_columns` — имена чужого объекта, а `pg_catalog`
+  привилегиями не фильтруется (NFR-4).
+  Контроль-объекты агента (`agent_*`, `alembic_version`, `settings_version`)
+  исключены из extra: в single co-located они не источник, иначе ложный дрейф.
+  Пустой allowlist — ошибка, не PASS.
+- **R5 — границы и ACL.** Только метаданные (`information_schema.columns`,
+  `col_description`/`obj_description`, `pg_constraint`); каждый `pg_catalog`-запрос
+  ограничен allowlist (NFR-4: `pg_catalog` не фильтруется привилегиями), PII-строк
+  не читаем, текст комментариев в события/логи не уходит. SQL — константы модуля с
+  комментарием скоупа; bind-параметры + `quote_ident`/`to_regclass`; запрос
+  «объявлено ↔ видимо» общий с capability-check (`_source_scope_sql.py`).
+- **R6 — таймауты и снимок.** Соединение на вызов; один read-only
+  `REPEATABLE READ`-снимок каталога (метаданные колонок/ограничений/дрейфа из
+  одного состояния схемы) с `SET LOCAL statement_timeout` (security §2.1;
+  прецедент S76/R5): повисший источник не блокирует ingest.
+
 ## 5. Последствия
 
 **Положительные:**
@@ -252,6 +299,8 @@ GRANT — поправка владельца к R5), молчаливое ос�
   с S73/конвертация тома, критерии cutover, якоря ДЗ; решения владельца по ревью архитектора.
 - **v1.4 (2026-12-07):** §4a.3 — рулинги S77 (снимок каталога источника, `ctrl_0003_source_snapshot`,
   ER v1.17, security §2.1).
+- **v1.5 (2026-12-07):** §4a.4 — рулинги S78 (интроспекция источника со скоупом,
+  `PgSourceIntrospector`, GRANT-дрейф, резолв `conn_ref` в composition).
 - prd §3: пересмотр «не-цели №1» — суперсессией при реализации (R10), не этим ADR
 - FR-6 (рубежи), FR-13 (кэш вопросов: ключ — ревизия снапшота после split, §4.3)
 - RISKS R-P1 (eval-сет), R-Q6 (fan-out — вне затронутого)

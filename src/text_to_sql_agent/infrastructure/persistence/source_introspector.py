@@ -1,0 +1,404 @@
+"""Адаптер интроспекции источника — физика каталога под каналом каталога (S78).
+
+BL-067 2.2: чтение метаданных объявленного мира (`agent_data_sources`) для
+снимка S79. Никакого чтения бизнес-строк: только `information_schema.columns`,
+комментарии/ограничения из `pg_catalog` и пробы привилегий — PII не читается.
+
+Пин режима видимости (research §7, A′): базовое множество — `information_schema`
+под ролью канала каталога (в split — planner@business, `AGENT_CATALOG_DSN`; в
+single — planner, co-located). `pg_catalog` привилегиями не фильтруется, поэтому
+каждый запрос к нему ограничен тем же allowlist'ом из реестра (NFR-4, ACL-leak = 0).
+
+Рулинги ARCH-GATE S78 (R1/R4/R5/R6):
+- DTO — frozen/slots, поля 1:1 колонкам `ctrl_0003/ctrl_0004` (ingest S79 пишет
+  снимок без переименований); DSN/секретов в DTO нет;
+- дрейф — явный `SourceGrantDrift(missing_select, extra_visible)`: объявленная
+  таблица без SELECT/без видимых колонок — missing; отношение схемы мира с SELECT
+  вне allowlist — extra; пустой allowlist — `EmptySourceScopeError`, не «пустой мир»;
+- адаптер только возвращает данные: запись снимка (S79), кэш (S81) и ingest сюда
+  не входят; текст комментариев в события/логи не уходит;
+- соединение на вызов, `connect_timeout` + локальный `statement_timeout`
+  (прецедент S76/R5): повисший источник не блокирует ingest S79.
+"""
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Any
+
+import psycopg
+from psycopg import sql as pgsql
+
+from text_to_sql_agent.application.ports.permission_store import (
+    EmptySourceScopeError,
+    RightsUnavailableError,
+)
+from text_to_sql_agent.application.ports.sql_executor import (
+    CONNECT_TIMEOUT_S,
+    STATEMENT_TIMEOUT_S,
+)
+from text_to_sql_agent.infrastructure.persistence._source_scope_sql import (
+    SELECT_PRIVILEGE_SQL,
+)
+
+# Предел самой интроспекции (Settings в S79 сможет сузить): каталог источника —
+# не пользовательский SQL, но повисший внешний PG не должен держать ingest.
+_DEFAULT_INTROSPECTION_TIMEOUT_S = float(STATEMENT_TIMEOUT_S)
+_MS_PER_SECOND = 1000
+
+# Типы ограничений снимка (ctrl_0003): p/u/f/c. Exclusion ('x') и trigger ('t')
+# снимок не представляет — пропускаем с явным комментарием, не падаем.
+_SNAPSHOT_CONSTRAINT_TYPES = frozenset({"p", "u", "f", "c"})
+
+# Контроль-объекты агента живут в той же схеме в single (co-located): они не
+# «источник», а собственный control plane — в отчёт «лишних» не входят (R4).
+# В split business-PG этих объектов нет; правило одинаково для обеих топологий.
+_EXCLUDED_RELATION_PREFIXES = ("agent_", "alembic_version")
+_EXCLUDED_RELATIONS = ("settings_version",)
+
+
+# --- DTO (R1: поля 1:1 колонкам снимка) ---
+
+
+@dataclass(frozen=True, slots=True)
+class SourceColumn:
+    """Колонка источника (`information_schema.columns` под каналом каталога)."""
+
+    name: str
+    ordinal_position: int
+    data_type: str
+    is_nullable: bool
+    column_default: str | None
+    comment: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class SourceConstraint:
+    """Ограничение источника (`pg_constraint`); FK-поля — только для `kind='f'`."""
+
+    name: str
+    kind: str
+    columns: tuple[str, ...]
+    referenced_table: str | None = None
+    referenced_columns: tuple[str, ...] | None = None
+    on_delete: str | None = None
+    on_update: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SourceTable:
+    """Видимая таблица объявленного мира: колонки по порядку, ограничения по имени."""
+
+    name: str
+    comment: str | None
+    columns: tuple[SourceColumn, ...]
+    constraints: tuple[SourceConstraint, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SourceGrantDrift:
+    """Явный GRANT-дрейф (R4): недостающие и лишние видимые отношения.
+
+    `missing_select` — объявленные таблицы без `has_table_privilege(SELECT)`
+    или без видимых колонок; `extra_visible` — отношения схемы мира с SELECT
+    вне allowlist (контроль-объекты агента исключены). Пустые кортежи — дрейфа нет.
+    """
+
+    missing_select: tuple[str, ...] = ()
+    extra_visible: tuple[str, ...] = ()
+
+    @property
+    def has_drift(self) -> bool:
+        return bool(self.missing_select or self.extra_visible)
+
+
+@dataclass(frozen=True, slots=True)
+class SourceIntrospection:
+    """Результат чтения физики: видимые таблицы + отчёт дрейфа (без записи снимка)."""
+
+    schema_name: str
+    tables: tuple[SourceTable, ...]
+    grants: SourceGrantDrift
+
+    @property
+    def table_names(self) -> tuple[str, ...]:
+        return tuple(table.name for table in self.tables)
+
+
+def evaluate_grant_drift(
+    declared: frozenset[str],
+    privilege_rows: Iterable[tuple[str, bool, bool]],
+    visible_tables: Iterable[str],
+    extra_relations: Iterable[str],
+) -> SourceGrantDrift:
+    """Чистая оценка дрейфа (unit-матрица без БД, R4).
+
+    `privilege_rows` — `(table, present, can_select)` по allowlist; отсутствующее
+    отношение (`present=False`) — тоже недостающее, а не «лишнее». Таблица с
+    SELECT, но без видимых колонок (information_schema фильтрует по привилегиям)
+    также попадает в `missing_select` — иначе снимок молча терял бы колонки.
+    """
+    missing = {
+        str(table).strip().lower()
+        for table, present, can_select in privilege_rows
+        if not (present and can_select)
+    }
+    missing |= {table for table in declared if table not in set(visible_tables)}
+    extras = {
+        str(relation).strip().lower() for relation in extra_relations if str(relation).strip()
+    }
+    return SourceGrantDrift(
+        missing_select=tuple(sorted(name for name in missing if name)),
+        extra_visible=tuple(sorted(extras - set(declared))),
+    )
+
+
+# --- SQL чтения (скоуп — allowlist реестра; см. модуль _source_scope_sql) ---
+
+# Снимок каталога: одна read-only REPEATABLE READ транзакция на вызов (R6) —
+# метаданные колонок/ограничений/дрейфа берутся из одного состояния схемы.
+_SNAPSHOT_SQL = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+
+# Колонки и типы: базовое множество каталога, фильтруется привилегиями роли.
+_COLUMNS_SQL = (
+    "SELECT table_name, column_name, ordinal_position, data_type, is_nullable, "
+    "column_default FROM information_schema.columns "
+    "WHERE table_schema = %s AND table_name = ANY(%s) "
+    "ORDER BY table_name, ordinal_position"
+)
+
+# Комментарии — pg_catalog: привилегиями НЕ фильтруется, поэтому join к allowlist
+# обязателен (ловушка 1: col_description по чужому OID отдал бы чужой комментарий).
+_COLUMN_COMMENTS_SQL = (
+    "SELECT c.relname, a.attname, col_description(c.oid, a.attnum) "
+    "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped "
+    "WHERE n.nspname = %s AND c.relname = ANY(%s) ORDER BY c.relname, a.attnum"
+)
+
+_TABLE_COMMENTS_SQL = (
+    "SELECT c.relname, obj_description(c.oid, 'pg_class') "
+    "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE n.nspname = %s AND c.relname = ANY(%s) ORDER BY c.relname"
+)
+
+# Ограничения: conkey/confkey разворачиваются в имена с сохранением порядка
+# (text[] снимка хранит порядок ключа — S79 валидирует). Только объявленные
+# таблицы схемы мира. FK, ссылающийся на таблицу вне allowlist, НЕ отдаётся:
+# `pg_catalog` привилегиями не фильтруется, и `referenced_table`/`referenced_columns`
+# были бы утечкой чужого объекта (NFR-4, R4); не-FK фильтр не затрагивает.
+_CONSTRAINTS_SQL = (
+    "SELECT c.relname, con.conname, con.contype::text, "
+    "COALESCE((SELECT array_agg(a.attname ORDER BY k.ord) "
+    "FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) "
+    "JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum), "
+    "ARRAY[]::text[]) AS columns, "
+    "f.relname AS referenced_table, "
+    "CASE WHEN con.contype = 'f' THEN "
+    "(SELECT array_agg(a.attname ORDER BY k.ord) "
+    "FROM unnest(con.confkey) WITH ORDINALITY AS k(attnum, ord) "
+    "JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.attnum) END "
+    "AS referenced_columns, "
+    "CASE WHEN con.contype = 'f' THEN con.confdeltype::text END AS on_delete, "
+    "CASE WHEN con.contype = 'f' THEN con.confupdtype::text END AS on_update "
+    "FROM pg_constraint con "
+    "JOIN pg_class c ON c.oid = con.conrelid "
+    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "LEFT JOIN pg_class f ON f.oid = con.confrelid "
+    "WHERE n.nspname = %s AND c.relname = ANY(%s) "
+    "AND (con.contype <> 'f' OR (f.relnamespace = n.oid AND f.relname = ANY(%s))) "
+    "ORDER BY c.relname, con.conname"
+)
+
+# «Лишние» — отношения схемы мира с SELECT вне allowlist (семантика S76/R6) плюс
+# исключение контроль-объектов агента в single (R4): иначе co-located стенд давал
+# бы ложный дрейф на agent_*/settings_version, которые не являются источником.
+_EXTRA_VISIBLE_SQL = (
+    "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE n.nspname = %s AND c.relkind IN ('r', 'p', 'v', 'm', 'f') "
+    "AND c.relname NOT LIKE %s AND c.relname NOT LIKE %s AND c.relname <> %s "
+    "AND (has_table_privilege(current_user, c.oid, 'SELECT') "
+    "OR has_any_column_privilege(current_user, c.oid, 'SELECT')) ORDER BY c.relname"
+)
+
+
+# Паттерны LIKE — из тех же констант, что исключение (один источник правила R4):
+# `_`/`%` внутри самого префикса экранируются (иначе `agent_` = "agent" + wildcard),
+# затем добавляется `%` — «имена, начинающиеся с префикса».
+def _prefix_like_pattern(prefix: str) -> str:
+    return prefix.replace("\\", "\\\\").replace("_", "\\_").replace("%", "\\%") + "%"
+
+
+_EXCLUDED_LIKE_PATTERNS = tuple(
+    _prefix_like_pattern(prefix) for prefix in _EXCLUDED_RELATION_PREFIXES
+)
+
+
+def _shorten(message: object) -> str:
+    return " ".join(str(message).split())
+
+
+def _text_or_none(value: Any) -> str | None:
+    text = str(value) if value is not None else ""
+    return text if text else None
+
+
+class PgSourceIntrospector:
+    """Интроспекция объявленного мира под каналом каталога (S78/BL-067 2.2).
+
+    `catalog_dsn` — канал каталога (composition: `AGENT_CATALOG_DSN` в split,
+    planner в single; рулинг R3 — роль интроспекции не `agent_ro` и не сервисный
+    DSN). Схема приходит из реестра (декларация), не из `Settings` (R2).
+    """
+
+    def __init__(
+        self,
+        catalog_dsn: str,
+        *,
+        connect_timeout_s: float = CONNECT_TIMEOUT_S,
+        statement_timeout_s: float = _DEFAULT_INTROSPECTION_TIMEOUT_S,
+    ) -> None:
+        self._catalog_dsn = catalog_dsn
+        self._connect_timeout_s = connect_timeout_s
+        self._statement_timeout_s = statement_timeout_s
+
+    def introspect(self, schema_name: str, tables: Iterable[str]) -> SourceIntrospection:
+        """Прочитать видимую физику скоупа и отчёт дрейфа (R1/R4).
+
+        Пустой скоуп — `EmptySourceScopeError` (не «пустой мир»); сбой соединения/
+        чтения — `RightsUnavailableError` (fail-closed). Таблица без видимых
+        колонок в `tables` не попадает — она в `grants.missing_select`.
+        """
+        schema = str(schema_name).strip().lower()
+        if not schema:
+            raise EmptySourceScopeError("схема источника не задана — снимок не строится")
+        declared = frozenset({str(table).strip().lower() for table in tables if str(table).strip()})
+        if not declared:
+            raise EmptySourceScopeError(
+                f"скоуп схемы {schema!r} пуст — отказ, не «пустой мир» (S78/R4)"
+            )
+        requested = sorted(declared)
+        try:
+            # Один снимок каталога (R6): REPEATABLE READ + READ ONLY — шесть
+            # SELECT не должны видеть разные состояния схемы; read-only —
+            # второй замок (S45-прецедент): интроспекция не пишет в источник.
+            with psycopg.connect(
+                self._catalog_dsn, connect_timeout=self._connect_timeout_s
+            ) as conn:
+                conn.execute(_SNAPSHOT_SQL)
+                self._bound_statement_timeout(conn)
+                column_rows = conn.execute(_COLUMNS_SQL, (schema, requested)).fetchall()
+                column_comments = conn.execute(_COLUMN_COMMENTS_SQL, (schema, requested)).fetchall()
+                table_comments = conn.execute(_TABLE_COMMENTS_SQL, (schema, requested)).fetchall()
+                constraint_rows = conn.execute(
+                    _CONSTRAINTS_SQL, (schema, requested, requested)
+                ).fetchall()
+                privilege_rows = conn.execute(SELECT_PRIVILEGE_SQL, (requested, schema)).fetchall()
+                extra_rows = conn.execute(
+                    _EXTRA_VISIBLE_SQL,
+                    (schema, *_EXCLUDED_LIKE_PATTERNS, *_EXCLUDED_RELATIONS),
+                ).fetchall()
+        except psycopg.Error as exc:
+            # Текст исключения psycopg не содержит DSN/пароль (R2 S72); всё же
+            # отдаём только сжатую форму — без адресов источника в событиях.
+            raise RightsUnavailableError(
+                f"интроспекция источника недоступна: {_shorten(exc)}"
+            ) from exc
+
+        columns_by_table: dict[str, list[SourceColumn]] = {}
+        column_comment_map = {
+            (str(table).strip().lower(), str(column).strip().lower()): _text_or_none(comment)
+            for table, column, comment in column_comments
+        }
+        for table_name, column_name, ordinal, data_type, is_nullable, default in column_rows:
+            table = str(table_name).strip().lower()
+            column = str(column_name).strip().lower()
+            if not table or not column:
+                continue
+            columns_by_table.setdefault(table, []).append(
+                SourceColumn(
+                    name=column,
+                    ordinal_position=int(ordinal),
+                    data_type=str(data_type),
+                    is_nullable=str(is_nullable).strip().upper() == "YES",
+                    column_default=_text_or_none(default),
+                    comment=column_comment_map.get((table, column)),
+                )
+            )
+        table_comment_map = {
+            str(table).strip().lower(): _text_or_none(comment) for table, comment in table_comments
+        }
+        constraints_by_table = _group_constraints(constraint_rows)
+
+        visible = frozenset(columns_by_table)
+        grants = evaluate_grant_drift(
+            declared,
+            [
+                (str(table), bool(present), bool(can_select))
+                for table, present, can_select in privilege_rows
+            ],
+            visible,
+            [str(row[0]) for row in extra_rows],
+        )
+        tables_out = tuple(
+            SourceTable(
+                name=table,
+                comment=table_comment_map.get(table),
+                columns=tuple(columns_by_table.get(table, ())),
+                constraints=constraints_by_table.get(table, ()),
+            )
+            for table in requested
+            if table in visible
+        )
+        return SourceIntrospection(schema_name=schema, tables=tables_out, grants=grants)
+
+    def _bound_statement_timeout(self, conn: psycopg.Connection) -> None:
+        """`SET LOCAL` внутри read-only транзакции снимка (R6, security §2.1)."""
+        milliseconds = max(1, int(self._statement_timeout_s * _MS_PER_SECOND))
+        conn.execute(
+            pgsql.SQL("SET LOCAL statement_timeout = {}").format(pgsql.Literal(f"{milliseconds}ms"))
+        )
+
+
+def _group_constraints(
+    rows: Iterable[tuple[Any, ...]],
+) -> dict[str, tuple[SourceConstraint, ...]]:
+    """Строки `pg_constraint` → ограничения по таблицам (порядок — имя)."""
+    grouped: dict[str, list[SourceConstraint]] = {}
+    for row in rows:
+        table, name, kind, columns, ref_table, ref_columns, on_delete, on_update = row
+        constraint_type = str(kind).strip()
+        if constraint_type not in _SNAPSHOT_CONSTRAINT_TYPES:
+            continue  # exclusion/trigger — снимок не представляет (см. константу)
+        table_name = str(table).strip().lower()
+        grouped.setdefault(table_name, []).append(
+            SourceConstraint(
+                name=str(name),
+                kind=constraint_type,
+                columns=_text_tuple(columns),
+                referenced_table=_text_or_none(ref_table),
+                referenced_columns=(_text_tuple(ref_columns) if ref_columns is not None else None),
+                on_delete=_text_or_none(on_delete),
+                on_update=_text_or_none(on_update),
+            )
+        )
+    return {
+        table: tuple(sorted(constraints, key=lambda item: item.name))
+        for table, constraints in grouped.items()
+    }
+
+
+def _text_tuple(value: Any) -> tuple[str, ...]:
+    if not value:
+        return ()
+    return tuple(str(item) for item in value)
+
+
+__all__ = [
+    "PgSourceIntrospector",
+    "SourceColumn",
+    "SourceConstraint",
+    "SourceGrantDrift",
+    "SourceIntrospection",
+    "SourceTable",
+    "evaluate_grant_drift",
+]

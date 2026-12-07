@@ -17,6 +17,7 @@ from text_to_sql_agent.application.ports.permission_store import (
     DEFAULT_DS_ID,
     RIGHTS_VERSION_KEYS,
     RightsUnavailableError,
+    SourceDeclaration,
     UserRights,
     require_default_ds_id,
 )
@@ -43,6 +44,11 @@ _PERMISSIONS_SQL = (
 # Источник — SQL-параметр `ds_id` (0.2/S71): до волны 2 одно значение
 # (DEFAULT_DS_ID, R9); чужой источник — ValueError в методе, не пустой мир.
 _CATALOG_SQL = "SELECT table_name FROM agent_data_sources WHERE ds_id = %s"
+# S78/R2: скоуп снимка — реестр полной строкой (схема-декларация + канал).
+_SOURCES_SQL = (
+    "SELECT table_name, schema_name, conn_ref FROM agent_data_sources "
+    "WHERE ds_id = %s ORDER BY schema_name, table_name"
+)
 
 
 def _shorten(message: str) -> str:
@@ -131,6 +137,31 @@ class PgPermissionStore:
             roles=tuple(roles),
             tables=tables,
             versions=versions,
+        )
+
+    def data_sources(self, ds_id: str = DEFAULT_DS_ID) -> tuple[SourceDeclaration, ...]:
+        """Объявленный мир полной строкой реестра (S78/R2): таблица, схема, канал.
+
+        Скоуп интроспекции/снимка — реестр, не `Settings` (схема — декларация
+        источника, S74/R3); порядок стабилен (`schema_name`, `table_name`) —
+        снимок и тесты не зависят от порядка вставки.
+        """
+        require_default_ds_id(ds_id)
+        try:
+            with psycopg.connect(self._planner_dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn:
+                rows = conn.execute(_SOURCES_SQL, (ds_id,)).fetchall()
+        except psycopg.Error as exc:
+            raise RightsUnavailableError(
+                f"реестр agent_data_sources недоступен: {_shorten(exc)}"
+            ) from exc
+        return tuple(
+            SourceDeclaration(
+                table_name=str(table_name).strip().lower(),
+                schema_name=str(schema_name).strip().lower(),
+                conn_ref=str(conn_ref).strip(),
+            )
+            for table_name, schema_name, conn_ref in rows
+            if str(table_name).strip()
         )
 
     def data_catalog(self, ds_id: str = DEFAULT_DS_ID) -> frozenset[str]:

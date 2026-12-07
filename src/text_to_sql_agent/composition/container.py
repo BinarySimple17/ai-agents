@@ -41,6 +41,7 @@ from text_to_sql_agent.application.services.validate_sql_service import Validate
 from text_to_sql_agent.application.use_cases.answer_question import AnswerQuestion
 from text_to_sql_agent.composition.capability import CapabilityMonitor, CapabilityProbe
 from text_to_sql_agent.composition.graph_sync_runner import GraphSyncRunner
+from text_to_sql_agent.composition.source_catalog import catalog_channel_dsn
 from text_to_sql_agent.composition.trace_finalizer_runner import (
     RunFinalizer,
     TraceFinalizerRunner,
@@ -328,10 +329,7 @@ def build_container(
     # Канал интроспекции data plane (S75/R1): в single пуст → planner-DSN
     # (co-located); в split — planner@business-PG. Скоуп таблиц остаётся на
     # control (permission_store), колонки/хэш — на этом канале.
-    catalog_dsn = (
-        settings.agent_catalog_dsn.get_secret_value().strip()
-        or settings.agent_planner_dsn.get_secret_value()
-    )
+    catalog_dsn = catalog_channel_dsn(settings)
     # Ревизия каталога (S70/BL-067 0.4, R5): скоуп — planner (control), колонки —
     # канал каталога; пин режима видимости (каталог колонок и хэш из одного среза).
     catalog_revision = catalog_revision or PgCatalogRevision(

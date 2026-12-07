@@ -45,6 +45,12 @@ from text_to_sql_agent.application.ports.tracer import (
 )
 from text_to_sql_agent.domain.sql_validation import PUBLIC_SCHEMA
 
+# Запрос скоупа allowlist общий с интроспектором снимка (S78): одна семантика
+# «объявлено ↔ видимо» на оба рубежа (present/can_select).
+from text_to_sql_agent.infrastructure.persistence._source_scope_sql import (
+    SELECT_PRIVILEGE_SQL as _GRANTS_SQL,
+)
+
 # Имена проверок — единый источник для payload событий, `/readyz` и тестов
 # (AGENTS.md: повторяющийся литерал — именованная константа).
 CHECK_READ_ONLY = "read_only"
@@ -288,16 +294,6 @@ _SEARCH_PATH_SQL = "SELECT current_schema()"
 # allowlist — SQL-массив; имя отношения собирается через quote_ident (не f-string):
 # таблица из реестра не может инжектировать SQL. to_regclass возвращает NULL для
 # отсутствующей таблицы — «не существует» и «нет SELECT» различаем по present.
-_GRANTS_SQL = (
-    "SELECT t.table_name, r.oid IS NOT NULL AS present, "
-    "CASE WHEN r.oid IS NULL THEN false "
-    "ELSE has_table_privilege(current_user, r.oid, 'SELECT') END AS can_select "
-    "FROM unnest(%s::text[]) AS t(table_name) "
-    "LEFT JOIN pg_class r "
-    "ON r.oid = to_regclass(quote_ident(%s) || '.' || quote_ident(t.table_name)) "
-    "ORDER BY t.table_name"
-)
-
 _EXTRA_GRANTS_SQL = (
     "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
     "WHERE n.nspname = %s AND c.relkind IN ('r', 'p', 'v', 'm', 'f') "

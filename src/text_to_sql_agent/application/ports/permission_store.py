@@ -54,6 +54,32 @@ class RightsUnavailableError(Exception):
     """Сбой чтения прав (соединение/БД/повреждённые данные): отказ, не «пустые права»."""
 
 
+class EmptySourceScopeError(ValueError):
+    """Пустой скоуп объявленного мира — отказ, не «пустой мир» (S78/R2).
+
+    Реестр `agent_data_sources` пуст или в нём нет таблиц запрошенной схемы:
+    интроспекция/снимок не должны отдавать пустой каталог под видом «мир пуст»
+    (fail-closed, S00 правило 8). Нарушение декларации/вызова — ValueError,
+    не `RightsUnavailableError` (это не сбой чтения).
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class SourceDeclaration:
+    """Объявленная таблица реестра источников — скоуп снимка каталога (S78/R2).
+
+    `schema_name` — декларация схемы источника (S74/R2: реестр — декларация,
+    runtime-истина до 2.6 — `Settings.world_schema`); `conn_ref` — имя канала
+    подключения в Settings, резолвится composition (fail-closed, R3).
+    Поля 1:1 колонкам `agent_data_sources` — ingest S79 пишет снимок без
+    переименований.
+    """
+
+    table_name: str
+    schema_name: str
+    conn_ref: str
+
+
 @dataclass(frozen=True, slots=True)
 class UserRights:
     """Снапшот прав пользователя: роли + карта таблиц + версии настроек (кэш R3).
@@ -93,5 +119,18 @@ class PermissionStore(Protocol):
         agent_planner — миграция 0002:81; сбой чтения — `RightsUnavailableError`
         (fail-closed, не «пустой мир»). До волны 2 единственный легальный
         `ds_id` — `DEFAULT_DS_ID`; чужой — ValueError (R9: routing не введён).
+        """
+        ...
+
+    def data_sources(self, ds_id: str = DEFAULT_DS_ID) -> tuple[SourceDeclaration, ...]:
+        """Объявленный мир источника: `(table_name, schema_name, conn_ref)` (S78/R2).
+
+        Тот же реестр `agent_data_sources` (SoT существования), что у
+        `data_catalog`, но полной строкой — скоуп интроспекции/снимка (волна 2).
+        Схема читается из реестра (декларация), а не из `Settings`: снимок обязан
+        уважать объявленный мир; расхождение — сигнал reconciliation S82.
+        Пустой результат — легальный пустой реестр, решение о fail-closed
+        принимает потребитель (composition: `EmptySourceScopeError`).
+        Сбой чтения — `RightsUnavailableError`; чужой `ds_id` — ValueError (R9).
         """
         ...
