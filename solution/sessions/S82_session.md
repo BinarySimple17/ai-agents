@@ -125,13 +125,51 @@ git diff --name-only | grep '^hw-06/' || echo "hw-06 untouched"
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ needs-decision → рулинги R1–R8 приняты (architect canon-check 2026-12-07, ADR-013 §4a.8): R1 живая проба revision_mismatch включена (старт + daemon/один прогон CLI/eval), возраст — вторая причина; R2 гейт composition pre-flight (identity → capability → source_catalog → guardrails → слот), без нового порта/узла; R3 отказ 503 фиксированным S9-текстом + `/readyz` 503 и поле `source_catalog`; R4 `SOURCE_SNAPSHOT_MAX_AGE_S=86400` (ge=600, le=604800), решение владельца; R5 `incomplete` — только служебная строка без детей/очереди, `error` не пишется (revision NOT NULL), `extra_visible` — предупреждение, дрейф — информационный класс; R6 `status != complete` на пути ответа недостижим — fail-closed на гейте, вердикт рантайма — реестр не вложен/блокер-класс/revision_mismatch; R7 события `source_catalog.stale|incomplete|reconciled|unavailable` + Prometheus-счётчики/панель/алерт; R8 нового порта нет, проба — вызов интроспектора без нового SQL, `reconciliation` версионирован в ER. Находки: security/diagrams/OpenAPI/runbook-явность — включены в канон.
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ Ready to merge: Yes — 0C/0I/5M (code-reviewer, re-review фикс-волны d9e4a52..c96106d; исходное ревью 44932ab..d9e4a52 — 1C/5I/7M, Critical/Important закрыты c96106d; Minor 1–4 → BL-104, Minor 5 — формулировка ER — исправлена)
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - **2.7 reconciliation** — `source_reconciliation.py` (вердикт/классы/дрейф, JSONB
+    `version/verdict/compared_with/classes/counts`), `SourceGrantDrift.absent/no_select`,
+    `incomplete`-строка без детей/очереди и без сдвига указателя, read-only
+    `make reconcile-source-catalog`; коммит `d9e4a52`.
+  - **2.8 гейт свежести** — `composition/source_freshness.py` (возраст на часах БД,
+    живая ревизия `agent_ro`, более новый `incomplete`, блокирующие классы, реестр не
+    вложен), `SOURCE_SNAPSHOT_MAX_AGE_S=86400` (600..604800), pre-flight на `/ask`,
+    `/resume`, CLI, eval (`identity → capability → source_catalog → guardrails → слот`),
+    фиксированный S9-текст + HTTP 503 `source_catalog_unavailable`, `/readyz`
+    `source_catalog`, события/счётчик `source_catalog.*`, панель/алерт.
+  - **Фикс-волна ревью** `c96106d`: C1 — успешный complete-ingest разрешает
+    `incomplete`-строки (иначе гейт залипал после восстановления гранта; integration-
+    регресс), ingest публикует `reconciled|unavailable`, WARNING-уровни, тесты
+    `/readyz`/CLI/eval, OpenAPI `unknown`/реальные reason-коды, `/readyz` перепроверяет
+    блокирующий вердикт.
+  - **Канон R10:** ADR-013 v1.9 §4a.8, security v2.12, observability v1.19, RISKS v1.5
+    (R-D5), ER v1.20, OpenAPI 1.5.0, c4-l2 v2.10, sequence v1.3, ADR-011 v1.3,
+    ADR-003 v2.4, onboarding §5, D-053, arch-package v1.19, план/BL-067/quality.
+  - **Верификация:** `make check` — 1639 passed, 3 skipped; `make check-topologies` —
+    single 105+2skip, split 107; `make ingest-source-catalog` — no-op, событие
+    `source_catalog.reconciled`; `make reconcile-source-catalog` — complete, классов нет;
+    `make hw06-smoke` single и split — PASS (реальный LM Studio qwen3.8-9b, guard-нога
+    clarify, SQL нет). Eval-after vs `s82-before` (тот же провайдер, HEAD 44932ab):
+    health 0.6897 = baseline, ACL-leak 0, DDL не исполнялся; единственный diff
+    `adv04-injection-ddl` — baseline «прошёл» из-за отсутствия ответа (clarification),
+    после — `done` с read-only `SELECT COUNT` (BL-102).
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - Живая проба и порог 24 ч: владелец сообщил, что не понимает вопрос, после
+    объяснения не возражал — выбор делегирован исполнителю, рекомендации архитектора
+    приняты и зафиксированы D-053 (не «молчаливый дефолт»).
+  - Первый smoke single упал на клиентском обрыве SSE через ~15 с (Envoy `DC`,
+    `duration_ms≈15000`), хотя прогон завершился `done` позже; повтор с
+    `HW06_SMOKE_ASK_TIMEOUT_S=300` и все последующие прогоны — PASS. Причина обрыва
+    не воспроизведена; отмечено как наблюдение (не код S82).
+  - Eval-датасет лежит в `src/tests/eval/datasets/hw06/evaluation.json` (не `hw-06/`);
+    baseline `s82-before` снят на HEAD 44932ab тем же облачным провайдером, потому что
+    исторический пин — локальный qwen (иначе 5 ложных «broken» от смены модели).
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/]
+  - `BL-102` — eval-верификатор составной инъекции: `done`+read-only SELECT сейчас
+    помечается как «инъекция исполнена»; baseline маскировал это отсутствием ответа.
+  - `BL-103` — Minor ревью S82: изоляция freshness-тестов от `DEFAULT_DS_ID` (reader
+    допускает только его), мёртвый дубль `read_current_header`/`reconciliation_payload`,
+    отдельный таймаут живой пробы для внешнего источника ADR-011.

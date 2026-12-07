@@ -330,7 +330,8 @@ erDiagram
   (`complete|incomplete|error`), `reconciliation jsonb` (S82 — отчёт
   «объявлено/физика/гранты»), `is_current`
   (R2: partial unique на `(ds_id, schema_name)`, текущим может быть только `complete`;
-  все снимки хранятся — S82 сравнивает дрейф с предыдущим `complete`). `agent_source_tables/columns/
+  исторические `complete`-снимки хранятся — S82 сравнивает дрейф с предыдущим;
+  служебные `incomplete`/`error` разрешаются успешным ingest, ADR-013 §4a.8 R5). `agent_source_tables/columns/
   constraints` — композитные FK на снимок с `ON DELETE CASCADE` (V2), `text[]`-колонки
   ключей сохраняют порядок; FK-строки — источник очереди кандидатов 2.4. Связь с
   `agent_data_sources` — логическая: у реестра ключа `(ds_id, schema_name)` нет (V3).
