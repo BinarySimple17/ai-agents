@@ -79,7 +79,7 @@ JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = %s AND c.relname = %s
 """
 
-_ROW_COUNT_SQL = "SELECT count(*) FROM (SELECT 1 FROM {table} WHERE {notnull} LIMIT {cap}) s"
+_ROW_COUNT_SQL = "SELECT count(*) FROM (SELECT 1 FROM {table} LIMIT {cap}) s"
 
 _MAX_PER_KEY_SQL = (
     "SELECT max(c) FROM (SELECT count(*) AS c FROM {table} WHERE {notnull} GROUP BY {columns}) g"
@@ -411,7 +411,6 @@ class PgEdgeCiProbe:
         cap = self._max_scan_rows + 1
         query = pgsql.SQL(_ROW_COUNT_SQL).format(
             table=_qualified(self._schema_name, table),
-            notnull=self._notnull(columns),
             cap=pgsql.Literal(cap),
         )
         try:

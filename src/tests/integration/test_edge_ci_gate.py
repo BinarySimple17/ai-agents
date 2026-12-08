@@ -302,3 +302,71 @@ def test_cast_retry_confirms_int_text_pair(ci_ready, data_admin_conn) -> None:
     assert bundle.join_probe.cast_retry is True
     assert bundle.overlap is not None
     assert bundle.overlap.matched == 1
+
+
+def test_orphan_denominator_counts_null_keys(ci_ready, data_admin_conn) -> None:
+    """NULL в ключе — сирота по семантике join: доля считается от ВСЕХ строк (регресс S83).
+
+    Раньше знаменатель отбрасывал `IS NULL`, и строка с NULL-ключом не попадала
+    ни в числитель (она сирота), ни в знаменатель — доля занижалась.
+    """
+    suffix = uuid.uuid4().hex[:8]
+    parent_table = f"ci_orph_parent_{suffix}"
+    child_table = f"ci_orph_child_{suffix}"
+    probe = PgEdgeCiProbe(
+        _control_dsn(),
+        _probe_dsn(),
+        schema_name="public",
+        max_scan_rows=1000,
+        overlap_rows=100,
+        timeout_s=5,
+    )
+    try:
+        with data_admin_conn.cursor() as cur:
+            cur.execute(
+                pgsql.SQL("CREATE TABLE {} (id integer)").format(pgsql.Identifier(parent_table))
+            )
+            cur.execute(
+                pgsql.SQL("CREATE TABLE {} (id integer)").format(pgsql.Identifier(child_table))
+            )
+            cur.execute(
+                pgsql.SQL("INSERT INTO {} VALUES (1)").format(pgsql.Identifier(parent_table))
+            )
+            cur.execute(
+                pgsql.SQL("INSERT INTO {} VALUES (1), (NULL), (2)").format(
+                    pgsql.Identifier(child_table)
+                )
+            )
+            cur.execute(
+                pgsql.SQL("GRANT SELECT ON {}, {} TO agent_ci_probe").format(
+                    pgsql.Identifier(parent_table), pgsql.Identifier(child_table)
+                )
+            )
+        data_admin_conn.commit()
+        edge = EdgeDefinition(
+            edge_id="null-key-probe",
+            version=1,
+            status="draft",
+            left_table=parent_table,
+            left_columns=("id",),
+            right_table=child_table,
+            right_columns=("id",),
+            join_operator="=",
+            join_type="inner",
+            cardinality="1:n",
+        )
+        bundle = probe.measure(
+            edge,
+            left_columns=("id",),
+            right_columns=("id",),
+            cast_required=False,
+        )
+    finally:
+        with data_admin_conn.cursor() as cur:
+            cur.execute(pgsql.SQL("DROP TABLE IF EXISTS {}").format(pgsql.Identifier(child_table)))
+            cur.execute(pgsql.SQL("DROP TABLE IF EXISTS {}").format(pgsql.Identifier(parent_table)))
+        data_admin_conn.commit()
+
+    right = bundle.orphans["right"]
+    assert right.rows == 3, "знаменатель доли сирот — все строки, включая NULL-ключ"
+    assert right.orphans == 2, "NULL-ключ и несуществующий id — обе строки сироты"
