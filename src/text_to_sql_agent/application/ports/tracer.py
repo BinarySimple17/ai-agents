@@ -140,6 +140,19 @@ PAYLOAD_FRESH_TABLES_COUNT = "fresh_tables_count"
 # `capability.unavailable` — сбой самой пробы. payload: overall,
 # checks (имя→статус), reasons (имя→код), details (безопасные числа/имена),
 # failed (имена FAIL). Текста DSN/пароля в payload нет (observability §2.2).
+# CI-гейт активации рёбер (S83/BL-067 3.1; ADR-006 §4.2, ADR-013 §4a.9): гейт —
+# детерминированный код, пробы — отдельной ролью. `edge_ci.run` — итог прогона
+# (edges, verdict counts, dry_run); `edge_ci.check` — факт одной проверки ребра;
+# `edge_ci.verdict` — итог ребра. payload: edge_id, check, status/code, verdict,
+# counts — БЕЗ имён таблиц/колонок, значений ключей, SQL с литералами и DSN.
+EVENT_EDGE_CI_RUN = "edge_ci.run"
+EVENT_EDGE_CI_CHECK = "edge_ci.check"
+EVENT_EDGE_CI_VERDICT = "edge_ci.verdict"
+PAYLOAD_EDGE_ID = "edge_id"
+PAYLOAD_CHECK = "check"
+PAYLOAD_CODE = "code"
+PAYLOAD_COUNTS = "counts"
+PAYLOAD_DRY_RUN = "dry_run"
 EVENT_CAPABILITY_CHECK = "capability.check"
 EVENT_CAPABILITY_FAIL = "capability.fail"
 EVENT_CAPABILITY_UNAVAILABLE = "capability.unavailable"

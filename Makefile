@@ -3,7 +3,7 @@
 
 SHELL := /bin/bash
 
-.PHONY: setup dev check check-topologies check-topologies-split test lint lint-imports e2e infra-up infra-down infra-split-up infra-split-down infra-split-migrate infra-split-gateway-up infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-migrate-control infra-migrate-business infra-migrate-legacy infra-gateway-up infra-gateway-down hw06-smoke auth-keys index-knowledge ingest-source-catalog reconcile-source-catalog sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
+.PHONY: setup dev check check-topologies check-topologies-split test lint lint-imports e2e infra-up infra-down infra-split-up infra-split-down infra-split-migrate infra-split-gateway-up infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-migrate-control infra-migrate-business infra-migrate-legacy infra-gateway-up infra-gateway-down hw06-smoke auth-keys index-knowledge ingest-source-catalog reconcile-source-catalog edge-ci-gate sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
 
 # Полная установка + верификация с чистого состояния
 # (в Makefile — через `bash init.sh`: на Windows make гоняет рецепты через
@@ -68,6 +68,13 @@ ingest-source-catalog:
 # Порядок эксплуатации: make reconcile-source-catalog → ingest → index → smoke.
 reconcile-source-catalog:
 	uv run --env-file .env python -m apps.reconcile_source_catalog
+
+# CI-гейт активации рёбер (S83/BL-067 3.1; ADR-006 §4.2): протокол проверок среди
+# draft-рёбер — статика из снимка каталога + пробы на источнике под отдельной
+# ролью agent_ci_probe (AGENT_CI_DSN). Статус ребра не меняется (активация — S84);
+# пишется только ci_report. EDGE=<id> — одно ребро, без него — все draft.
+edge-ci-gate:
+	@uv run --env-file .env python -m apps.edge_ci_gate $(if $(EDGE),--edge $(EDGE),)
 
 # Синк графовой памяти (S07, feat-007): активные строки реестра → Neo4j (только
 # топология, ADR-003 v2.1); запускать после правки реестра и перед тестами путей

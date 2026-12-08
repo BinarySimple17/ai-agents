@@ -22,6 +22,9 @@ SUBSET=(
     src/tests/integration/test_source_registry.py
     src/tests/integration/test_capability_check.py
     src/tests/integration/test_source_catalog.py
+    # S83/BL-067 3.1: CI-гейт читает реестр на control, пробы — на data plane;
+    # в split это разные инстансы — путь обязан проверяться обеими топологиями.
+    src/tests/integration/test_edge_ci_gate.py
 )
 
 run_single() {

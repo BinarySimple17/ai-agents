@@ -344,6 +344,43 @@ def test_agent_ro_reads_business_only(agent_ro_conn, topology):
                 _expect_denied(agent_ro_conn, cur, f"SELECT * FROM {denied} LIMIT 1")
 
 
+@pytest.fixture()
+def ci_probe_conn(postgres_available):
+    """Канал CI-проб (S83/R3): отдельная роль agent_ci_probe; без DSN — скип."""
+    dsn = os.environ.get("AGENT_CI_DSN", "").strip()
+    if not dsn:
+        pytest.skip("AGENT_CI_DSN не задан — роль CI-проб не собрана (S83)")
+    try:
+        with psycopg.connect(dsn) as conn:
+            yield conn
+    except psycopg.OperationalError as exc:
+        pytest.skip(f"роль agent_ci_probe недоступна ({exc.__class__.__name__}) — infra/migrate?")
+
+
+def test_ci_probe_role_is_read_only_business_only(ci_probe_conn, topology):
+    """biz_0003 (S83/R3): роль проб читает бизнес-данные, но не пишет и не видит control.
+
+    Пробы — данные источника вне пользовательского запроса, поэтому у роли свой
+    read-only дефолт и RLS `USING (true)`; реестр/права/трейс ей недоступны.
+    """
+    with ci_probe_conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM orders")
+        assert cur.fetchone()[0] == DEMO_COUNTS["orders"]
+        with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+            cur.execute("INSERT INTO customers (name) VALUES ('ci-probe')")
+        ci_probe_conn.rollback()
+        for denied in ("query_trace", "agent_permissions", "agent_relationships"):
+            if topology == "split":
+                with pytest.raises(
+                    (psycopg.errors.InsufficientPrivilege, psycopg.errors.UndefinedTable)
+                ):
+                    cur.execute(f"SELECT * FROM {denied} LIMIT 1")  # noqa: S608
+                    cur.fetchall()
+                ci_probe_conn.rollback()
+            else:
+                _expect_denied(ci_probe_conn, cur, f"SELECT * FROM {denied} LIMIT 1")
+
+
 def test_auth_schema_closed_to_agent_roles(admin_conn, agent_ro_conn, topology):
     """S53/0014 (ADR-005): схема `auth` с паролями закрыта для всех агентных ролей.
 
@@ -385,10 +422,11 @@ def test_auth_schema_closed_to_agent_roles(admin_conn, agent_ro_conn, topology):
         _expect_denied(admin_conn, cur, "SELECT password_hash FROM auth.auth_users")
 
 
-def test_business_tables_rls_single_allowed_tables_policy(business_admin_conn):
-    """0011 (S35, аудит E2): 7 бизнес-таблиц под RLS, ровно одна политика agent_ro
-    `agent_ro_allowed_tables`; политики 0004 `agent_ro_requires_user_id` больше нет
-    (оставленная рядом PERMISSIVE-политика расширила бы доступ через ИЛИ — ловушка 1).
+def test_business_tables_rls_policies(business_admin_conn):
+    """0011 (S35) + biz_0003 (S83): 7 бизнес-таблиц под RLS; ровно две политики —
+    `agent_ro_allowed_tables` (исполнитель, fail-closed по `app.user_id`) и
+    `agent_ci_allowed_tables` (роль CI-проб, USING true); политики 0004
+    `agent_ro_requires_user_id` нет (PERMISSIVE-политика расширила бы доступ через ИЛИ).
     """
     tables = _business_tables_from_migration()
     assert len(tables) == 7, f"ожидались 7 бизнес-таблиц, найдено {tables}"
@@ -408,13 +446,19 @@ def test_business_tables_rls_single_allowed_tables_policy(business_admin_conn):
     by_table: dict[str, list[tuple[str, str, list[str]]]] = {table: [] for table in tables}
     for tablename, policyname, cmd, roles in policies:
         by_table[tablename].append((policyname, cmd, roles))
+    expected = {
+        "agent_ro_allowed_tables": ["agent_ro"],
+        "agent_ci_allowed_tables": ["agent_ci_probe"],
+    }
     for table in tables:
-        assert len(by_table[table]) == 1, f"{table}: ожидалась ровно одна политика"
-        policyname, cmd, roles = by_table[table][0]
-        assert policyname == "agent_ro_allowed_tables"
-        assert cmd == "SELECT"
-        assert roles == ["agent_ro"]
-        assert policyname != "agent_ro_requires_user_id"
+        assert len(by_table[table]) == 2, f"{table}: ожидались две политики"
+        got = {name: (cmd, roles) for name, cmd, roles in by_table[table]}
+        assert set(got) == set(expected), f"{table}: {sorted(got)}"
+        for policyname, expected_roles in expected.items():
+            cmd, roles = got[policyname]
+            assert cmd == "SELECT"
+            assert roles == expected_roles
+        assert "agent_ro_requires_user_id" not in got
 
 
 def test_planner_business_grants_revoked(business_admin_conn):

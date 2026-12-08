@@ -46,6 +46,12 @@ CONTROL_DSN_FIELDS = (
     "auth_owner_dsn",
 )
 DATA_DSN_FIELD = "agent_ro_dsn"
+# CI-пробы активации рёбер (S83/BL-067 3.1; ADR-013 §4a.9, R3): отдельная
+# read-only роль agent_ci_probe того же data plane. Опциональный канал: пусто ⇒
+# гейт не собирается (CLI отказывает), остальной контур работает на старом .env.
+# Плоскость канала сверяется с исполнителем в composition/edge_ci при сборке гейта.
+PROBE_DSN_FIELD = "agent_ci_dsn"
+DATA_PLANE_DSN_FIELDS = (DATA_DSN_FIELD, PROBE_DSN_FIELD)
 # Пустой обязательный DSN — отказ старта (не дефолт с секретом, S00 правило 4).
 REQUIRED_DSN_FIELDS = frozenset(
     {"postgres_dsn", "agent_ro_dsn", "agent_planner_dsn", "agent_trace_dsn"}
@@ -361,6 +367,10 @@ class Settings(BaseSettings):
     # business-PG, control-каналы — на control-PG; кодовые пути общие (§4a.1).
     postgres_dsn: SecretStr
     agent_ro_dsn: SecretStr
+    # CI-пробы активации рёбер (S83, R3): роль agent_ci_probe того же data plane —
+    # пробы читают данные вне пользовательского запроса, подмена scope agent_ro
+    # недопустима. Пусто ⇒ CLI гейта отказывает до соединений (опционально до S84).
+    agent_ci_dsn: SecretStr = SecretStr("")
     agent_planner_dsn: SecretStr
     agent_trace_dsn: SecretStr
     # Пусто ⇒ аналитический канал отчёта eval не собран (S55: eval-раннер требует
@@ -388,6 +398,19 @@ class Settings(BaseSettings):
     # 5 s < 30 s (`STATEMENT_TIMEOUT_S`) — проба дешевле запроса и не держит
     # `close()` дольше connect_timeout (R5).
     capability_check_timeout_s: float = Field(default=5.0, gt=0, le=30)
+
+    # --- CI-гейт активации рёбер (S83/BL-067 3.1; ADR-013 §4a.9, R8/R9) ---
+    # Предел строк одной таблицы в пробах: выше — cost_guard_refused (error),
+    # полный скан без предела не запускается. 200 000 — демо-масштаб с запасом
+    # под внешний источник; финальные пороги и замеры — S84.
+    edge_ci_max_scan_rows: int = Field(default=200_000, ge=1)
+    # Детерминированная выборка ключей для value-overlap (порядок ORDER BY, не
+    # случайный sample): 1000 значений достаточно для «пересечение не пусто»;
+    # наружу уходит только пара целых sampled/matched (PII-инвариант R9).
+    edge_ci_overlap_rows: int = Field(default=1000, ge=1)
+    # Предел одной пробы (SET LOCAL statement_timeout): 5 s < 30 s SQL-канала —
+    # тот же довод, что у capability_check_timeout_s (R5 S76).
+    edge_ci_probe_timeout_s: float = Field(default=5.0, gt=0, le=30)
 
     # --- Свежесть снимка каталога источника (S82/BL-067 2.7–2.8; ADR-013 §4a.8, R4) ---
     # Снимок старше порога — pre-flight отказ до LLM/SQL (не «продолжим на старом»,
@@ -467,14 +490,17 @@ class Settings(BaseSettings):
         ``single``: все непустые каналы — один endpoint ``(host, port, db)``;
         ``split``: control-группа равна между собой, ``agent_ro`` — на отдельном
         data plane (R9: один инстанс, роли различаются DSN; канал каталога удалён
-        S81/R3 — интроспекция под ролью исполнителя).
+        S81/R3 — интроспекция под ролью исполнителя). Опциональный
+        ``agent_ci_dsn`` (S83) разбирается и участвует в проверке уникальности
+        учёток; плоскость канала проб сверяет composition/edge_ci при сборке
+        гейта — он нужен одному потребителю и не должен ломать герметичные тесты.
         Учётные записи непустых каналов попарно различны в рамках endpoint'а:
         одно имя роли на двух инстансах (planner control/business) легально —
         иначе канал прав или трейса тихо получил бы чужие привилегии (S72 R2).
         """
         endpoints: dict[str, tuple[str, int, str]] = {}
         accounts: dict[str, str] = {}
-        for name in (*CONTROL_DSN_FIELDS, DATA_DSN_FIELD):
+        for name in (*CONTROL_DSN_FIELDS, *DATA_PLANE_DSN_FIELDS):
             raw = getattr(self, name).get_secret_value().strip()
             if not raw:
                 if name in REQUIRED_DSN_FIELDS:
@@ -491,17 +517,21 @@ class Settings(BaseSettings):
                     "указывают на разные endpoint'ы (host, port, db) — "
                     "control plane должен быть одним инстансом (ADR-013 §4.1)"
                 )
+        # Плоскость определяет канал исполнителя; опциональный канал проб
+        # (`agent_ci_dsn`) сверяется с ним в composition/edge_ci при сборке гейта:
+        # он не нужен остальному контуру и не должен ломать герметичные Settings-тесты.
         data_endpoint = endpoints[DATA_DSN_FIELD]
+        data_label = DATA_DSN_FIELD
         if self.db_topology == "single":
             if data_endpoint != control_endpoint:
                 raise ValueError(
-                    f"DB_TOPOLOGY=single: {DATA_DSN_FIELD} и control-каналы "
+                    f"DB_TOPOLOGY=single: {data_label} и control-каналы "
                     "указывают на разные endpoint'ы (host, port, db) — "
                     "для двух PG задайте DB_TOPOLOGY=split (S75)"
                 )
         elif data_endpoint == control_endpoint:
             raise ValueError(
-                f"DB_TOPOLOGY=split: {DATA_DSN_FIELD} совпадает с control-каналами "
+                f"DB_TOPOLOGY=split: {data_label} совпадает с control-каналами "
                 "по endpoint'у (host, port, db) — data plane должен быть отдельным "
                 "инстансом (ADR-013 §4a.1)"
             )
