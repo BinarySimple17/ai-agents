@@ -989,6 +989,40 @@
           "repair": "Inspect snapshot/staleness events, both topologies and smoke outcomes; rerun after ingest."
         }
       ]
+    },
+    {
+      "id": "feat-038",
+      "name": "BL-067 волна 3: CI-гейт активации рёбер — пробы через источник, ci_report, draft→active",
+      "description": "Реализация волны 3 BL-067 (ADR-006 §4.2/§4.4, ADR-013, D-048/D-049/D-054; план docs/plans/v6-db-separation-and-hw-safety.md §4, research §9 3.1–3.4, BL-026, BL-050(c), карточка I-1 docs/nvidia-report.md §5): 3.1 gate runner — колонки/типы/ключи из снимка каталога источника (волна 2), уникальность/доля сирот/измеренный fan-out — агрегатами на источнике под сервисной ролью с statement_timeout, без EXPLAIN ANALYZE; value-overlap и join-probe с cast-retry (I-1) только по ключевым колонкам ребра и только по allowlist `agent_data_sources`, PII-значения вне проб и вне отчёта; 3.2 `ci_report` (jsonb) — протокол прогона, перевод `draft → active` только по passing-отчёту, активирует владелец под `registry_writer`, агент к реестру read-only, DB-защита отдельной control-миграцией; 3.3 fail-closed: источник недоступен/проба упала → отчёт `error`, активации нет; cost-guard проб (полные сканы, лимиты и таймауты — Settings с «почему»); 3.4 тесты (~12) и канон (ADR-006 §4.2/§4.4, ADR-013, ADR-005, observability, RISKS, onboarding-kit, runbook). Закрывает BL-026 и пункт BL-050(c). `hw-06/**` и `milestone/v5` не изменяются (D-037).",
+      "behavior": "Ребро реестра не может стать active без passing-протокола CI: гейт по фактам источника проверяет существование колонок и совместимость типов, уникальность ключа или долю сирот, измеренный fan-out против заявленной cardinality, поддержку оператора '=' и связность данными (value-overlap + join-probe); расхождение в любую сторону, недоступность источника, сбой или превышение cost-guard дают отчёт failing/error и отказ активации (fail-closed). Активацию выполняет только владелец под registry_writer; агент к реестру read-only; попытка перевода в active без passing-отчёта отклоняется и кодом, и БД. Пробы идут под сервисной ролью только по allowlist, PII-значения не читаются и не попадают в ci_report; события трейса не содержат PII; обе топологии остаются зелёными.",
+      "verification": "make check-topologies",
+      "dependencies": [
+        "feat-036",
+        "feat-037",
+        "feat-007",
+        "feat-013",
+        "feat-023"
+      ],
+      "state": "not_started",
+      "status": "not-started",
+      "evidence": "",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run ruff format --check src && uv run lint-imports",
+          "repair": "Fix lint/format/import boundaries (gate policy — domain/application, probes — infrastructure, wiring — composition, CLI — apps); re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "make infra-up && make infra-migrate && uv run pytest src/tests/unit/test_edge_ci_gate.py src/tests/integration/test_edge_ci_gate.py -q",
+          "repair": "Check control snapshot, probe role/allowlist, fail-closed and activation guard; re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "make check-topologies && make ingest-source-catalog && make edge-ci-gate && make activate-edge EDGE=<draft-edge> && make sync-graph && make hw06-smoke (single, затем split)",
+          "repair": "Inspect ci_report, status transition and graph sync; both topologies and smoke must stay green."
+        }
+      ]
     }
   ]
 }

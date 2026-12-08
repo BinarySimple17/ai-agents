@@ -1,0 +1,166 @@
+# S84 — BL-067 3.2+3.3: ci_report, активация draft→active, cost-guard
+
+Этап: V6 (выпускная) — волна 3 BL-067, продолжает feat-038 | Владелец: агент | Зависимости: S83 | Оценка: 1.0 | Статус: [ ] не начата
+Фичи: feat-038 — BL-067 волна 3: CI-гейт активации рёбер — пробы через источник, ci_report, draft→active; их dependencies уже в passing
+Роль по фиче: продолжает feat-038 — промежуточная, фича остаётся active
+
+## ⚠️ Прочитай перед началом
+
+Gate runner из S83 умеет собирать и записывать `ci_report` для `draft`-ребра, но статус
+не трогает. Задача сессии — замкнуть жизненный цикл ADR-006 §4.2: активация `draft → active`
+**только по passing-отчёту**, владельцем под `registry_writer`, с защитой на уровне БД;
+плюс fail-closed и cost-guard как обязательные свойства прогона.
+
+Ключевой факт: у `registry_writer` нет `SELECT` на `agent_relationships` (только
+`INSERT, UPDATE`, control baseline) — команда активации не сможет прочитать `ci_report`
+обычным `UPDATE ... WHERE`. Рулинг механизма (SECURITY DEFINER функция под владельцем
+с `EXECUTE` для `registry_writer` vs расширение грантов) принимается ARCH-GATE до кода.
+
+**Сознательно НЕ делается:** закрытие feat-038 и полная тест-матрица/канон — S85; cutover
+`DB_TOPOLOGY=split` — S86; правки применённых миграций (D-028) — только новый control-файл;
+правки `hw-06/**` и `milestone/v5` (D-037).
+
+### Правила для исполнителя
+
+1. Ветка — `feat-038-edge-ci-gate` (продолжение S83); merge — в `feature/db-separate`;
+   `milestone/*` и `hw-*` не трогать.
+2. Активация — только владелец: отдельная команда под `registry_writer`, одна транзакция;
+   агентские роли (`agent_planner` и др.) к реестру по-прежнему read-only. Никакого
+   «авто-промоута» из gate runner.
+3. DB-защита — новой control-миграцией (`ctrl_0007_*`): применённые файлы не правятся,
+   downgrade снимает объект; guard обязан отклонять перевод в `active` без passing-отчёта
+   и с `join_operator != '='` (BL-050(c) наследуется гейтом).
+4. Fail-closed: источник недоступен, проба упала/таймаутнула, снимок устарел или неполон →
+   `ci_report.verdict = error`, активации нет, exit-код ненулевой, операторский текст — фиксированный.
+5. Cost-guard — `Settings`-поля с комментарием «почему такое значение» и валидными границами:
+   таймаут пробы (≤ канонных 30 s), предельная оценка строк таблицы (`reltuples`), размер выборки,
+   число проб на прогон. Полный скан без предела запрещён; `EXPLAIN ANALYZE` — запрещён.
+
+## Предусловия
+
+- [ ] S83 закрыта: `grep -c '^| S83 |.*✅' solution/sessions.md` → `1`
+- [ ] `make check` зелёный; `make check-topologies` зелёный
+- [ ] Gate runner пишет `ci_report` по `draft`-ребру; статус ребра не меняется
+- [ ] feat-038 `active`; feat-037/036 `passing`
+- [ ] Сессия СТАРТУЕТ: шапка «◐ в работе», ARCH-GATE (в т.ч. рулинг механизма активации) до кода
+
+## Задачи
+
+### Task 1: Канал `registry_writer` в Settings
+
+- Явный DSN-канал владельца реестра (`REGISTRY_WRITER_DSN`, контрольная плоскость) в карте
+  Settings по дисциплине D-051/S72: без подстановки логина/пароля, percent-encoded, endpoint
+  входит в control-множество (валидатор топологии), `REGISTRY_WRITER_CONTAINER_DSN` — при
+  необходимости для compose. Пустой/невалидный DSN — fail-fast только в команду активации,
+  не в runtime агента.
+- `.env.example` — комментарий «канал только для активации рёбер», пароль синхронен
+  `REGISTRY_WRITER_PASSWORD`; секретов в коде/логах нет.
+- Канон в том же коммите: ADR-005 §4 / D-051 (перечень каналов).
+
+**✅ Самопроверка:**
+
+```bash
+grep -n "REGISTRY_WRITER_DSN" .env.example src/text_to_sql_agent/config/settings.py
+uv run pytest src/tests/unit/test_settings.py -q -k "registry_writer or dsn_map"
+# ожидаемо: split-валидатор принимает канал; пустой DSN не ломает сборку runtime
+```
+
+---
+
+### Task 2: Команда активации `draft → active`
+
+- `apps/activate_edge.py` + `make activate-edge EDGE=<edge_id>`: под `registry_writer`,
+  одна транзакция; проверяет `ci_report.verdict = passing`, свежесть ревизии снимка
+  (не старше гейта S82), `join_operator = '='`; переводит `status` в `active`,
+  инкрементирует `version`, проставляет `reviewed_at`/ответственного; при любом несоответствии
+  — отказ без изменений (exit 1, фиксированный текст).
+- Механизм чтения под `registry_writer` — по рулингу ARCH-GATE: рекомендуется SECURITY DEFINER
+  функция `agent_activate_edge(edge_id)` (владелец функции — сервисный владелец таблицы,
+  `EXECUTE` — только `registry_writer`, `PUBLIC`/агентские роли без `EXECUTE`); альтернатива —
+  узкий `SELECT` для `registry_writer`, обоснованный в ADR. Функция не должна позволять
+  подмену отчёта: аргумент — только `edge_id`.
+- Аудит: событие `edge_ci.activated` (edge_id, version, reviewed_at, без PII/DSN).
+
+**✅ Самопроверка:**
+
+```bash
+make activate-edge EDGE=<passing-draft>      # exit 0; status=active, version+1, reviewed_at set
+make activate-edge EDGE=<failing-draft>      # exit 1; status остался draft/прежним
+uv run pytest src/tests/integration/test_edge_ci_gate.py -q -k "activate"
+```
+
+---
+
+### Task 3: DB-защита активации (новая control-миграция)
+
+- Новый файл `src/migrations/control/versions/<дата>_0007_edge_ci_activation.py`:
+  - ограничение/триггер: `UPDATE ... SET status='active'` допустим только при
+    `ci_report->>'verdict' = 'passing'` и `join_operator = '='`; иначе исключение с понятным кодом;
+  - `INSERT` со `status='active'` — политика фиксируется ARCH-GATE: сиды control baseline
+    вставляют `active` до появления триггера; для новых строк рекомендуется тот же гейт
+    (исключение — только сервисный владелец в миграции, документировано);
+  - гранты: `registry_writer` — как есть (без DELETE); `agent_planner` — только active-вьюха;
+    `PUBLIC` на функцию — revoke.
+- Применённые миграции не править (D-028); downgrade снимает триггер/функцию/ограничение.
+  Проверить обе истории: control-миграция применяется в single (co-located) и split (control-PG).
+
+**✅ Самопроверка:**
+
+```bash
+make infra-migrate && make infra-split-migrate
+uv run --env-file .env.split python -c "import os, psycopg; c=psycopg.connect(os.environ['POSTGRES_DSN']); c.execute(\"update agent_relationships set status='active' where edge_id='<failing-draft>'\"); print('MUST NOT HAPPEN')" || echo "guard OK"
+uv run pytest src/tests/integration/test_edge_ci_gate.py -q -k "guard"
+```
+
+---
+
+### Task 4: Fail-closed и cost-guard
+
+- Сценарии отказа: источник недоступен/connect timeout, проба превысила `statement_timeout`,
+  таблица больше предельного `reltuples`, снимок устарел/`incomplete` → `ci_report.verdict=error`
+  (не `passing`), активация отклонена, exit-код != 0; в событии — причина-код, не DSN.
+- Cost-guard в Settings: таймаут пробы, предельная оценка строк, размер выборки, число проб;
+  дефолты и границы — с комментарием «почему»; значения не «магические» в коде.
+- Проверить, что гейт не участвует в runtime-пути ответа (`/ask`, resume, CLI, eval_run):
+  это операторская команда, а не блокирующий шаг агента (иначе — регресс латентности).
+
+**✅ Самопроверка:**
+
+```bash
+uv run pytest src/tests/integration/test_edge_ci_gate.py -q -k "failclosed or cost_guard"
+grep -rn "EDGE_CI_" src/text_to_sql_agent/config/settings.py .env.example   # пороги с «почему»
+uv run pytest src/tests/unit/test_settings.py -q -k "edge_ci"
+```
+
+## Критерии приёмки
+
+- [ ] `draft → active` возможен только по passing-`ci_report`, одной транзакцией, под `registry_writer`
+- [ ] Агентские роли не могут писать в реестр; `activate-edge` не читает и не подменяет отчёт аргументом
+- [ ] DB-защита в новой control-миграции отклоняет активацию без passing-отчёта и при `join_operator != '='`; применённые миграции не изменены
+- [ ] Источник недоступен/таймаут/большая таблица/устаревший снимок → `error`, активации нет (fail-closed)
+- [ ] Cost-guard-пороги — Settings с комментариями и валидными диапазонами; полный скан без предела невозможен
+- [ ] Гейт не в runtime-пути ответа; `make check-topologies` зелёный
+- [ ] feat-038 остаётся `active` с allowlist (`bash scripts/clean-state-check.sh . feat-038`); передача в S85 записана в `progress.md`
+
+## Ловушки
+
+1. **`registry_writer` без `SELECT`** — `UPDATE ... WHERE ... RETURNING` упадёт на правах; не выдавайте широкий `SELECT` «чтобы работало» — SECURITY DEFINER функция или узкий грант по рулингу.
+2. **Триггер на INSERT** — сиды вставляют `active` напрямую; не сломайте control baseline и тестовые фикстуры. Политика: гейтить только переход в `active`, а не исторические вставки; исключения — документировать.
+3. **`bump_settings_version` на UPDATE `ci_report`** — протокол меняется часто; убедитесь, что синк графа не дёргается зря (status не меняется — набор active тот же), а при активации `graph_version` обязан вырасти.
+4. **Секреты в отчёте/событиях** — `ci_report` не должен содержать DSN, пароли, имена ролей с паролем; только `probe_role` без креденшелов.
+5. **Активация «за компанию»** — не делайте gate runner с флагом `--activate`: два действия, два канала, два рубежа.
+6. **Миграции двух историй** — control-миграция не должна случайно попасть в business-историю; проверьте `make infra-migrate` и `make infra-split-migrate`.
+
+## Гейты субагентов (заполняется по факту, до закрытия сессии)
+
+- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+
+## Отчёт по сессии (заполняется по факту)
+
+- Сделано:
+  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+- Отклонения от плана:
+  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+- Перенесено в другие сессии:
+  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/ (см. backlog/README.md)]
