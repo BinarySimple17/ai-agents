@@ -52,6 +52,7 @@ from text_to_sql_agent.infrastructure.persistence.source_snapshot_reader import 
     SourceSnapshot,
     SourceSnapshotEmptyError,
     SourceSnapshotMissingError,
+    SourceSnapshotReadError,
 )
 
 
@@ -284,6 +285,7 @@ def test_declared_schema_mismatch_is_error() -> None:
     [
         (SourceSnapshotMissingError("нет снимка"), CODE_SNAPSHOT_MISSING),
         (SourceSnapshotEmptyError("снимок пуст"), CODE_SNAPSHOT_INCOMPLETE),
+        (SourceSnapshotReadError("снимок недоступен"), CODE_SNAPSHOT_UNAVAILABLE),
     ],
 )
 def test_snapshot_read_error_has_own_code(error: Exception, code: str) -> None:

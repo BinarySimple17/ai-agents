@@ -54,6 +54,9 @@ from text_to_sql_agent.domain.edge_ci import (
 )
 
 _MS_PER_SECOND = 1000
+# Ожидание строковой блокировки при записи отчёта: зависшая owner-транзакция
+# не должна вешать CLI без диагностики; одна строка реестра держится мгновения.
+_LOCK_TIMEOUT_MS = 5_000
 _SNAPSHOT_SQL = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
 
 # SQLSTATE «оператор/приведение не найдены» — повод join-probe retry с cast в text
@@ -240,6 +243,11 @@ class PgEdgeCiProbe:
             with psycopg.connect(
                 self._control_dsn, connect_timeout=self._connect_timeout_s
             ) as conn:
+                conn.execute(
+                    pgsql.SQL("SET LOCAL lock_timeout = {}").format(
+                        pgsql.Literal(f"{_LOCK_TIMEOUT_MS}ms")
+                    )
+                )
                 # SELECT … FOR UPDATE, затем UPDATE только при реальной смене:
                 # statement-триггер реестра срабатывает и на UPDATE с 0 строк.
                 state = conn.execute(_REPORT_STATE_SQL, (edge_id,)).fetchone()

@@ -195,7 +195,7 @@ class EdgeCiGateRunner:
         tracer: Tracer,
         dry_run: bool = False,
         ds_id: str = DEFAULT_DS_ID,
-        world_schema: str = "",
+        world_schema: str,
     ) -> None:
         self._registry = registry
         self._snapshot_reader = snapshot_reader
@@ -438,7 +438,9 @@ class EdgeCiGateRunner:
     ) -> tuple[SourceSnapshot | None, str]:
         """Снимок ребра или причина отказа отдельным кодом контракта (I4)."""
         if not schema_name:
-            return None, CODE_EDGE_MULTI_SOURCE
+            # После зелёного allowlist недостижимо; страховка не должна врать
+            # про «несколько источников» — это отсутствие канала чтения.
+            return None, CODE_SNAPSHOT_UNAVAILABLE
         try:
             return (
                 self._snapshot_reader.read_current(
