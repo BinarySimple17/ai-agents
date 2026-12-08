@@ -126,17 +126,6 @@ from text_to_sql_agent.infrastructure.persistence.source_snapshot_reader import 
     SourceSnapshotReadError,
 )
 
-# Публичный API активации для `apps` (граница слоёв: presentation импортирует
-# composition, не infrastructure); явный список — ре-экспорт, иначе ruff снимет
-# импорт как неиспользуемый.
-__all__ = (
-    "EdgeActivationError",
-    "EdgeActivationRefused",
-    "EdgeActivator",
-    "build_edge_activator",
-    "build_edge_activator_from_env",
-)
-
 # Канал проб: реестр `conn_ref` разрешается в data plane агента, проба — собственной
 # ролью того же endpoint'а (R3). До multi-source (одна схема — ADR-013 §4.1) канал один.
 _PROBE_CONN_REFS = frozenset({"AGENT_RO_DSN"})
@@ -162,11 +151,16 @@ _FRESHNESS_CODES = {
 # Ре-экспорт ошибок стыка: CLI (apps) не должен импортировать infrastructure —
 # граница слоёв F1 (`lint-imports`); прецедент apps.reconcile_source_catalog.
 __all__ = [
+    "EdgeActivationError",
+    "EdgeActivationRefused",
+    "EdgeActivator",
     "EdgeCiGateError",
     "EdgeCiGateRunner",
     "EdgeCiProbeError",
     "EdgeCiRegistryError",
     "EdgeCiWriteConflictError",
+    "build_edge_activator",
+    "build_edge_activator_from_env",
     "build_edge_ci_gate",
     "build_edge_ci_gate_from_env",
 ]

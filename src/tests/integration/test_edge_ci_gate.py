@@ -622,14 +622,20 @@ def test_activation_function_privileges(ci_ready, control_conn) -> None:
         "has_function_privilege('registry_writer', 'agent_activate_edge(text)', 'execute'), "
         "has_function_privilege('public', 'agent_activate_edge(text)', 'execute')"
     ).fetchone()
-    config = control_conn.execute(
-        "SELECT proconfig FROM pg_proc WHERE oid = 'agent_activate_edge(text)'::regprocedure"
-    ).fetchone()[0]
+    configs = dict(
+        control_conn.execute(
+            "SELECT proname, proconfig FROM pg_proc WHERE proname = ANY(%s)",
+            (["agent_activate_edge", "guard_edge_registry", "edge_activation_refusal"],),
+        ).fetchall()
+    )
     control_conn.rollback()
     assert planner is False
     assert writer is True
     assert public is False
-    assert config == ["search_path=pg_catalog"]
+    assert configs == {
+        name: ["search_path=pg_catalog"]
+        for name in ("agent_activate_edge", "guard_edge_registry", "edge_activation_refusal")
+    }
 
 
 def test_temp_tables_do_not_bypass_activation_guard(
@@ -675,6 +681,10 @@ def test_temp_tables_do_not_bypass_activation_guard(
         cur.execute(
             "INSERT INTO agent_source_snapshots VALUES ('pg', 'public', 'v1:outdated', true)"
         )
+    # COMMIT важен: ROLLBACK после упавшего UPDATE дропнул бы temp-таблицы —
+    # вторая половина теста (свежесть) исполнялась бы уже без двойников и не
+    # проверяла бы snapshot-вектор Critical (Important re-review S84).
+    writer_conn.commit()
 
     # W5: подмена отчёта не становится «владельческой» из-за temp pg_class.
     with pytest.raises(psycopg.errors.RaiseException, match="ci_report"):
