@@ -1003,8 +1003,8 @@
         "feat-013",
         "feat-023"
       ],
-      "state": "not_started",
-      "status": "not-started",
+      "state": "active",
+      "status": "in-progress",
       "evidence": "",
       "layers": [
         {
@@ -1014,7 +1014,7 @@
         },
         {
           "label": "layer-2-runtime",
-          "cmd": "make infra-up && make infra-migrate && uv run pytest src/tests/unit/test_edge_ci_gate.py src/tests/integration/test_edge_ci_gate.py -q",
+          "cmd": "make infra-up && make infra-migrate && uv run pytest src/tests/unit/test_edge_ci_policy.py src/tests/integration/test_edge_ci_gate.py -q",
           "repair": "Check control snapshot, probe role/allowlist, fail-closed and activation guard; re-run."
         },
         {
