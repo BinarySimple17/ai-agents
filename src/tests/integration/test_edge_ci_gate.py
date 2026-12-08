@@ -15,6 +15,7 @@ import psycopg
 import pytest
 from psycopg import sql as pgsql
 
+from apps.edge_ci_gate import _exit_code
 from text_to_sql_agent.composition.edge_ci import EdgeCiGateRunner, build_edge_ci_gate
 from text_to_sql_agent.config.settings import load_settings
 from text_to_sql_agent.domain.edge_ci import (
@@ -23,11 +24,13 @@ from text_to_sql_agent.domain.edge_ci import (
     CHECK_FANOUT,
     CHECK_OPERATOR,
     CHECK_ORPHANS,
+    CHECK_SNAPSHOT_FRESHNESS,
     EdgeDefinition,
     Verdict,
 )
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.persistence.pg_edge_ci_probe import (
+    EdgeCiProbeRoleError,
     EdgeCiWriteConflictError,
     PgEdgeCiProbe,
 )
@@ -173,6 +176,12 @@ def test_rerun_on_same_data_is_idempotent(ci_ready, edge_factory, control_conn) 
         "WHERE edge_id = %s",
         (edge_id,),
     ).fetchone()
+    # Statement-триггер реестра стреляет и на UPDATE с 0 строк: no-op-запись
+    # обязана НЕ выполняться вовсе (I2 ревью S83).
+    control_conn.rollback()
+    version_before = control_conn.execute(
+        "SELECT version FROM settings_version WHERE name = 'relationships'"
+    ).fetchone()[0]
 
     runner.run(edge_id)
     second = control_conn.execute(
@@ -180,8 +189,13 @@ def test_rerun_on_same_data_is_idempotent(ci_ready, edge_factory, control_conn) 
         "WHERE edge_id = %s",
         (edge_id,),
     ).fetchone()
+    control_conn.rollback()
+    version_after = control_conn.execute(
+        "SELECT version FROM settings_version WHERE name = 'relationships'"
+    ).fetchone()[0]
 
     assert first == second
+    assert version_after == version_before
 
 
 def test_fanout_mismatch_fails(ci_ready, edge_factory) -> None:
@@ -206,12 +220,28 @@ def test_missing_column_fails(ci_ready, edge_factory) -> None:
     assert _check(report, CHECK_COLUMNS).status.value == "failing"
 
 
+def test_key_length_mismatch_is_failing_not_passing(ci_ready, edge_factory) -> None:
+    """Critical ревью S83: 1 колонка слева против 2 справа — заявка не подтверждена."""
+    edge_id = edge_factory(left_columns="{customer_id}", right_columns="{customer_id,status}")
+    report = _gate()[0].run(edge_id)[0]
+    assert report.verdict is Verdict.FAILING, report.as_json()
+    columns = _check(report, CHECK_COLUMNS)
+    assert columns.status.value == "failing"
+    assert columns.code == "column_count_mismatch"
+    # Пробы не идут по неполной заявке — они skipped, а не passing.
+    assert _check(report, CHECK_FANOUT).status.value == "skipped"
+
+
 def test_table_outside_allowlist_is_failing(ci_ready, edge_factory) -> None:
+    """Опровергнутый allowlist — `failing`, свежесть не перетирается (I3)."""
     edge_id = edge_factory(left_table="settings_version")
     report = _gate()[0].run(edge_id)[0]
     assert _check(report, CHECK_ALLOWLIST).status.value == "failing"
-    # Fail-closed: без allowlist пробы не идут, вердикт не «passing».
-    assert report.verdict is not Verdict.PASSING
+    assert report.verdict is Verdict.FAILING, report.as_json()
+    freshness = _check(report, CHECK_SNAPSHOT_FRESHNESS)
+    assert freshness.status.value == "passing"
+    assert _check(report, CHECK_COLUMNS).status.value == "skipped"
+    assert _exit_code((report,), dry_run=False) == 1
 
 
 def test_write_report_rejects_changed_edge_version(ci_ready, edge_factory) -> None:
@@ -370,3 +400,34 @@ def test_orphan_denominator_counts_null_keys(ci_ready, data_admin_conn) -> None:
     right = bundle.orphans["right"]
     assert right.rows == 3, "знаменатель доли сирот — все строки, включая NULL-ключ"
     assert right.orphans == 2, "NULL-ключ и несуществующий id — обе строки сироты"
+
+
+def test_probe_channel_with_foreign_role_is_rejected(ci_ready) -> None:
+    """R3/I7: канал с правами владельца — не граница RBAC/RLS, пробы не идут."""
+    probe = PgEdgeCiProbe(
+        _control_dsn(),
+        _control_dsn(),
+        schema_name="public",
+        max_scan_rows=1000,
+        overlap_rows=100,
+        timeout_s=5,
+    )
+    edge = EdgeDefinition(
+        edge_id="foreign-role-probe",
+        version=1,
+        status="draft",
+        left_table="customers",
+        left_columns=("customer_id",),
+        right_table="orders",
+        right_columns=("customer_id",),
+        join_operator="=",
+        join_type="inner",
+        cardinality="1:n",
+    )
+    with pytest.raises(EdgeCiProbeRoleError):
+        probe.measure(
+            edge,
+            left_columns=("customer_id",),
+            right_columns=("customer_id",),
+            cast_required=False,
+        )

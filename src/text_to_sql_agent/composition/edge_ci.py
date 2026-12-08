@@ -59,6 +59,8 @@ from text_to_sql_agent.domain.edge_ci import (
     CODE_NOT_APPLICABLE,
     CODE_OK,
     CODE_PROBE_FAILED,
+    CODE_RIGHTS_UNAVAILABLE,
+    CODE_SCHEMA_MISMATCH,
     CODE_SNAPSHOT_INCOMPLETE,
     CODE_SNAPSHOT_MISSING,
     CODE_SNAPSHOT_STALE,
@@ -66,8 +68,6 @@ from text_to_sql_agent.domain.edge_ci import (
     CODE_SNAPSHOT_UNKNOWN,
     CODE_TABLE_NOT_ALLOWLISTED,
     CODE_TYPES_CAST_REQUIRED,
-    CODE_UNIQUE_DECLARED,
-    CODE_UNIQUE_NOT_DECLARED,
     CheckResult,
     CheckStatus,
     CiReport,
@@ -77,12 +77,12 @@ from text_to_sql_agent.domain.edge_ci import (
     check,
     columns_check,
     decide_verdict,
+    declared_keys_check,
     fanout_check,
     join_probe_check,
     operator_check,
     orphans_check,
     types_check,
-    unique_sides,
     uniqueness_check,
     value_overlap_check,
 )
@@ -109,6 +109,8 @@ from text_to_sql_agent.infrastructure.persistence.source_introspector import (
 from text_to_sql_agent.infrastructure.persistence.source_snapshot_reader import (
     PgSourceSnapshotReader,
     SourceSnapshot,
+    SourceSnapshotEmptyError,
+    SourceSnapshotMissingError,
     SourceSnapshotReadError,
 )
 
@@ -123,14 +125,6 @@ _PROBE_CHECKS: tuple[str, ...] = (
     CHECK_FANOUT,
     CHECK_VALUE_OVERLAP,
     CHECK_JOIN_PROBE,
-)
-
-# Проверки, зависящие от снимка (нет снимка — проверить нельзя, R7).
-_SNAPSHOT_CHECKS: tuple[str, ...] = (
-    CHECK_COLUMNS,
-    CHECK_TYPES,
-    CHECK_KEY_DECLARED,
-    *_PROBE_CHECKS,
 )
 
 _FRESHNESS_CODES = {
@@ -201,6 +195,7 @@ class EdgeCiGateRunner:
         tracer: Tracer,
         dry_run: bool = False,
         ds_id: str = DEFAULT_DS_ID,
+        world_schema: str = "",
     ) -> None:
         self._registry = registry
         self._snapshot_reader = snapshot_reader
@@ -209,6 +204,7 @@ class EdgeCiGateRunner:
         self._tracer = tracer
         self._dry_run = dry_run
         self._ds_id = ds_id
+        self._world_schema = world_schema.strip().lower()
 
     def run(self, edge_id: str | None = None) -> tuple[CiReport, ...]:
         # Дорогие общие шаги — один раз на прогон: живая проба свежести (соединение
@@ -236,86 +232,105 @@ class EdgeCiGateRunner:
         edge: EdgeDefinition,
         *,
         freshness: CheckResult,
-        declarations: dict[str, SourceDeclaration],
+        declarations: dict[str, SourceDeclaration] | None,
     ) -> CiReport:
         checks: dict[str, CheckResult] = {}
         errors: list[dict[str, str]] = []
         cost: dict[str, int] = {}
         snapshot_revision: str | None = None
         probe_role = ""
-        left = declarations.get(edge.left_table)
-        right = declarations.get(edge.right_table)
+        left = declarations.get(edge.left_table) if declarations is not None else None
+        right = declarations.get(edge.right_table) if declarations is not None else None
         schema_name, conn_ref = self._source(left, right)
         checks[CHECK_SNAPSHOT_FRESHNESS] = freshness
-        if checks[CHECK_SNAPSHOT_FRESHNESS].status is CheckStatus.PASSING:
+        if freshness.status is not CheckStatus.PASSING:
+            # Свежесть общая для источника: без неё нельзя проверить ни снимок,
+            # ни данные (R7) — все проверки получают причину свежести.
+            code = freshness.code or CODE_SNAPSHOT_UNKNOWN
+            checks[CHECK_ALLOWLIST] = check(CHECK_ALLOWLIST, CheckStatus.ERROR, code)
+            checks.update(_errors(CHECK_ORDER[2:], code))
+        elif declarations is None:
+            # Реестр прав недоступен: таблица не «не в allowlist», а неизвестна.
+            # Это error (инфраструктура), а не приговор заявке (I5 ревью S83).
+            checks[CHECK_ALLOWLIST] = check(
+                CHECK_ALLOWLIST, CheckStatus.ERROR, CODE_RIGHTS_UNAVAILABLE
+            )
+            checks[CHECK_OPERATOR] = operator_check(edge)
+            checks.update(_errors(CHECK_ORDER[3:], CODE_RIGHTS_UNAVAILABLE))
+        else:
             allowlist = self._allowlist_check(edge, left, right)
             checks[CHECK_ALLOWLIST] = allowlist
             checks[CHECK_OPERATOR] = operator_check(edge)
-            snapshot = self._read_snapshot(schema_name, edge)
-            if snapshot is None:
-                checks[CHECK_SNAPSHOT_FRESHNESS] = check(
-                    CHECK_SNAPSHOT_FRESHNESS, CheckStatus.ERROR, CODE_SNAPSHOT_MISSING
-                )
-                checks.update(_errors(_SNAPSHOT_CHECKS, CODE_SNAPSHOT_MISSING))
+            if allowlist.status is CheckStatus.FAILING:
+                # Заявка опровергнута статикой — измерения не применимы;
+                # вердикт failing, а не error (R7, I3 ревью S83).
+                checks.update(_skipped(CHECK_ORDER[3:], CODE_NOT_APPLICABLE))
+            elif allowlist.status is CheckStatus.ERROR:
+                checks.update(_errors(CHECK_ORDER[3:], allowlist.code))
             else:
-                snapshot_revision = snapshot.revision
-                facts = _facts(snapshot)
-                checks[CHECK_COLUMNS] = columns_check(edge, facts)
-                declared: dict[str, bool] = {}
-                cast_required = False
-                if checks[CHECK_COLUMNS].status is CheckStatus.PASSING:
-                    checks[CHECK_TYPES] = types_check(edge, facts)
-                    cast_required = checks[CHECK_TYPES].code == CODE_TYPES_CAST_REQUIRED
-                    declared_check, declared = self._declared_keys(edge, facts)
-                    checks[CHECK_KEY_DECLARED] = declared_check
+                snapshot, snapshot_code = self._read_snapshot(schema_name, edge)
+                if snapshot is None:
+                    # Причина чтения снимка — отдельный код (I4): freshness не
+                    # перетирается, зависимые проверки — error с этой причиной.
+                    checks.update(_errors(CHECK_ORDER[3:], snapshot_code))
                 else:
-                    checks.update(_skipped((CHECK_TYPES, CHECK_KEY_DECLARED), CODE_NOT_APPLICABLE))
-                if not self._dry_run and self._can_probe(checks, allowlist):
-                    try:
-                        bundle = self._registry.measure(
-                            edge,
-                            left_columns=edge.left_columns,
-                            right_columns=edge.right_columns,
-                            cast_required=cast_required,
-                        )
-                    except EdgeCiProbeError:
-                        # Текст исключения не сохраняем: он может нести host/DSN.
-                        bundle = None
-                        errors.append(
-                            {
-                                "check": "probes",
-                                "code": CODE_PROBE_FAILED,
-                                "sqlstate": "unavailable",
-                            }
-                        )
-                    if bundle is None:
-                        checks.update(_errors(_PROBE_CHECKS, CODE_PROBE_FAILED))
+                    snapshot_revision = snapshot.revision
+                    facts = _facts(snapshot)
+                    checks[CHECK_COLUMNS] = columns_check(edge, facts)
+                    declared: dict[str, bool] = {}
+                    cast_required = False
+                    if checks[CHECK_COLUMNS].status is CheckStatus.PASSING:
+                        checks[CHECK_TYPES] = types_check(edge, facts)
+                        cast_required = checks[CHECK_TYPES].code == CODE_TYPES_CAST_REQUIRED
+                        declared_check, declared = declared_keys_check(edge, facts)
+                        checks[CHECK_KEY_DECLARED] = declared_check
                     else:
-                        errors.extend(bundle.errors)
-                        cost.update(bundle.cost)
-                        probe_role = bundle.role
-                        checks[CHECK_UNIQUENESS] = uniqueness_check(
-                            edge.cardinality, bundle.sides, declared
+                        checks.update(
+                            _skipped((CHECK_TYPES, CHECK_KEY_DECLARED), CODE_NOT_APPLICABLE)
                         )
-                        checks[CHECK_ORPHANS] = orphans_check(
-                            edge.cardinality, bundle.orphans, declared
-                        )
-                        checks[CHECK_FANOUT] = fanout_check(edge.cardinality, bundle.sides)
-                        checks[CHECK_VALUE_OVERLAP] = value_overlap_check(bundle.overlap)
-                        checks[CHECK_JOIN_PROBE] = join_probe_check(bundle.join_probe)
-                elif self._dry_run and allowlist.status is CheckStatus.PASSING:
-                    # Превью контракта: пробы не идут по определению режима, но
-                    # это не «проверить нельзя» — вердикт error, выход CLI 0.
-                    checks.update(_errors(_PROBE_CHECKS, CODE_DRY_RUN))
-                else:
-                    # Статика уже опровергла заявку — измерение не применимо;
-                    # вердикт даёт failing, а не error (R7, прецедент operator).
-                    checks.update(_skipped(_PROBE_CHECKS, CODE_NOT_APPLICABLE))
-        else:
-            checks[CHECK_ALLOWLIST] = check(
-                CHECK_ALLOWLIST, CheckStatus.ERROR, CODE_SNAPSHOT_INCOMPLETE
-            )
-            checks.update(_errors(CHECK_ORDER[2:], CODE_SNAPSHOT_INCOMPLETE))
+                    if not self._dry_run and self._can_probe(checks, allowlist):
+                        probe_code = CODE_PROBE_FAILED
+                        try:
+                            bundle = self._registry.measure(
+                                edge,
+                                left_columns=edge.left_columns,
+                                right_columns=edge.right_columns,
+                                cast_required=cast_required,
+                            )
+                        except EdgeCiProbeError as exc:
+                            # Текст исключения не сохраняем: он может нести host/DSN.
+                            bundle = None
+                            probe_code = getattr(exc, "code", CODE_PROBE_FAILED)
+                            errors.append(
+                                {
+                                    "check": "probes",
+                                    "code": probe_code,
+                                    "sqlstate": "unavailable",
+                                }
+                            )
+                        if bundle is None:
+                            checks.update(_errors(_PROBE_CHECKS, probe_code))
+                        else:
+                            errors.extend(bundle.errors)
+                            cost.update(bundle.cost)
+                            probe_role = bundle.role
+                            checks[CHECK_UNIQUENESS] = uniqueness_check(
+                                edge.cardinality, bundle.sides, declared
+                            )
+                            checks[CHECK_ORPHANS] = orphans_check(
+                                edge.cardinality, bundle.orphans, declared
+                            )
+                            checks[CHECK_FANOUT] = fanout_check(edge.cardinality, bundle.sides)
+                            checks[CHECK_VALUE_OVERLAP] = value_overlap_check(bundle.overlap)
+                            checks[CHECK_JOIN_PROBE] = join_probe_check(bundle.join_probe)
+                    elif self._dry_run and allowlist.status is CheckStatus.PASSING:
+                        # Превью контракта: пробы не идут по определению режима, но
+                        # это не «проверить нельзя» — вердикт error, выход CLI 0.
+                        checks.update(_errors(_PROBE_CHECKS, CODE_DRY_RUN))
+                    else:
+                        # Статика уже опровергла заявку — измерение не применимо;
+                        # вердикт даёт failing, а не error (R7, прецедент operator).
+                        checks.update(_skipped(_PROBE_CHECKS, CODE_NOT_APPLICABLE))
 
         ordered = tuple(checks[name] for name in CHECK_ORDER if name in checks)
         report = CiReport(
@@ -339,16 +354,19 @@ class EdgeCiGateRunner:
 
     # --- Шаги ---
 
-    def _declarations(self) -> dict[str, SourceDeclaration]:
-        """Реестр источников: таблица → объявленный источник (allowlist, S78/R2)."""
+    def _declarations(self) -> dict[str, SourceDeclaration] | None:
+        """Реестр источников: таблица → объявленный источник (allowlist, S78/R2).
+
+        `None` — реестр недоступен: это error инфраструктуры, а не «таблицы нет
+        в allowlist» (I5 ревью S83).
+        """
         try:
             return {
                 declaration.table_name.strip().lower(): declaration
                 for declaration in self._permissions.data_sources(self._ds_id)
             }
         except RightsUnavailableError:
-            # Реестр недоступен — как «обе таблицы не в allowlist»: пробы не идут.
-            return {}
+            return None
 
     @staticmethod
     def _source(left: SourceDeclaration | None, right: SourceDeclaration | None) -> tuple[str, str]:
@@ -404,48 +422,36 @@ class EdgeCiGateRunner:
                 CODE_EDGE_MULTI_SOURCE,
                 evidence={"conn_ref": left.conn_ref},
             )
+        if self._world_schema and left.schema_name.strip().lower() != self._world_schema:
+            # Снимок/пробы читаются по схеме источника; канал проб сконфигурирован
+            # на world_schema. Иная схема = измерялись бы не те таблицы (I6).
+            return check(
+                CHECK_ALLOWLIST,
+                CheckStatus.ERROR,
+                CODE_SCHEMA_MISMATCH,
+                evidence={"declared": left.schema_name, "expected": self._world_schema},
+            )
         return check(CHECK_ALLOWLIST, CheckStatus.PASSING, CODE_OK)
 
-    def _read_snapshot(self, schema_name: str, edge: EdgeDefinition) -> SourceSnapshot | None:
+    def _read_snapshot(
+        self, schema_name: str, edge: EdgeDefinition
+    ) -> tuple[SourceSnapshot | None, str]:
+        """Снимок ребра или причина отказа отдельным кодом контракта (I4)."""
         if not schema_name:
-            return None
+            return None, CODE_EDGE_MULTI_SOURCE
         try:
-            return self._snapshot_reader.read_current(
-                self._ds_id, schema_name, (edge.left_table, edge.right_table)
+            return (
+                self._snapshot_reader.read_current(
+                    self._ds_id, schema_name, (edge.left_table, edge.right_table)
+                ),
+                CODE_OK,
             )
+        except SourceSnapshotMissingError:
+            return None, CODE_SNAPSHOT_MISSING
+        except SourceSnapshotEmptyError:
+            return None, CODE_SNAPSHOT_INCOMPLETE
         except SourceSnapshotReadError:
-            # «Нет/пуст/устарел» — проверить нельзя (R7), а не «доверимся».
-            return None
-
-    def _declared_keys(
-        self, edge: EdgeDefinition, facts: dict[str, TableFacts]
-    ) -> tuple[CheckResult, dict[str, bool]]:
-        """PK/UNIQUE снимка по ключу стороны «1»; возврат — (проверка, карта сторон)."""
-        sides = unique_sides(edge.cardinality)
-        if not sides:
-            return check(CHECK_KEY_DECLARED, CheckStatus.PASSING, CODE_OK), {}
-        declared: dict[str, bool] = {}
-        for side in sides:
-            table, columns = (
-                (edge.left_table, edge.left_columns)
-                if side == "left"
-                else (edge.right_table, edge.right_columns)
-            )
-            declared[side] = facts[table].unique_key_exact(columns)
-        declared_sides = [side for side, value in declared.items() if value]
-        code = (
-            CODE_UNIQUE_DECLARED if len(declared_sides) == len(sides) else CODE_UNIQUE_NOT_DECLARED
-        )
-        return (
-            check(
-                CHECK_KEY_DECLARED,
-                CheckStatus.PASSING,
-                code,
-                evidence={"declared": declared_sides},
-                declared={"cardinality": edge.cardinality, "unique_sides": list(sides)},
-            ),
-            declared,
-        )
+            return None, CODE_SNAPSHOT_UNAVAILABLE
 
     @staticmethod
     def _can_probe(checks: dict[str, CheckResult], allowlist: CheckResult) -> bool:
@@ -547,6 +553,7 @@ def build_edge_ci_gate(
         permissions=permission_store,
         tracer=tracer,
         dry_run=dry_run,
+        world_schema=settings.world_schema,
     )
 
 

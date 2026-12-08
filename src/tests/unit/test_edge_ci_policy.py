@@ -18,6 +18,7 @@ from text_to_sql_agent.domain.edge_ci import (
     CHECK_ORPHANS,
     CHECK_UNIQUENESS,
     CHECK_VALUE_OVERLAP,
+    CODE_COLUMN_COUNT_MISMATCH,
     CODE_FANOUT_MISMATCH,
     CODE_JOIN_NO_ROWS,
     CODE_KEY_NOT_UNIQUE,
@@ -41,6 +42,7 @@ from text_to_sql_agent.domain.edge_ci import (
     Verdict,
     columns_check,
     decide_verdict,
+    declared_keys_check,
     fanout_check,
     fanout_matches,
     join_probe_check,
@@ -153,6 +155,38 @@ def test_columns_check_missing_column_is_failing() -> None:
     assert result.evidence["missing"] == {"left": ["absent"]}
 
 
+@pytest.mark.parametrize(
+    ("left_columns", "right_columns"),
+    [
+        (("customer_id",), ("customer_id", "order_id")),
+        ((), ("customer_id",)),
+        (("customer_id",), ()),
+        ((), ()),
+    ],
+)
+def test_columns_check_rejects_invalid_key_shape(
+    left_columns: tuple[str, ...], right_columns: tuple[str, ...]
+) -> None:
+    """Critical ревью S83: разная длина/пустота ключа — failing, не «сравнили префикс»."""
+    result = columns_check(_edge(left_columns=left_columns, right_columns=right_columns), _facts())
+    assert result.status is CheckStatus.FAILING
+    assert result.code == CODE_COLUMN_COUNT_MISMATCH
+    assert result.evidence == {
+        "left_columns": len(left_columns),
+        "right_columns": len(right_columns),
+    }
+
+
+def test_types_check_rejects_invalid_key_shape() -> None:
+    """Defense in depth: types не имеет права молча zip-нуть префикс пар."""
+    result = types_check(
+        _edge(left_columns=("customer_id",), right_columns=("customer_id", "order_id")),
+        _facts(),
+    )
+    assert result.status is CheckStatus.FAILING
+    assert result.code == CODE_COLUMN_COUNT_MISMATCH
+
+
 def test_operator_check_rejects_non_equality() -> None:
     result = operator_check(_edge(join_operator="!="))
     assert result.status is CheckStatus.FAILING
@@ -168,6 +202,15 @@ def test_key_declared_exact_columns_only() -> None:
     declared_right, result_right = key_declared_check(_edge(), facts, side="right")
     assert declared_right is False
     assert result_right.evidence == {"declared": []}
+
+
+def test_declared_keys_check_aggregates_sides_in_domain() -> None:
+    """Production-путь `key_declared` — доменная агрегация, не копия в composition."""
+    result, declared = declared_keys_check(_edge(), _facts())
+    assert declared == {"left": True}
+    assert result.status is CheckStatus.PASSING
+    assert result.code == CODE_UNIQUE_DECLARED
+    assert result.evidence == {"declared": ["left"]}
 
 
 # --- Кардинальность ---

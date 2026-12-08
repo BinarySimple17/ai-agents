@@ -61,6 +61,8 @@ x-app-env: &app-env
   NEO4J_USER: ${NEO4J_USER:-neo4j}
   NEO4J_PASSWORD: ${NEO4J_PASSWORD:?NEO4J_PASSWORD не задан}
   AGENT_RO_PASSWORD: ${AGENT_RO_PASSWORD:?AGENT_RO_PASSWORD не задан}
+  # Обязателен для профилей инфраструктуры (biz_0003 создаёт роль fail-fast);
+  # `make check` без него зелёный — канал читает только CI-гейт.
   AGENT_CI_PASSWORD: ${AGENT_CI_PASSWORD:?AGENT_CI_PASSWORD не задан}
   AGENT_PLANNER_PASSWORD: ${AGENT_PLANNER_PASSWORD:?AGENT_PLANNER_PASSWORD не задан}
   AGENT_TRACE_PASSWORD: ${AGENT_TRACE_PASSWORD:?AGENT_TRACE_PASSWORD не задан}

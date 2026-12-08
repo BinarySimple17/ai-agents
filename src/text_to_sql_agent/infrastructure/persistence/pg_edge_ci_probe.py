@@ -13,8 +13,11 @@
   только из снимка/ребра через `sql.Identifier`, значения — не передаются вовсе.
 - **R5/R6 — протокол.** `read_draft` читает строки реестра сервисным DSN (control);
   `write_report` пишет `ci_report` **только** для `status='draft' AND version=<прочитанная>`
-  и только если fingerprint отличается — иначе триггер `settings_version.relationships`
-  двигал бы `graph_version` на каждый прогон.
+  и только если fingerprint отличается. Совпадение проверяется `SELECT … FOR UPDATE`
+  до UPDATE: statement-триггер реестра стреляет и на UPDATE с нулём строк, поэтому
+  «no-op UPDATE» всё равно двигал бы `settings_version.relationships`.
+- **R3 — проверка роли.** `measure` сверяет `current_user` с `agent_ci_probe` до
+  измерений: канал с правами владельца — не граница RBAC/RLS, это `error`.
 - **R8 — cost-guard.** Полный скан без предела не запускается: сначала bounded-count
   (`LIMIT cap+1`), превышение — `cost_guard_refused` (`error`), а не «проверим на
   части данных». Оценка `reltuples` — только информативная (в fingerprint не входит).
@@ -36,6 +39,12 @@ from psycopg import sql as pgsql
 
 from text_to_sql_agent.application.ports.sql_executor import CONNECT_TIMEOUT_S
 from text_to_sql_agent.domain.edge_ci import (
+    CODE_COLUMN_COUNT_MISMATCH,
+    CODE_COST_GUARD,
+    CODE_JOIN_CAST_FAILED,
+    CODE_PROBE_FAILED,
+    CODE_PROBE_ROLE_MISMATCH,
+    PROBE_ROLE,
     EdgeDefinition,
     JoinProbeMeasurement,
     OrphanMeasurement,
@@ -70,7 +79,12 @@ WHERE edge_id = %s
 RETURNING edge_id
 """
 
-_EDGE_STATE_SQL = "SELECT status, version FROM agent_relationships WHERE edge_id = %s"
+_REPORT_STATE_SQL = """
+SELECT status, version, ci_report->>'fingerprint'
+FROM agent_relationships
+WHERE edge_id = %s
+FOR UPDATE
+"""
 
 _ESTIMATE_SQL = """
 SELECT c.reltuples::bigint
@@ -112,6 +126,9 @@ _JOIN_PROBE_SQL = "SELECT 1 FROM {left_table} AS l JOIN {right_table} AS r ON {m
 class EdgeCiProbeError(RuntimeError):
     """Сбой соединения/исполнения пробы или чтения реестра (безопасный текст)."""
 
+    # Код причины для `errors[]`/зависимых проверок; подклассы уточняют.
+    code: str = CODE_PROBE_FAILED
+
 
 class EdgeCiRegistryError(EdgeCiProbeError):
     """Дефект реестра/строки ребра — отказ, не «пустое ребро»."""
@@ -119,6 +136,18 @@ class EdgeCiRegistryError(EdgeCiProbeError):
 
 class EdgeCiWriteConflictError(EdgeCiProbeError):
     """Ребро изменилось или ушло из `draft` между чтением и записью отчёта."""
+
+
+class EdgeCiProbeRoleError(EdgeCiProbeError):
+    """Канал проб исполняется не ролью `agent_ci_probe` (R3) — до измерений."""
+
+    code = CODE_PROBE_ROLE_MISMATCH
+
+
+class EdgeCiKeyShapeError(EdgeCiProbeError):
+    """Форма ключа ребра невалидна (пусто/разная длина) — измерять нечего."""
+
+    code = CODE_COLUMN_COUNT_MISMATCH
 
 
 def _error_reason(exc: psycopg.Error) -> str:
@@ -211,23 +240,29 @@ class PgEdgeCiProbe:
             with psycopg.connect(
                 self._control_dsn, connect_timeout=self._connect_timeout_s
             ) as conn:
-                row = conn.execute(
+                # SELECT … FOR UPDATE, затем UPDATE только при реальной смене:
+                # statement-триггер реестра срабатывает и на UPDATE с 0 строк.
+                state = conn.execute(_REPORT_STATE_SQL, (edge_id,)).fetchone()
+                if state is None:
+                    raise EdgeCiWriteConflictError(
+                        f"ребро {edge_id!r} не найдено — отчёт не записан"
+                    )
+                if state[0] != _DRAFT_STATUS or int(state[1]) != expected_version:
+                    raise EdgeCiWriteConflictError(
+                        f"ребро {edge_id!r} изменилось (status/version не совпали с "
+                        "проверенной) — отчёт не записан, повторите прогон"
+                    )
+                if (state[2] or "") == fingerprint:
+                    return "unchanged"
+                conn.execute(
                     _WRITE_REPORT_SQL,
                     (payload, edge_id, _DRAFT_STATUS, expected_version, fingerprint),
-                ).fetchone()
-                if row is not None:
-                    return "written"
-                state = conn.execute(_EDGE_STATE_SQL, (edge_id,)).fetchone()
+                )
+                return "written"
         except psycopg.Error as exc:
             raise EdgeCiRegistryError(
                 f"запись ci_report не удалась ({_error_reason(exc)})"
             ) from exc
-        if state is not None and state[0] == _DRAFT_STATUS and int(state[1]) == expected_version:
-            return "unchanged"
-        raise EdgeCiWriteConflictError(
-            f"ребро {edge_id!r} изменилось (status/version не совпали с проверенной) — "
-            "отчёт не записан, повторите прогон"
-        )
 
     # --- Пробы (data plane, роль agent_ci_probe) ---
 
@@ -245,6 +280,10 @@ class PgEdgeCiProbe:
         ребра); `cast_required` — из статической проверки типов: join/overlap идут
         с `::text` с обеих сторон.
         """
+        if not left_columns or not right_columns or len(left_columns) != len(right_columns):
+            raise EdgeCiKeyShapeError(
+                "форма ключа ребра невалидна (пусто/разная длина) — пробы не запускаются"
+            )
         sides: dict[str, SideMeasurement] = {}
         orphans: dict[str, OrphanMeasurement] = {}
         overlap: OverlapMeasurement | None = None
@@ -263,14 +302,18 @@ class PgEdgeCiProbe:
                     )
                 )
                 role = str(conn.execute("SELECT current_user").fetchone()[0])
-                estimates = self._estimates(conn, (edge.left_table, edge.right_table), cost)
+                if role != PROBE_ROLE:
+                    # Канал с правами владельца/иной роли обошёл бы RBAC/RLS (R3).
+                    raise EdgeCiProbeRoleError(
+                        f"канал проб исполняется ролью {role!r}, ожидалась {PROBE_ROLE!r} "
+                        "(ADR-013 §4a.9, R3)"
+                    )
+                self._estimates(conn, (edge.left_table, edge.right_table), cost)
                 for side, table, columns in (
                     ("left", edge.left_table, left_columns),
                     ("right", edge.right_table, right_columns),
                 ):
-                    measurement, error = self._side_measurement(
-                        conn, side, table, columns, estimates, cost
-                    )
+                    measurement, error = self._side_measurement(conn, side, table, columns, cost)
                     if measurement is not None:
                         sides[side] = measurement
                     if error is not None:
@@ -309,7 +352,7 @@ class PgEdgeCiProbe:
                                 cost,
                             )
                     except psycopg.Error as exc:
-                        errors.append(_error_entry("value_overlap", exc, "probe_failed"))
+                        errors.append(_error_entry("value_overlap", exc, CODE_PROBE_FAILED))
                     join_probe, error = self._join_probe(
                         conn,
                         edge.left_table,
@@ -396,7 +439,7 @@ class PgEdgeCiProbe:
                 pgsql.SQL(right_alias),
                 _quote_ident(right),
             )
-            for left, right in zip(left_columns, right_columns, strict=False)
+            for left, right in zip(left_columns, right_columns, strict=True)
         )
 
     def _side_measurement(
@@ -405,7 +448,6 @@ class PgEdgeCiProbe:
         side: str,
         table: str,
         columns: tuple[str, ...],
-        estimates: dict[str, int],
         cost: dict[str, int],
     ) -> tuple[SideMeasurement | None, dict[str, str] | None]:
         cap = self._max_scan_rows + 1
@@ -418,11 +460,11 @@ class PgEdgeCiProbe:
                 cost["statements"] += 1
                 rows = int(conn.execute(query).fetchone()[0])
         except psycopg.Error as exc:
-            return None, _error_entry(f"uniqueness:{side}", exc, "probe_failed")
+            return None, _error_entry(f"uniqueness:{side}", exc, CODE_PROBE_FAILED)
         if rows > self._max_scan_rows:
             return None, {
                 "check": f"uniqueness:{side}",
-                "code": "cost_guard_refused",
+                "code": CODE_COST_GUARD,
                 "sqlstate": "unknown",
             }
         group_query = pgsql.SQL(_MAX_PER_KEY_SQL).format(
@@ -435,10 +477,7 @@ class PgEdgeCiProbe:
                 cost["statements"] += 1
                 max_per_key = int(conn.execute(group_query).fetchone()[0] or 0)
         except psycopg.Error as exc:
-            return None, _error_entry(f"fanout:{side}", exc, "probe_failed")
-        estimate = estimates.get(table)
-        if estimate is not None:
-            cost[f"estimated_{table}"] = estimate
+            return None, _error_entry(f"fanout:{side}", exc, CODE_PROBE_FAILED)
         cost[f"{side}_rows"] = rows
         cost[f"{side}_max_per_key"] = max_per_key
         return SideMeasurement(table=table, rows=rows, max_per_key=max_per_key), None
@@ -467,7 +506,7 @@ class PgEdgeCiProbe:
                 cost["statements"] += 1
                 orphans = int(conn.execute(query).fetchone()[0])
         except psycopg.Error as exc:
-            return None, _error_entry(f"orphans:{side}", exc, "probe_failed")
+            return None, _error_entry(f"orphans:{side}", exc, CODE_PROBE_FAILED)
         cost[f"{side}_orphans"] = orphans
         return OrphanMeasurement(table=child, rows=child_rows, orphans=orphans), None
 
@@ -504,7 +543,6 @@ class PgEdgeCiProbe:
             cost["overlap_sampled"] = sampled
             cost["overlap_matched"] = matched
             return OverlapMeasurement(sampled=sampled, matched=matched, cast_retry=retry)
-        raise EdgeCiProbeError("value overlap недоступен после cast-retry")
 
     def _join_probe(
         self,
@@ -531,6 +569,6 @@ class PgEdgeCiProbe:
                 sqlstate = str(getattr(exc, "sqlstate", None) or "unknown")
                 if not retry and sqlstate in _CAST_RETRY_SQLSTATES:
                     continue
-                return None, _error_entry("join_probe", exc, "probe_failed")
+                return None, _error_entry("join_probe", exc, CODE_PROBE_FAILED)
             return JoinProbeMeasurement(found=row is not None, cast_retry=retry), None
-        return None, {"check": "join_probe", "code": "join_cast_failed", "sqlstate": "unknown"}
+        return None, {"check": "join_probe", "code": CODE_JOIN_CAST_FAILED, "sqlstate": "unknown"}

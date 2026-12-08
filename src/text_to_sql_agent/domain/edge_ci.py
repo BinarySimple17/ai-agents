@@ -35,6 +35,10 @@ REPORT_VERSION = 1
 # подлежит — проверка `operator` фиксирует отказ до проб.
 SUPPORTED_JOIN_OPERATOR = "="
 
+# Роль канала CI-проб (R3): проба обязана исполняться именно ею — канал с правами
+# владельца/другой роли не является границей RBAC/RLS и отвергается до измерений.
+PROBE_ROLE = "agent_ci_probe"
+
 # --- Имена проверок и их фиксированный порядок (R5) ---
 
 CHECK_SNAPSHOT_FRESHNESS = "snapshot_freshness"
@@ -75,8 +79,11 @@ CODE_SNAPSHOT_UNAVAILABLE = "snapshot_unavailable"
 CODE_SNAPSHOT_UNKNOWN = "snapshot_unknown"
 CODE_TABLE_NOT_ALLOWLISTED = "table_not_allowlisted"
 CODE_EDGE_MULTI_SOURCE = "edge_multi_source"
+CODE_SCHEMA_MISMATCH = "schema_mismatch"
+CODE_RIGHTS_UNAVAILABLE = "rights_unavailable"
 CODE_OPERATOR_UNSUPPORTED = "operator_unsupported"
 CODE_COLUMN_MISSING = "column_missing"
+CODE_COLUMN_COUNT_MISMATCH = "column_count_mismatch"
 CODE_TYPES_COMPATIBLE = "compatible"
 CODE_TYPES_CAST_REQUIRED = "cast_required"
 CODE_TYPE_INCOMPATIBLE = "type_incompatible"
@@ -92,6 +99,7 @@ CODE_JOIN_NO_ROWS = "join_no_rows"
 CODE_JOIN_CAST_FAILED = "join_cast_failed"
 CODE_COST_GUARD = "cost_guard_refused"
 CODE_PROBE_FAILED = "probe_failed"
+CODE_PROBE_ROLE_MISMATCH = "probe_role_mismatch"
 
 
 class CheckStatus(StrEnum):
@@ -482,7 +490,27 @@ def operator_check(edge: EdgeDefinition) -> CheckResult:
 
 
 def columns_check(edge: EdgeDefinition, facts: dict[str, TableFacts]) -> CheckResult:
-    """Колонки ключа существуют в снимке обеих таблиц (Task 2)."""
+    """Колонки ключа существуют в снимке обеих таблиц (Task 2).
+
+    Сначала форма ключа: обе стороны непусты и длины массивов совпадают. Иначе
+    `zip` в проверках типов/пробах сравнил бы только первые `min(len)` пар, и
+    заявка «равенство по N колонкам» получила бы `passing` без проверки хвоста
+    (Critical ревью S83).
+    """
+    if (
+        not edge.left_columns
+        or not edge.right_columns
+        or len(edge.left_columns) != len(edge.right_columns)
+    ):
+        return check(
+            CHECK_COLUMNS,
+            CheckStatus.FAILING,
+            CODE_COLUMN_COUNT_MISMATCH,
+            evidence={
+                "left_columns": len(edge.left_columns),
+                "right_columns": len(edge.right_columns),
+            },
+        )
     missing: dict[str, list[str]] = {}
     for side, table, columns in (
         ("left", edge.left_table, edge.left_columns),
@@ -507,13 +535,31 @@ def columns_check(edge: EdgeDefinition, facts: dict[str, TableFacts]) -> CheckRe
 
 
 def types_check(edge: EdgeDefinition, facts: dict[str, TableFacts]) -> CheckResult:
-    """Совместимость типов пар ключа; cast-required — passing с явной пометкой."""
+    """Совместимость типов пар ключа; cast-required — passing с явной пометкой.
+
+    Несовпадение длин ключей — `failing` и здесь (defense in depth): проверка типов
+    не имеет права молча сравнивать только префикс пар.
+    """
+    if (
+        not edge.left_columns
+        or not edge.right_columns
+        or len(edge.left_columns) != len(edge.right_columns)
+    ):
+        return check(
+            CHECK_TYPES,
+            CheckStatus.FAILING,
+            CODE_COLUMN_COUNT_MISMATCH,
+            evidence={
+                "left_columns": len(edge.left_columns),
+                "right_columns": len(edge.right_columns),
+            },
+        )
     left_facts, right_facts = _side_facts(edge, facts)
     pairs: list[dict[str, object]] = []
     incompatible = False
     cast_required = False
     for index, (left_column, right_column) in enumerate(
-        zip(edge.left_columns, edge.right_columns, strict=False)
+        zip(edge.left_columns, edge.right_columns, strict=True)
     ):
         left_type = left_facts.columns.get(left_column, "")
         right_type = right_facts.columns.get(right_column, "")
@@ -567,6 +613,34 @@ def key_declared_check(
         evidence={"declared": []},
         measured=measured,
         declared=declared_payload,
+    )
+
+
+def declared_keys_check(
+    edge: EdgeDefinition, facts: dict[str, TableFacts]
+) -> tuple[CheckResult, dict[str, bool]]:
+    """Единая проверка `key_declared` по сторонам «1» и карта сторон (R2/DRY).
+
+    Composition только вызывает — агрегация сторон живёт в domain, иначе unit-тесты
+    бьют по функции, которой production не пользуется (Important ревью S83).
+    """
+    sides = unique_sides(edge.cardinality)
+    if not sides:
+        return check(CHECK_KEY_DECLARED, CheckStatus.PASSING, CODE_OK), {}
+    declared: dict[str, bool] = {}
+    for side in sides:
+        declared[side] = key_declared_check(edge, facts, side=side)[0]
+    declared_sides = [side for side, value in declared.items() if value]
+    code = CODE_UNIQUE_DECLARED if len(declared_sides) == len(sides) else CODE_UNIQUE_NOT_DECLARED
+    return (
+        check(
+            CHECK_KEY_DECLARED,
+            CheckStatus.PASSING,
+            code,
+            evidence={"declared": declared_sides},
+            declared={"cardinality": edge.cardinality, "unique_sides": list(sides)},
+        ),
+        declared,
     )
 
 
