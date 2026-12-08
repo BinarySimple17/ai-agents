@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S83 — 2026-12-08: feat-038: фича active, продолжение зафиксировано в progress.md
+- Последняя ✅: S84 — 2026-12-09: feat-038: фича active, продолжение зафиксировано в progress.md
 
 ## Владельцы треков
 
@@ -123,7 +123,7 @@
 | S81 | [sessions/archive/S81_session.md](sessions/archive/S81_session.md) | BL-067 2.6: каталог из снимка, кэш A-lite, отзыв грантов | агент | S80 | feat-037 — продолжает | 2.0 | P1 | ✅ 2026-12-07 |
 | S82 | [sessions/archive/S82_session.md](sessions/archive/S82_session.md) | BL-067 2.7+2.8: reconciliation, канон, закрытие feat-037 | агент | S81 | feat-037 — закрывает | 1.5 | P1 | ✅ 2026-12-08 |
 | S83 | [sessions/archive/S83_session.md](sessions/archive/S83_session.md) | BL-067 3.1: gate runner и пробы данных через источник | агент | S82 | feat-038 — продолжает | 2.0 | P1 | ✅ 2026-12-08 |
-| S84 | [sessions/S84_session.md](sessions/S84_session.md) | BL-067 3.2+3.3: ci_report, активация draft→active, cost-guard | агент | S83 | feat-038 — продолжает | 1.0 | P1 | ⬜ |
+| S84 | [sessions/archive/S84_session.md](sessions/archive/S84_session.md) | BL-067 3.2+3.3: ci_report, активация draft→active, cost-guard | агент | S83 | feat-038 — продолжает | 1.0 | P1 | ✅ 2026-12-09 |
 | S85 | [sessions/S85_session.md](sessions/S85_session.md) | BL-067 3.4: тесты, канон, закрытие feat-038 | агент | S84 | feat-038 — закрывает | 1.0 | P1 | ⬜ |
 | S86 | [sessions/S86_session.md](sessions/S86_session.md) | Cutover: split — дефолт topology, ДЗ-06 из тега | агент | S85 | — (сессия без фичи, states не меняются) | 1.0 | P1 | ⬜ |
 
