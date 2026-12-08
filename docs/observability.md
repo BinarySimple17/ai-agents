@@ -1,6 +1,6 @@
 # Observability — наблюдаемость Text-to-SQL Agent
 
-- **Статус:** Принято v1.19 (2026-12-07 — S82/BL-067 2.7–2.8: события
+- **Статус:** Принято v1.20 (2026-12-08 — S83/BL-067 3.1: события `edge_ci.run|check|verdict` — прогон CI-гейта активации рёбер; payload без имён таблиц/значений/DSN; ADR-013 §4a.9). v1.19 (2026-12-07 — S82/BL-067 2.7–2.8: события
   `source_catalog.stale|incomplete|reconciled|unavailable|refused`; счётчик
   `agent_source_catalog_events_total{event, reason}` (включая cache hit/miss S81);
   панель `Agent overview` и алерт `AgentSourceCatalogNotReady`; `/readyz` — поле
@@ -167,6 +167,12 @@ CLI); логи uvicorn идут в тот же root-handler (uvicorn запус�
   снимка/заголовка (fail-closed); `source_catalog.refused` — WARNING, прогон отклонён
   гейтом (`reason`). События идут по смене вердикта, не каждый цикл; имён таблиц,
   DSN, SQL и текстов исключений в payload нет; вне прогона — спана нет (ADR-013 §4a.8).
+- **CI-гейт активации рёбер (S83/BL-067 3.1):** `edge_ci.run` — итог прогона
+  (`counts` по вердиктам, `dry_run`); `edge_ci.check` — факт одной проверки ребра
+  (`edge_id`, `check`, `status`, `code`); `edge_ci.verdict` — итог ребра
+  (`edge_id`, `verdict`, `counts` по статусам). Payload — без имён таблиц/колонок,
+  значений ключей, SQL с литералами и DSN; в `--dry-run` события не пишутся.
+  Метрик/дашбордов S83 не вводит; финальные замеры и пороги — S84.
 - **Guardrails (S51/feat-028):** имя события — `guardrail_block` без суффикса
   (S18 маппит «событие Tracer → инструмент» по имени); запись
   `guardrail_block(injection)` в security §3 — это **категория** payload'а, не имя.

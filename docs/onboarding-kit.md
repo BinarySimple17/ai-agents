@@ -15,6 +15,7 @@ GRANT-ов, миграций и RLS-политик. Контракт ниже �
 | Свойство | Требование | Почему |
 |---|---|---|
 | Роль доступа | отдельная роль `agent_ro` источника (LOGIN, NOSUPERUSER, NOINHERIT, **не** BYPASSRLS/CREATEDB/CREATEROLE/REPLICATION) | общий аккаунт размывает границу прав и аудит; суперпользователь/BYPASSRLS делает RLS и read-only декоративными |
+| Роль CI-проб | отдельная read-only роль `agent_ci_probe` того же data plane (свой DSN `AGENT_CI_DSN`): `GRANT SELECT` по allowlist, RLS-политика только этой роли | пробы активации рёбер читают данные вне пользовательского запроса; подмена `app.user_id` у `agent_ro` искажает аудит и даёт «тихие 0 строк» (ADR-013 §4a.9, S83) |
 | Read-only | `default_transaction_read_only = on` на роль **и** `SET LOCAL transaction_read_only = on` в транзакции исполнителя; прав записи (INSERT/UPDATE/DELETE/TRUNCATE) у роли нет | роль-дефолт снимается сменой DSN/дрейфом конфигурации — второй замок не зависит от него (S45) |
 | Таймаут | `statement_timeout` на роль (канон: 30 s) + `connect_timeout` канала | «чёрная дыра» не должна вешать прогон (правило 9) |
 | Allowlist-гранты | `GRANT SELECT` **только** на таблицы/вьюхи из согласованного allowlist; иных читаемых отношений схемы мира нет | deny-by-default: невыданное не существует в мире агента |

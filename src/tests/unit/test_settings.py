@@ -35,6 +35,7 @@ ENV_NAMES = (
     "DB_TOPOLOGY",
     "POSTGRES_DSN",
     "AGENT_RO_DSN",
+    "AGENT_CI_DSN",
     "AGENT_PLANNER_DSN",
     "AGENT_TRACE_DSN",
     "AGENT_ANALYTICS_DSN",
@@ -70,6 +71,10 @@ ENV_NAMES = (
     "CAPABILITY_CHECK_ENABLED",
     "CAPABILITY_CHECK_INTERVAL_S",
     "CAPABILITY_CHECK_TIMEOUT_S",
+    # S83: CI-гейт (иначе локальный .env уронит герметичные тесты)
+    "EDGE_CI_MAX_SCAN_ROWS",
+    "EDGE_CI_OVERLAP_ROWS",
+    "EDGE_CI_PROBE_TIMEOUT_S",
 )
 
 REQUIRED_ENV = {
@@ -88,6 +93,7 @@ REQUIRED_ENV = {
     "EMBEDDING_MODEL": "embed-1",
     "POSTGRES_DSN": "postgresql://postgres:postgres@127.0.0.1:5432/agent",
     "AGENT_RO_DSN": "postgresql://agent_ro:agent_ro@127.0.0.1:5432/agent",
+    "AGENT_CI_DSN": "postgresql://agent_ci_probe:agent_ci_probe@127.0.0.1:5432/agent",
     "AGENT_PLANNER_DSN": "postgresql://agent_planner:agent_planner@127.0.0.1:5432/agent",
     "AGENT_TRACE_DSN": "postgresql://agent_trace:agent_trace@127.0.0.1:5432/agent",
     "VALKEY_URL": "redis://127.0.0.1:6379/0",
@@ -223,6 +229,7 @@ def test_agent_planner_dsn_is_explicit_field(clean_env):
         POSTGRES_DSN="postgresql://postgres:service-pw@dbhost:5432/agentdb",
         AGENT_PLANNER_DSN="postgresql://agent_planner:pl%40nner%3Apw@dbhost:5432/agentdb",
         AGENT_RO_DSN="postgresql://agent_ro:agent_ro@dbhost:5432/agentdb",
+        AGENT_CI_DSN="postgresql://agent_ci_probe:agent_ci_probe@dbhost:5432/agentdb",
         AGENT_TRACE_DSN="postgresql://agent_trace:agent_trace@dbhost:5432/agentdb",
     )
     settings = load_settings()
@@ -244,6 +251,7 @@ def test_single_topology_rejects_separate_endpoint(clean_env):
     _set_required(
         clean_env,
         AGENT_RO_DSN="postgresql://agent_ro:agent_ro@127.0.0.1:5433/agent",
+        AGENT_CI_DSN="postgresql://agent_ci_probe:agent_ci_probe@127.0.0.1:5433/agent",
     )
     with pytest.raises(ValidationError, match="DB_TOPOLOGY=single"):
         load_settings()
@@ -265,6 +273,7 @@ def test_split_topology_requires_separate_data_plane(clean_env):
         clean_env,
         DB_TOPOLOGY="split",
         AGENT_RO_DSN="postgresql://agent_ro:agent_ro@127.0.0.1:5433/agent",
+        AGENT_CI_DSN="postgresql://agent_ci_probe:agent_ci_probe@127.0.0.1:5433/agent",
     )
     assert load_settings().db_topology == "split"
     # co-located (тот же endpoint) в split — не топология разделения

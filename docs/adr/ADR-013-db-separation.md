@@ -1,6 +1,6 @@
 # ADR-013 — Разделение control plane / data plane: топология двух БД принята, реализация — после ДЗ-06
 
-- **Статус:** Принято (2026-12-02; решение владельца — рулинги R1–R11 по research S44, 2026-12-01); v1.9 (2026-12-07, S82/BL-067 2.7–2.8) — reconciliation «объявлено/физика/гранты» (`reconciliation` jsonb, `incomplete`-строки), гейт свежести снимка (возраст + живая ревизия `revision_mismatch`), `SOURCE_SNAPSHOT_MAX_AGE_S`, события/метрики, рулинги R1–R8 в §4a.8; fix-волна ревью S82 — разрешение incomplete успешным ingest, UNKNOWN пробы, ingest-события; v1.8 (2026-12-07, S81/BL-067 2.6) — runtime-каталог из снимка (`SnapshotCatalogCache`, A-lite по ревизии), удаление live-адаптеров A′, интроспекция под `agent_ro`, отзыв грантов планёра `biz_0002_revoke_planner_grants`, `AGENT_CATALOG_DSN` удалён, рулинги R1–R6 в §4a.7; v1.7 (2026-12-07, S80/BL-067 2.5) — DDL-доки из текущего снимка (`source_snapshot_reader`, рендер в `knowledge_sources`, сид описаний `ctrl_0006_desc_seed`), рулинги R1–R6 в §4a.6; v1.6 (2026-12-07, S79/BL-067 2.3+2.4) — ingest-снимок (`v1:`+sha256, идемпотентность no-op/ре-активация/новая строка) и очередь FK-кандидатов `agent_fk_candidates` (`ctrl_0005`), рулинги R1–R5 в §4a.5; v1.5 (2026-12-07, S78/BL-067 2.2) — интроспекция источника со скоупом и GRANT-дрейф (`PgSourceIntrospector`, резолв `conn_ref` в composition), рулинги R1–R6 в §4a.4; v1.4 (2026-12-07, S77/BL-067 2.1) — снимок каталога источника в control plane (`ctrl_0003_source_snapshot`, уточнение `ctrl_0004_source_fk_check`), рулинги R1–R5 в §4a.3; v1.3 (2026-12-06, S76/BL-067 1.5) — capability-check источника: декларативные пробы, FAIL = `/readyz` 503 + отказ прогона S9, рулинги R1–R11 в §4a.2; v1.2 (2026-12-06, S75/BL-067 1.4) — второй PG и split-профиль, канал каталога `AGENT_CATALOG_DSN`, обе топологии в тестах; v1.1 (2026-12-06) — §4a: переходный режим и cutover
+- **Статус:** Принято (2026-12-02; решение владельца — рулинги R1–R11 по research S44, 2026-12-01); v1.11 (2026-12-08, S83/fix-волна ревью) — жёсткая форма ключа (`column_count_mismatch`), `schema_mismatch`/`rights_unavailable`/`probe_role_mismatch`, отдельные коды чтения снимка, идемпотентность через `SELECT … FOR UPDATE` без no-op-UPDATE, семантика `probed_at`; v1.10 (2026-12-08, S83/BL-067 3.1) — CI-гейт активации рёбер: gate runner (`apps.edge_ci_gate`, `make edge-ci-gate`) по draft-рёбрам, отдельная read-only роль проб `agent_ci_probe` (`biz_0003`, `AGENT_CI_DSN`), контракт `ci_report` v1 с `edge_version`/`checks[]`/`cost`/`errors[]`, рулинги R1–R10 в §4a.9; v1.9 (2026-12-07, S82/BL-067 2.7–2.8) — reconciliation «объявлено/физика/гранты» (`reconciliation` jsonb, `incomplete`-строки), гейт свежести снимка (возраст + живая ревизия `revision_mismatch`), `SOURCE_SNAPSHOT_MAX_AGE_S`, события/метрики, рулинги R1–R8 в §4a.8; fix-волна ревью S82 — разрешение incomplete успешным ingest, UNKNOWN пробы, ingest-события; v1.8 (2026-12-07, S81/BL-067 2.6) — runtime-каталог из снимка (`SnapshotCatalogCache`, A-lite по ревизии), удаление live-адаптеров A′, интроспекция под `agent_ro`, отзыв грантов планёра `biz_0002_revoke_planner_grants`, `AGENT_CATALOG_DSN` удалён, рулинги R1–R6 в §4a.7; v1.7 (2026-12-07, S80/BL-067 2.5) — DDL-доки из текущего снимка (`source_snapshot_reader`, рендер в `knowledge_sources`, сид описаний `ctrl_0006_desc_seed`), рулинги R1–R6 в §4a.6; v1.6 (2026-12-07, S79/BL-067 2.3+2.4) — ingest-снимок (`v1:`+sha256, идемпотентность no-op/ре-активация/новая строка) и очередь FK-кандидатов `agent_fk_candidates` (`ctrl_0005`), рулинги R1–R5 в §4a.5; v1.5 (2026-12-07, S78/BL-067 2.2) — интроспекция источника со скоупом и GRANT-дрейф (`PgSourceIntrospector`, резолв `conn_ref` в composition), рулинги R1–R6 в §4a.4; v1.4 (2026-12-07, S77/BL-067 2.1) — снимок каталога источника в control plane (`ctrl_0003_source_snapshot`, уточнение `ctrl_0004_source_fk_check`), рулинги R1–R5 в §4a.3; v1.3 (2026-12-06, S76/BL-067 1.5) — capability-check источника: декларативные пробы, FAIL = `/readyz` 503 + отказ прогона S9, рулинги R1–R11 в §4a.2; v1.2 (2026-12-06, S75/BL-067 1.4) — второй PG и split-профиль, канал каталога `AGENT_CATALOG_DSN`, обе топологии в тестах; v1.1 (2026-12-06) — §4a: переходный режим и cutover
 - **Требования prd.md:** §3 (сегодня одна БД — не-цель №1 снимается суперсессией при реализации, R10), FR-6 (RBAC/рубежи), FR-13 (кэш вопросов); `.docs/hw-list.md` ДЗ-06 (дедлайн 17.01.2027)
 - **Связанные документы:** [solution/research/db-separation.md](../../solution/research/db-separation.md) — SoT исследования (факты F1–F9, гипотезы H1–H10, инварианты, волны 0–3, рулинги R1–R11, «сейчас»-список §10.1); ADR-003 (§2/§4 — одна БД: **в силе до реализации**, §4.6 здесь); ADR-005 (§4 — DSN-карта, роль исполнителя); ADR-011 (прецедент «решение сейчас — реализация позже»; `SourceCatalog` — импорт метаданных волны 2); BL-067 (трекер волн); security §2.1 (второй замок read-only — S45); docs/nvidia-report.md (I-7 — eval-фикстуры; I-1 — CI-пробы)
 - **Контекст принятия:** research S44 (read-only, отчёт — SoT) сверил код, миграции и канон: объекты агента и бизнес-таблицы живут в одной БД и одной истории миграций (4 из 10 миграций касаются data plane). Владелец принял топологию разделения и порядок реализации (R1, R6 — 2026-12-01) с двухшаговым каноном (R10): решение фиксируется сейчас, чтобы ближайшие сессии не переделывали ядро мимо принятой топологии, а канон текущей реализации не начал описывать два инстанса при одном в коде.
@@ -436,6 +436,99 @@ GRANT — поправка владельца к R5), молчаливое ос�
   существующий `PgSourceIntrospector` без нового SQL; диагностическая команда —
   read-only. `reconciliation` — версионированный JSONB (`version`, `verdict`,
   `compared_with`, `classes`, `counts`); DDL не менялся (поле зарезервировано S77).
+
+### 4a.9. Рулинги S83 — CI-гейт активации рёбер (волна 3, 3.1)
+
+Контекст: ADR-006 §4.2 задаёт жизненный цикл `draft → CI → active`, но исполнителя
+гейта не было (BL-026): `ci_report` не заполнялся, активация ничем не проверялась.
+S83 строит **gate runner** и **пробы по факту**; перевод `draft → active`, канал
+`registry_writer`, DB-защита и финальные пороги — S84, тесты-матрица/канон-закрытие —
+S85.
+
+- **R1 — нового порта нет.** Потребитель один — CLI `apps/edge_ci_gate.py`; сборка —
+  `composition/edge_ci.py` (шов composition, прецеденты D-052/S82/R8). Порты — для
+  узлов FSM, не для офлайн-тулзы.
+- **R2 — слои.** Политика вердикта — `domain/edge_ci.py` (VO отчёта, имена и
+  фиксированный порядок проверок, коды причин, чистые `decide_verdict` /
+  `types_compatible` / `fanout_matches` / `unique_sides` / `orphans_required`).
+  SQL-пробы и реестр — `infrastructure/persistence/pg_edge_ci_probe.py`
+  (`read_draft` / `measure` / `write_report`); снимок — существующий
+  `PgSourceSnapshotReader`. Сборка — `composition/edge_ci.py`, CLI — `apps/`.
+  Константы событий — в порту `Tracer`.
+- **R3 — отдельная роль проб (решение владельца 2026-12-08, вариант A).** CI-пробы
+  I-1 читают **данные** источника вне пользовательского запроса; ADR-013 §5 и
+  research §9 требуют отдельной сервисной роли. `agent_ro` не годится: его
+  RLS-политика требует `app.user_id`, подстановка чужого scope в аудит БД
+  недопустима («тихие 0 строк» прошли бы гейт). Business-история `biz_0003_ci_probe_role`:
+  роль `agent_ci_probe` (LOGIN, NOSUPERUSER, NOINHERIT), `default_transaction_read_only=on`,
+  `statement_timeout='30s'`, `GRANT SELECT` по allowlist, RLS-политика
+  `agent_ci_allowed_tables ... USING (true)`. Канал — `AGENT_CI_DSN` (Settings,
+  `.env.example`, compose, `split-env.sh` — тот же data plane; CI — из шаблона).
+  Вариант B (`agent_ro` + `SET LOCAL app.user_id`) отклонён владельцем.
+- **R4 — одна транзакция на ребро.** Все пробы ребра — в одной
+  `REPEATABLE READ, READ ONLY` транзакции (одно состояние данных); каждая проба —
+  savepoint (сбой одной не рушит остальные); `SET LOCAL statement_timeout`;
+  идентификаторы — только из ребра, проверенного снимком (`sql.Identifier`),
+  значения не передаются; обе таблицы обязаны быть в allowlist `agent_data_sources`
+  и в текущем снимке — иначе отказ **до** соединения с источником.
+- **R5 — версионированный контракт `ci_report`.** `version=1`, `edge_id`,
+  `edge_version` (passing-отчёт не должен активировать изменённое ребро),
+  `verdict` (`passing|failing|error`), `checks[]` фиксированного порядка
+  (`snapshot_freshness`, `allowlist`, `operator`, `columns`, `types`, `key_declared`,
+  `uniqueness`, `orphans`, `fanout`, `value_overlap`, `join_probe`), `snapshot_revision`,
+  `ds_id`/`schema_name`/`conn_ref`, `probe_role`, целые `cost`, `errors[]`
+  (`check/code/sqlstate` без текста исключений), `probed_at` и fingerprint;
+  доли — парами целых `sampled/matched`. Коды причин (fix-волна ревью S83):
+  `column_count_mismatch` (ключ пуст/длины сторон разошлись), `schema_mismatch`
+  (объявленная схема ≠ схема канала проб), `rights_unavailable` (реестр прав
+  недоступен), `probe_role_mismatch` (канал проб не под `agent_ci_probe`);
+  причина чтения снимка различается (`snapshot_missing|snapshot_incomplete|
+  snapshot_unavailable`). `errors[].sqlstate` может нести сентинелы
+  `unknown`/`unavailable`, когда SQLSTATE нет (сбой до SQL/лимит) — поле названо
+  исторически, потребитель S84 читает `code`.
+- **R6 — идемпотентность.** «Тот же отчёт» — равенство детерминированной части
+  (время, `elapsed_ms` и оценки `reltuples` исключены). Писатель сначала читает
+  `status`/`version`/текущий fingerprint **`SELECT … FOR UPDATE`**, и только при
+  отличии выполняет `UPDATE … SET ci_report` при `status='draft' AND
+  version=<прочитанная>`. No-op-UPDATE недопустим: statement-триггер
+  `settings_version` стреляет и при нуле затронутых строк, двигая `graph_version`
+  (дефект, воспроизведённый ревью S83). `probed_at` — момент формирования отчёта,
+  а не «время последней проверки»: при неизменном fingerprint отчёт не
+  переписывается и `probed_at` не обновляется.
+- **R7 — fail-closed.** `failing` — проверка выполнена и опровергла заявку;
+  `error` — проверить нельзя: источник недоступен, timeout, сбой пробы, cost-guard,
+  снимок `stale|incomplete|missing|unavailable|unknown` (проба S82 переиспользуется
+  как есть). `skipped` (уточнение реализации) — проверка не применима, потому что
+  статика уже опровергла заявку (иной оператор, нет колонки, таблица вне allowlist);
+  `skipped` не двигает вердикт, иначе опровергнутая заявка давала бы `error` вместо
+  честного `failing`. Уточнения fix-волны ревью S83: опровергнутый allowlist
+  сохраняет `failing` и не перетирает свежесть снимка; недоступный реестр прав —
+  `error` (`rights_unavailable`), а не приговор таблице; сбой чтения снимка не
+  маскирует `passing`-свежесть, но зависимые проверки — `error` с причиной;
+  несовпадение объявленной схемы с каналом проб — `error` до соединения; канал проб
+  под чужой ролью — `error` (`probe_role_mismatch`) до измерений. Выход CLI: 0 — все
+  `passing`, 1 — есть `failing`, 2 — есть `error`/сбой тулзы (`make` возвращает 2
+  на любом падении рецепта — семантика make).
+- **R8 — cost-guard и доказательства.** Полный скан без предела не запускается:
+  bounded-count (`LIMIT cap+1`) доказывает размер таблицы, превышение —
+  `cost_guard_refused` (`error`). Уникальность `passing` — PK/UNIQUE снимка ровно по
+  ключу или полный `COUNT(*) = COUNT(DISTINCT key)`; выборочная проверка уникальности
+  → `error`. Fan-out меряется в **обе** стороны; `1:n` при измеренной `1:1` —
+  `failing` (дрейф виден). Пороги/таймаут — Settings с «почему» (`EDGE_CI_MAX_SCAN_ROWS`
+  200 000, `EDGE_CI_OVERLAP_ROWS` 1000, `EDGE_CI_PROBE_TIMEOUT_S` 5 s); финальные
+  значения и замеры — S84. Уточнение реализации: `reltuples` — информативная оценка,
+  а не условие запуска (неизвестная статистика не блокирует — решение принимает
+  bounded-count; «непроверенное не бывает passing» сохранено). Для `n:m` сироты
+  обязательны с обеих сторон — осознанная строгость: несматченные строки любой
+  стороны означают, что заявленная связь не подтверждена данными целиком.
+- **R9 — PII.** Все пробы, касающиеся значений, — агрегаты **на источнике**: наружу
+  уходят числа, доли парами целых и булевы; ключей/кортежей/строк данных через
+  соединение нет, SQL с литералами не логируется. Остаточный риск (движок сканирует
+  PII-ключ, значения не покидают источник) — docs/RISKS.md R-S7.
+- **R10 — канон тем же коммитом.** ADR-006 §4.2 (перечень проверок/протокол),
+  ADR-013 (этот раздел), security §2.1/§3, observability (события `edge_ci.*`),
+  RISKS R-S7, ER v1.21 (формат `ci_report`), onboarding-kit §1 (роль проб),
+  DECISIONS D-055.
 
 ## 5. Последствия
 
