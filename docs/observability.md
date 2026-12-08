@@ -1,6 +1,6 @@
 # Observability — наблюдаемость Text-to-SQL Agent
 
-- **Статус:** Принято v1.20 (2026-12-08 — S83/BL-067 3.1: события `edge_ci.run|check|verdict` — прогон CI-гейта активации рёбер; payload без имён таблиц/значений/DSN; ADR-013 §4a.9). v1.19 (2026-12-07 — S82/BL-067 2.7–2.8: события
+- **Статус:** Принято v1.21 (2026-12-08 — S84/BL-067 3.2: события `edge_ci.activated|refused` — активация ребра по passing-отчёту и отказ гейта/свежести; payload без значений ключей/SQL/DSN; ADR-013 §4a.10). v1.20 (2026-12-08 — S83/BL-067 3.1: события `edge_ci.run|check|verdict` — прогон CI-гейта активации рёбер; payload без имён таблиц/значений/DSN; ADR-013 §4a.9). v1.19 (2026-12-07 — S82/BL-067 2.7–2.8: события
   `source_catalog.stale|incomplete|reconciled|unavailable|refused`; счётчик
   `agent_source_catalog_events_total{event, reason}` (включая cache hit/miss S81);
   панель `Agent overview` и алерт `AgentSourceCatalogNotReady`; `/readyz` — поле
@@ -172,7 +172,13 @@ CLI); логи uvicorn идут в тот же root-handler (uvicorn запус�
   (`edge_id`, `check`, `status`, `code`); `edge_ci.verdict` — итог ребра
   (`edge_id`, `verdict`, `counts` по статусам). Payload — без имён таблиц/колонок,
   значений ключей, SQL с литералами и DSN; в `--dry-run` события не пишутся.
-  Метрик/дашбордов S83 не вводит; финальные замеры и пороги — S84.
+  Метрик/дашбордов S83 не вводит.
+- **Активация рёбер (S84/BL-067 3.2; ADR-013 §4a.10):** `edge_ci.activated` — переход
+  `draft → active` состоялся (`edge_id`, `version`, `reviewed_at`, `actor` — роль
+  канала `registry_writer`); `edge_ci.refused` — отказ гейта/свежести (`edge_id`,
+  `code`: `report_not_passing|no_report|snapshot_stale|not_draft|...` либо
+  `freshness_<status>` пробы S82). События операторской команды, не runtime-пути
+  ответа; значений ключей, SQL, DSN в payload нет.
 - **Guardrails (S51/feat-028):** имя события — `guardrail_block` без суффикса
   (S18 маппит «событие Tracer → инструмент» по имени); запись
   `guardrail_block(injection)` в security §3 — это **категория** payload'а, не имя.

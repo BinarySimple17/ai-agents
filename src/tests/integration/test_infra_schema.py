@@ -120,22 +120,28 @@ def business_admin_conn(postgres_available, topology):
 
 @pytest.fixture(scope="function")
 def writer_conn(postgres_available):
-    """Соединение под registry_writer; креды собираются через make_conninfo.
+    """Соединение под `registry_writer`: канал продукта (S84) или сборка кред.
 
-    Исключение карты DSN (canon-check S72 R4): канала registry_writer в продукте
-    нет — это тест-роль правок настроек, объекты control plane; endpoint базы
-    POSTGRES_DSN верен в обеих топологиях (single/split).
+    S84/BL-067 3.2 добавил контрольный канал `REGISTRY_WRITER_DSN` (активация
+    рёбер); тест использует его, когда он задан. Legacy-сборка `make_conninfo`
+    оставлена для стендов со старым `.env` без ключа: объекты реестра — control
+    plane, endpoint базы `POSTGRES_DSN` верен в обеих топологиях (single/split).
 
     Пустой пароль при поднятой инфре — явный fail, а не skip: иначе зелёная
-    верификация не отличает «граница проверена» от «граница пропущена» (ревью Minor-4).
+    верификация не отличает «граница проверена» от «границы пропущена» (ревью Minor-4).
     """
     from psycopg.conninfo import make_conninfo
 
+    channel = os.getenv("REGISTRY_WRITER_DSN", "").strip()
+    if channel:
+        with psycopg.connect(channel) as conn:
+            yield conn
+        return
     password = os.getenv("REGISTRY_WRITER_PASSWORD")
     if not password:
         pytest.fail(
-            "REGISTRY_WRITER_PASSWORD не задан — скопируйте .env.example в .env: "
-            "граница registry_writer не проверяема"
+            "REGISTRY_WRITER_DSN/REGISTRY_WRITER_PASSWORD не заданы — скопируйте "
+            ".env.example в .env: граница registry_writer не проверяема"
         )
     dsn = make_conninfo(_dsn("POSTGRES_DSN"), user="registry_writer", password=password)
     with psycopg.connect(dsn) as conn:

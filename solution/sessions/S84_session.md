@@ -1,6 +1,6 @@
 # S84 — BL-067 3.2+3.3: ci_report, активация draft→active, cost-guard
 
-Этап: V6 (выпускная) — волна 3 BL-067, продолжает feat-038 | Владелец: агент | Зависимости: S83 | Оценка: 1.0 | Статус: [ ] не начата
+Этап: V6 (выпускная) — волна 3 BL-067, продолжает feat-038 | Владелец: агент | Зависимости: S83 | Оценка: 1.0 | Статус: ◐ в работе
 Фичи: feat-038 — BL-067 волна 3: CI-гейт активации рёбер — пробы через источник, ci_report, draft→active; их dependencies уже в passing
 Роль по фиче: продолжает feat-038 — промежуточная, фича остаётся active
 
@@ -16,9 +16,10 @@ Gate runner из S83 умеет собирать и записывать `ci_rep
 обычным `UPDATE ... WHERE`. Рулинг механизма (SECURITY DEFINER функция под владельцем
 с `EXECUTE` для `registry_writer` vs расширение грантов) принимается ARCH-GATE до кода.
 
-**Сознательно НЕ делается:** закрытие feat-038 и полная тест-матрица/канон — S85; cutover
-`DB_TOPOLOGY=split` — S86; правки применённых миграций (D-028) — только новый control-файл;
-правки `hw-06/**` и `milestone/v5` (D-037).
+**Сознательно НЕ делается:** полная тест-матрица и закрытие feat-038 — S85 (канон
+этой волны — в коммитах S84, W2 canon-check); cutover `DB_TOPOLOGY=split` — S86;
+правки применённых миграций (D-028) — только новый control-файл; правки `hw-06/**` и
+`milestone/v5` (D-037).
 
 ### Правила для исполнителя
 
@@ -42,7 +43,7 @@ Gate runner из S83 умеет собирать и записывать `ci_rep
 - [ ] `make check` зелёный; `make check-topologies` зелёный
 - [ ] Gate runner пишет `ci_report` по `draft`-ребру; статус ребра не меняется
 - [ ] feat-038 `active`; feat-037/036 `passing`
-- [ ] Сессия СТАРТУЕТ: шапка «◐ в работе», ARCH-GATE (в т.ч. рулинг механизма активации) до кода
+- [x] Сессия СТАРТУЕТ: шапка «◐ в работе», ARCH-GATE (в т.ч. рулинг механизма активации) до кода
 
 ## Задачи
 
@@ -55,7 +56,7 @@ Gate runner из S83 умеет собирать и записывать `ci_rep
   не в runtime агента.
 - `.env.example` — комментарий «канал только для активации рёбер», пароль синхронен
   `REGISTRY_WRITER_PASSWORD`; секретов в коде/логах нет.
-- Канон в том же коммите: ADR-005 §4 / D-051 (перечень каналов).
+- Канон в том же коммите: DECISIONS D-051 (перечень каналов) + ADR-013 §4a.10; в ADR-005 перечня каналов нет (W3 canon-check).
 
 **✅ Самопроверка:**
 
@@ -70,15 +71,19 @@ uv run pytest src/tests/unit/test_settings.py -q -k "registry_writer or dsn_map"
 ### Task 2: Команда активации `draft → active`
 
 - `apps/activate_edge.py` + `make activate-edge EDGE=<edge_id>`: под `registry_writer`,
-  одна транзакция; проверяет `ci_report.verdict = passing`, свежесть ревизии снимка
-  (не старше гейта S82), `join_operator = '='`; переводит `status` в `active`,
-  инкрементирует `version`, проставляет `reviewed_at`/ответственного; при любом несоответствии
-  — отказ без изменений (exit 1, фиксированный текст).
+  одна транзакция; проверяет `ci_report.verdict = passing`, `edge_version` = версии ребра,
+  `snapshot_revision` = текущей ревизии снимка, `join_operator = '='`; переводит `status` в
+  `active`, проставляет `reviewed_at` (версию **не** инкрементирует — W1: иначе
+  `ci_report.edge_version ≠ version`; правка = +1 по ADR-006 §4.1, активация — не правка);
+  ответственный — роль канала в событии, новой колонки нет; при любом несоответствии
+  — отказ без изменений (exit 1, фиксированный текст). Свежесть источника S82 — в Python
+  до вызова функции (R1).
 - Механизм чтения под `registry_writer` — по рулингу ARCH-GATE: рекомендуется SECURITY DEFINER
   функция `agent_activate_edge(edge_id)` (владелец функции — сервисный владелец таблицы,
   `EXECUTE` — только `registry_writer`, `PUBLIC`/агентские роли без `EXECUTE`); альтернатива —
   узкий `SELECT` для `registry_writer`, обоснованный в ADR. Функция не должна позволять
-  подмену отчёта: аргумент — только `edge_id`.
+  подмену отчёта: аргумент — только `edge_id`; подмена `ci_report` закрыта триггером W5
+  (не владелец таблицы — отказ).
 - Аудит: событие `edge_ci.activated` (edge_id, version, reviewed_at, без PII/DSN).
 
 **✅ Самопроверка:**
@@ -96,9 +101,14 @@ uv run pytest src/tests/integration/test_edge_ci_gate.py -q -k "activate"
 - Новый файл `src/migrations/control/versions/<дата>_0007_edge_ci_activation.py`:
   - ограничение/триггер: `UPDATE ... SET status='active'` допустим только при
     `ci_report->>'verdict' = 'passing'` и `join_operator = '='`; иначе исключение с понятным кодом;
-  - `INSERT` со `status='active'` — политика фиксируется ARCH-GATE: сиды control baseline
-    вставляют `active` до появления триггера; для новых строк рекомендуется тот же гейт
-    (исключение — только сервисный владелец в миграции, документировано);
+  - `INSERT` со `status='active'` — тот же гейт, без исключений по роли (R2; сиды 0001
+    применяются раньше 0007, фикстуры вставляют `draft`); обход — только
+    `ALTER TABLE … DISABLE TRIGGER` внутри миграции;
+  - W5: изменение `ci_report` не владельцем таблицы — отказ (у `registry_writer` есть
+    UPDATE на всю таблицу — иначе отчёт подменяем в обход гейта);
+  - W7: правка проверяемых CI колонок (`left_table/left_columns/right_table/right_columns/
+    join_type/join_operator/cardinality/fanout_guard`) у `active`-ребра — только с
+    одновременным понижением в `draft` (иначе ребро остаётся «проверенным» при изменённой заявке);
   - гранты: `registry_writer` — как есть (без DELETE); `agent_planner` — только active-вьюха;
     `PUBLIC` на функцию — revoke.
 - Применённые миграции не править (D-028); downgrade снимает триггер/функцию/ограничение.
@@ -108,7 +118,7 @@ uv run pytest src/tests/integration/test_edge_ci_gate.py -q -k "activate"
 
 ```bash
 make infra-migrate && make infra-split-migrate
-uv run --env-file .env.split python -c "import os, psycopg; c=psycopg.connect(os.environ['POSTGRES_DSN']); c.execute(\"update agent_relationships set status='active' where edge_id='<failing-draft>'\"); print('MUST NOT HAPPEN')" || echo "guard OK"
+uv run --env-file .env.split python -c "import os, psycopg; c=psycopg.connect(os.environ['REGISTRY_WRITER_DSN']); c.execute(\"update agent_relationships set status='active' where edge_id='<failing-draft>'\"); print('MUST NOT HAPPEN')" || echo "guard OK"
 uv run pytest src/tests/integration/test_edge_ci_gate.py -q -k "guard"
 ```
 
@@ -119,8 +129,11 @@ uv run pytest src/tests/integration/test_edge_ci_gate.py -q -k "guard"
 - Сценарии отказа: источник недоступен/connect timeout, проба превысила `statement_timeout`,
   таблица больше предельного `reltuples`, снимок устарел/`incomplete` → `ci_report.verdict=error`
   (не `passing`), активация отклонена, exit-код != 0; в событии — причина-код, не DSN.
-- Cost-guard в Settings: таймаут пробы, предельная оценка строк, размер выборки, число проб;
-  дефолты и границы — с комментарием «почему»; значения не «магические» в коде.
+- Cost-guard в Settings: таймаут пробы, предельная оценка строк (`edge_ci_max_scan_rows`
+  с верхней границей), размер выборки, число рёбер на прогон (`edge_ci_max_edges_per_run`,
+  новое — R4); дефолты и границы — с комментарием «почему»; значения не «магические» в коде.
+  `reltuples` остаётся информативной оценкой, **не** условием запуска (R4/W6: решение
+  принимает bounded-count, гейт по оценке давал бы ложные отказы).
 - Проверить, что гейт не участвует в runtime-пути ответа (`/ask`, resume, CLI, eval_run):
   это операторская команда, а не блокирующий шаг агента (иначе — регресс латентности).
 
@@ -141,6 +154,7 @@ uv run pytest src/tests/unit/test_settings.py -q -k "edge_ci"
 - [ ] Cost-guard-пороги — Settings с комментариями и валидными диапазонами; полный скан без предела невозможен
 - [ ] Гейт не в runtime-пути ответа; `make check-topologies` зелёный
 - [ ] feat-038 остаётся `active` с allowlist (`bash scripts/clean-state-check.sh . feat-038`); передача в S85 записана в `progress.md`
+- [ ] Канон тем же коммитом (W2): ADR-006 §4.2, ADR-013 §4a.10, security §2.1 (факт грантов роли — W3), ER, observability, DECISIONS D-056
 
 ## Ловушки
 
@@ -153,7 +167,7 @@ uv run pytest src/tests/unit/test_settings.py -q -k "edge_ci"
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: ✅ violations — canon-check S84 (2026-12-08, architect): блокеров нет, MUST NOT не затронуты; находки закрыты рулингами R1–R5 + W1–W7 (R1 SECURITY DEFINER `agent_activate_edge`; R2 политика ctrl_0007/INSERT без исключений; R3 опциональный `registry_writer_dsn` в CONTROL_DSN_FIELDS, без compose; R4 cost-guard в Settings + `edge_ci_max_edges_per_run`, `reltuples` информативен; R5 без порта). Фиксация — ADR-013 §4a.10, DECISIONS D-056; план поправлен по W1–W7 до кода.
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)

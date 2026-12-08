@@ -148,11 +148,20 @@ PAYLOAD_FRESH_TABLES_COUNT = "fresh_tables_count"
 EVENT_EDGE_CI_RUN = "edge_ci.run"
 EVENT_EDGE_CI_CHECK = "edge_ci.check"
 EVENT_EDGE_CI_VERDICT = "edge_ci.verdict"
+# Активация ребра (S84/BL-067 3.2; ADR-013 §4a.10): `activated` — переход
+# draft→active состоялся (edge_id, version, reviewed_at, actor — роль канала, не
+# identity пользователя); `refused` — отказ гейта/свежести (edge_id, code).
+# Значений ключей, SQL, DSN в payload нет.
+EVENT_EDGE_CI_ACTIVATED = "edge_ci.activated"
+EVENT_EDGE_CI_REFUSED = "edge_ci.refused"
 PAYLOAD_EDGE_ID = "edge_id"
 PAYLOAD_CHECK = "check"
 PAYLOAD_CODE = "code"
 PAYLOAD_COUNTS = "counts"
 PAYLOAD_DRY_RUN = "dry_run"
+PAYLOAD_VERSION = "version"
+PAYLOAD_REVIEWED_AT = "reviewed_at"
+PAYLOAD_ACTOR = "actor"
 EVENT_CAPABILITY_CHECK = "capability.check"
 EVENT_CAPABILITY_FAIL = "capability.fail"
 EVENT_CAPABILITY_UNAVAILABLE = "capability.unavailable"

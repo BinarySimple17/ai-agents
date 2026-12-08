@@ -44,6 +44,9 @@ CONTROL_DSN_FIELDS = (
     "agent_trace_dsn",
     "agent_analytics_dsn",
     "auth_owner_dsn",
+    # S84/BL-067 3.2 (ADR-013 §4a.10, R3): канал владельца реестра рёбер —
+    # только операторская команда активации; в control plane, не в runtime.
+    "registry_writer_dsn",
 )
 DATA_DSN_FIELD = "agent_ro_dsn"
 # CI-пробы активации рёбер (S83/BL-067 3.1; ADR-013 §4a.9, R3): отдельная
@@ -379,6 +382,12 @@ class Settings(BaseSettings):
     # Реальная точка подключения сервиса auth (S53); пусто ⇒ auth не стартует
     # (fail-fast в composition/auth_runtime — проверка по DSN).
     auth_owner_dsn: SecretStr = SecretStr("")
+    # Канал владельца реестра рёбер (S84/BL-067 3.2; ADR-013 §4a.10, R3): только
+    # операторская команда активации `make activate-edge` — в runtime агента и
+    # контейнеры не передаётся (контейнерного DSN нет). Пусто ⇒ команда активации
+    # отказывает до соединения (fail-fast в composition), остальной контур живёт.
+    # Плоскость — control: endpoint и уникальность учётки проверяет общий валидатор.
+    registry_writer_dsn: SecretStr = SecretStr("")
     # Дефолт до cutover (S86): single — все каналы на одном PG (co-located);
     # split — control-PG + business-PG, различия только в карте DSN.
     db_topology: Literal["single", "split"] = "single"
@@ -402,8 +411,10 @@ class Settings(BaseSettings):
     # --- CI-гейт активации рёбер (S83/BL-067 3.1; ADR-013 §4a.9, R8/R9) ---
     # Предел строк одной таблицы в пробах: выше — cost_guard_refused (error),
     # полный скан без предела не запускается. 200 000 — демо-масштаб с запасом
-    # под внешний источник; финальные пороги и замеры — S84.
-    edge_ci_max_scan_rows: int = Field(default=200_000, ge=1)
+    # под внешний источник. Верхняя граница 1 000 000 (S84/R4): bounded-count
+    # стоит O(cap) при любом размере, но конфиг не должен превращать пробу в
+    # полный скан; `reltuples` — информативная оценка, не условие запуска (W6).
+    edge_ci_max_scan_rows: int = Field(default=200_000, ge=1, le=1_000_000)
     # Детерминированная выборка ключей для value-overlap (порядок ORDER BY, не
     # случайный sample): 1000 значений достаточно для «пересечение не пусто»;
     # наружу уходит только пара целых sampled/matched (PII-инвариант R9).
@@ -411,6 +422,10 @@ class Settings(BaseSettings):
     # Предел одной пробы (SET LOCAL statement_timeout): 5 s < 30 s SQL-канала —
     # тот же довод, что у capability_check_timeout_s (R5 S76).
     edge_ci_probe_timeout_s: float = Field(default=5.0, gt=0, le=30)
+    # Предел draft-рёбер на прогон без EDGE (S84/R4, cost-guard): каждое ребро —
+    # ~11 проб на источнике; 50 — демо-масштаб с запасом (draft на стенде ≤ 10),
+    # верх 500 — больший набор не «прогон», а миграция реестра: частями с EDGE.
+    edge_ci_max_edges_per_run: int = Field(default=50, ge=1, le=500)
 
     # --- Свежесть снимка каталога источника (S82/BL-067 2.7–2.8; ADR-013 §4a.8, R4) ---
     # Снимок старше порога — pre-flight отказ до LLM/SQL (не «продолжим на старом»,

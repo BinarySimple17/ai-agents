@@ -470,6 +470,11 @@
 - Alternatives considered: (а) оставить `auth_owner_dsn` свойством как документированное исключение — отвергнуто: это реальная точка подключения, свойство оставило бы `urlunsplit`/`quote` в живых; (б) ключ сравнения `host+db` без порта — отвергнуто (blocker canon-check: split по порту не прошёл бы); (в) дефолты DSN в коде при пустом env — отвергнуто: секрет-дефолт, S00 правило 4; (г) сравнение пользователей с хардкодом имён ролей — отвергнуто: инвариант «попарно различны» без имён.
 - Consequences: `config/settings.py` (валидатор + поля), правки потребителей (`composition/container.py`, `runtime.py`, `auth_runtime.py`, `apps/plan_joins_demo.py`), `.env.example` (все пять DSN полные + `DB_TOPOLOGY`), `docker-compose.yml` (`x-app-env` — новые DSN-переменные; подстановка паролей из compose — перенесённое исключение S75), интеграционные фикстуры читают явные поля, `test_settings.py` пинит инварианты; канон — security §2.2, ADR-013 §4a.1, research §2. Дрейф `*_PASSWORD` ↔ пароль в DSN подключением проверяется в S76 (capability-check).
 
+- S84/BL-067 3.2 (2026-12-08): добавлен контрольный канал `registry_writer_dsn`
+  (`REGISTRY_WRITER_DSN`) — операторская команда активации рёбер, в runtime и
+  контейнеры не передаётся (ADR-013 §4a.10, R3); гранты роли не расширены (SELECT
+  на реестр по-прежнему нет — чтение отчёта SECURITY DEFINER функцией).
+
 ## D-050: Схема мира — скаляр `WORLD_SCHEMA` без расширения прав исполнителя; deny-list главнее allowlist; ревизия каталога — fail-closed (S70/BL-067 0.1+0.4)
 
 - Date: 2026-12-06
@@ -514,3 +519,12 @@
 - Context: ADR-013 §5 и research §9 требуют отдельной сервисной роли для чтения данных вне пользовательского запроса; у `agent_ro` RLS-политика требует `app.user_id`, и подстановка чужого scope исказила бы аудит БД, а без GUC пробы получили бы «тихие 0 строк» (canon-check S83: блокеры B1/B2, рулинг R3).
 - Alternatives considered: (а) `agent_ro` + `SET LOCAL app.user_id/app.allowed_tables` — отвергнуто владельцем: подмена пользовательского scope в аудите и пересмотр ADR-013 §5/R7; (б) отказ от проб данных (только статика) — отвергнуто: fan-out/уникальность/связность не проверяются, ADR-006 §4.2 не исполняется; (в) роль в control-истории — отвергнуто: роли создаёт история своей плоскости, пробы ходят на data plane.
 - Consequences: `src/migrations/business/versions/20261208_0003_ci_probe_role.py`, `config/settings.py` (`agent_ci_dsn`, лимиты `EDGE_CI_*`), `.env.example`, `docker-compose.yml`, `scripts/split-env.sh`, CI (`.env` из шаблона), `test_settings.py`/`test_infra_schema.py` (политики), канон: ADR-013 §4a.9, ADR-006 §4.2, security §2.1/§3, observability, RISKS R-S7, ER v1.21, onboarding-kit §1.
+
+## D-056: Активация рёбер `draft → active` — SECURITY DEFINER функция, DB-гейт `ctrl_0007`, cost-guard (S84/BL-067 3.2–3.3)
+
+- Date: 2026-12-08
+- Status: accepted (canon-check S84: violations → rulings R1–R5 + W1–W7, закрыты до первого код-коммита)
+- Decision: активация — `make activate-edge EDGE=…` под каналом `REGISTRY_WRITER_DSN` (control plane; `SECURITY DEFINER agent_activate_edge(edge_id)`, `EXECUTE` только роли, `search_path` зафиксирован, аргумент — только id). Условие: `draft`, отчёт v1 `passing`, `edge_version` = версии ребра, `snapshot_revision` = текущей ревизии снимка, `join_operator='='`; свежесть S82 — в composition до вызова, требует `ok`; версия не инкрементируется, ставится `reviewed_at`. DB-защита `ctrl_0007`: CHECK оператора, триггер INSERT/UPDATE в `active`, запрет подмены `ci_report` не владельцем и правки проверяемых колонок active-ребра без понижения в `draft`. Cost-guard — только Settings: `EDGE_CI_MAX_SCAN_ROWS` (200 000, верх 1 000 000), `EDGE_CI_OVERLAP_ROWS`, `EDGE_CI_PROBE_TIMEOUT_S`, новый `EDGE_CI_MAX_EDGES_PER_RUN` (50, 1..500); `reltuples` — информативный, не условие запуска.
+- Context: у `registry_writer` нет SELECT на реестр (control baseline), активация не может читать отчёт клиентом; ADR-006 §4.2 требует активации только по passing-отчёту и обещает CHECK оператора; canon-check S84 — блокеров нет, 7 warnings.
+- Alternatives considered: (а) узкий SELECT-грант роли — отвергнуто: расширяет границу RBAC S07 без нужды; (б) CLI передаёт отчёт аргументом — отвергнуто: подмена проверяемых данных; (в) инкремент `version` при активации — отвергнуто (W1): отчёт перестаёт соответствовать версии ребра; (г) гейт по `reltuples` — отвергнуто (W6): ложные отказы, bounded-count уже ограничивает скан.
+- Consequences: `src/migrations/control/versions/20261208_0007_edge_ci_activation.py`, `config/settings.py`, `.env.example`, `infrastructure/persistence/pg_edge_activator.py`, `composition/edge_ci.py`, `apps/activate_edge.py`, `Makefile`, канон (ADR-006 v1.17, ADR-013 v1.12/§4a.10, security v2.14, observability v1.21, ER v1.22), тесты unit/integration (SUBSET обеих топологий).

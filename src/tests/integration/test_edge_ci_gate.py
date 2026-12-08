@@ -8,6 +8,7 @@
 `make check` остаётся зелёным без Docker (правило 7 S00).
 """
 
+import json
 import os
 import uuid
 
@@ -16,7 +17,12 @@ import pytest
 from psycopg import sql as pgsql
 
 from apps.edge_ci_gate import _exit_code
-from text_to_sql_agent.composition.edge_ci import EdgeCiGateRunner, build_edge_ci_gate
+from text_to_sql_agent.composition.edge_ci import (
+    EdgeActivationRefused,
+    EdgeCiGateRunner,
+    build_edge_activator,
+    build_edge_ci_gate,
+)
 from text_to_sql_agent.config.settings import load_settings
 from text_to_sql_agent.domain.edge_ci import (
     CHECK_ALLOWLIST,
@@ -84,6 +90,20 @@ def data_admin_conn(postgres_available, topology):
     dsn = _env("BUSINESS_POSTGRES_DSN") if topology == "split" else _control_dsn()
     with psycopg.connect(dsn) as conn:
         yield conn
+
+
+@pytest.fixture()
+def writer_conn(postgres_available):
+    """Канал владельца реестра (S84/R3): активация и негативные проверки грантов."""
+    dsn = _env("REGISTRY_WRITER_DSN")
+    if not dsn:
+        pytest.skip("REGISTRY_WRITER_DSN не задан — канал активации не собран (S84)")
+    try:
+        conn = psycopg.connect(dsn, connect_timeout=3)
+    except psycopg.Error as exc:
+        pytest.skip(f"канал registry_writer недоступен ({exc.__class__.__name__}) — infra?")
+    yield conn
+    conn.close()
 
 
 @pytest.fixture()
@@ -431,3 +451,171 @@ def test_probe_channel_with_foreign_role_is_rejected(ci_ready) -> None:
             right_columns=("customer_id",),
             cast_required=False,
         )
+
+
+# --- Активация draft → active и DB-защита (S84/BL-067 3.2–3.3; ADR-013 §4a.10) ---
+
+
+def _activator():
+    """Живой активатор: composition + канал registry_writer + свежесть S82."""
+    tracer = RecordingTracer()
+    return build_edge_activator(load_settings(), tracer=tracer), tracer
+
+
+def _edge_row(control_conn, edge_id: str) -> tuple:
+    row = control_conn.execute(
+        "SELECT status, version, reviewed_at IS NOT NULL, ci_report->>'verdict' "
+        "FROM agent_relationships WHERE edge_id = %s",
+        (edge_id,),
+    ).fetchone()
+    control_conn.rollback()
+    return row
+
+
+def test_activate_passing_draft_sets_active_without_version_bump(
+    ci_ready, edge_factory, control_conn
+) -> None:
+    """Happy path: passing-отчёт гейта → active, reviewed_at, версия не растёт (W1)."""
+    edge_id = edge_factory()
+    _gate()[0].run(edge_id)
+    activator, tracer = _activator()
+    record = activator.activate(edge_id)
+
+    assert record["status"] == "active"
+    assert record["version"] == 1
+    assert _edge_row(control_conn, edge_id) == ("active", 1, True, "passing")
+    assert any(trace.event == "edge_ci.activated" for trace in tracer.events)
+
+
+def test_activate_requires_passing_report(ci_ready, edge_factory, control_conn) -> None:
+    """failing-отчёт — отказ без изменений; событие refused с машинным кодом."""
+    edge_id = edge_factory(cardinality="n:1")  # заявка опровергается пробами
+    _gate()[0].run(edge_id)
+    activator, tracer = _activator()
+    with pytest.raises(EdgeActivationRefused) as exc:
+        activator.activate(edge_id)
+    assert exc.value.code == "report_not_passing"
+    assert _edge_row(control_conn, edge_id) == ("draft", 1, False, "failing")
+    refused = [trace for trace in tracer.events if trace.event == "edge_ci.refused"]
+    assert refused and refused[-1].payload["code"] == "report_not_passing"
+
+
+def test_activate_without_report_refused(ci_ready, edge_factory, control_conn) -> None:
+    edge_id = edge_factory()
+    with pytest.raises(EdgeActivationRefused) as exc:
+        _activator()[0].activate(edge_id)
+    assert exc.value.code == "no_report"
+    assert _edge_row(control_conn, edge_id) == ("draft", 1, False, None)
+
+
+def test_activate_with_stale_snapshot_refused(ci_ready, edge_factory, control_conn) -> None:
+    """Отчёт по другому снимку: более новый снимок — проверяли другую реальность."""
+    edge_id = edge_factory()
+    report = {
+        "version": "1",
+        "verdict": "passing",
+        "edge_version": 1,
+        "snapshot_revision": "v1:outdated",
+        "ds_id": "pg",
+        "schema_name": "public",
+        "fingerprint": "test",
+    }
+    control_conn.execute(
+        "UPDATE agent_relationships SET ci_report = %s::jsonb WHERE edge_id = %s",
+        (json.dumps(report), edge_id),
+    )
+    control_conn.commit()
+    with pytest.raises(EdgeActivationRefused) as exc:
+        _activator()[0].activate(edge_id)
+    assert exc.value.code == "snapshot_stale"
+    assert _edge_row(control_conn, edge_id)[0] == "draft"
+
+
+def test_activate_non_draft_refused(ci_ready) -> None:
+    with pytest.raises(EdgeActivationRefused) as exc:
+        _activator()[0].activate("e_customers_orders")
+    assert exc.value.code == "not_draft"
+
+
+def test_registry_writer_cannot_select_or_activate_by_update(
+    ci_ready, edge_factory, writer_conn, control_conn
+) -> None:
+    """Роль без SELECT: отчёт не читается клиентом; прямой UPDATE упирается в гейт.
+
+    Полнотабличный UPDATE без WHERE не требует SELECT (грант UPDATE) — именно он
+    и должен быть отклонён триггером `ctrl_0007`, а не правами.
+    """
+    edge_id = edge_factory()
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        writer_conn.execute("SELECT ci_report FROM agent_relationships LIMIT 1")
+    writer_conn.rollback()
+    with pytest.raises(psycopg.errors.RaiseException, match="edge_activation_refused"):
+        writer_conn.execute("UPDATE agent_relationships SET status = 'active'")
+    writer_conn.rollback()
+    assert _edge_row(control_conn, edge_id)[0] == "draft"
+
+
+def test_registry_writer_cannot_spoof_ci_report(
+    ci_ready, edge_factory, writer_conn, control_conn
+) -> None:
+    """W5: подмена отчёта не владельцем таблицы отклоняется триггером."""
+    edge_id = edge_factory()
+    with pytest.raises(psycopg.errors.RaiseException, match="ci_report"):
+        writer_conn.execute("UPDATE agent_relationships SET ci_report = '{}'::jsonb")
+    writer_conn.rollback()
+    assert _edge_row(control_conn, edge_id)[3] is None
+
+
+def test_registry_writer_cannot_insert_active(ci_ready, writer_conn, control_conn) -> None:
+    """R2: INSERT в active гейтится так же — отчёта нет, активации нет."""
+    edge_id = f"ci_{uuid.uuid4().hex[:12]}"
+    with pytest.raises(psycopg.errors.RaiseException, match="no_report"):
+        writer_conn.execute(
+            """
+            INSERT INTO agent_relationships (
+                edge_id, version, status, left_table, left_columns, right_table,
+                right_columns, cardinality, meaning, domain, owner
+            ) VALUES (%s, 1, 'active', 'customers', '{customer_id}', 'orders',
+                      '{customer_id}', '1:n', 'ci insert', 'sales', 'ci')
+            """,
+            (edge_id,),
+        )
+    writer_conn.rollback()
+    assert control_conn.execute(
+        "SELECT count(*) FROM agent_relationships WHERE edge_id = %s", (edge_id,)
+    ).fetchone() == (0,)
+    control_conn.rollback()
+
+
+def test_guard_rejects_owner_activation_without_report(
+    ci_ready, edge_factory, control_conn
+) -> None:
+    """DB-гейт держит и владельца: UPDATE в active без отчёта — отказ."""
+    edge_id = edge_factory()
+    with pytest.raises(psycopg.errors.RaiseException, match="edge_activation_refused"):
+        control_conn.execute(
+            "UPDATE agent_relationships SET status = 'active' WHERE edge_id = %s", (edge_id,)
+        )
+    control_conn.rollback()
+    assert _edge_row(control_conn, edge_id)[0] == "draft"
+
+
+def test_guard_rejects_checked_columns_change_on_active(ci_ready, control_conn) -> None:
+    """W7: заявка active-ребра не меняется без понижения в draft."""
+    with pytest.raises(psycopg.errors.RaiseException, match="проверяемых CI колонок"):
+        control_conn.execute(
+            "UPDATE agent_relationships SET cardinality = '1:1' "
+            "WHERE edge_id = 'e_customers_orders'"
+        )
+    control_conn.rollback()
+
+
+def test_activation_function_privileges(ci_ready, control_conn) -> None:
+    """R1: EXECUTE только registry_writer; PUBLIC и агентские роли — без права."""
+    planner, writer = control_conn.execute(
+        "SELECT has_function_privilege('agent_planner', 'agent_activate_edge(text)', 'execute'), "
+        "has_function_privilege('registry_writer', 'agent_activate_edge(text)', 'execute')"
+    ).fetchone()
+    control_conn.rollback()
+    assert planner is False
+    assert writer is True

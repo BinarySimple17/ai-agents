@@ -40,6 +40,7 @@ ENV_NAMES = (
     "AGENT_TRACE_DSN",
     "AGENT_ANALYTICS_DSN",
     "AUTH_OWNER_DSN",
+    "REGISTRY_WRITER_DSN",
     "VALKEY_URL",
     "NEO4J_URI",
     "NEO4J_USER",
@@ -75,6 +76,7 @@ ENV_NAMES = (
     "EDGE_CI_MAX_SCAN_ROWS",
     "EDGE_CI_OVERLAP_ROWS",
     "EDGE_CI_PROBE_TIMEOUT_S",
+    "EDGE_CI_MAX_EDGES_PER_RUN",
 )
 
 REQUIRED_ENV = {
@@ -165,6 +167,19 @@ def test_source_snapshot_max_age_bounds(clean_env):
         load_settings()
     _set_required(clean_env, SOURCE_SNAPSHOT_MAX_AGE_S="604801")
     with pytest.raises(ValidationError, match="source_snapshot_max_age_s"):
+        load_settings()
+
+
+def test_edge_ci_cost_guard_bounds(clean_env):
+    """S84/R4: полного скана и прогона без cap нет — границы Settings."""
+    _set_required(clean_env, EDGE_CI_MAX_SCAN_ROWS="1000001")
+    with pytest.raises(ValidationError, match="edge_ci_max_scan_rows"):
+        load_settings()
+    _set_required(clean_env, EDGE_CI_MAX_EDGES_PER_RUN="501")
+    with pytest.raises(ValidationError, match="edge_ci_max_edges_per_run"):
+        load_settings()
+    _set_required(clean_env, EDGE_CI_MAX_EDGES_PER_RUN="0")
+    with pytest.raises(ValidationError, match="edge_ci_max_edges_per_run"):
         load_settings()
 
 
@@ -311,11 +326,39 @@ def test_dsn_parse_error_never_echoes_secret(clean_env):
 
 
 def test_optional_dsn_channels_may_be_empty(clean_env):
-    """analytics/auth_owner опциональны: пусто ⇒ канал не собран, старт не падает."""
-    _set_required(clean_env, AGENT_ANALYTICS_DSN="", AUTH_OWNER_DSN="")
+    """analytics/auth_owner/registry_writer опциональны: пусто ⇒ канал не собран."""
+    _set_required(clean_env, AGENT_ANALYTICS_DSN="", AUTH_OWNER_DSN="", REGISTRY_WRITER_DSN="")
     settings = load_settings()
     assert settings.agent_analytics_dsn.get_secret_value() == ""
     assert settings.auth_owner_dsn.get_secret_value() == ""
+    assert settings.registry_writer_dsn.get_secret_value() == ""
+
+
+def test_registry_writer_dsn_is_control_channel(clean_env):
+    """S84/R3: канал владельца реестра — control plane; учётка своя, не общая.
+
+    Канал нужен одной операторской команде активации; пусто — не ошибка сборки
+    runtime (fail-fast только в composition активатора).
+    """
+    _set_required(
+        clean_env,
+        REGISTRY_WRITER_DSN="postgresql://registry_writer:registry_writer@127.0.0.1:5432/agent",
+    )
+    assert load_settings().registry_writer_dsn.get_secret_value().startswith("postgresql://")
+    # data plane в single — тот же endpoint, но роль канала чужая → отказ
+    _set_required(
+        clean_env,
+        REGISTRY_WRITER_DSN="postgresql://agent_planner:agent_planner@127.0.0.1:5432/agent",
+    )
+    with pytest.raises(ValidationError, match="учётная запись 'agent_planner'"):
+        load_settings()
+    # control-канал на data-endpoint в single — расхождение control-группы
+    _set_required(
+        clean_env,
+        REGISTRY_WRITER_DSN="postgresql://registry_writer:registry_writer@127.0.0.1:5433/agent",
+    )
+    with pytest.raises(ValidationError, match="control-каналы"):
+        load_settings()
 
 
 def test_non_positive_timeout_rejected(clean_env):
