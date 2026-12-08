@@ -16,6 +16,7 @@ baseline), проверяет условие активации и перево�
 from __future__ import annotations
 
 import psycopg
+from psycopg import sql as pgsql
 
 from text_to_sql_agent.application.ports.sql_executor import CONNECT_TIMEOUT_S
 from text_to_sql_agent.domain.edge_ci import (
@@ -27,6 +28,10 @@ from text_to_sql_agent.domain.edge_ci import (
 
 _ACTIVATE_SQL = "SELECT agent_activate_edge(%s)"
 _ROLE_SQL = "SELECT current_user"
+# Ожидание строковой блокировки `SELECT … FOR UPDATE` внутри функции: зависшая
+# owner-транзакция по тому же edge_id не должна вешать операторскую команду
+# (connect_timeout покрывает только соединение) — прецедент записи отчёта S83.
+_LOCK_TIMEOUT_MS = 5_000
 
 
 class EdgeActivationError(RuntimeError):
@@ -79,6 +84,11 @@ class PgEdgeActivator:
                         f"канал активации работает под ролью {role!r}, а не "
                         f"{REGISTRY_WRITER_ROLE!r} — проверьте REGISTRY_WRITER_DSN"
                     )
+                conn.execute(
+                    pgsql.SQL("SET LOCAL lock_timeout = {}").format(
+                        pgsql.Literal(f"{_LOCK_TIMEOUT_MS}ms")
+                    )
+                )
                 record = conn.execute(_ACTIVATE_SQL, (edge_id,)).fetchone()
         except psycopg.errors.RaiseException as exc:
             # Только primary-текст: `str(exc)` дописывает CONTEXT с строкой тела

@@ -123,6 +123,28 @@ def test_activation_requires_ok_freshness(status: SourceFreshnessStatus) -> None
     assert tracer.events[-1].payload[PAYLOAD_CODE] == f"freshness_{status.value}"
 
 
+class ExplodingFreshness:
+    """Проба падает (права/сеть): CLI не должен печатать трассировку psycopg."""
+
+    def probe(self) -> SourceFreshnessReport:
+        raise RuntimeError("probe boom")
+
+
+def test_probe_failure_is_refused_not_traceback() -> None:
+    impl = FakeActivator()
+    tracer = FakeTracer()
+    activator = EdgeActivator(
+        activator=impl,
+        freshness=ExplodingFreshness(),
+        tracer=tracer,  # type: ignore[arg-type]
+    )
+    with pytest.raises(EdgeActivationRefused) as exc:
+        activator.activate("e_demo")
+    assert exc.value.code == "freshness_unavailable"
+    assert impl.calls == []
+    assert tracer.events[-1].event == EVENT_EDGE_CI_REFUSED
+
+
 def test_activation_refusal_is_reported_and_propagated() -> None:
     activator, tracer = _activator(FakeFreshness(), RefusingActivator())
     with pytest.raises(EdgeActivationRefused) as exc:

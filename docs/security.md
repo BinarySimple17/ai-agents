@@ -171,7 +171,9 @@ REVOKE EXECUTE ON FUNCTION pg_catalog.set_config(text, text, boolean) FROM PUBLI
 имеет `INSERT/UPDATE` на `agent_relationships`/`agent_edge_proposals` без `SELECT`
 (control baseline) — читать `ci_report` клиентом нельзя. Активация `draft → active` —
 SECURITY DEFINER `agent_activate_edge(edge_id)` (`ctrl_0007`, владелец таблицы,
-`EXECUTE` только `registry_writer`, `PUBLIC` отозван, `search_path` зафиксирован):
+`EXECUTE` только `registry_writer`, `PUBLIC` отозван, `search_path` — только
+`pg_catalog` с квалификацией `public.*`, харденинг `ctrl_0008`: temp-двойники
+`pg_temp` отношения не подменяют):
 условие — passing-отчёт v1, `edge_version`, текущая ревизия снимка, оператор `'='`.
 Триггер реестра гейтит INSERT/UPDATE в `active`, запрещает подмену `ci_report` не
 владельцем и правку проверяемых CI колонок active-ребра без понижения в `draft`.

@@ -541,8 +541,9 @@ S85.
 - **R1 — механизм: SECURITY DEFINER `agent_activate_edge(edge_id)`.** Владелец —
   владелец таблицы; `EXECUTE` — только `registry_writer`, `PUBLIC` отозван; грант
   `SELECT` роли не расширяется (ADR-005 §4, прецедент S07). `search_path` зафиксирован
-  (`pg_catalog, public`), динамического SQL нет, аргумент — только `edge_id`: отчёт
-  читается функцией, а не клиентом. Тело — `SELECT … FOR UPDATE`, проверки, один
+  (`pg_catalog` — без `public`: `pg_temp` всё равно просматривается первым, поэтому
+  отношения только `public.*`/`pg_catalog.*`; харденинг `ctrl_0008`), динамического
+  SQL нет, аргумент — только `edge_id`: отчёт читается функцией, а не клиентом. Тело — `SELECT … FOR UPDATE`, проверки, один
   `UPDATE`; отказ — `RAISE` до UPDATE (no-op-UPDATE двигал бы `graph_version`,
   §4a.9/R6). Условия: `status='draft'`; отчёт v1, `verdict='passing'`, `edge_version`
   = версии ребра, `snapshot_revision` = текущей ревизии снимка источника,
@@ -583,6 +584,16 @@ Findings canon-check закрыты до кода: W1 (версия), W2 (кан
 W3 (перечень каналов — DECISIONS D-051, не ADR-005), W4 (негативные проверки — под
 `REGISTRY_WRITER_DSN` и `has_function_privilege`), W5/W7 (политика триггера),
 W6 (`reltuples`).
+
+**Fix-волна ревью S84 (Critical).** `ctrl_0007` исполнялась с `SET search_path =
+pg_catalog, public` и неквалифицированными именами отношений: `pg_temp` просматривается
+раньше постоянных схем, поэтому `registry_writer` (`CREATE TEMP` по умолчанию) мог
+подменить `pg_class`/`agent_source_snapshots` временными таблицами — обход W5 и
+проверки свежести снимка. Харденинг — `ctrl_0008_edge_activation_hard`
+(`search_path = pg_catalog`, полная квалификация); `ctrl_0007` не правится (D-028).
+Регресс — `test_temp_tables_do_not_bypass_activation_guard` (падает на до-фиксовых
+определениях — проверено downgrade'ом); дополнительно — `lock_timeout` в активаторе и
+fail-closed при сбое пробы свежести.
 
 ## 5. Последствия
 

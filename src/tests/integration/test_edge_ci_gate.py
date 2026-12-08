@@ -611,11 +611,77 @@ def test_guard_rejects_checked_columns_change_on_active(ci_ready, control_conn) 
 
 
 def test_activation_function_privileges(ci_ready, control_conn) -> None:
-    """R1: EXECUTE только registry_writer; PUBLIC и агентские роли — без права."""
-    planner, writer = control_conn.execute(
+    """R1: EXECUTE только registry_writer; PUBLIC и агентские роли — без права.
+
+    Харденинг ctrl_0008: `search_path` функции — только `pg_catalog` (без
+    `public`); иначе temp-двойники в `pg_temp` подменяли бы отношения (Critical
+    ревью S84).
+    """
+    planner, writer, public = control_conn.execute(
         "SELECT has_function_privilege('agent_planner', 'agent_activate_edge(text)', 'execute'), "
-        "has_function_privilege('registry_writer', 'agent_activate_edge(text)', 'execute')"
+        "has_function_privilege('registry_writer', 'agent_activate_edge(text)', 'execute'), "
+        "has_function_privilege('public', 'agent_activate_edge(text)', 'execute')"
     ).fetchone()
+    config = control_conn.execute(
+        "SELECT proconfig FROM pg_proc WHERE oid = 'agent_activate_edge(text)'::regprocedure"
+    ).fetchone()[0]
     control_conn.rollback()
     assert planner is False
     assert writer is True
+    assert public is False
+    assert config == ["search_path=pg_catalog"]
+
+
+def test_temp_tables_do_not_bypass_activation_guard(
+    ci_ready, edge_factory, writer_conn, control_conn
+) -> None:
+    """Critical ревью S84: temp-двойники не обходят SECURITY DEFINER гейт.
+
+    `registry_writer` может создать TEMP TABLE `pg_class`/`agent_source_snapshots`.
+    До харденинга `ctrl_0007` (`search_path` c `public`, неквалифицированные имена)
+    функция признавала роль владельцем таблицы (обход W5) и «свежий» снимок
+    (обход snapshot_stale). После `ctrl_0008` — отказы сохраняются.
+    """
+    edge_id = edge_factory()
+    control_conn.execute(
+        "UPDATE agent_relationships SET ci_report = %s::jsonb WHERE edge_id = %s",
+        (
+            json.dumps(
+                {
+                    "version": "1",
+                    "verdict": "passing",
+                    "edge_version": 1,
+                    "snapshot_revision": "v1:outdated",
+                    "ds_id": "pg",
+                    "schema_name": "public",
+                    "fingerprint": "temp-shadow",
+                }
+            ),
+            edge_id,
+        ),
+    )
+    control_conn.commit()
+
+    with writer_conn.cursor() as cur:
+        cur.execute("CREATE TEMP TABLE pg_class (oid oid, relowner oid)")
+        cur.execute(
+            "INSERT INTO pg_class VALUES "
+            "('agent_relationships'::regclass, current_user::regrole::oid)"
+        )
+        cur.execute(
+            "CREATE TEMP TABLE agent_source_snapshots "
+            "(ds_id text, schema_name text, revision text, is_current boolean)"
+        )
+        cur.execute(
+            "INSERT INTO agent_source_snapshots VALUES ('pg', 'public', 'v1:outdated', true)"
+        )
+
+    # W5: подмена отчёта не становится «владельческой» из-за temp pg_class.
+    with pytest.raises(psycopg.errors.RaiseException, match="ci_report"):
+        writer_conn.execute("UPDATE agent_relationships SET ci_report = '{}'::jsonb")
+    writer_conn.rollback()
+    # Свежесть: функция видит реальный public-снимок, а не temp-двойник.
+    with pytest.raises(psycopg.errors.RaiseException, match="snapshot_stale"):
+        writer_conn.execute("SELECT agent_activate_edge(%s)", (edge_id,))
+    writer_conn.rollback()
+    assert _edge_row(control_conn, edge_id)[0] == "draft"

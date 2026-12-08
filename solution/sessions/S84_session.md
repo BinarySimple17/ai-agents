@@ -173,8 +173,19 @@ uv run pytest src/tests/unit/test_settings.py -q -k "edge_ci"
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - **Task 1** — `REGISTRY_WRITER_DSN`: опциональное поле в `CONTROL_DSN_FIELDS` (R3), endpoint/учётка — общим валидатором карты DSN; `.env.example` с «why», контейнерного DSN нет; `test_settings.py` (+2 теста, границы cost-guard); Settings-хелперы unit/integration-тестов сделаны герметичными к каналу (`auth/frontend/gateway`), `writer_conn` в `test_infra_schema.py` использует канал.
+  - **Task 2** — команда активации: `domain/edge_ci.py` (префиксы/коды отказов, роль канала), `infrastructure/persistence/pg_edge_activator.py` (вызов SECURITY DEFINER функции, разбор primary-сообщения по коду, проверка `current_user`), `composition/edge_ci.py` (`EdgeActivator`, `build_edge_activator`, проверка учётки DSN до соединения, свежесть S82 требует `ok`), `apps/activate_edge.py` + `make activate-edge`, события `edge_ci.activated|refused`; 10 unit-тестов активации.
+  - **Task 3** — `ctrl_0007_edge_ci_activation`: CHECK `status <> 'active' OR join_operator = '='`; BEFORE INSERT/UPDATE триггер (переход/вставка в `active` только по passing-отчёту v1: `edge_version`, текущий снимок, оператор; запрет подмены `ci_report` не владельцем — W5; правка проверяемых колонок active-ребра — только с понижением в `draft` — W7); общая функция условия `edge_activation_refusal`; SECURITY DEFINER `agent_activate_edge(edge_id)` с `EXECUTE` только `registry_writer`; 11 integration-тестов (активация, отказы, гранты, прямой UPDATE, подмена отчёта, INSERT active, W7), обе топологии.
+  - **Task 4** — cost-guard: `EDGE_CI_MAX_SCAN_ROWS` верх 1 000 000, новый `EDGE_CI_MAX_EDGES_PER_RUN` (50, 1..500), предел проверяется до проб в `run()`; `reltuples` — информативный (W6); тест «гейт не в runtime-пути ответа» (AST-скан модулей `/ask`, FSM, CLI).
+  - **Живой прогон:** draft customers→orders → гейт `passing` (11/11) → `make activate-edge` → `active`, version=1, reviewed_at, событие `edge_ci.activated`; failing-ребро → `report_not_passing`, exit 1, статус `draft`; тестовые строки удалены.
+  - **Fix-волна ревью:** Critical C1 — `ctrl_0007` с `search_path = pg_catalog, public` и неквалифицированными именами допускала temp-shadow (`pg_temp` раньше постоянных схем): `registry_writer` подменял `pg_class`/`agent_source_snapshots` и обходил W5/свежесть. Харденинг новой ревизией `ctrl_0008_edge_activation_hard` (`search_path = pg_catalog`, `public.*`/`pg_catalog.*`; `ctrl_0007` не правится — D-028); регресс `test_temp_tables_do_not_bypass_activation_guard` кусается на до-фиксовом состоянии (downgrade → `DID NOT RAISE`); Important I2 — сбой пробы свежести → `freshness_unavailable` + событие refused (не трассировка); Minor — `lock_timeout` перед `FOR UPDATE`, явный `__all__`, проверка `PUBLIC`/`search_path`, комментарий о связи с `REPORT_VERSION`.
+  - **Evidence:** `make check` EXIT=0 — 1731 passed, 3 skipped, contracts 10/0; `make check-topologies` EXIT=0 — single 129 passed + 2 skipped, split 131 passed; коммиты `d76ddac` (волна) + fix-волна ревью.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - Один коммит на волну вместо коммитов по задачам: файлы Settings/композиции пересекаются между Task 1 и Task 4 — дробление потребовало бы hunk-сплита; логическая операция одна (замкнуть активацию).
+  - Разбор кода отказа БД — по `diag.message_primary` (psycopg дописывает `CONTEXT` с телом функции в `str(exc)`); тест на формат добавлен.
+  - Проверка предела рёбер перенесена до пробы свежести (cost-guard не платит за соединение).
+  - `reltuples` оставлен информативным (ruling R4/W6), порог по нему не вводится.
+  - Харденинг `search_path` — отдельной ревизией `ctrl_0008`, а не правкой применённой `ctrl_0007` (D-028); revision id укорочен до ≤32 символов (`alembic_version` varchar(32)).
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/ (см. backlog/README.md)]
+  - S85 — полная тест-матрица (~12 сценариев) и закрытие feat-038 через `make verify-feature`, закрытие BL-026/BL-050(c), финальный канон-пакет.
+  - BL-105 (`--fk-candidates` в CLI) — беклог, без изменений.

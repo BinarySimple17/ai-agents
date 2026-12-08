@@ -101,7 +101,7 @@ from text_to_sql_agent.infrastructure.observability.json_logging import (
 )
 from text_to_sql_agent.infrastructure.observability.jsonl_tracer import JsonlTracer
 from text_to_sql_agent.infrastructure.persistence.pg_edge_activator import (
-    EdgeActivationError,  # noqa: F401 — ре-экспорт для apps (граница слоёв)
+    EdgeActivationError,
     EdgeActivationRefused,
     PgEdgeActivator,
 )
@@ -124,6 +124,17 @@ from text_to_sql_agent.infrastructure.persistence.source_snapshot_reader import 
     SourceSnapshotEmptyError,
     SourceSnapshotMissingError,
     SourceSnapshotReadError,
+)
+
+# Публичный API активации для `apps` (граница слоёв: presentation импортирует
+# composition, не infrastructure); явный список — ре-экспорт, иначе ruff снимет
+# импорт как неиспользуемый.
+__all__ = (
+    "EdgeActivationError",
+    "EdgeActivationRefused",
+    "EdgeActivator",
+    "build_edge_activator",
+    "build_edge_activator_from_env",
 )
 
 # Канал проб: реестр `conn_ref` разрешается в data plane агента, проба — собственной
@@ -638,7 +649,15 @@ class EdgeActivator:
 
     def activate(self, edge_id: str) -> dict[str, object]:
         """Активировать ребро; `EdgeActivationRefused` — отказ без изменений."""
-        freshness = self._freshness.probe()
+        try:
+            freshness = self._freshness.probe()
+        except Exception:
+            # Сбой самой пробы (права/сеть) — тот же fail-closed, что у гейта
+            # (`_freshness_check` → unavailable): оператор видит код, а не
+            # трассировку psycopg с host/port, и событие refused фиксируется.
+            code = f"{CODE_FRESHNESS_PREFIX}{SourceFreshnessStatus.UNAVAILABLE.value}"
+            self._refused(edge_id, code)
+            raise EdgeActivationRefused(code) from None
         if freshness.status is not SourceFreshnessStatus.OK:
             code = f"{CODE_FRESHNESS_PREFIX}{freshness.status.value}"
             self._refused(edge_id, code)
