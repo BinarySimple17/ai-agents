@@ -681,9 +681,9 @@ def test_temp_tables_do_not_bypass_activation_guard(
         cur.execute(
             "INSERT INTO agent_source_snapshots VALUES ('pg', 'public', 'v1:outdated', true)"
         )
-    # COMMIT важен: ROLLBACK после упавшего UPDATE дропнул бы temp-таблицы —
-    # вторая половина теста (свежесть) исполнялась бы уже без двойников и не
-    # проверяла бы snapshot-вектор Critical (Important re-review S84).
+    # COMMIT важен: ROLLBACK после упавшего UPDATE отменил бы СОЗДАНИЕ
+    # temp-таблиц (DDL транзакционен) — вторая половина теста (свежесть)
+    # исполнялась бы без двойников и не проверяла бы snapshot-вектор Critical.
     writer_conn.commit()
 
     # W5: подмена отчёта не становится «владельческой» из-за temp pg_class.

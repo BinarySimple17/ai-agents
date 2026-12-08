@@ -168,7 +168,7 @@ uv run pytest src/tests/unit/test_settings.py -q -k "edge_ci"
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ violations — canon-check S84 (2026-12-08, architect): блокеров нет, MUST NOT не затронуты; находки закрыты рулингами R1–R5 + W1–W7 (R1 SECURITY DEFINER `agent_activate_edge`; R2 политика ctrl_0007/INSERT без исключений; R3 опциональный `registry_writer_dsn` в CONTROL_DSN_FIELDS, без compose; R4 cost-guard в Settings + `edge_ci_max_edges_per_run`, `reltuples` информативен; R5 без порта). Фиксация — ADR-013 §4a.10, DECISIONS D-056; план поправлен по W1–W7 до кода.
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ Ready to merge — ревью `8818832..d76ddac` With fixes (Critical temp-shadow → `ctrl_0008` + регресс; Important freshness → fail-closed) → scoped re-review `ec9b3b3..8cb601a` **Yes 0C/0I/3M** (Minor → BL-106); диапазон `8818832..8cb601a`
 
 ## Отчёт по сессии (заполняется по факту)
 
@@ -179,7 +179,7 @@ uv run pytest src/tests/unit/test_settings.py -q -k "edge_ci"
   - **Task 4** — cost-guard: `EDGE_CI_MAX_SCAN_ROWS` верх 1 000 000, новый `EDGE_CI_MAX_EDGES_PER_RUN` (50, 1..500), предел проверяется до проб в `run()`; `reltuples` — информативный (W6); тест «гейт не в runtime-пути ответа» (AST-скан модулей `/ask`, FSM, CLI).
   - **Живой прогон:** draft customers→orders → гейт `passing` (11/11) → `make activate-edge` → `active`, version=1, reviewed_at, событие `edge_ci.activated`; failing-ребро → `report_not_passing`, exit 1, статус `draft`; тестовые строки удалены.
   - **Fix-волна ревью:** Critical C1 — `ctrl_0007` с `search_path = pg_catalog, public` и неквалифицированными именами допускала temp-shadow (`pg_temp` раньше постоянных схем): `registry_writer` подменял `pg_class`/`agent_source_snapshots` и обходил W5/свежесть. Харденинг новой ревизией `ctrl_0008_edge_activation_hard` (`search_path = pg_catalog`, `public.*`/`pg_catalog.*`; `ctrl_0007` не правится — D-028); регресс `test_temp_tables_do_not_bypass_activation_guard` кусается на до-фиксовом состоянии (downgrade → `DID NOT RAISE`); Important I2 — сбой пробы свежести → `freshness_unavailable` + событие refused (не трассировка); Minor — `lock_timeout` перед `FOR UPDATE`, явный `__all__`, проверка `PUBLIC`/`search_path`, комментарий о связи с `REPORT_VERSION`.
-  - **Evidence:** `make check` EXIT=0 — 1731 passed, 3 skipped, contracts 10/0; `make check-topologies` EXIT=0 — single 129 passed + 2 skipped, split 131 passed; коммиты `d76ddac` (волна) + fix-волна ревью.
+  - **Evidence:** `make check` EXIT=0 — 1733 passed, 3 skipped, contracts 10/0; `make check-topologies` EXIT=0 — single 130 passed + 2 skipped, split 132 passed; коммиты `d76ddac` (волна), `ec9b3b3` (fix-волна), `8cb601a` (re-review: единый `__all__`, живой snapshot-вектор) + коммит закрытия. Ревью: With fixes (0C/1I+Critical) → scoped re-review Yes 0C/0I/3M (BL-106).
 - Отклонения от плана:
   - Один коммит на волну вместо коммитов по задачам: файлы Settings/композиции пересекаются между Task 1 и Task 4 — дробление потребовало бы hunk-сплита; логическая операция одна (замкнуть активацию).
   - Разбор кода отказа БД — по `diag.message_primary` (psycopg дописывает `CONTEXT` с телом функции в `str(exc)`); тест на формат добавлен.
