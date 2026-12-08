@@ -3,7 +3,7 @@
 
 SHELL := /bin/bash
 
-.PHONY: setup dev check check-topologies check-topologies-split test lint lint-imports e2e infra-up infra-down infra-split-up infra-split-down infra-split-migrate infra-split-gateway-up infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-migrate-control infra-migrate-business infra-migrate-legacy infra-gateway-up infra-gateway-down hw06-smoke auth-keys index-knowledge ingest-source-catalog reconcile-source-catalog edge-ci-gate sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
+.PHONY: setup dev check check-topologies check-topologies-split test lint lint-imports e2e infra-up infra-down infra-split-up infra-split-down infra-split-migrate infra-split-gateway-up infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-migrate-control infra-migrate-business infra-migrate-legacy infra-gateway-up infra-gateway-down hw06-smoke auth-keys index-knowledge ingest-source-catalog reconcile-source-catalog edge-ci-gate activate-edge sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
 
 # Полная установка + верификация с чистого состояния
 # (в Makefile — через `bash init.sh`: на Windows make гоняет рецепты через
@@ -75,6 +75,14 @@ reconcile-source-catalog:
 # пишется только ci_report. EDGE=<id> — одно ребро, без него — все draft.
 edge-ci-gate:
 	@uv run --env-file .env python -m apps.edge_ci_gate $(if $(EDGE),--edge $(EDGE),)
+
+# Активация draft-ребра по passing-отчёту CI-гейта (S84/BL-067 3.2–3.3;
+# ADR-013 §4a.10): канал владельца реестра REGISTRY_WRITER_DSN, DB-гейт
+# ctrl_0007 (отчёт v1/passing, edge_version, текущий снимок, оператор '=').
+# Без passing-отчёта — отказ (exit 1), ребро не меняется.
+activate-edge:
+	@test -n "$(EDGE)" || { echo "Usage: make activate-edge EDGE=<edge_id>"; exit 2; }
+	@uv run --env-file .env python -m apps.activate_edge --edge $(EDGE)
 
 # Синк графовой памяти (S07, feat-007): активные строки реестра → Neo4j (только
 # топология, ADR-003 v2.1); запускать после правки реестра и перед тестами путей

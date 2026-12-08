@@ -213,6 +213,7 @@ def _run(
         permissions=permissions or FakePermissions(_declarations()),  # type: ignore[arg-type]
         tracer=FakeTracer(),
         world_schema=world_schema,
+        max_edges_per_run=50,
     )
     return runner.run()[0], registry, snapshot_reader
 
@@ -337,3 +338,26 @@ def test_cli_exit_codes_by_verdict() -> None:
     ):
         reports = (SimpleNamespace(verdict=verdict),)
         assert _exit_code(reports, dry_run=False) == expected
+
+
+def test_run_refuses_more_draft_edges_than_cost_guard_limit() -> None:
+    """S84/R4: прогон без EDGE по реестру сверх предела — отказ до проб."""
+    from text_to_sql_agent.composition.edge_ci import EdgeCiGateError
+
+    class ManyRegistry(FakeRegistry):
+        def read_draft(self, edge_id: str | None = None) -> tuple[EdgeDefinition, ...]:
+            return tuple(_edge() for _ in range(3))
+
+    registry = ManyRegistry(_edge())
+    runner = EdgeCiGateRunner(
+        registry=registry,  # type: ignore[arg-type]
+        snapshot_reader=FakeSnapshotReader(snapshot=_snapshot()),  # type: ignore[arg-type]
+        freshness=FakeFreshness(SourceFreshnessStatus.OK),  # type: ignore[arg-type]
+        permissions=FakePermissions(_declarations()),  # type: ignore[arg-type]
+        tracer=FakeTracer(),
+        world_schema="public",
+        max_edges_per_run=2,
+    )
+    with pytest.raises(EdgeCiGateError, match="EDGE_CI_MAX_EDGES_PER_RUN"):
+        runner.run()
+    assert registry.measured == []  # ни одной пробы: cost-guard до соединений

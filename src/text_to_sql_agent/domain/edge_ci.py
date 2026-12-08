@@ -101,6 +101,21 @@ CODE_COST_GUARD = "cost_guard_refused"
 CODE_PROBE_FAILED = "probe_failed"
 CODE_PROBE_ROLE_MISMATCH = "probe_role_mismatch"
 
+# --- Активация `draft → active` (S84/BL-067 3.2–3.3; ADR-013 §4a.10) ---
+# Префиксы исключений DB-гейта (`ctrl_0007`) — стабильный контракт: CLI разбирает
+# код причины после префикса; SQL-текст исключения оператору не печатается.
+ACTIVATION_REFUSED_PREFIX = "edge_activation_refused: "
+GUARD_REFUSED_PREFIX = "edge_guard_refused: "
+# Код, если сработал защитный триггер вне активатора (W5/W7): машинного кода у
+# этих отказов нет, текст — человеческий.
+CODE_GUARD_REFUSED = "guard_refused"
+# Ожидаемая роль канала записи (R3): composition сверяет учётку DSN до соединения,
+# адаптер — `current_user` (DSN могли подменить после валидатора Settings).
+REGISTRY_WRITER_ROLE = "registry_writer"
+# Код отказа по свежести источника до вызова функции активации (R1): причина —
+# статус пробы S82, активация требует `ok` (fail-closed, в отличие от рантайма).
+CODE_FRESHNESS_PREFIX = "freshness_"
+
 
 class CheckStatus(StrEnum):
     """Статус одной проверки: passing | failing | error | skipped.

@@ -60,6 +60,7 @@ def _settings(tmp_path: Path, **overrides: object) -> Settings:
         "agent_trace_dsn": SecretStr("postgresql://agent_trace:p@127.0.0.1:5432/db"),
         "agent_analytics_dsn": SecretStr(""),
         "auth_owner_dsn": SecretStr("postgresql://auth_owner:p@127.0.0.1:5432/db"),
+        "registry_writer_dsn": SecretStr(""),
         "valkey_url": "redis://127.0.0.1:6379/0",
         "neo4j_uri": "bolt://127.0.0.1:7687",
         "neo4j_user": "neo4j",

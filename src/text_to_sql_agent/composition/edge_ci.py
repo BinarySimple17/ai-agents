@@ -23,16 +23,21 @@ from text_to_sql_agent.application.ports.permission_store import (
     SourceDeclaration,
 )
 from text_to_sql_agent.application.ports.tracer import (
+    EVENT_EDGE_CI_ACTIVATED,
     EVENT_EDGE_CI_CHECK,
+    EVENT_EDGE_CI_REFUSED,
     EVENT_EDGE_CI_RUN,
     EVENT_EDGE_CI_VERDICT,
+    PAYLOAD_ACTOR,
     PAYLOAD_CHECK,
     PAYLOAD_CODE,
     PAYLOAD_COUNTS,
     PAYLOAD_DRY_RUN,
     PAYLOAD_EDGE_ID,
+    PAYLOAD_REVIEWED_AT,
     PAYLOAD_STATUS,
     PAYLOAD_VERDICT,
+    PAYLOAD_VERSION,
     Tracer,
 )
 from text_to_sql_agent.composition.source_freshness import (
@@ -56,6 +61,7 @@ from text_to_sql_agent.domain.edge_ci import (
     CHECK_VALUE_OVERLAP,
     CODE_DRY_RUN,
     CODE_EDGE_MULTI_SOURCE,
+    CODE_FRESHNESS_PREFIX,
     CODE_NOT_APPLICABLE,
     CODE_OK,
     CODE_PROBE_FAILED,
@@ -68,6 +74,7 @@ from text_to_sql_agent.domain.edge_ci import (
     CODE_SNAPSHOT_UNKNOWN,
     CODE_TABLE_NOT_ALLOWLISTED,
     CODE_TYPES_CAST_REQUIRED,
+    REGISTRY_WRITER_ROLE,
     CheckResult,
     CheckStatus,
     CiReport,
@@ -93,6 +100,11 @@ from text_to_sql_agent.infrastructure.observability.json_logging import (
     resolve_log_format,
 )
 from text_to_sql_agent.infrastructure.observability.jsonl_tracer import JsonlTracer
+from text_to_sql_agent.infrastructure.persistence.pg_edge_activator import (
+    EdgeActivationError,
+    EdgeActivationRefused,
+    PgEdgeActivator,
+)
 from text_to_sql_agent.infrastructure.persistence.pg_edge_ci_probe import (
     EdgeCiProbeError,
     EdgeCiRegistryError,
@@ -139,11 +151,16 @@ _FRESHNESS_CODES = {
 # Ре-экспорт ошибок стыка: CLI (apps) не должен импортировать infrastructure —
 # граница слоёв F1 (`lint-imports`); прецедент apps.reconcile_source_catalog.
 __all__ = [
+    "EdgeActivationError",
+    "EdgeActivationRefused",
+    "EdgeActivator",
     "EdgeCiGateError",
     "EdgeCiGateRunner",
     "EdgeCiProbeError",
     "EdgeCiRegistryError",
     "EdgeCiWriteConflictError",
+    "build_edge_activator",
+    "build_edge_activator_from_env",
     "build_edge_ci_gate",
     "build_edge_ci_gate_from_env",
 ]
@@ -196,6 +213,7 @@ class EdgeCiGateRunner:
         dry_run: bool = False,
         ds_id: str = DEFAULT_DS_ID,
         world_schema: str,
+        max_edges_per_run: int,
     ) -> None:
         self._registry = registry
         self._snapshot_reader = snapshot_reader
@@ -205,13 +223,23 @@ class EdgeCiGateRunner:
         self._dry_run = dry_run
         self._ds_id = ds_id
         self._world_schema = world_schema.strip().lower()
+        self._max_edges_per_run = max_edges_per_run
 
     def run(self, edge_id: str | None = None) -> tuple[CiReport, ...]:
+        # Предел рёбер на прогон (S84/R4, cost-guard) — до дорогих общих шагов:
+        # каждое ребро даёт ~11 проб на источнике, «всё сразу» — операторская
+        # ошибка, а не повод для полного скана реестра.
+        edges = self._registry.read_draft(edge_id)
+        if edge_id is None and len(edges) > self._max_edges_per_run:
+            raise EdgeCiGateError(
+                f"draft-рёбер {len(edges)} больше предела {self._max_edges_per_run} "
+                "на прогон (EDGE_CI_MAX_EDGES_PER_RUN) — прогоняйте частями "
+                "с EDGE=<edge_id>"
+            )
         # Дорогие общие шаги — один раз на прогон: живая проба свежести (соединение
         # к источнику) и чтение allowlist не зависят от ребра.
         freshness = self._freshness_check()
         declarations = self._declarations()
-        edges = self._registry.read_draft(edge_id)
         reports = tuple(
             self._run_edge(edge, freshness=freshness, declarations=declarations) for edge in edges
         )
@@ -556,6 +584,7 @@ def build_edge_ci_gate(
         tracer=tracer,
         dry_run=dry_run,
         world_schema=settings.world_schema,
+        max_edges_per_run=settings.edge_ci_max_edges_per_run,
     )
 
 
@@ -585,3 +614,116 @@ def build_edge_ci_gate_from_env(
 ) -> EdgeCiGateRunner:
     """Гейт из окружения (точка запуска `apps`): Settings читает composition."""
     return build_edge_ci_gate(load_settings(), dry_run=dry_run, tracer=tracer)
+
+
+# --- Активация ребра (S84/BL-067 3.2–3.3; ADR-013 §4a.10, R1/R3/R5) ---
+
+
+class EdgeActivator:
+    """Активация `draft → active` по passing-отчёту: свежесть → DB-функция.
+
+    Операторская команда, не runtime-путь ответа (R5). Свежесть источника S82 —
+    до соединения канала записи; активация требует `ok` (fail-closed: `unknown`
+    означает, что проверить нечего, — в отличие от рантайма, где он fail-open).
+    Условие активации (отчёт v1/passing/edge_version/текущий снимок/оператор)
+    проверяет SECURITY DEFINER функция `ctrl_0007` — единый источник истины;
+    здесь только причина отказа по свежести и события.
+    """
+
+    def __init__(
+        self,
+        *,
+        activator: PgEdgeActivator,
+        freshness: SourceFreshnessProbe,
+        tracer: Tracer,
+    ) -> None:
+        self._activator = activator
+        self._freshness = freshness
+        self._tracer = tracer
+
+    def activate(self, edge_id: str) -> dict[str, object]:
+        """Активировать ребро; `EdgeActivationRefused` — отказ без изменений."""
+        try:
+            freshness = self._freshness.probe()
+        except Exception:
+            # Сбой самой пробы (права/сеть) — тот же fail-closed, что у гейта
+            # (`_freshness_check` → unavailable): оператор видит код, а не
+            # трассировку psycopg с host/port, и событие refused фиксируется.
+            code = f"{CODE_FRESHNESS_PREFIX}{SourceFreshnessStatus.UNAVAILABLE.value}"
+            self._refused(edge_id, code)
+            raise EdgeActivationRefused(code) from None
+        if freshness.status is not SourceFreshnessStatus.OK:
+            code = f"{CODE_FRESHNESS_PREFIX}{freshness.status.value}"
+            self._refused(edge_id, code)
+            raise EdgeActivationRefused(code)
+        try:
+            record = self._activator.activate(edge_id)
+        except EdgeActivationRefused as exc:
+            self._refused(edge_id, exc.code)
+            raise
+        self._emit(
+            EVENT_EDGE_CI_ACTIVATED,
+            {
+                PAYLOAD_EDGE_ID: edge_id,
+                PAYLOAD_VERSION: record.get("version"),
+                PAYLOAD_REVIEWED_AT: record.get("reviewed_at"),
+                # Ответственный — роль канала записи; identity пользователя в
+                # операторской команде нет (реестр ведёт владелец через ревью).
+                PAYLOAD_ACTOR: REGISTRY_WRITER_ROLE,
+            },
+        )
+        return record
+
+    def _refused(self, edge_id: str, code: str) -> None:
+        self._emit(EVENT_EDGE_CI_REFUSED, {PAYLOAD_EDGE_ID: edge_id, PAYLOAD_CODE: code})
+
+    def _emit(self, event: str, payload: dict[str, object]) -> None:
+        self._tracer.record(Trace(event=event, payload=payload))
+
+
+def _assert_writer_channel(dsn: str) -> None:
+    """Канал записи — роль `registry_writer` (R3), fail-fast до соединения.
+
+    Проверка — по учётке DSN, не по имени хоста: endpoint control plane уже
+    сверен валидатором `Settings` (карта DSN). Ошибка без DSN в тексте.
+    """
+    account = urlsplit(dsn).username or ""
+    if account != REGISTRY_WRITER_ROLE:
+        raise EdgeCiGateError(
+            "REGISTRY_WRITER_DSN указывает не на роль registry_writer — канал "
+            "активации принадлежит владельцу реестра (ADR-013 §4a.10, R3)"
+        )
+
+
+def build_edge_activator(
+    settings: Settings,
+    *,
+    activator: PgEdgeActivator | None = None,
+    freshness: SourceFreshnessProbe | None = None,
+    tracer: Tracer | None = None,
+) -> EdgeActivator:
+    """Собрать активатор (канал записи — control, R3; свежесть — S82 как есть)."""
+    dsn = settings.registry_writer_dsn.get_secret_value().strip()
+    if not dsn:
+        raise EdgeCiGateError(
+            "REGISTRY_WRITER_DSN не задан: активация идёт каналом владельца "
+            "реестра — задайте его в .env (см. .env.example; ADR-013 §4a.10, R3)"
+        )
+    _assert_writer_channel(dsn)
+    permission_store = PgPermissionStore(
+        settings.agent_planner_dsn.get_secret_value(), world_schema=settings.world_schema
+    )
+    freshness_probe = freshness or _build_freshness_probe(settings, permission_store)
+    if tracer is None:
+        configure_logging(resolve_log_format(settings.log_format, default=LOG_FORMAT_CONSOLE))
+        tracer = JsonlTracer(settings.trace_jsonl_path)
+    return EdgeActivator(
+        activator=activator or PgEdgeActivator(dsn),
+        freshness=freshness_probe,
+        tracer=tracer,
+    )
+
+
+def build_edge_activator_from_env(*, tracer: Tracer | None = None) -> EdgeActivator:
+    """Активатор из окружения (точка запуска `apps.activate_edge`)."""
+    return build_edge_activator(load_settings(), tracer=tracer)
