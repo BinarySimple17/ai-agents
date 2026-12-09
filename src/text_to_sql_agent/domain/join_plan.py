@@ -157,6 +157,11 @@ def validate_join_plan(
             "на этой стадии не поддерживается"
         )
 
+    if len(plan.tables) == 1 and plan.edges:
+        issues.append(
+            "план из одной таблицы содержит рёбра — однотабличный исход "
+            "описывается zero-edge планом"
+        )
     if len(plan.tables) > 1 and not plan.edges:
         issues.append(
             f"план из {len(plan.tables)} таблиц не содержит рёбер — таблицы не связаны; "

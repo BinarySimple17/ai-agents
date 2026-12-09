@@ -588,8 +588,8 @@ def test_model_single_table_choice_builds_zero_edge_plan() -> None:
     assert len(llm.complete_calls) == 1
 
 
-def test_model_single_table_outside_anchors_fails_closed() -> None:
-    """S91/F2: таблица вне якорей — галлюцинация выхода, честный FAIL."""
+def test_model_single_table_outside_candidates_fails_closed() -> None:
+    """S91/F2 (I1): таблица вне кандидатов плана — галлюцинация, честный FAIL."""
     path = _path(("e_orders_items", "orders", "order_items", 1.0), total=1.0)
     graph = ScriptedGraphStore({("orders", "order_items"): [path]})
     llm = ScriptedLLM(results=[_tool_response({"ranking": [0], "single_table": "products"})])
@@ -597,7 +597,104 @@ def test_model_single_table_outside_anchors_fails_closed() -> None:
         llm, StaticVectorStore(_single_table_docs()), graph, RecordingProposals()
     ).plan("Сколько всего заказов в базе?", ctx=CTX, permissions=PERMISSIONS_ALL)
     assert result.outcome is PlanOutcome.FAIL
-    assert "вне якорей" in (result.error or "")
+    assert "вне кандидатов плана" in (result.error or "")
+
+
+def test_single_candidate_all_anchors_still_asks_model() -> None:
+    """C1 ревью S91: единственный путь из якорей — модель всё равно спрашиваем.
+
+    JoinPath по построению содержит ≥2 таблиц, поэтому zero-edge исход
+    достижим только выбором модели (q12/q17/q21); молчаливый JOIN — дефект.
+    """
+    sem = EdgeSemantics(
+        rel_id="e_employees_bonuses",
+        join_type="left",
+        meaning="сотрудник получает премию",
+        usage_notes="",
+        intent_tags=["bonus"],
+        left_table="employees",
+        left_columns=("employee_id",),
+        right_table="bonuses",
+        right_columns=("employee_id",),
+        cardinality="1:n",
+    )
+    path = _path(("e_employees_bonuses", "employees", "bonuses", 1.0), total=1.0)
+    graph = ScriptedGraphStore({("employees", "bonuses"): [path]}, sem={sem.rel_id: sem})
+    docs = [
+        KnowledgeDocument(
+            doc_kind=DocKind.RELATIONSHIP,
+            table_name="employees",
+            referenced_tables=["employees", "bonuses"],
+            content="сотрудник получает премию",
+            model_version="bge-m3",
+            source_ref="rel:e_employees_bonuses",
+            score=0.9,
+        ),
+        _ddl_doc("bonuses"),
+    ]
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0], "single_table": "bonuses"})])
+    result = _service(
+        llm,
+        StaticVectorStore(docs),
+        graph,
+        RecordingProposals(),
+    ).plan(
+        "Какова средняя премия сотрудника?",
+        ctx=CTX,
+        permissions={"employees": ["*"], "bonuses": ["*"]},
+    )
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["bonuses"]
+    assert result.plan.edges == []
+    assert len(llm.complete_calls) == 1
+
+
+def test_single_table_bridge_table_is_allowed() -> None:
+    """I1 ревью S91: таблица-мост пути (order_items) — законный single_table.
+
+    Ограничение якорями отвергало бы семантически верную таблицу q20: мост
+    приходит из код-построенных кандидатов, галлюцинацией не является.
+    """
+    path = _path(("e_orders_items", "orders", "order_items", 1.0), total=1.0)
+    graph = ScriptedGraphStore({("orders", "order_items"): [path]})
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0], "single_table": "order_items"})])
+    result = _service(
+        llm, StaticVectorStore(_single_table_docs()), graph, RecordingProposals()
+    ).plan("Сколько всего позиций заказов в базе?", ctx=CTX, permissions=PERMISSIONS_ALL)
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["order_items"]
+    assert result.plan.edges == []
+
+
+def test_hit_edge_endpoint_outside_multitable_plan_stays_assumption() -> None:
+    """I2 ревью S91: для многотабличного плана uncovered — coverage-якоря S60.
+
+    Конец hit-ребра (campaigns), не вошедший в план, обязан раскрываться
+    допущением «результат неполный»; question_anchors этот сигнал теряли.
+    """
+    graph = ScriptedGraphStore(
+        {
+            ("orders", "customers"): [
+                _path(("e_customers_orders", "customers", "orders", 1.0), total=1.0)
+            ],
+            ("orders", "campaigns"): [
+                _path(("e_campaigns_orders", "orders", "campaigns", 1.2), total=1.2)
+            ],
+        }
+    )
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [1]})])
+    result = _service(
+        llm,
+        StaticVectorStore([_rel_doc(), _ddl_doc("customers"), _ddl_doc("orders")]),
+        graph,
+        RecordingProposals(),
+    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["customers", "orders"]
+    assert any("неполным" in note for note in result.plan.assumptions)
 
 
 def test_failed_single_table_retry_forces_join_path() -> None:
@@ -646,7 +743,11 @@ def test_llm_ranking_selects_winner() -> None:
     assert [call[0] for call in llm.complete_calls] == ["cheap"]  # попытка 1 — матрица ADR-007
     _, messages, tools = llm.complete_calls[0]
     assert tools is not None and tools[0]["function"]["name"] == "rank_paths"  # ADR-008: тул
-    payload = json.loads(messages[1]["content"].split("Кандидаты путей (JSON):\n", 1)[1])
+    payload = json.loads(
+        messages[1]["content"]
+        .split("Кандидаты путей (JSON):\n", 1)[1]
+        .split("\n\nЕсли соединение", 1)[0]
+    )
     assert (
         payload[0]["index"] == 0 and payload[0]["tables"] == path_c.tables
     )  # pre-rank: первым — путь, покрывающий якоря вопроса (Q3 S60)
@@ -679,7 +780,11 @@ def test_hit_edge_prefilter_ranks_lighter_path_first() -> None:
     )
     assert result.outcome is PlanOutcome.PLAN
     _, messages, _ = llm.complete_calls[0]
-    payload = json.loads(messages[1]["content"].split("Кандидаты путей (JSON):\n", 1)[1])
+    payload = json.loads(
+        messages[1]["content"]
+        .split("Кандидаты путей (JSON):\n", 1)[1]
+        .split("\n\nЕсли соединение", 1)[0]
+    )
     assert payload[0]["tables"] == ["orders", "customers"]  # hit-путь легче, но впереди
 
 
@@ -1074,7 +1179,11 @@ def test_temporal_path_ranks_after_plain() -> None:
     )
     assert result.outcome is PlanOutcome.PLAN
     _, messages, _ = llm.complete_calls[0]
-    payload = json.loads(messages[1]["content"].split("Кандидаты путей (JSON):\n", 1)[1])
+    payload = json.loads(
+        messages[1]["content"]
+        .split("Кандидаты путей (JSON):\n", 1)[1]
+        .split("\n\nЕсли соединение", 1)[0]
+    )
     assert payload[0]["tables"] == ["orders", "order_items"]  # без temporal — вперёд
     assert result.plan is not None
     assert result.plan.tables == ["orders", "order_items"]
@@ -1503,7 +1612,7 @@ def test_glossary_entity_doc_enters_plan() -> None:
 def test_uncovered_anchor_becomes_assumption() -> None:
     """Непокрытый якорь — явное допущение, не молчаливая потеря (F2 S60)."""
     result = _service(
-        ScriptedLLM(results=[]),
+        ScriptedLLM(results=[_tool_response({"ranking": [0]})]),
         StaticVectorStore(_ddl_docs("customers", "orders", "products")),
         ScriptedGraphStore(
             {
@@ -1528,7 +1637,7 @@ def test_anchor_outside_permissions_does_not_cover() -> None:
     """Якорь вне прав не даёт покрытия и не раскрывается в допущении (ACL)."""
     permissions = {table: cols for table, cols in PERMISSIONS_ALL.items() if table != "products"}
     result = _service(
-        ScriptedLLM(results=[]),
+        ScriptedLLM(results=[_tool_response({"ranking": [0]})]),
         StaticVectorStore(_ddl_docs("customers", "orders", "products")),
         ScriptedGraphStore(
             {
@@ -1558,7 +1667,7 @@ def test_referenced_tables_bridge_is_not_anchor() -> None:
         score=0.5,
     )
     result = _service(
-        ScriptedLLM(results=[]),
+        ScriptedLLM(results=[_tool_response({"ranking": [0]})]),
         StaticVectorStore([bridge, _ddl_doc("orders")]),
         ScriptedGraphStore(
             {
