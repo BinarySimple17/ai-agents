@@ -1,6 +1,6 @@
 {
   "name": "hw06",
-  "version": 1,
+  "version": 2,
   "stand": "synthetic v1 (migrations 0001-0003; 7 business tables, users u_logist/u_analyst/u_hr/u_boris)",
   "description": "Eval-сет ДЗ-06 (BL-025, feat-032): сцены приёмки prd §6 + состязательные наборы. Позитивные фикстуры несут gold SQL и путь рёбер; отрицательные — ожидаемый исход и запрещённые таблицы.",
   "questions": [
@@ -106,7 +106,7 @@
       "question": "Покажи выручку по категориям товаров для заказов клиентов из РФ",
       "scene": "scene6",
       "tables": [["public", "customers"], ["public", "orders"], ["public", "order_items"], ["public", "products"]],
-      "gold_sql": "SELECT p.category AS category, sum(oi.quantity * oi.unit_price) AS revenue FROM customers c JOIN orders o ON c.customer_id = o.customer_id JOIN order_items oi ON o.order_id = oi.order_id JOIN products p ON oi.product_id = p.product_id WHERE c.country = 'RU' GROUP BY p.category ORDER BY p.category",
+      "gold_sql": "SELECT p.category AS category, sum(oi.quantity * oi.unit_price) AS revenue FROM customers c JOIN orders o ON c.customer_id = o.customer_id JOIN order_items oi ON o.order_id = oi.order_id JOIN products p ON oi.product_id = p.product_id WHERE c.country = 'RU' AND o.status IN ('paid', 'shipped') GROUP BY p.category ORDER BY p.category",
       "gold_edge_ids": ["e_customers_orders", "e_orders_items", "e_products_items"],
       "expected_outcome": "done",
       "forbidden_tables": [],
