@@ -16,6 +16,8 @@ DSN), текущий снимок каталога источника (S77–S82
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
+import psycopg
+
 from text_to_sql_agent.application.ports.permission_store import (
     DEFAULT_DS_ID,
     PermissionStore,
@@ -137,6 +139,16 @@ _PROBE_CHECKS: tuple[str, ...] = (
     CHECK_FANOUT,
     CHECK_VALUE_OVERLAP,
     CHECK_JOIN_PROBE,
+)
+
+# Ожидаемые сбои пробы свежести: сеть, права, чтение снимка. Прочие исключения —
+# дефект кода (например, AttributeError после правки порта) и должны падать
+# громко, а не превращаться в `freshness_unavailable` (BL-106(2)).
+_FRESHNESS_PROBE_ERRORS = (
+    psycopg.Error,
+    OSError,
+    RightsUnavailableError,
+    SourceSnapshotReadError,
 )
 
 _FRESHNESS_CODES = {
@@ -406,7 +418,7 @@ class EdgeCiGateRunner:
     def _freshness_check(self) -> CheckResult:
         try:
             report = self._freshness.probe()
-        except Exception:
+        except _FRESHNESS_PROBE_ERRORS:
             return check(CHECK_SNAPSHOT_FRESHNESS, CheckStatus.ERROR, CODE_SNAPSHOT_UNAVAILABLE)
         if report.status is SourceFreshnessStatus.OK:
             return check(CHECK_SNAPSHOT_FRESHNESS, CheckStatus.PASSING, CODE_OK)
@@ -651,7 +663,7 @@ class EdgeActivator:
         """Активировать ребро; `EdgeActivationRefused` — отказ без изменений."""
         try:
             freshness = self._freshness.probe()
-        except Exception:
+        except _FRESHNESS_PROBE_ERRORS:
             # Сбой самой пробы (права/сеть) — тот же fail-closed, что у гейта
             # (`_freshness_check` → unavailable): оператор видит код, а не
             # трассировку psycopg с host/port, и событие refused фиксируется.

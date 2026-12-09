@@ -1,6 +1,6 @@
 # BL-106 — Minor S84: overload-устойчивость проверки `proconfig`, сужение `except` пробы свежести
 
-- **Статус:** открыт
+- **Статус:** закрыт (2026-12-09, S87: ключ proconfig — сигнатура; except пробы сужен до ожидаемых сбоев)
 - **Дата:** 2026-12-09
 - **Сессия-источник:** S84 (scoped re-review `ec9b3b3..8cb601a`, 0C/0I/3M)
 - **Приоритет:** P3
@@ -24,3 +24,23 @@
 ## Закрытие (заполняется при закрытии)
 
 [что решили и куда: реализовано / отказано: причина / перенесено]
+
+## Закрытие
+
+1. `test_activation_function_privileges` группирует `proconfig` по сигнатуре
+   (`proname(identity_args)`), а не по `proname`: перегрузка функции даёт
+   отдельный ключ, и проверка не сворачивается. Добавлены assert на три ключа
+   и на одинаковый `search_path=pg_catalog`.
+2. `EdgeActivator.activate` и `_freshness_check` ловят только ожидаемые сбои
+   пробы — `_FRESHNESS_PROBE_ERRORS = (psycopg.Error, OSError,
+   RightsUnavailableError, SourceSnapshotReadError)`. Прочие исключения
+   (например, `AttributeError` после переименования метода порта) падают громко,
+   а не маскируются под `freshness_unavailable`; регресс
+   `test_programming_error_in_probe_propagates` (событие refused не пишется).
+   `ExplodingFreshness` в тесте теперь бросает `SourceSnapshotReadError` —
+   ожидаемый класс, а не голый `RuntimeError`.
+3. Формулировка комментария о `ROLLBACK`/temp-таблицах исправлена ещё в S84
+   (`8cb601a`) — в этой сессии ничего не требовалось.
+
+Проверки: edge-unit 69 passed; `test_activation_function_privileges` passed;
+`ruff check`/`format` чистые.
