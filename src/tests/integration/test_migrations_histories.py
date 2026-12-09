@@ -38,6 +38,19 @@ _SCRATCH_PREFIX = "agent_s73_test_"
 _CONFIG_FILES = {"control": "alembic.ini", "business": "alembic-business.ini"}
 
 
+@pytest.fixture(autouse=True)
+def _co_located_intent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Скретч-БД — co-located механика обеих историй (S73/R5).
+
+    CI выставляет `DB_TOPOLOGY=split` явно, а гвард `migrate()` смотрит на env
+    до явного DSN: без снятия переменной тесты конвертации историй падали бы
+    `SplitTopologyMismatch`. Отказ split-входа пинит unit-тест
+    `test_split_topology_refused_before_any_connection`; здесь — намерение
+    вызывающего (явный DSN скретч-базы, S86/R4).
+    """
+    monkeypatch.delenv("DB_TOPOLOGY", raising=False)
+
+
 def _admin_dsn() -> str:
     dsn = os.getenv("POSTGRES_DSN")
     if not dsn:
