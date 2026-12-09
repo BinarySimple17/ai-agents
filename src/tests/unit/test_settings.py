@@ -77,6 +77,8 @@ ENV_NAMES = (
     "EDGE_CI_OVERLAP_ROWS",
     "EDGE_CI_PROBE_TIMEOUT_S",
     "EDGE_CI_MAX_EDGES_PER_RUN",
+    # S90: evidence очереди FK-кандидатов (отдельный предел прогона)
+    "EDGE_CI_MAX_CANDIDATES_PER_RUN",
 )
 
 REQUIRED_ENV = {
@@ -183,6 +185,13 @@ def test_edge_ci_cost_guard_bounds(clean_env):
         load_settings()
     _set_required(clean_env, EDGE_CI_MAX_EDGES_PER_RUN="0")
     with pytest.raises(ValidationError, match="edge_ci_max_edges_per_run"):
+        load_settings()
+    # S90/BL-105: предел кандидатов — 1..1000 (отдельно от рёбер).
+    _set_required(clean_env, EDGE_CI_MAX_CANDIDATES_PER_RUN="1001")
+    with pytest.raises(ValidationError, match="edge_ci_max_candidates_per_run"):
+        load_settings()
+    _set_required(clean_env, EDGE_CI_MAX_CANDIDATES_PER_RUN="0")
+    with pytest.raises(ValidationError, match="edge_ci_max_candidates_per_run"):
         load_settings()
 
 

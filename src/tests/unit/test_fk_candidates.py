@@ -135,3 +135,26 @@ def test_rank_confirmed_by_overlap_then_unmeasured_by_id() -> None:
     assert [item.rank for item in ranking] == [1, 2, 3, 4]
     assert ranking[-1].verdict is None
     assert ranking[0].overlap_matched == 9
+
+
+def test_rank_error_group_is_ordered_by_candidate_id_not_overlap() -> None:
+    """R5: error — по `candidate_id`; измеренная доля overlap не влияет.
+
+    Случай достижим: value-overlap прошёл (`matched > 0`), join-probe упал —
+    evidence `error` с ненулевой долей. Регресс: ранжирование не должно
+    поднимать такой кандидат по доле (раньше группа error сортировалась по ней).
+    """
+
+    def error_with_overlap(candidate_id: int, matched: int) -> object:
+        bundle = ProbeBundle(
+            overlap=OverlapMeasurement(sampled=10, matched=matched),
+            cost={"statements": 1},
+        )
+        return build_candidate_evidence(
+            _candidate(candidate_id), "v2:" + "e" * 64, types_check=_types_ok(), bundle=bundle
+        )
+
+    evidence = {1: error_with_overlap(1, matched=1), 2: error_with_overlap(2, matched=9)}
+    assert all(item.verdict is Verdict.ERROR for item in evidence.values())
+    ranking = rank_candidates(evidence, open_candidate_ids=(1, 2))
+    assert [item.candidate_id for item in ranking] == [1, 2]

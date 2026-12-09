@@ -172,14 +172,51 @@ BL-105 закрыт; BL-101 закрыт; BL-099(3) → BL-110.
 
 ## Гейты субагентов (заполняется по факту)
 
-- ARCH-GATE: ✅ needs-decision (architect canon-check, 2026-12-09): нарушений канона нет; findings закрыты правками плана и рулингами R1–R7 (evidence-таблица + measure_candidate/rank_candidates, политика suppressions с sha-пином, Makefile FK_CANDIDATES=1, тесты/оракулы, канон тем же коммитом); BL-099(3) → BL-110; код не начат
+- ARCH-GATE: ✅ needs-decision (architect canon-check, 2026-12-09): нарушений канона нет; findings закрыты правками плана и рулингами R1–R7 (evidence-таблица + measure_candidate/rank_candidates, политика suppressions с sha-пином, Makefile FK_CANDIDATES=1, тесты/оракулы, канон тем же коммитом); BL-099(3) → BL-110; реализация — коммит `05c4cab`, фиксы ревью — отдельным коммитом
 - REVIEW-GATE: [✅ вердикт + BASE7..HEAD7 | N/A — причина]
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [что сделано, коммиты, прогоны]
+  - **BL-105** (коммит `05c4cab`): `ctrl_0011_fk_candidate_evidence`
+    (append-only, FK `ON DELETE NO ACTION`, `UNIQUE (candidate_id,
+    snapshot_revision, fingerprint)`, триггер, CHECK); `domain/fk_candidates`
+    (контракт v1, fingerprint без `elapsed_ms`/`estimated_*`, чистая
+    `rank_candidates`); `PgEdgeCiProbe._begin_probe`/`_bounded_rows` + общий
+    `measure_candidate`; `PgFkCandidateStore` (open-очередь, `ON CONFLICT DO
+    NOTHING`); `EdgeCiCandidateRunner` + `_SourceGateBase`; `--fk-candidates`,
+    `make edge-ci-gate FK_CANDIDATES=1`, `EDGE_CI_MAX_CANDIDATES_PER_RUN`;
+    события `fk_candidate.run|verdict`; 6 unit + 7 integration.
+  - **BL-101** (рулинг владельца — вариант 1): `ctrl_0012_source_suppressions`
+    (адрес + `content_sha256`-пин + `reason/decided_by/decided_at`, два partial
+    unique index); `SourceSnapshot.suppressions` в транзакции снимка; фильтр
+    `snapshot_ddl_documents` (default fail-closed, описания/CHECK не
+    подавляются); guard не менялся; счётчик подавлений в `index-knowledge`;
+    5 unit + 4 integration.
+  - Канон тем же коммитом: ADR-006 v1.19 §4.4, ADR-013 v1.17 §4a.14, ADR README,
+    ER v1.24/1.25, security v2.16, observability v1.23, RISKS R-S7 v1.9,
+    onboarding §5/§6, quality, D-060; BL-110/BL-111 заведены.
+  - Прогоны: `./init.sh` EXIT=0 — **1818 passed, 1 skipped**; `make
+    check-topologies` EXIT=0 — split 145 passed / single 143+2 skipped; live
+    `make edge-ci-gate FK_CANDIDATES=1` — verdict `passing`, ranking 5
+    кандидатов, повтор `writes.unchanged=5`; `make edge-ci-gate`
+    (рёбра) не затронут.
 - Отклонения от плана:
-  - [что сделали не так и почему]
+  - Режим кандидатов передаётся в Makefile переменной `FK_CANDIDATES=1`, а не
+    `make ... --fk-candidates` (passthrough `--flag` через make не работает —
+    finding canon-check S90; CLI-флаг `--fk-candidates` сохранён).
+  - В контракт evidence кандидата входит статическая проверка `types` перед
+    `value_overlap`/`join_probe` (R3 задаёт фиксированный порядок, но не имена):
+    без неё отчёт не объясняет, почему проба не выполнялась (несовместимые типы/
+    отсутствующая колонка).
+  - Общая часть гейта рёбер и режима кандидатов вынесена в `_SourceGateBase`
+    (без изменения поведения; существующие тесты рёбер зелёные).
+  - Integration-тест политики переименован в `test_source_suppressions.py`, unit —
+    в `test_ddl_comment_suppression.py` (коллизия basename в pytest).
 - Перенесено в другие сессии:
-  - [ID сессии / BL-NN]
+  - **BL-110** — guard по `\b`-именам: колонка с именем другой таблицы (бывший
+    BL-099(3)); политика подавления её не чинит, guard не ослаблен.
+  - **BL-111** — integration-фикстура ingest оставляет тестовых FK-кандидатов
+    (`ds_id='s80-test-*'`); продуктовая очередь `ds_id='pg'` не затронута.
+  - Live-прогон на стенде записал evidence для 5 продуктовых кандидатов
+    (`ds_id='pg'`) — ожидаемый артефакт проверки, append-only.

@@ -27,7 +27,11 @@ SUBSET=(
     src/tests/integration/test_source_catalog.py
     # S83/BL-067 3.1: CI-гейт читает реестр на control, пробы — на data plane;
     # в split это разные инстансы — путь обязан проверяться обеими топологиями.
+    # S90/BL-105: evidence кандидатов — та же развилка (очередь/evidence на
+    # control, пробы на business-PG); политика комментариев читается из control.
     src/tests/integration/test_edge_ci_gate.py
+    src/tests/integration/test_fk_candidate_evidence.py
+    src/tests/integration/test_source_suppressions.py
 )
 
 run_single() {

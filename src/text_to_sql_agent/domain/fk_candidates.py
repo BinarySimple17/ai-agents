@@ -261,11 +261,16 @@ def _overlap(evidence: CandidateEvidence) -> tuple[int, int]:
 
 
 def _rank_key(evidence: CandidateEvidence) -> tuple[int, Fraction, int]:
-    """Порядок: passing → failing → error; внутри — доля overlap, затем id."""
+    """Порядок R5: error — по `candidate_id`, измеренные — по доле overlap."""
     order = {Verdict.PASSING: 0, Verdict.FAILING: 1, Verdict.ERROR: 2}
+    candidate_id = evidence.candidate.candidate_id
+    if evidence.verdict is Verdict.ERROR:
+        # Доля overlap у error-кандидата может быть измерена (упал join-probe),
+        # но сравнение по ней вводило бы в заблуждение: порядок — по id (R5).
+        return (order[Verdict.ERROR], Fraction(0), candidate_id)
     matched, sampled = _overlap(evidence)
     share = Fraction(matched, sampled) if sampled else Fraction(0)
-    return (order.get(evidence.verdict, 2), -share, evidence.candidate.candidate_id)
+    return (order.get(evidence.verdict, 2), -share, candidate_id)
 
 
 def rank_candidates(
@@ -274,8 +279,10 @@ def rank_candidates(
 ) -> tuple[CandidateRank, ...]:
     """Детерминированный рейтинг open-кандидатов (R5): без IO, без float.
 
-    Измеренные — по убыванию доли overlap (дробь целых, не float: повтор даёт
-    тот же порядок); неподтверждённые/неизмеренные — после, по `candidate_id`.
+    Группы: `passing` → `failing` → `error` → неизмеренные; внутри `passing` и
+    `failing` — убывание доли overlap (дробь целых, не float: повтор даёт тот же
+    порядок), затем `candidate_id`; `error` и неизмеренные — только по
+    `candidate_id`.
     """
     entries: list[tuple[CandidateRank, tuple[int, Fraction, int]]] = []
     for candidate_id in open_candidate_ids:

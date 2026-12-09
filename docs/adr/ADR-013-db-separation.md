@@ -754,10 +754,14 @@ DDL-доки честно теряли точность (§4a.6 R1). Сесси�
   bounded-count обеих таблиц **до** overlap; side/orphans/fan-out не измеряются —
   ранжированию не нужны и удваивали бы стоимость.
 - **R5 — слои и лимиты.** Domain — VO evidence + чистая `rank_candidates`
-  (подтверждённые по доле overlap, затем error/unmeasured по `candidate_id`);
-  infrastructure — SQL; composition — runner; apps — флаг. Отдельный
+  (порядок групп: `passing` → `failing` → `error` → неизмеренные; внутри
+  `passing`/`failing` — убывание доли overlap, затем `candidate_id`;
+  `error`/неизмеренные — по `candidate_id`; измеренная доля у `error` порядок не
+  меняет); infrastructure — SQL; composition — runner; apps — флаг. Отдельный
   `EDGE_CI_MAX_CANDIDATES_PER_RUN`; коды выхода: 0 (включая `failing` — нормальный
-  исход кандидата), 2 — error/сбой.
+  исход кандидата), 2 — error/сбой. Кандидат, чьей таблицы нет в снимке, —
+  отказ снимка на весь прогон (`snapshot_incomplete`, fail-closed), а не тихий
+  пропуск: измерять по устаревшей/неполной картине нельзя.
 - **R6 — политика подавления.** `ctrl_0012_source_suppressions`:
   `agent_source_suppressions(ds_id, schema_name, table_name, column_name NULL =
   таблица, kind IN (table_comment|column_comment), content_sha256 NOT NULL,

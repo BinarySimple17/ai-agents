@@ -11,12 +11,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from apps.edge_ci_gate import _exit_code
+from apps.edge_ci_gate import _exit_code, main
 from text_to_sql_agent.application.ports.permission_store import (
     RightsUnavailableError,
     SourceDeclaration,
 )
-from text_to_sql_agent.composition.edge_ci import EdgeCiGateRunner
+from text_to_sql_agent.composition.edge_ci import (
+    EdgeCiCandidateRunner,
+    EdgeCiGateError,
+    EdgeCiGateRunner,
+)
 from text_to_sql_agent.composition.source_freshness import (
     SourceFreshnessReport,
     SourceFreshnessStatus,
@@ -42,13 +46,20 @@ from text_to_sql_agent.domain.edge_ci import (
     CODE_TYPES_CAST_REQUIRED,
     CheckStatus,
     EdgeDefinition,
+    JoinProbeMeasurement,
+    OverlapMeasurement,
     ProbeBundle,
     Verdict,
     check,
 )
 from text_to_sql_agent.domain.entities import Trace
+from text_to_sql_agent.domain.fk_candidates import FkCandidateRow, FkCandidateRunReport
 from text_to_sql_agent.infrastructure.persistence.pg_edge_ci_probe import (
+    EdgeCiProbeError,
     EdgeCiProbeRoleError,
+)
+from text_to_sql_agent.infrastructure.persistence.pg_fk_candidate_evidence import (
+    FkCandidateStoreError,
 )
 from text_to_sql_agent.infrastructure.persistence.source_introspector import (
     SourceColumn,
@@ -367,7 +378,6 @@ def test_cli_exit_codes_by_verdict() -> None:
 
 def test_run_refuses_more_draft_edges_than_cost_guard_limit() -> None:
     """S84/R4: прогон без EDGE по реестру сверх предела — отказ до проб."""
-    from text_to_sql_agent.composition.edge_ci import EdgeCiGateError
 
     class ManyRegistry(FakeRegistry):
         def read_draft(self, edge_id: str | None = None) -> tuple[EdgeDefinition, ...]:
@@ -386,3 +396,223 @@ def test_run_refuses_more_draft_edges_than_cost_guard_limit() -> None:
     with pytest.raises(EdgeCiGateError, match="EDGE_CI_MAX_EDGES_PER_RUN"):
         runner.run()
     assert registry.measured == []  # ни одной пробы: cost-guard до соединений
+
+
+# --- S90/BL-105: режим очереди FK-кандидатов (герметично, без Docker) ---
+
+
+class FakeCandidateStore:
+    """Очередь/evidence без БД: повтор того же fingerprint — `unchanged` (R2)."""
+
+    def __init__(
+        self,
+        rows: tuple[FkCandidateRow, ...] = (),
+        error: Exception | None = None,
+    ) -> None:
+        self.rows = rows
+        self.error = error
+        self.written: list[object] = []
+        self._fingerprints: set[str] = set()
+
+    def read_open(self, ds_id: str, schema_name: str) -> tuple[FkCandidateRow, ...]:
+        if self.error is not None:
+            raise self.error
+        return self.rows
+
+    def write_evidence(self, evidence: object) -> str:
+        self.written.append(evidence)
+        fingerprint = evidence.fingerprint()  # type: ignore[attr-defined]
+        if fingerprint in self._fingerprints:
+            return "unchanged"
+        self._fingerprints.add(fingerprint)
+        return "written"
+
+
+class FakeCandidateRegistry:
+    def __init__(
+        self,
+        bundle: ProbeBundle | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self.bundle = bundle or ProbeBundle(
+            overlap=OverlapMeasurement(sampled=10, matched=10),
+            join_probe=JoinProbeMeasurement(found=True, cast_retry=False),
+            cost={"statements": 2, "elapsed_ms": 7},
+        )
+        self.error = error
+        self.measured: list[dict[str, object]] = []
+
+    def measure_candidate(self, **kwargs: object) -> ProbeBundle:
+        self.measured.append(kwargs)
+        if self.error is not None:
+            raise self.error
+        return self.bundle
+
+
+def _candidate_row(candidate_id: int = 101) -> FkCandidateRow:
+    return FkCandidateRow(
+        candidate_id=candidate_id,
+        ds_id="pg",
+        schema_name="public",
+        left_table="orders",
+        left_columns=("customer_id",),
+        right_table="customers",
+        right_columns=("customer_id",),
+    )
+
+
+def _candidate_runner(
+    *,
+    rows: tuple[FkCandidateRow, ...] = (_candidate_row(),),
+    store_error: Exception | None = None,
+    freshness: SourceFreshnessStatus = SourceFreshnessStatus.OK,
+    permissions: FakePermissions | None = None,
+    reader: FakeSnapshotReader | None = None,
+    registry: FakeCandidateRegistry | None = None,
+    max_candidates: int = 50,
+) -> tuple[EdgeCiCandidateRunner, FakeCandidateRegistry, FakeCandidateStore, FakeSnapshotReader]:
+    registry = registry or FakeCandidateRegistry()
+    store = FakeCandidateStore(rows=rows, error=store_error)
+    snapshot_reader = reader or FakeSnapshotReader(snapshot=_snapshot())
+    runner = EdgeCiCandidateRunner(
+        registry=registry,  # type: ignore[arg-type]
+        snapshot_reader=snapshot_reader,  # type: ignore[arg-type]
+        freshness=FakeFreshness(freshness),  # type: ignore[arg-type]
+        permissions=permissions or FakePermissions(_declarations()),  # type: ignore[arg-type]
+        tracer=FakeTracer(),
+        store=store,  # type: ignore[arg-type]
+        world_schema="public",
+        max_candidates_per_run=max_candidates,
+    )
+    return runner, registry, store, snapshot_reader
+
+
+def test_candidate_empty_queue_is_passing_without_snapshot() -> None:
+    """Пустая очередь — легитимный `passing`, снимок и пробы не нужны."""
+    runner, registry, store, reader = _candidate_runner(rows=())
+    report = runner.run()
+    assert report.verdict is Verdict.PASSING
+    assert report.ranking == ()
+    assert report.writes == {"written": 0, "unchanged": 0}
+    assert reader.calls == 0
+    assert registry.measured == []
+    assert store.written == []
+
+
+def test_candidate_run_refuses_more_open_candidates_than_cost_guard_limit() -> None:
+    """S90/R5: прогон сверх EDGE_CI_MAX_CANDIDATES_PER_RUN — отказ до проб."""
+    rows = tuple(_candidate_row(candidate_id) for candidate_id in (1, 2, 3))
+    runner, registry, store, reader = _candidate_runner(rows=rows, max_candidates=2)
+    with pytest.raises(EdgeCiGateError, match="EDGE_CI_MAX_CANDIDATES_PER_RUN"):
+        runner.run()
+    assert reader.calls == 0
+    assert registry.measured == []
+    assert store.written == []
+
+
+def test_candidate_rerun_writes_once_then_unchanged() -> None:
+    """R2: повтор на неизменном снимке не плодит строк (fingerprint)."""
+    runner, registry, store, _ = _candidate_runner()
+    first = runner.run()
+    assert first.verdict is Verdict.PASSING
+    assert first.writes == {"written": 1, "unchanged": 0}
+    assert len(registry.measured) == 1
+    second = runner.run()
+    assert second.writes == {"written": 0, "unchanged": 1}
+    assert len(store.written) == 2  # одна и та же строка, вторая — unchanged
+
+
+def test_candidate_queue_unavailable_is_gate_error() -> None:
+    runner, registry, _, _ = _candidate_runner(
+        store_error=FkCandidateStoreError("sqlstate=08006, OperationalError")
+    )
+    with pytest.raises(EdgeCiGateError, match="sqlstate=08006"):
+        runner.run()
+    assert registry.measured == []
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (SourceSnapshotMissingError("нет снимка"), CODE_SNAPSHOT_MISSING),
+        (SourceSnapshotEmptyError("снимок пуст"), CODE_SNAPSHOT_INCOMPLETE),
+        (SourceSnapshotReadError("снимок недоступен"), CODE_SNAPSHOT_UNAVAILABLE),
+    ],
+)
+def test_candidate_snapshot_error_is_error_report(error: Exception, code: str) -> None:
+    runner, registry, store, _ = _candidate_runner(reader=FakeSnapshotReader(error=error))
+    report = runner.run()
+    assert report.verdict is Verdict.ERROR
+    assert report.errors[0]["code"] == code
+    assert registry.measured == []
+    assert store.written == []
+
+
+def test_candidate_unavailable_permissions_is_error_without_probe() -> None:
+    runner, registry, store, reader = _candidate_runner(
+        permissions=FakePermissions(unavailable=True)
+    )
+    report = runner.run()
+    assert report.verdict is Verdict.ERROR
+    assert report.errors[0]["code"] == CODE_RIGHTS_UNAVAILABLE
+    assert reader.calls == 0
+    assert registry.measured == []
+    assert store.written == []
+
+
+def test_candidate_outside_allowlist_is_error_without_probe() -> None:
+    permissions = FakePermissions(
+        [SourceDeclaration(table_name="orders", schema_name="public", conn_ref="AGENT_RO_DSN")]
+    )
+    runner, registry, store, reader = _candidate_runner(permissions=permissions)
+    report = runner.run()
+    assert report.verdict is Verdict.ERROR
+    assert report.errors[0]["code"] == CODE_TABLE_NOT_ALLOWLISTED
+    assert reader.calls == 0
+    assert registry.measured == []
+    assert store.written == []
+
+
+def test_candidate_probe_failure_is_recorded_as_error_evidence() -> None:
+    """Сбой пробы — evidence `error` (fail-closed), а не «ок», и строка пишется."""
+    runner, _, store, _ = _candidate_runner(
+        registry=FakeCandidateRegistry(error=EdgeCiProbeError("сбой пробы"))
+    )
+    report = runner.run()
+    assert report.verdict is Verdict.ERROR
+    assert report.evidence[0].verdict is Verdict.ERROR
+    assert all(item.status is CheckStatus.ERROR for item in report.evidence[0].checks[1:])
+    assert report.writes == {"written": 1, "unchanged": 0}
+    assert len(store.written) == 1  # статус кандидата/ребра не менялся: есть только evidence
+
+
+def _stub_candidate_cli(monkeypatch: pytest.MonkeyPatch, verdict: Verdict) -> None:
+    report = FkCandidateRunReport(snapshot_revision=None, verdict=verdict, evidence=(), ranking=())
+    runner = SimpleNamespace(run=lambda: report)
+    monkeypatch.setattr("apps.edge_ci_gate.build_fk_candidate_runner_from_env", lambda: runner)
+
+
+@pytest.mark.parametrize(
+    ("verdict", "expected"),
+    [(Verdict.PASSING, 0), (Verdict.FAILING, 0), (Verdict.ERROR, 2)],
+)
+def test_cli_fk_candidates_exit_codes(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    verdict: Verdict,
+    expected: int,
+) -> None:
+    """R5: `failing` — нормальный исход (0), только error/сбой тулзы — 2."""
+    _stub_candidate_cli(monkeypatch, verdict)
+    assert main(["--fk-candidates"]) == expected
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["--fk-candidates", "--edge", "e_comp"], ["--fk-candidates", "--dry-run"]],
+)
+def test_cli_fk_candidates_rejects_conflicting_flags(argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(argv)
+    assert exc.value.code == 2
