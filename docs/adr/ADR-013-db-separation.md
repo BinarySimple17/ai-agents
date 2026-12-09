@@ -656,8 +656,10 @@ fail-closed при сбое пробы свежести.
   (`broken = q01/q12/q21`, `unanswered 0.3448 ≤ baseline 0.4138`); падения
   воспроизводятся кодом тега `hw-06` (cfe5c9b) на чистом томе — причина в среде
   LM Studio (веса/версия модели изменились после пина 2026-12-03), не в split,
-  не в V6-коде. Условие «сломано = ∅» **не выполнено**; перепин baseline и
-  решение по критерию — BL-107 (владелец), evidence — отчёт S86.
+  не в V6-коде. Условие «сломано = ∅» **не выполнено**; рулинг владельца D-059: перепин baseline с хешем
+  среды, критерий волн после cutover — «нет новых broken относительно
+  текущего пина»; дрейф планировщика q01/q12/q21 — BL-109 (P1).
+  Evidence — отчёты S86 и S88.
 - **R7 — rollback.** `DB_TOPOLOGY=single` + co-located карта (`.env.single`):
   `ENV_FILE=.env.single make infra-up infra-migrate ingest-source-catalog`;
   `make infra-obs-up`; `ENV_FILE=.env.single make infra-gateway-up`;

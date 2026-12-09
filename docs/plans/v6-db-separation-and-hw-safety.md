@@ -107,7 +107,10 @@
 Общее для всех волн:
 - `make check` зелёный (single по env); с S75 критерий волны — `make check-topologies` зелёный: **обе топологии** (single co-located + split, fail-closed);
 - `make hw06-smoke` зелёный в обеих топологиях: подъём (`infra-up`/`infra-split-up`, `infra-migrate`, `infra-obs-up`, `infra-gateway-up`) → `/auth/login` → `/api/ask` → `done` + строка `query_trace` + guard-нога (ACL/degrade). Это **L3-инструмент с реальным шлюзом**, не CI;
-- eval-baseline: пин git-ревизии, модели, датасета **вне `hw-06/`**; критерий волны — «сломано = ∅, unanswered ≤ baseline», а не абсолютный health-гейт 5 % (на стенде 41 % без ответа, `hw-06/README.md:161`);
+- eval-baseline: пин git-ревизии, модели (имя + версия/хеш), датасета **вне `hw-06/`**; критерий волн после cutover
+  (D-059) — «нет новых broken относительно текущего пина, unanswered ≤ baseline», а не абсолютный health-гейт 5 %
+  (на стенде 41 % без ответа, `hw-06/README.md:161`); абсолютный «сломано = ∅» — исторический критерий cutover S86
+  (измерен, не выполнен — BL-107; дрейф планировщика — BL-109);
 - `hw-06/**` и `milestone/v5` не изменены; docs в том же коммите; code-reviewer после зелёного `make check`.
 
 | Волна | Критерий |
