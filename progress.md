@@ -13,12 +13,14 @@
 **Active Feature:** feat-038 — `passing` ✅; feat-037/036 — `passing`; S86 cutover исполнен (сессия без фичи). Следующая волна — решение владельца: реинтеграция `feature/db-separate` → `milestone/mvp` (D-049) и BL-107 (перепин eval-baseline / критерий §5)
 **Last commit:** ветка `harness/s86-cutover` — S86: код `e62b0d9`, канон `bffd537`; закрытие — `make close-session`
 
+
+**S87 ✅ (закрыта 2026-12-09, `harness/s87-backlog-hygiene` → merge в `feature/db-separate`):** гигиена девяти BL закрыта: BL-108 (unit-гейт CI-топологии; попутно ci.yml был невалидным YAML), BL-094 (единый `shorten_message`), BL-095 (parity auth/SCHEMA/set_config, пины тестов миграций), BL-096 (`run_checks` — плоское тело; env-дверь auth/frontend — отказ), BL-097 (bound `stop()` из Settings, `statement_timeout` реестра, пины дефолтов, порядок `close()`, сентинел в JSON-логе), BL-099 (второй reader реестра удалён), BL-103 (fixture восстановления снимка, мёртвый заголовок), BL-104 (throttle `/readyz`/гейта, событие `source_catalog.probe_error`, console-payload), BL-106 (proconfig по сигнатуре, узкий `except` пробы). **Evidence:** `./init.sh` EXIT=0 (1766 passed, 1 skipped); `make check-topologies` split 142 / single 140+2skip; `ruff`/`lint-imports` (10 contracts).
+
 ## Blockers / Risks
 
-- [ ] **BL-108 (P2):** нет unit-гейта на `DB_TOPOLOGY=split` в CI-шаге `init.sh` — удаление
-  строки пройдёт зелёным со скипами (R3); тест по `.github/workflows/ci.yml` — BL-108.
+- [x] **BL-108 (P2) закрыт в S87:** unit-тест шага `init.sh` + `DB_TOPOLOGY=split` (R3).
 
-- [ ] **BL-107 (P1, ждёт владельца): eval против пина S55 не сходится** — `broken` q01/q12/q21 (split и single идентичны; код тега `hw-06` cfe5c9b на чистом томе воспроизводит тот же SQL). Причина — среда LM Studio (веса/версия модели после 2026-12-03), не cutover и не V6-код. Критерий §5 «сломано = ∅» не выполнен; перепин baseline с хешем модели — `solution/backlog/BL-107-eval-pin-lmstudio-drift.md`. why: без пина среды «регресс» неотличим от смены модели.
+- [~] **BL-107 (P1, рулинг D-059 — вариант A): перепин baseline в S88** — `broken` q01/q12/q21 (split и single идентичны; код тега `hw-06` cfe5c9b на чистом томе воспроизводит тот же SQL). Причина — среда LM Studio (веса/версия модели после 2026-12-03), не cutover и не V6-код. Критерий §5 «сломано = ∅» не выполнен; перепин baseline с хешем модели — `solution/backlog/BL-107-eval-pin-lmstudio-drift.md`. why: без пина среды «регресс» неотличим от смены модели.
 
 - [x] **S83: пробы на большой таблице дают `error`, а не «проверим на части»** — закрыто S84: границы зафиксированы (`EDGE_CI_MAX_SCAN_ROWS` 200 000, верх 1 000 000), прогон без EDGE ограничен `EDGE_CI_MAX_EDGES_PER_RUN` до проб; `reltuples` — информативная оценка, не условие запуска (R4/W6). why: выборочный `passing` по уникальности/fan-out нарушал бы «непроверенное не бывает passing».
 - [x] **S83: RLS `agent_ro` для CI-проб давала «тихие 0 строк»** — снято отдельной read-only ролью `agent_ci_probe` (`biz_0003`, D-055): свои гранты и политика `USING(true)`, без подмены `app.user_id` в аудите БД.
@@ -50,6 +52,7 @@
 
 <!-- Кратко; полные записи вести в DECISIONS.md. -->
 
+- **S87 (гигиена волн разделения БД):** BL-096(2) — минимизация env-двери `auth`/`frontend` отклонена: `Settings` требует полный набор DSN, сервисные модели настроек — отдельный контракт (ADR), не гигиена; сеть `business` держит границу. BL-103(3) — отдельный таймаут внешней пробы отложен до подключения источника ADR-011 (нет потребителя). BL-104 — throttle окна `/readyz` именованной константой `PROBE_THROTTLE_S=10s`; fail-open проба — событие `source_catalog.probe_error`, алерт «каталог не готов» её не ловит. BL-099(3) → BL-101 (S90).
 - **S86 (D-057, ADR-013 §4a.12, R1–R9):** единый дефолт split (Settings/compose/`.env.example`); env-схема `.env` split — мастер, `.env.single` генерируется `scripts/single-env.sh`, `.env.split`/`split-env.sh` выведены, single-цели через `ENV_FILE`; строгость БД в тестах — только по явной переменной окружения (split из `.env` без инфры — skip, half-stand — FAIL); `db_migrate` отказывает по фактической DSN-карте, не только по `DB_TOPOLOGY`; CI — split + шаг single; rollback через `.env.single` без удаления томов. Eval: split/single идентичны, падения против пина — среда LM Studio (BL-107), не код.
 - **S85 (canon-check rulings, без нового ADR):** план S85 устарел к факту S83–S84 — переписан в аудит матрицы; ADR-006 — дельта v1.18 (не «v1.15»), ADR-005 не правился (канал `registry_writer` — D-051/D-056, ruling W3 S84); FK-evidence — только указатель BL-105; новых алертов нет (существующие `edge_ci.*`); BL-050(c) закрыт полностью (считыватель S39 + CHECK `ctrl_0007`), BL-056 не закрывается. Поведение: `_can_probe` требует `types=passing` — статический `failing` не превращается в `error`.
 
@@ -76,14 +79,7 @@
 
 ## Notes for Next Session
 
-- **Батч S87–S90 оформлен (2026-12-09, черновик, ждёт D-058):** гигиена (9 BL) ·
-  eval (BL-102/090 + BL-107 по рулингу) · снимок typmod/identity/CHECK (BL-100/098) ·
-  каталог evidence/policy (BL-105/101). Architect canon-check: needs-decision —
-  блокеры закрыты: D-058 — база `feature/db-separate`, рабочие ветки с мержем в неё,
-  roadmap A–G → S91+; `data_type` не подменять и миграции S90 — внесены в планы.
-  BL-107 решён владельцем: вариант A (D-059) — перепин baseline с хешем среды,
-  критерий «нет новых broken», дрейф планировщика — BL-109. Батч разблокирован.
-  Новый P1: **BL-109** — дрейф планировщика q01/q12/q21 (не среда, не split).
+- **Батч S87–S90: S87 ✅ закрыта (гигиена, 9 BL).** Дальше по плану: **S88** — eval-контур (BL-102 составная инъекция, BL-090 gold q09 ↔ глоссарий, BL-107 перепин по D-059 последним); **S89** — точность снимка (BL-100/098, ревизия `v2:` + обязательный ingest; ждёт S87+S88); **S90** — каталог evidence/политика (BL-105 первым; BL-101 — только по рулингу владельца, включая перенесённый п.3 из BL-099). Ветки — от `feature/db-separate` с мержем в неё (D-058). Открытый P1 вне батча: **BL-109** — дрейф планировщика q01/q12/q21 (отдельная фича после S88).
 
 - **S86 ✅ (2026-12-09, `harness/s86-cutover`):** cutover исполнен — split дефолт, BL-067 закрыт. **Evidence:** `./init.sh` 1739/13 skipped; `check-topologies` split 141 / single 139+2skip; smoke single+split PASS; ingest/reconcile/index/sync split OK; eval split+single `broken` 3 (среда LM Studio, BL-107), unanswered 0.3448; ДЗ-06 из тега `hw-06` (cfe5c9b) на проекте `hw06tag` — login 303, ask done, query_trace ok. **Ловушки:** (1) smoke/тег тянут `GATEWAY_LLM_BASE_URL` из `.env` — при routerai-значении контейнеры не видят локальный LM Studio, переопределять `GATEWAY_LLM_BASE_URL=http://host.docker.internal:1234/v1`; (2) контейнерная сеть блокирует PyPI — образ собран host-side (`/tmp/s86-Dockerfile-site`, `/tmp/hw06-Dockerfile`) с `build: !reset null`-оверрайдом; (3) `COMPOSE_FILE` на Windows — разделитель `;` и Windows-путь к оверрайду; (4) ДЗ-06 из тега на текущих V6-томах даёт пустой retrieval (дрейф схемы knowledge-стора) — нужен отдельный `COMPOSE_PROJECT_NAME` со свежими томами (тома `hw06tag_*` сохранены); (5) `make check` гонять без параллельных pytest (advisory-locks) и с `LLM_BASE_URL=http://127.0.0.1:9/v1`, если шлюз недоступен. **Продолжение:** решение владельца по реинтеграции `feature/db-separate` → `milestone/mvp` (PR, CI на milestone) и BL-107; `milestone/*` не сливались/не пушились.
 
