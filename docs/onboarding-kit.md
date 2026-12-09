@@ -114,3 +114,27 @@ plane переезжают в бизнес-историю **без обнуле�
   `make ingest-source-catalog` (снимок) → `make edge-ci-gate [EDGE=…]` (прогон проб) →
   `make activate-edge EDGE=…` (по passing) → `make sync-graph` (пересборка графа).
   Пробы — офлайн-шаг, в пользовательском пути ответа их нет.
+
+## 7. Топология после cutover S86: split-дефолт, co-located профиль, rollback
+
+- **Дефолт** — `split` (`Settings.db_topology`, compose-fallback, `.env.example`):
+  `.env` — split-карта (`AGENT_RO_DSN`/`AGENT_CI_DSN` → `5433`,
+  `*_CONTAINER_DSN` → `business-postgres`). Подъём: `make infra-split-up` →
+  `make infra-split-migrate` → `make ingest-source-catalog` → `make infra-obs-up` →
+  `make infra-split-gateway-up`.
+- **Co-located профиль** (якоря ДЗ, однотопологический прогон): `bash scripts/single-env.sh`
+  генерирует `.env.single` (все каналы → `5432`/`postgres`); дальше
+  `ENV_FILE=.env.single make infra-up infra-migrate ingest-source-catalog`,
+  `ENV_FILE=.env.single make infra-gateway-up`, `make hw06-smoke HW06_SMOKE_TOPOLOGY=single`.
+- **Гейты:** `make check` — по env (дефолт split); `make check-topologies` — split →
+  single, fail-closed; `make hw06-smoke` — `single|split|both` (дефолт split).
+- **Rollback (без удаления томов, `down -v` запрещён, D-048):** вернуть
+  `DB_TOPOLOGY=single` и co-located карту (`ENV_FILE=.env.single`), прогнать
+  `make infra-migrate` (business-история на `5432` могла отставать), затем
+  `make ingest-source-catalog`, `make infra-obs-up`, `make infra-gateway-up` и
+  `make hw06-smoke HW06_SMOKE_TOPOLOGY=single`; business-PG погасить
+  `make infra-split-down` (том `business_pgdata` сохраняется). Если снимок
+  отстал — fail-closed `source_catalog_unavailable` до успешного ingest (гейт S82).
+- **CI:** main job — split (профиль split, `infra-split-migrate`, ingest), затем шаг
+  co-located профиля (`make check-topologies-single`); зелёный CI PR — условие
+  реинтеграции в `milestone/mvp` (D-034: protection не платим, правило процедурное).

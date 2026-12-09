@@ -1,6 +1,6 @@
 # ADR-013 — Разделение control plane / data plane: топология двух БД принята, реализация — после ДЗ-06
 
-- **Статус:** Принято (2026-12-02; решение владельца — рулинги R1–R11 по research S44, 2026-12-01); v1.13 (2026-12-09, S85/BL-067 3.4) — финальная сессия волны 3: тест-матрица (типы/overlap/join-probe/обратный fan-out/уникальность/недоступный источник/cost-guard/error-отчёт/права агентской роли) исполняется обеими топологиями; BL-026/BL-050(c) закрываются по результатам `make verify-feature`, канон — §4a.11; cutover — S86, новых миграций нет; v1.12 (2026-12-08, S84/BL-067 3.2–3.3) — активация `draft → active`: SECURITY DEFINER `agent_activate_edge`, DB-гейт `ctrl_0007` + харденинг `ctrl_0008` (`search_path` = pg_catalog, квалификация; temp-двойники не обходят), CHECK оператора, триггер INSERT/UPDATE, запрет подмены `ci_report` и правки проверяемых колонок active-ребра, канал `REGISTRY_WRITER_DSN`, cost-guard `EDGE_CI_MAX_EDGES_PER_RUN`, рулинги R1–R5 + закрытие W1–W7 в §4a.10; v1.11 (2026-12-08, S83/fix-волна ревью) — жёсткая форма ключа (`column_count_mismatch`), `schema_mismatch`/`rights_unavailable`/`probe_role_mismatch`, отдельные коды чтения снимка, идемпотентность через `SELECT … FOR UPDATE` без no-op-UPDATE, семантика `probed_at`; v1.10 (2026-12-08, S83/BL-067 3.1) — CI-гейт активации рёбер: gate runner (`apps.edge_ci_gate`, `make edge-ci-gate`) по draft-рёбрам, отдельная read-only роль проб `agent_ci_probe` (`biz_0003`, `AGENT_CI_DSN`), контракт `ci_report` v1 с `edge_version`/`checks[]`/`cost`/`errors[]`, рулинги R1–R10 в §4a.9; v1.9 (2026-12-07, S82/BL-067 2.7–2.8) — reconciliation «объявлено/физика/гранты» (`reconciliation` jsonb, `incomplete`-строки), гейт свежести снимка (возраст + живая ревизия `revision_mismatch`), `SOURCE_SNAPSHOT_MAX_AGE_S`, события/метрики, рулинги R1–R8 в §4a.8; fix-волна ревью S82 — разрешение incomplete успешным ingest, UNKNOWN пробы, ingest-события; v1.8 (2026-12-07, S81/BL-067 2.6) — runtime-каталог из снимка (`SnapshotCatalogCache`, A-lite по ревизии), удаление live-адаптеров A′, интроспекция под `agent_ro`, отзыв грантов планёра `biz_0002_revoke_planner_grants`, `AGENT_CATALOG_DSN` удалён, рулинги R1–R6 в §4a.7; v1.7 (2026-12-07, S80/BL-067 2.5) — DDL-доки из текущего снимка (`source_snapshot_reader`, рендер в `knowledge_sources`, сид описаний `ctrl_0006_desc_seed`), рулинги R1–R6 в §4a.6; v1.6 (2026-12-07, S79/BL-067 2.3+2.4) — ingest-снимок (`v1:`+sha256, идемпотентность no-op/ре-активация/новая строка) и очередь FK-кандидатов `agent_fk_candidates` (`ctrl_0005`), рулинги R1–R5 в §4a.5; v1.5 (2026-12-07, S78/BL-067 2.2) — интроспекция источника со скоупом и GRANT-дрейф (`PgSourceIntrospector`, резолв `conn_ref` в composition), рулинги R1–R6 в §4a.4; v1.4 (2026-12-07, S77/BL-067 2.1) — снимок каталога источника в control plane (`ctrl_0003_source_snapshot`, уточнение `ctrl_0004_source_fk_check`), рулинги R1–R5 в §4a.3; v1.3 (2026-12-06, S76/BL-067 1.5) — capability-check источника: декларативные пробы, FAIL = `/readyz` 503 + отказ прогона S9, рулинги R1–R11 в §4a.2; v1.2 (2026-12-06, S75/BL-067 1.4) — второй PG и split-профиль, канал каталога `AGENT_CATALOG_DSN`, обе топологии в тестах; v1.1 (2026-12-06) — §4a: переходный режим и cutover
+- **Статус:** Принято (2026-12-02; решение владельца — рулинги R1–R11 по research S44, 2026-12-01); v1.14 (2026-12-09, S86/cutover BL-067) — `DB_TOPOLOGY=split` — дефолт: `.env` = split-карта, `.env.single` — генерируемый co-located профиль (`scripts/single-env.sh`), `.env.split`/`split-env.sh` выведены, single-цели параметризуются `ENV_FILE`; строгость БД в тестах — по явному запросу топологии (split из `.env` без инфры — skip, half-stand — FAIL); `db_migrate` fail-closed по DSN-карте; CI main job — split, single — отдельным шагом; рулинги R1–R9 в §4a.12; v1.13 (2026-12-09, S85/BL-067 3.4) — финальная сессия волны 3: тест-матрица (типы/overlap/join-probe/обратный fan-out/уникальность/недоступный источник/cost-guard/error-отчёт/права агентской роли) исполняется обеими топологиями; BL-026/BL-050(c) закрываются по результатам `make verify-feature`, канон — §4a.11; cutover — S86, новых миграций нет; v1.12 (2026-12-08, S84/BL-067 3.2–3.3) — активация `draft → active`: SECURITY DEFINER `agent_activate_edge`, DB-гейт `ctrl_0007` + харденинг `ctrl_0008` (`search_path` = pg_catalog, квалификация; temp-двойники не обходят), CHECK оператора, триггер INSERT/UPDATE, запрет подмены `ci_report` и правки проверяемых колонок active-ребра, канал `REGISTRY_WRITER_DSN`, cost-guard `EDGE_CI_MAX_EDGES_PER_RUN`, рулинги R1–R5 + закрытие W1–W7 в §4a.10; v1.11 (2026-12-08, S83/fix-волна ревью) — жёсткая форма ключа (`column_count_mismatch`), `schema_mismatch`/`rights_unavailable`/`probe_role_mismatch`, отдельные коды чтения снимка, идемпотентность через `SELECT … FOR UPDATE` без no-op-UPDATE, семантика `probed_at`; v1.10 (2026-12-08, S83/BL-067 3.1) — CI-гейт активации рёбер: gate runner (`apps.edge_ci_gate`, `make edge-ci-gate`) по draft-рёбрам, отдельная read-only роль проб `agent_ci_probe` (`biz_0003`, `AGENT_CI_DSN`), контракт `ci_report` v1 с `edge_version`/`checks[]`/`cost`/`errors[]`, рулинги R1–R10 в §4a.9; v1.9 (2026-12-07, S82/BL-067 2.7–2.8) — reconciliation «объявлено/физика/гранты» (`reconciliation` jsonb, `incomplete`-строки), гейт свежести снимка (возраст + живая ревизия `revision_mismatch`), `SOURCE_SNAPSHOT_MAX_AGE_S`, события/метрики, рулинги R1–R8 в §4a.8; fix-волна ревью S82 — разрешение incomplete успешным ingest, UNKNOWN пробы, ingest-события; v1.8 (2026-12-07, S81/BL-067 2.6) — runtime-каталог из снимка (`SnapshotCatalogCache`, A-lite по ревизии), удаление live-адаптеров A′, интроспекция под `agent_ro`, отзыв грантов планёра `biz_0002_revoke_planner_grants`, `AGENT_CATALOG_DSN` удалён, рулинги R1–R6 в §4a.7; v1.7 (2026-12-07, S80/BL-067 2.5) — DDL-доки из текущего снимка (`source_snapshot_reader`, рендер в `knowledge_sources`, сид описаний `ctrl_0006_desc_seed`), рулинги R1–R6 в §4a.6; v1.6 (2026-12-07, S79/BL-067 2.3+2.4) — ingest-снимок (`v1:`+sha256, идемпотентность no-op/ре-активация/новая строка) и очередь FK-кандидатов `agent_fk_candidates` (`ctrl_0005`), рулинги R1–R5 в §4a.5; v1.5 (2026-12-07, S78/BL-067 2.2) — интроспекция источника со скоупом и GRANT-дрейф (`PgSourceIntrospector`, резолв `conn_ref` в composition), рулинги R1–R6 в §4a.4; v1.4 (2026-12-07, S77/BL-067 2.1) — снимок каталога источника в control plane (`ctrl_0003_source_snapshot`, уточнение `ctrl_0004_source_fk_check`), рулинги R1–R5 в §4a.3; v1.3 (2026-12-06, S76/BL-067 1.5) — capability-check источника: декларативные пробы, FAIL = `/readyz` 503 + отказ прогона S9, рулинги R1–R11 в §4a.2; v1.2 (2026-12-06, S75/BL-067 1.4) — второй PG и split-профиль, канал каталога `AGENT_CATALOG_DSN`, обе топологии в тестах; v1.1 (2026-12-06) — §4a: переходный режим и cutover
 - **Требования prd.md:** §3 (сегодня одна БД — не-цель №1 снимается суперсессией при реализации, R10), FR-6 (RBAC/рубежи), FR-13 (кэш вопросов); `.docs/hw-list.md` ДЗ-06 (дедлайн 17.01.2027)
 - **Связанные документы:** [solution/research/db-separation.md](../../solution/research/db-separation.md) — SoT исследования (факты F1–F9, гипотезы H1–H10, инварианты, волны 0–3, рулинги R1–R11, «сейчас»-список §10.1); ADR-003 (§2/§4 — одна БД: **в силе до реализации**, §4.6 здесь); ADR-005 (§4 — DSN-карта, роль исполнителя); ADR-011 (прецедент «решение сейчас — реализация позже»; `SourceCatalog` — импорт метаданных волны 2); BL-067 (трекер волн); security §2.1 (второй замок read-only — S45); docs/nvidia-report.md (I-7 — eval-фикстуры; I-1 — CI-пробы)
 - **Контекст принятия:** research S44 (read-only, отчёт — SoT) сверил код, миграции и канон: объекты агента и бизнес-таблицы живут в одной БД и одной истории миграций (4 из 10 миграций касаются data plane). Владелец принял топологию разделения и порядок реализации (R1, R6 — 2026-12-01) с двухшаговым каноном (R10): решение фиксируется сейчас, чтобы ближайшие сессии не переделывали ядро мимо принятой топологии, а канон текущей реализации не начал описывать два инстанса при одном в коде.
@@ -99,7 +99,8 @@ GRANT — поправка владельца к R5), молчаливое ос�
 Владелец принял переходный режим исполнения волн (ревью архитектора: `needs-decision` →
 решения зафиксированы; план — [docs/plans/v6-db-separation-and-hw-safety.md](../plans/v6-db-separation-and-hw-safety.md)).
 
-1. **`DB_TOPOLOGY=single|split`** — настройка композиции; до cutover default `single`.
+1. **`DB_TOPOLOGY=single|split`** — настройка композиции; после cutover S86 default
+   `split` (§4a.12), `single` — явный co-located профиль (`.env.single`).
    `single` = обе истории Alembic на одном PG (co-located), `split` = те же истории на двух PG
    (`5432` control, `5433` business). Различия — только в карте DSN; кодовые пути общие.
    Ключ endpoint в валидаторе конфигурации — `(hostname, port|5432, db)`: порт входит в
@@ -168,9 +169,10 @@ GRANT — поправка владельца к R5), молчаливое ос�
    `make hw06-smoke`; полный критерий — с 2.6, после отзыва грантов), eval-baseline без регресса
    («сломано = ∅, unanswered ≤ baseline»), ДЗ-06 прогоняется из тега `hw-06`, docs-суперсессии
    §8.2 применены тем же коммитом, что код волн (R10). После cutover default — `split`:
-   значение по умолчанию `DB_TOPOLOGY` переключается в коммите cutover; имена и семантика
-   режимов не меняются. `single` (co-located) остаётся для локальных прогонов и якорей ДЗ
-   (якоря исполняются своей ревизией кода на свежем томе; топология на них не влияет).
+   значение по умолчанию `DB_TOPOLOGY` переключается в коммите cutover (S86, §4a.12);
+   имена и семантика режимов не меняются. `single` (co-located) остаётся для локальных
+   прогонов и якорей ДЗ (якоря исполняются своей ревизией кода на свежем томе; топология
+   на них не влияет).
 4. **Якоря ДЗ:** теги `hw-03…hw-06` — на ревизиях последней правки каталогов `hw-NN/`;
    `hw-06` — tip `milestone/v5` после контрольного прогона (не `22ebee0`: там артефакта нет).
    ДЗ-02 не якорится (D-041: BL-044 закрыт, ДЗ сдано).
@@ -617,6 +619,55 @@ fail-closed при сбое пробы свежести.
   BL-105, не реализовано.
 - **Не входит:** cutover `DB_TOPOLOGY=split` — S86; `hw-06/**`/`milestone/v5`
   не меняются (D-037).
+
+### 4a.12. S86 — cutover: split становится дефолтом (D-054, D-057)
+
+Финальная сессия BL-067. Код поверхности не меняется: переключаются дефолты и
+схема окружения, критерии §5 подтверждаются прогонами (evidence — отчёт S86).
+
+- **R1 — один дефолт `split`.** `Settings.db_topology = "split"`; compose-fallback
+  `${DB_TOPOLOGY:-split}`; `.env.example` — split-карта. `single` не удаляется:
+  co-located профиль якорей ДЗ и однотопологического прогона.
+- **R2 — env-схема.** `.env` — split-карта (мастер, секреты вне git); `.env.single`
+  генерируется `scripts/single-env.sh` (все каналы → `5432`/`postgres`),
+  `.env.split` и `split-env.sh` выведены. Single-цели (`infra-up`,
+  `infra-migrate`, `infra-gateway-up`, ingest/reconcile/index/sync) читают
+  `$(ENV_FILE)` (дефолт `.env`); `ENV_FILE=.env.single make …` — co-located профиль.
+  Split-цели (`infra-split-*`, `infra-split-gateway-up`) читают `.env` напрямую.
+  Так семантика имён single-целей сохраняется (план §2.2), а split больше не
+  требует второго env-файла — «или» плана S86 закрыто.
+- **R3 — строгость БД в тестах.** Недоступная БД — FAIL только при явном запросе
+  топологии (переменная в окружении процесса до загрузки `.env`:
+  `check-topologies.sh`, CI, `HW06_SMOKE_TOPOLOGY=split`). Split из `.env` без
+  инфры — skip с причиной (restartable `./init.sh`); half-stand (control есть,
+  business нет) — FAIL всегда (R6 S75). Регрессы: `test_topology_gate.py`.
+- **R4 — `db_migrate` fail-closed по карте DSN.** Отказ и при явном
+  `DB_TOPOLOGY=split`, и когда `POSTGRES_DSN`/`AGENT_RO_DSN` указывают на разные
+  endpoint'ы при отсутствии переменной: env-дефолт не включает co-located-механику
+  (fail-open закрыт). Регрессы: `test_db_migrate.py`.
+- **R5 — CI.** main job — split: `.env` из шаблона, `docker compose --profile split
+  up`, `make infra-split-migrate`, ingest, `bash init.sh` (conftest видит split из
+  `.env`); затем шаг co-located профиля `make check-topologies-single`. Зелёный CI
+  PR реинтеграции в `milestone/mvp` — обязательное условие merge (D-034 проходит
+  процедурно, protection не платим).
+- **R6 — `make hw06-smoke`** дефолт — split; single воспроизводит якорь через
+  `.env.single`. Критерий §5 «smoke зелёный в обеих топологиях» — evidence S86.
+  Eval-критерий §5 измерен честно: split и single дали **идентичный** набор
+  (`broken = q01/q12/q21`, `unanswered 0.3448 ≤ baseline 0.4138`); падения
+  воспроизводятся кодом тега `hw-06` (cfe5c9b) на чистом томе — причина в среде
+  LM Studio (веса/версия модели изменились после пина 2026-12-03), не в split,
+  не в V6-коде. Условие «сломано = ∅» **не выполнено**; перепин baseline и
+  решение по критерию — BL-107 (владелец), evidence — отчёт S86.
+- **R7 — rollback.** `DB_TOPOLOGY=single` + co-located карта (`.env.single`):
+  `ENV_FILE=.env.single make infra-up infra-migrate ingest-source-catalog`;
+  `make infra-obs-up`; `ENV_FILE=.env.single make infra-gateway-up`;
+  `make hw06-smoke HW06_SMOKE_TOPOLOGY=single`. Тома не удаляются (`down -v`
+  запрещён, D-048); business-PG гасится `make infra-split-down`.
+- **R8 — канон и BL-067.** ADR-013 (этот §), ADR-003 as-is/v2.5, ADR-012 v1.5
+  (split-дверь), ARCHITECTURE (as-is), план v6 (§3/§5 ✅), onboarding-kit (runbook
+  cutover/rollback), `.env.example`, D-057; BL-067 закрывается cutover'ом.
+- **R9 — не входит.** Правки `hw-06/**` (D-037) и `milestone/v5`; merge/push
+  milestone-ветки — только по команде владельца (D-049); удаление томов.
 
 ## 5. Последствия
 

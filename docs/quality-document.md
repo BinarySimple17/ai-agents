@@ -46,6 +46,8 @@
 
 Notes — итоговая evidence-сводка (что построено, чем проверено, где смотреть). Полные цепочки ревью и фикс-волн — в файлах сессий (`solution/sessions/`, архив) и git-истории; в таблицу не дублируются (D-043).
 
+S86/cutover (2026-12-09) — BL-067 закрыт: `DB_TOPOLOGY=split` стал дефолтом (Settings/compose/`.env.example`), co-located профиль якорей вынесен в `.env.single` (`scripts/single-env.sh`), `.env.split`/`split-env.sh` выведены; single-цели `Makefile` параметризованы `ENV_FILE`; строгость БД в тестах — только для явного split-прогона (split из `.env` без инфры — skip, half-stand — FAIL: `test_topology_gate.py`), `db_migrate` fail-closed по карте DSN; CI main job — split, single — отдельным шагом. Evidence — отчёт S86: `make check-topologies` (split 141 / single 139+2skip), `make hw06-smoke` single+split PASS, ingest/reconcile/index/sync на split, eval на split и single — идентичный набор (`broken` q01/q12/q21 против пина S55; воспроизводится кодом тега `hw-06`, причина — среда LM Studio, BL-107; unanswered 0.3448 ≤ 0.4138), ДЗ-06 из тега `hw-06` (cfe5c9b, чистый том); канон — ADR-013 v1.14 §4a.12, ADR-003 v2.5, ADR-012 v1.5, план v6 §5, onboarding-kit §7.
+
 ## How to Update
 
 1. После завершения фичи оцените затронутый модуль по 4 измерениям (A/B/C/D).
