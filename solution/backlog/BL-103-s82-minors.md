@@ -1,6 +1,6 @@
 # BL-103 — Minor ревью S82: изоляция freshness-тестов и мёртвый заголовок снимка
 
-- **Статус:** открыт
+- **Статус:** закрыт (2026-12-09, S87: fixture восстановления снимка, мёртвый заголовок удалён; п.3 — по условию внешнего источника)
 - **Дата:** 2026-12-08
 - **Сессия-источник:** S82 (code-reviewer, фикс-волна d9e4a52..c96106d: 0C/0I после фиксов; Minor)
 - **Приоритет:** P3
@@ -22,3 +22,23 @@
    ADR-011 интроспекция может регулярно не укладываться → fail-open `unknown` на каждом
    цикле. При подключении SAP-источника — отдельный порог (Settings) и решение по
    бюджету пробы.
+
+## Закрытие
+
+1. Freshness-тесты больше не оставляют следов в боевом `DEFAULT_DS_ID`: фикстура
+   `default_snapshot_preserved` (`test_source_catalog.py`) запоминает снимки и
+   флаги `is_current` до теста, после — удаляет только созданные тестом строки
+   (дочерние уходят каскадом) и возвращает прежние флаги. Применена к четырём
+   тестам, писавшим боевой ds_id (три `test_stale_gate_*` и
+   `test_incomplete_snapshot_resolves_after_successful_ingest`).
+2. Мёртвый дубль заголовка удалён: `SourceSnapshotHeader`, `read_current_header`,
+   `_CURRENT_HEADER_SQL`, `_json_object` (тот же SQL живёт в
+   `snapshot_columns_catalog._SNAPSHOT_STATE_SQL`) и
+   `SnapshotWriteResult.reconciliation_payload` — у каждого не было вызовов.
+3. Таймаут живой пробы = `capability_check_timeout_s` (5 s) остаётся: отдельный
+   порог нужен при подключении внешнего источника (ADR-011), тогда же — решение
+   по бюджету пробы. Сейчас внешнего источника нет, вводить настройку без
+   потребителя — преждевременно.
+
+Проверки: 4 freshness-теста passed; `test_source_snapshot.py` 24 passed;
+`ruff check`/`format` чистые.

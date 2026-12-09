@@ -33,7 +33,7 @@ from text_to_sql_agent.application.ports.vector_store import (
     KnowledgeDocument,
     VectorStoreError,
 )
-from text_to_sql_agent.infrastructure.memory.errors import shorten_error_message
+from text_to_sql_agent.infrastructure.errors import shorten_message
 from text_to_sql_agent.infrastructure.persistence.source_introspector import (
     SourceColumn,
     SourceConstraint,
@@ -42,33 +42,6 @@ from text_to_sql_agent.infrastructure.persistence.source_snapshot_reader import 
     SourceSnapshot,
     SourceSnapshotEmptyError,
 )
-
-
-def business_tables_from_catalog(dsn: str) -> tuple[str, ...]:
-    """SoT списка бизнес-таблиц — каталог `agent_data_sources` (ADR-011; BL-009 M1).
-
-    Раньше список дублировался константой (knowledge_sources / test_infra_schema /
-    SYSTEM_PROMPT / сиды): новая бизнес-таблица молча не попадала в DDL-доки.
-    v1 — все строки каталога (сид 0003: все таблицы демо-схемы, protocol='sql');
-    сортировка — детерминизм guard-regex и сообщений об ошибках.
-    """
-    query = "SELECT table_name FROM agent_data_sources ORDER BY table_name"
-    try:
-        with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=CONNECT_TIMEOUT_S) as conn:
-            conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT_S}s'")  # правило 9
-            rows = conn.execute(query).fetchall()
-    except psycopg.Error as exc:
-        raise VectorStoreError(
-            f"каталог источников недоступен: {shorten_error_message(str(exc))}"
-        ) from exc
-    tables = tuple(row["table_name"] for row in rows)
-    if not tables:
-        raise ValueError(
-            "каталог agent_data_sources пуст — индексировать нечего; засейте каталог "
-            "миграцией (снимок 0003) или добавьте источники (ADR-011)"
-        )
-    return tables
-
 
 # Заголовок раздела glossary/few_shot: `## [термин: X] — таблица Y` (одна) или
 # `## [термин: X] — таблицы Y, Z` (кросс-табличный контент — ревью S06 C1)
@@ -230,6 +203,10 @@ def snapshot_ddl_documents(
                 "\n".join(lines),
                 table_name=table_name,
                 referenced_tables=[table_name],
+                # BL-099(2): схема в адресации не участвует — инвариант «одна
+                # схема источника» (ADR-013 §4a.6 R1) до multi-source routing;
+                # при вводе `ds_id`/схемы формат `source_ref` получает ревизию
+                # (upsert иначе молча перезапишет одноимённую таблицу).
                 source_ref=f"ddl:{table_name}",
                 model_version=model_version,
             )
@@ -254,9 +231,7 @@ def relationship_documents(dsn: str, *, model_version: str) -> list[KnowledgeDoc
             rows = conn.execute(query).fetchall()
     except psycopg.Error as exc:
         # Типизированная ошибка стыка (прецедент адаптера памяти), не сырой psycopg
-        raise VectorStoreError(
-            f"реестр связей недоступен: {shorten_error_message(str(exc))}"
-        ) from exc
+        raise VectorStoreError(f"реестр связей недоступен: {shorten_message(str(exc))}") from exc
     for row in rows:
         lines = [
             f"[связь: {row['left_table']} → {row['right_table']}] "

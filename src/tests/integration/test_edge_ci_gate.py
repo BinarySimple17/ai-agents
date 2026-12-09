@@ -799,9 +799,14 @@ def test_activation_function_privileges(ci_ready, control_conn) -> None:
         "has_function_privilege('registry_writer', 'agent_activate_edge(text)', 'execute'), "
         "has_function_privilege('public', 'agent_activate_edge(text)', 'execute')"
     ).fetchone()
+    # BL-106(1): ключ — сигнатура (`regprocedure`), а не `proname`: перегрузка
+    # функции свернула бы строки и проверка стала бы неполной.
     configs = dict(
         control_conn.execute(
-            "SELECT proname, proconfig FROM pg_proc WHERE proname = ANY(%s)",
+            "SELECT p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')', "
+            "p.proconfig FROM pg_proc p "
+            "JOIN pg_namespace n ON n.oid = p.pronamespace "
+            "WHERE p.proname = ANY(%s) AND n.nspname = 'public'",
             (["agent_activate_edge", "guard_edge_registry", "edge_activation_refusal"],),
         ).fetchall()
     )
@@ -809,10 +814,13 @@ def test_activation_function_privileges(ci_ready, control_conn) -> None:
     assert planner is False
     assert writer is True
     assert public is False
-    assert configs == {
-        name: ["search_path=pg_catalog"]
-        for name in ("agent_activate_edge", "guard_edge_registry", "edge_activation_refusal")
+    assert len(configs) == 3, f"ожидались три функции, получено: {sorted(configs)}"
+    assert {signature.split("(")[0] for signature in configs} == {
+        "agent_activate_edge",
+        "guard_edge_registry",
+        "edge_activation_refusal",
     }
+    assert set(map(tuple, configs.values())) == {("search_path=pg_catalog",)}
 
 
 def test_temp_tables_do_not_bypass_activation_guard(

@@ -181,22 +181,33 @@ def test_alembic_histories_idempotent(postgres_available, topology):
             assert version == head, f"{config_name}: {version} != head {head} на своём PG"
         return
 
+    # BL-095(6): `migrate()` поднимает обе истории одним вызовом — цикл по ini
+    # гонял его четырежды. Версии читаем тем же DSN-входом, что и `migrate`
+    # (resolve_dsn предпочитает ALEMBIC_DSN — читать из POSTGRES_DSN значило бы
+    # проверять не тот инстанс).
+    from apps.db_migrate import resolve_dsn
+
+    heads = {}
     for config_name in ("alembic.ini", "alembic-business.ini"):
         cfg = Config(str(REPO_ROOT / config_name))
         version_table = cfg.get_main_option("version_table")
         assert version_table, f"{config_name}: не задан [alembic] version_table (R1)"
-        head = ScriptDirectory.from_config(cfg).get_current_head()
-        migrate()  # stamp legacy-тома или upgrade head обеих
-        with psycopg.connect(_dsn("POSTGRES_DSN")) as conn, conn.cursor() as cur:
-            cur.execute(f"SELECT version_num FROM {version_table}")  # noqa: S608 — имя из ini
-            (version_after_first,) = cur.fetchone()
-        migrate()
-        with psycopg.connect(_dsn("POSTGRES_DSN")) as conn, conn.cursor() as cur:
-            cur.execute(f"SELECT version_num FROM {version_table}")  # noqa: S608 — имя из ini
-            (version_after_second,) = cur.fetchone()
-        assert version_after_first == version_after_second == head, (
-            f"{config_name}: единый вход не идемпотентен"
-        )
+        heads[config_name] = (version_table, ScriptDirectory.from_config(cfg).get_current_head())
+
+    def _version_from(dsn: str, table: str) -> str:
+        with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+            cur.execute(f"SELECT version_num FROM {table}")  # noqa: S608 — имя из ini
+            (version,) = cur.fetchone()
+        return version
+
+    migrate()
+    dsn = resolve_dsn()
+    for config_name, (table, head) in heads.items():
+        assert _version_from(dsn, table) == head, f"{config_name}: версия не head после прогона"
+
+    migrate()
+    for config_name, (table, head) in heads.items():
+        assert _version_from(dsn, table) == head, f"{config_name}: единый вход не идемпотентен"
 
 
 def test_schema_tables_exist(admin_conn, business_admin_conn):

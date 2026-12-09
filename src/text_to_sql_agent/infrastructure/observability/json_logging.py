@@ -38,6 +38,7 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_RESOLVE_RIGHTS_UNAVAILABLE,
     EVENT_SESSION_OWNER_REJECTED,
     EVENT_SOURCE_CATALOG_INCOMPLETE,
+    EVENT_SOURCE_CATALOG_PROBE_ERROR,
     EVENT_SOURCE_CATALOG_REFUSED,
     EVENT_SOURCE_CATALOG_STALE,
     EVENT_TRACE_WRITE_FAILED,
@@ -72,6 +73,7 @@ _WARNING_EVENTS = frozenset(
         # S82/R7: свежесть/целостность каталога — WARNING, не INFO.
         EVENT_SOURCE_CATALOG_STALE,
         EVENT_SOURCE_CATALOG_INCOMPLETE,
+        EVENT_SOURCE_CATALOG_PROBE_ERROR,
         EVENT_SOURCE_CATALOG_REFUSED,
         # суффикс `_unavailable` (подчёркивание) — не покрыт эвристикой ниже.
         EVENT_RESOLVE_RIGHTS_UNAVAILABLE,
@@ -106,6 +108,23 @@ def _otel_context_trace_id() -> str | None:
         return None
     context = otel_trace.get_current_span().get_span_context()
     return format(context.trace_id, "032x") if context.is_valid else None
+
+
+class ConsoleFormatter(logging.Formatter):
+    """console-формат: строка события + payload-поля в хвосте.
+
+    Стоковый `Formatter` рендерит только `message`, а вердикт/классы события
+    лежат в `record.fields` — в консоли они терялись, хотя observability §2.2
+    обещает payload (BL-104(4)). Порядок ключей стабилен — строки сравнимы.
+    """
+
+    def format(self, record: logging.LogRecord) -> str:
+        line = super().format(record)
+        fields = getattr(record, "fields", None) or {}
+        if not fields:
+            return line
+        rendered = " ".join(f"{key}={value}" for key, value in sorted(fields.items()))
+        return f"{line} {rendered}"
 
 
 class JsonFormatter(logging.Formatter):
@@ -179,7 +198,7 @@ def configure_logging(log_format: str) -> None:
     if log_format == LOG_FORMAT_JSON:
         handler.setFormatter(JsonFormatter())
     else:
-        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        handler.setFormatter(ConsoleFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     root.addHandler(handler)
     root.setLevel(_LOG_LEVEL)
     # uvicorn ставит собственные handlers в dictConfig: иначе stdout смешан
@@ -200,6 +219,7 @@ def event_log_tracer_for(
 
 
 __all__ = [
+    "ConsoleFormatter",
     "JsonFormatter",
     "JsonLogTracer",
     "LOG_FORMAT_AUTO",

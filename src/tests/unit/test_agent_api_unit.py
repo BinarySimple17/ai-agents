@@ -810,7 +810,8 @@ class _FakeFreshnessMonitor:
     def blocks_run(self) -> bool:
         return self._blocked
 
-    def refresh_once(self) -> None:
+    def refresh_throttled(self) -> None:
+        # BL-104(2): гейт перепроверяет блокирующий вердикт через throttle-метод.
         self.refreshes += 1
         if self._recover_on_refresh:
             self._blocked = False

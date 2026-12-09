@@ -1002,11 +1002,39 @@ def _freshness_probe(
     )
 
 
+@pytest.fixture(scope="function")
+def default_snapshot_preserved(control_admin_conn):
+    """BL-103(1): снимки `DEFAULT_DS_ID` после теста — как до него.
+
+    Reader принимает только боевой ds_id, поэтому freshness-тесты пишут в
+    dev-БД. Удаляем лишь созданные тестом снимки (дочерние строки — каскадом)
+    и возвращаем прежние флаги `is_current`: следов прогона не остаётся.
+    """
+    rows = control_admin_conn.execute(
+        "SELECT snapshot_id, is_current FROM agent_source_snapshots WHERE ds_id = %s",
+        (DEFAULT_DS_ID,),
+    ).fetchall()
+    known = [row[0] for row in rows]
+    yield
+    with control_admin_conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM agent_source_snapshots WHERE ds_id = %s AND snapshot_id <> ALL(%s)",
+            (DEFAULT_DS_ID, known),
+        )
+        for snapshot_id, is_current in rows:
+            cur.execute(
+                "UPDATE agent_source_snapshots SET is_current = %s WHERE snapshot_id = %s",
+                (is_current, snapshot_id),
+            )
+    control_admin_conn.commit()
+
+
 def test_stale_gate_blocks_old_snapshot_by_age(
     planner_dsn: str,
     catalog_dsn: str,
     world_schema: str,
     control_admin_conn,
+    default_snapshot_preserved,
     snapshot_writer: PgSourceSnapshotWriter,
 ) -> None:
     """R1/R2: возраст на часах БД выше порога → stale/age, гейт блокирует."""
@@ -1041,6 +1069,7 @@ def test_stale_gate_blocks_revision_mismatch(
     catalog_dsn: str,
     world_schema: str,
     control_admin_conn,
+    default_snapshot_preserved,
     snapshot_writer: PgSourceSnapshotWriter,
 ) -> None:
     """R1: живая ревизия мира ≠ ревизия снимка → stale/revision_mismatch."""
@@ -1078,6 +1107,7 @@ def test_stale_gate_blocks_declared_table_missing_from_snapshot(
     catalog_dsn: str,
     world_schema: str,
     control_admin_conn,
+    default_snapshot_preserved,
     snapshot_writer: PgSourceSnapshotWriter,
 ) -> None:
     """R6: реестр не вложен в таблицы снимка → incomplete/declared_missing."""
@@ -1108,6 +1138,7 @@ def test_incomplete_snapshot_resolves_after_successful_ingest(
     catalog_dsn: str,
     world_schema: str,
     control_admin_conn,
+    default_snapshot_preserved,
     snapshot_writer: PgSourceSnapshotWriter,
 ) -> None:
     """Регресс C1 ревью S82: успешный complete-ingest снимает служебные строки.

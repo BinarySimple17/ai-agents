@@ -105,6 +105,9 @@ class _RecordingConn:
 
     def execute(self, sql: str, params=None):
         self.calls.append((sql, params))
+        # BL-097(2): адаптер ставит bound канала перед чтением — не запрос данных.
+        if sql.startswith("SET LOCAL statement_timeout"):
+            return _Result([])
         if "settings_version" in sql:
             return _Result([("permissions", 1), ("user_roles", 1)])
         if "agent_user_roles" in sql:

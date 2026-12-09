@@ -66,8 +66,7 @@ from text_to_sql_agent.application.ports.sql_executor import (
     SQLFailureClass,
 )
 from text_to_sql_agent.domain.entities import RunContext
-
-_DB_ERROR_MESSAGE_MAX_CHARS = 300  # Observation диагностики — не простыня psycopg-хинтов
+from text_to_sql_agent.infrastructure.errors import shorten_message
 
 
 def _classify(exc: psycopg.Error) -> SQLFailureClass:
@@ -104,13 +103,6 @@ def _classify(exc: psycopg.Error) -> SQLFailureClass:
     if isinstance(exc, psycopg.OperationalError):
         return SQLFailureClass.CONNECTION
     return SQLFailureClass.UNKNOWN
-
-
-def _shorten(message: str) -> str:
-    message = " ".join(message.split())
-    if len(message) <= _DB_ERROR_MESSAGE_MAX_CHARS:
-        return message
-    return message[: _DB_ERROR_MESSAGE_MAX_CHARS - 1] + "…"
 
 
 def _allowed_tables_value(scope: dict[str, Any] | None) -> str:
@@ -171,7 +163,7 @@ class PostgresExecutor:
         except psycopg.Error as exc:
             error_class = _classify(exc)
             raise SQLExecutionError(
-                f"БД отклонила запрос ({error_class.value}): {_shorten(str(exc))}",
+                f"БД отклонила запрос ({error_class.value}): {shorten_message(str(exc))}",
                 error_class,
             ) from exc
 

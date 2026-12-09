@@ -54,8 +54,7 @@ from text_to_sql_agent.application.ports.schema_graph_store import (
 )
 from text_to_sql_agent.application.ports.sql_executor import CONNECT_TIMEOUT_S
 from text_to_sql_agent.domain.entities import RunContext
-
-_ERROR_MESSAGE_MAX_CHARS = 300  # сообщения стыка — не простыня psycopg/neo4j-хинтов
+from text_to_sql_agent.infrastructure.errors import shorten_message
 
 # BL-050(c) (решение владельца 2026-11-26, D-041): контракт v1 ребра — только '='.
 # Оператор ≠ '=' не поддержан сквозняком: скелет рендерит оператор ребра, а IR-сверка
@@ -99,13 +98,6 @@ SELECT edge_id, join_type, meaning, usage_notes, intent_tags,
 FROM agent_relationships_active
 WHERE edge_id = ANY(%s)
 """
-
-
-def _shorten(message: str) -> str:
-    message = " ".join(message.split())
-    if len(message) <= _ERROR_MESSAGE_MAX_CHARS:
-        return message
-    return message[: _ERROR_MESSAGE_MAX_CHARS - 1] + "…"
 
 
 def _counter_value(counter: dict[str, Any] | None) -> int:
@@ -186,7 +178,9 @@ class Neo4jGraphStore:
         try:
             rows, graph_version = self._read_registry()
         except psycopg.Error as exc:
-            raise SchemaGraphError(f"реестр связей недоступен: {_shorten(str(exc))}") from exc
+            raise SchemaGraphError(
+                f"реестр связей недоступен: {shorten_message(str(exc))}"
+            ) from exc
         _validate_weights(rows)  # битое ребро — до загрузки, с адресацией rel_id
         edges = [
             {
@@ -207,7 +201,7 @@ class Neo4jGraphStore:
             # ServiceUnavailable/SessionExpired — DriverError) — ревью S07-2:
             # без него «Neo4j не поднят» уходил бы сырым SDK-эксепшеном
             raise SchemaGraphError(
-                f"загрузка снапшота в Neo4j не удалась: {_shorten(str(exc))}"
+                f"загрузка снапшота в Neo4j не удалась: {shorten_message(str(exc))}"
             ) from exc
         return SyncReport(nodes=len(tables), edges=len(edges), graph_version=graph_version)
 
@@ -257,7 +251,9 @@ class Neo4jGraphStore:
         try:
             registry_version = self._read_registry_version()
         except psycopg.Error as exc:
-            raise SchemaGraphError(f"реестр связей недоступен: {_shorten(str(exc))}") from exc
+            raise SchemaGraphError(
+                f"реестр связей недоступен: {shorten_message(str(exc))}"
+            ) from exc
         if registry_version == self.graph_version():
             return None
         return self.sync()
@@ -310,7 +306,7 @@ class Neo4jGraphStore:
                 database_=NEO4J_DATABASE,
             )
         except (Neo4jError, DriverError, OSError) as exc:
-            raise SchemaGraphError(f"Neo4j недоступен: {_shorten(str(exc))}") from exc
+            raise SchemaGraphError(f"Neo4j недоступен: {shorten_message(str(exc))}") from exc
         return int(records[0]["gv"]) if records else 0
 
     # --- Поиск путей джойнов (детерминированный код, без LLM) ---
@@ -354,7 +350,9 @@ class Neo4jGraphStore:
                 database_=NEO4J_DATABASE,
             )
         except (Neo4jError, DriverError, OSError) as exc:
-            raise SchemaGraphError(f"поиск путей в Neo4j не удался: {_shorten(str(exc))}") from exc
+            raise SchemaGraphError(
+                f"поиск путей в Neo4j не удался: {shorten_message(str(exc))}"
+            ) from exc
         paths: list[JoinPath] = []
         for record in records:
             path = _build_path(list(record["nodes"]), list(record["rels"]))
@@ -375,7 +373,9 @@ class Neo4jGraphStore:
             ) as conn:
                 rows = conn.execute(_SEMANTICS_SQL, (list(edge_ids),)).fetchall()
         except psycopg.Error as exc:
-            raise SchemaGraphError(f"семантика рёбер недоступна: {_shorten(str(exc))}") from exc
+            raise SchemaGraphError(
+                f"семантика рёбер недоступна: {shorten_message(str(exc))}"
+            ) from exc
         by_rel_id = {row["edge_id"]: row for row in rows}
         missing = [rel_id for rel_id in edge_ids if rel_id not in by_rel_id]
         if missing:
@@ -419,5 +419,5 @@ class Neo4jGraphStore:
             # Битая строка реестра (jsonb/array поля) — TypedError стыка, не
             # сырой вылет (ревью M8)
             raise SchemaGraphError(
-                f"семантика ребра повреждена в реестре: {_shorten(str(exc))}"
+                f"семантика ребра повреждена в реестре: {shorten_message(str(exc))}"
             ) from exc

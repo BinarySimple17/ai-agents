@@ -1,0 +1,18 @@
+"""Единый хелпер усечения текста стыков (BL-094: одна копия вместо четырёх)."""
+
+from text_to_sql_agent.infrastructure.errors import MESSAGE_MAX_CHARS, shorten_message
+
+
+def test_shorten_message_collapses_whitespace() -> None:
+    assert shorten_message("a\n  b\t c") == "a b c"
+
+
+def test_shorten_message_keeps_short_text_intact() -> None:
+    exact = "x" * MESSAGE_MAX_CHARS
+    assert shorten_message(exact) == exact
+
+
+def test_shorten_message_truncates_to_limit_with_ellipsis() -> None:
+    result = shorten_message("x" * (MESSAGE_MAX_CHARS + 50))
+    assert len(result) == MESSAGE_MAX_CHARS
+    assert result.endswith("…")

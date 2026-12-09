@@ -46,8 +46,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # контракт слоёв (S30) запрещает apps импортировать config напрямую — менять вместе.
 _DEFAULT_POSTGRES_PORT = 5432
 # Дублирует _DSN_ENV_VARS в src/migrations/alembic_env.py: apps не импортирует
-# migrations (не пакет), а migrations не должен зависеть от apps. Порядок
-# источников и текст ошибки синхронизированы вручную — менять оба места (review M-6).
+# migrations (namespace-пакет без собственного API; смысл контракта — направление
+# зависимости), а migrations не должен зависеть от apps. Порядок источников и
+# текст ошибки синхронизированы вручную — менять оба места (review M-6); равенство
+# пинит unit-тест `test_dsn_env_vars_match_alembic_env` (BL-095(5)).
 _DSN_ENV_VARS = ("ALEMBIC_DSN", "POSTGRES_DSN")
 
 # Terminal-ревизия замороженной legacy-цепочки (alembic-legacy.ini, R5).
@@ -243,16 +245,20 @@ def main() -> int:
     except LegacyRevisionMismatch as exc:
         if exc.revision is None:
             detail = "таблица alembic_version пуста (неоднозначный legacy-маркер)"
+            # BL-095(7): подсказка «догон» верна только для пустого тома — при живых
+            # объектах 0001–0015 legacy-upgrade упадёт на CREATE TABLE.
+            hint = (
+                "Догон legacy-цепочкой (make infra-migrate-legacy) — только на пустом "
+                "томе; при живых объектах 0001–0015 восстановите ревизию stamp'ом "
+                "по фактической схеме."
+            )
         else:
             detail = (
                 f"legacy alembic_version = {exc.revision!r}, ожидается {LEGACY_REVISION!r} — "
                 "stamp пометил бы head без объектов 0006–0015"
             )
-        print(
-            f"[migrate] ОТКАЗ: {detail}. "
-            "Догон: make infra-migrate-legacy, затем make infra-migrate.",
-            file=sys.stderr,
-        )
+            hint = "Догон: make infra-migrate-legacy, затем make infra-migrate."
+        print(f"[migrate] ОТКАЗ: {detail}. {hint}", file=sys.stderr)
         return 2
     return 0
 

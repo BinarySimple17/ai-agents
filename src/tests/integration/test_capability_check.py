@@ -8,6 +8,8 @@ role-default честно FAIL, сервисный DSN (`postgres_dsn`) инду
 (R8). Скипаются без инфры (conftest).
 """
 
+import io
+import logging
 import os
 
 import pytest
@@ -24,6 +26,11 @@ from text_to_sql_agent.application.ports.tracer import (
 from text_to_sql_agent.composition.capability import CapabilityMonitor
 from text_to_sql_agent.composition.runtime import AppRuntime
 from text_to_sql_agent.config.settings import load_settings
+from text_to_sql_agent.infrastructure.observability.composite_tracer import TeeTracer
+from text_to_sql_agent.infrastructure.observability.json_logging import (
+    JsonFormatter,
+    JsonLogTracer,
+)
 from text_to_sql_agent.infrastructure.persistence.dev_token_auth import DevTokenAuth
 from text_to_sql_agent.infrastructure.persistence.pg_capability_probe import (
     ALL_CHECKS,
@@ -117,17 +124,29 @@ def test_service_dsn_is_fail_and_gates_api(postgres_available) -> None:
 
 
 def test_failed_probe_does_not_leak_dsn_sentinel(postgres_available) -> None:
-    """R8: сбой пробы (неверный пароль) → UNKNOWN, сентинел не в событиях/report."""
+    """R8: сбой пробы (неверный пароль) → UNKNOWN, сентинел не в событиях/report/логе."""
     sentinel = "S76-CAPABILITY-SENTINEL"
     bad_dsn = make_conninfo(_env("AGENT_RO_DSN"), password=sentinel)
-    tracer = RecordingTracer()
+    recorder = RecordingTracer()
+    # BL-097(5): сентинел не должен попасть и в JSON-лог — проверка через реальный
+    # sink (JsonLogTracer), а не только в памяти RecordingTracer.
+    log_stream = io.StringIO()
+    log_logger = logging.getLogger("agent.events.s76-sentinel")
+    log_logger.handlers.clear()
+    log_logger.propagate = False
+    handler = logging.StreamHandler(log_stream)
+    handler.setFormatter(JsonFormatter())
+    log_logger.addHandler(handler)
+    log_logger.setLevel(logging.INFO)
+    tracer = TeeTracer(recorder, JsonLogTracer(logger_name="agent.events.s76-sentinel"))
     monitor = CapabilityMonitor(_probe(ro_dsn=bad_dsn), tracer, interval_s=60)
     report = monitor.refresh()
     assert report.overall is _UNKNOWN
     assert monitor.blocks_run() is False
-    assert EVENT_CAPABILITY_UNAVAILABLE in tracer.names()
-    serialized = repr([(trace.event, trace.payload) for trace in tracer.events])
+    assert EVENT_CAPABILITY_UNAVAILABLE in recorder.names()
+    serialized = repr([(trace.event, trace.payload) for trace in recorder.events])
     assert sentinel not in serialized
+    assert sentinel not in log_stream.getvalue()
     assert sentinel not in repr(report.payload())
     settings = load_settings()
     runtime = AppRuntime.from_parts(settings, _StubContainer(capability_monitor=monitor))
@@ -157,3 +176,41 @@ class _StubContainer:
         self.executor = _Ping()
         self.checkpointer = _Ping()
         self.capability_monitor = capability_monitor
+
+
+def test_runtime_close_stops_monitors_before_telemetry() -> None:
+    """R2/BL-097(4): мониторы остановлены до telemetry.shutdown().
+
+    Иначе отчёт последнего цикла пишется в уже закрытый sink; раньше порядок
+    проверялся только для `monitor.stop()`, не для `AppRuntime.close()`.
+    """
+
+    class _RecordingMonitor:
+        def __init__(self, calls: list[str], name: str) -> None:
+            self._calls = calls
+            self._name = name
+
+        def stop(self) -> None:
+            self._calls.append(self._name)
+
+    class _RecordingTelemetry:
+        def __init__(self, calls: list[str]) -> None:
+            self._calls = calls
+
+        def flush(self) -> None:
+            self._calls.append("flush")
+
+        def shutdown(self) -> None:
+            self._calls.append("shutdown")
+
+    calls: list[str] = []
+    settings = load_settings()
+    container = _StubContainer(capability_monitor=_RecordingMonitor(calls, "capability_stop"))
+    container.source_freshness_monitor = _RecordingMonitor(calls, "freshness_stop")
+    container.close = lambda: calls.append("container_close")
+
+    runtime = AppRuntime.from_parts(settings, container, telemetry=_RecordingTelemetry(calls))
+    runtime.close()
+
+    assert calls.index("capability_stop") < calls.index("flush") < calls.index("shutdown")
+    assert calls.index("freshness_stop") < calls.index("flush")

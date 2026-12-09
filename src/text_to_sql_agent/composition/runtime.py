@@ -274,7 +274,9 @@ class AppRuntime:
         freshness = self._source_freshness_monitor()
         freshness_report = freshness.latest if freshness is not None else None
         if freshness is not None and freshness_report is not None and freshness_report.blocks_run():
-            freshness.refresh_once()
+            # BL-104(1): не чаще окна throttle — полная проба на каждый /readyz
+            # стоила бы БД и выстраивала конкурентов в `_refresh_lock`.
+            freshness.refresh_throttled()
             freshness_report = freshness.latest
         if freshness_report is not None:
             source_catalog = {"status": freshness_report.status.value}
@@ -291,9 +293,18 @@ class AppRuntime:
         return bool(monitor is not None and monitor.blocks_run())
 
     def snapshot_blocked(self) -> bool:
-        """Гейт прогонов (S82/R2/R3): stale/incomplete/missing/unavailable снимка."""
+        """Гейт прогонов (S82/R2/R3): stale/incomplete/missing/unavailable снимка.
+
+        BL-104(2): блокирующий вердикт перепроверяется тем же throttle — после
+        внешнего ingest `/ask` разблокируется без ожидания цикла пробы, но не
+        пробой на каждый запрос.
+        """
         monitor = self._source_freshness_monitor()
-        return bool(monitor is not None and monitor.blocks_run())
+        if monitor is None:
+            return False
+        if monitor.blocks_run():
+            monitor.refresh_throttled()
+        return monitor.blocks_run()
 
     def record_source_catalog_refusal(self) -> None:
         """Событие отказа гейта (S82/R7) — статус/причина, без имён и DSN."""

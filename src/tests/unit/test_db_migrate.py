@@ -107,3 +107,15 @@ def test_stamped_volume_does_not_stamp_again():
 def test_stale_or_unknown_legacy_revision_refused(revision):
     with pytest.raises(LegacyRevisionMismatch):
         plan_steps(revision, {"control": False, "business": False})
+
+
+def test_dsn_env_vars_match_alembic_env() -> None:
+    """BL-095(5): копия `_DSN_ENV_VARS` в apps и migrations не должна разъехаться.
+
+    Импорт migrations (namespace-пакет) допустим только в тесте: контракт слоёв
+    запрещает apps зависеть от migrations, но не тестам — они пинят равенство.
+    """
+    from apps import db_migrate
+    from migrations import alembic_env
+
+    assert db_migrate._DSN_ENV_VARS == alembic_env._DSN_ENV_VARS

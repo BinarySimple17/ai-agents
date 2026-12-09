@@ -126,6 +126,8 @@ EVENT_SOURCE_CATALOG_STALE = "source_catalog.stale"
 EVENT_SOURCE_CATALOG_INCOMPLETE = "source_catalog.incomplete"
 EVENT_SOURCE_CATALOG_RECONCILED = "source_catalog.reconciled"
 EVENT_SOURCE_CATALOG_UNAVAILABLE = "source_catalog.unavailable"
+# BL-104(3): fail-open сбой живой пробы — отдельно от блокирующего unavailable.
+EVENT_SOURCE_CATALOG_PROBE_ERROR = "source_catalog.probe_error"
 EVENT_SOURCE_CATALOG_REFUSED = "source_catalog.refused"
 PAYLOAD_REASON = "reason"
 PAYLOAD_STATUS = "status"

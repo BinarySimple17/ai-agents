@@ -31,6 +31,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # S02 — IPv6 ::1 резолвится первым и молча дропается (+60s на коннект).
 LOCAL_LLM_BASE_URL = "http://127.0.0.1:1234/v1"
 
+# Верхний предел bound'а пробы capability-check = канон SQL-канала
+# (`application.ports.sql_executor.STATEMENT_TIMEOUT_S`, 30 s): проба не может
+# ждать дольше обычного statement. Копия, а не импорт — config не зависит от
+# application (границы слоёв S30); равенство пинит unit-тест BL-097(3).
+CAPABILITY_TIMEOUT_MAX_S = 30
+
 # libpq-порт по умолчанию: DSN без явного порта — тот же инстанс, что с 5432.
 # Ключ endpoint в валидаторе топологии (BL-067 1.1; ADR-013 §4a.1).
 DEFAULT_POSTGRES_PORT = 5432
@@ -407,7 +413,7 @@ class Settings(BaseSettings):
     # Предел самой пробы (statement_timeout её сессии), не канон SQL-канала:
     # 5 s < 30 s (`STATEMENT_TIMEOUT_S`) — проба дешевле запроса и не держит
     # `close()` дольше connect_timeout (R5).
-    capability_check_timeout_s: float = Field(default=5.0, gt=0, le=30)
+    capability_check_timeout_s: float = Field(default=5.0, gt=0, le=CAPABILITY_TIMEOUT_MAX_S)
 
     # --- CI-гейт активации рёбер (S83/BL-067 3.1; ADR-013 §4a.9, R8/R9) ---
     # Предел строк одной таблицы в пробах: выше — cost_guard_refused (error),

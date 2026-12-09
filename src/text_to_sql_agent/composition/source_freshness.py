@@ -22,6 +22,7 @@
 """
 
 import threading
+import time
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
@@ -32,6 +33,7 @@ from text_to_sql_agent.application.ports.permission_store import (
 )
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_SOURCE_CATALOG_INCOMPLETE,
+    EVENT_SOURCE_CATALOG_PROBE_ERROR,
     EVENT_SOURCE_CATALOG_REFUSED,
     EVENT_SOURCE_CATALOG_STALE,
     EVENT_SOURCE_CATALOG_UNAVAILABLE,
@@ -69,6 +71,11 @@ __all__ = [
     "SourceFreshnessReport",
     "SourceFreshnessStatus",
 ]
+
+# Окно throttle опроса /readyz (BL-104(1)): полная проба — два соединения +
+# интроспекция; конкурентные опросы при блокирующем вердикте складывались бы
+# в `_refresh_lock` и душили БД. В окне отдаётся последний вердикт без пробы.
+PROBE_THROTTLE_S = 10.0
 
 REASON_AGE = "age"
 REASON_REVISION_MISMATCH = "revision_mismatch"
@@ -267,14 +274,18 @@ class SourceFreshnessMonitor:
         tracer: Tracer,
         *,
         interval_s: float,
+        probe_throttle_s: float = PROBE_THROTTLE_S,
     ) -> None:
         self._probe = probe
         self._tracer = tracer
         self._interval_s = float(interval_s)
+        self._probe_throttle_s = float(probe_throttle_s)
         self._latest: SourceFreshnessReport | None = None
         self._last_signature: tuple[object, ...] | None = None
         self._state_lock = threading.Lock()
         self._refresh_lock = threading.Lock()
+        self._throttle_lock = threading.Lock()
+        self._last_refresh_at: float | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -314,6 +325,22 @@ class SourceFreshnessMonitor:
 
     def refresh_once(self) -> SourceFreshnessReport:
         """Один прогон для CLI/eval (без потока, R2)."""
+        return self.refresh()
+
+    def refresh_throttled(self) -> SourceFreshnessReport | None:
+        """Опрос `/readyz`/гейта: проба не чаще окна (BL-104(1)/(2)).
+
+        В окне возвращается последний вердикт без соединений; `None` — пробы
+        ещё не было и окно не даёт её выполнить (первый вызов всегда пробует).
+        """
+        with self._throttle_lock:
+            now = time.monotonic()
+            if (
+                self._last_refresh_at is not None
+                and now - self._last_refresh_at < self._probe_throttle_s
+            ):
+                return self.latest
+            self._last_refresh_at = now
         return self.refresh()
 
     def record_refusal(self) -> None:
@@ -359,8 +386,9 @@ def _event_for(report: SourceFreshnessReport) -> str | None:
     if report.status is SourceFreshnessStatus.INCOMPLETE:
         return EVENT_SOURCE_CATALOG_INCOMPLETE
     if report.status is SourceFreshnessStatus.UNKNOWN:
-        # Сбой живой пробы — fail-open, но оператору нужен WARNING (не «тихо ok»).
-        return EVENT_SOURCE_CATALOG_UNAVAILABLE
+        # BL-104(3): сбой живой пробы — fail-open и отдельное событие: аварийный
+        # алерт «каталог не готов» не должен ловить UNKNOWN при работающих прогонах.
+        return EVENT_SOURCE_CATALOG_PROBE_ERROR
     if report.status is SourceFreshnessStatus.UNAVAILABLE:
         return EVENT_SOURCE_CATALOG_UNAVAILABLE
     return None

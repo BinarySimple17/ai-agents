@@ -1,6 +1,6 @@
 # BL-099 — Minor ревью S80: второй reader реестра и инвариант source_ref
 
-- **Статус:** открыт
+- **Статус:** закрыт (2026-12-09, S87: второй reader удалён, инвариант source_ref задокументирован, п.3 → BL-101)
 - **Дата:** 2026-12-07
 - **Сессия-источник:** S80 (code-reviewer, «With fixes» 0C/2I/7M; Important 1–2 закрыты фикс-волной)
 - **Приоритет:** P3
@@ -34,3 +34,19 @@
 
 `knowledge_sources.py`, `tests/integration/test_vector_memory.py`,
 `ADR-013 §4a.6 R1`, `pgvector_store` (формат `source_ref`) — при ревизии.
+
+## Закрытие
+
+1. Второй reader удалён: `business_tables_from_catalog` больше нет;
+   `test_vector_memory::test_real_corpus_leaks_no_tables_outside_rights` читает
+   каталог тем же путём, что production, — `PgPermissionStore.data_catalog()`
+   (allowlist_provider композита). Третьего способа читать `agent_data_sources`
+   нет.
+2. Инвариант «одна схема источника» (ADR-013 §4a.6 R1) зафиксирован
+   комментарием у `source_ref=f"ddl:{table_name}"`: при вводе `ds_id`/схемы
+   формат получает ревизию, иначе upsert молча перезапишет одноимённую таблицу.
+3. Guard по `\b`-именам пересматривается вместе с BL-101 (S90) — запись
+   дополнена ссылкой, чтобы политика подавления не ослабила fail-closed.
+
+Проверки: targeted `test_vector_memory` + `test_knowledge_sources` — 16 passed;
+`ruff check` чистый.

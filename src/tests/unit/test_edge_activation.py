@@ -38,6 +38,9 @@ from text_to_sql_agent.infrastructure.persistence.pg_edge_activator import (
     EdgeActivationError,
     _refusal_code,
 )
+from text_to_sql_agent.infrastructure.persistence.source_snapshot_reader import (
+    SourceSnapshotReadError,
+)
 
 _WRITER_DSN = "postgresql://registry_writer:pw@127.0.0.1:5432/agent"
 
@@ -124,10 +127,17 @@ def test_activation_requires_ok_freshness(status: SourceFreshnessStatus) -> None
 
 
 class ExplodingFreshness:
-    """Проба падает (права/сеть): CLI не должен печатать трассировку psycopg."""
+    """Проба падает ожидаемо (сеть/чтение снимка): CLI не печатает трассировку psycopg."""
 
     def probe(self) -> SourceFreshnessReport:
-        raise RuntimeError("probe boom")
+        raise SourceSnapshotReadError("probe boom")
+
+
+class DefectiveFreshness:
+    """Дефект кода после правки порта: AttributeError не превращается в отказ (BL-106)."""
+
+    def probe(self) -> SourceFreshnessReport:
+        raise AttributeError("port renamed")
 
 
 def test_probe_failure_is_refused_not_traceback() -> None:
@@ -143,6 +153,25 @@ def test_probe_failure_is_refused_not_traceback() -> None:
     assert exc.value.code == "freshness_unavailable"
     assert impl.calls == []
     assert tracer.events[-1].event == EVENT_EDGE_CI_REFUSED
+
+
+def test_programming_error_in_probe_propagates() -> None:
+    """BL-106(2): не-сетевой дефект пробы падает громко, а не как `unavailable`.
+
+    Суженный `except` не маскирует AttributeError (например, после переименования
+    метода порта) под отказ гейта: событие refused не пишется, оператор видит дефект.
+    """
+    impl = FakeActivator()
+    tracer = FakeTracer()
+    activator = EdgeActivator(
+        activator=impl,
+        freshness=DefectiveFreshness(),
+        tracer=tracer,  # type: ignore[arg-type]
+    )
+    with pytest.raises(AttributeError):
+        activator.activate("e_demo")
+    assert impl.calls == []
+    assert tracer.events == []
 
 
 def test_activation_refusal_is_reported_and_propagated() -> None:

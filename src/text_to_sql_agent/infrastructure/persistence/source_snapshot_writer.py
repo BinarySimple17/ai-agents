@@ -165,13 +165,6 @@ class SnapshotWriteResult:
     status: Literal["complete", "incomplete"] = "complete"
     class_counts: dict[str, int] = field(default_factory=dict)
 
-    def reconciliation_payload(self) -> dict[str, object]:
-        """Payload события `source_catalog.reconciled`: вердикт и счётчики."""
-        return {
-            "verdict": self.status,
-            "classes": dict(self.class_counts),
-        }
-
 
 def fk_candidates_from(introspection: SourceIntrospection) -> tuple[FkCandidate, ...]:
     """FK-строки снимка → дедуплицированные кандидаты (R3).

@@ -39,7 +39,11 @@ from text_to_sql_agent.application.services.resolve_access_service import Resolv
 from text_to_sql_agent.application.services.validate_sql_node import make_validate_sql_node
 from text_to_sql_agent.application.services.validate_sql_service import ValidateSqlService
 from text_to_sql_agent.application.use_cases.answer_question import AnswerQuestion
-from text_to_sql_agent.composition.capability import CapabilityMonitor, CapabilityProbe
+from text_to_sql_agent.composition.capability import (
+    CapabilityMonitor,
+    CapabilityProbe,
+    shutdown_join_bound_s,
+)
 from text_to_sql_agent.composition.graph_sync_runner import GraphSyncRunner
 from text_to_sql_agent.composition.source_freshness import (
     PgSourceFreshnessProbe,
@@ -376,6 +380,8 @@ def build_container(
         tracer,
         enabled=settings.capability_check_enabled,
         interval_s=settings.capability_check_interval_s,
+        # BL-097(1): предел ожидания stop() выводится из bound'а пробы Settings.
+        shutdown_join_timeout_s=shutdown_join_bound_s(settings.capability_check_timeout_s),
     )
     resolve_access_service = ResolveAccessService(permission_store)
     # Identity (S05 + S53): адаптер выбирается настройкой AUTH_PROVIDER; jwt без

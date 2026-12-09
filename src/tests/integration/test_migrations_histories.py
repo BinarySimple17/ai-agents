@@ -141,6 +141,11 @@ def _legacy_upgrade(dsn: str) -> None:
     Legacy env.py читает только POSTGRES_DSN — выставляем его локально на
     scratch-DSN и восстанавливаем: экспортированный окружением адрес (в т.ч.
     ALEMBIC_DSN split-стенда S75) не должен уводить прогон на живой том.
+
+    Осознанный side effect (BL-095(4)): legacy-ревизии кластера исполняют
+    cluster-wide `ALTER ROLE … PASSWORD/SET` для шести ролей на каждом прогоне.
+    На стенде это no-op при совпадении `.env`; на чужом кластере тест меняет
+    атрибуты ролей — тест только для проектного стенда.
     """
     previous = os.environ.get("POSTGRES_DSN")
     os.environ["POSTGRES_DSN"] = dsn
@@ -203,6 +208,28 @@ def _schema_snapshot(dsn: str) -> dict[str, object]:
                 "WHERE object_type = 'SEQUENCE' AND grantee = ANY(%s) ORDER BY 1, 2",
                 (list(_GRANTEES),),
             ).fetchall(),
+            # BL-095(1): USAGE на схему и владелец auth-таблиц вне public-скоупа —
+            # расхождение прав/ownership иначе не видно (auth.auth_users).
+            "schema_grants": conn.execute(
+                "SELECT object_name, grantee, privilege_type "
+                "FROM information_schema.role_usage_grants "
+                "WHERE object_type = 'SCHEMA' AND grantee = ANY(%s) ORDER BY 1, 2, 3",
+                (list(_GRANTEES),),
+            ).fetchall(),
+            "auth_columns": conn.execute(
+                "SELECT c.table_name, c.ordinal_position, c.column_name, c.data_type, "
+                "c.udt_name, c.is_nullable, coalesce(c.column_default, ''), "
+                "pg_get_userbyid(t.relowner) "
+                "FROM information_schema.columns c "
+                "JOIN pg_class t ON t.relname = c.table_name AND t.relkind = 'r' "
+                "JOIN pg_namespace n ON n.oid = t.relnamespace AND n.nspname = c.table_schema "
+                "WHERE c.table_schema = 'auth' ORDER BY 1, 2"
+            ).fetchall(),
+            # set_config должен быть отозван у agent_ro в обеих историях (0002/S35).
+            "set_config_execute": conn.execute(
+                "SELECT has_function_privilege('agent_ro', "
+                "'pg_catalog.set_config(text,text,boolean)', 'EXECUTE')"
+            ).fetchone(),
             "views": conn.execute(
                 "SELECT table_name, view_definition FROM information_schema.views "
                 "WHERE table_schema = 'public' AND table_name <> ALL(%s) ORDER BY 1",

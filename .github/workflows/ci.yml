@@ -76,7 +76,7 @@ jobs:
       # Healthcheck'и compose: postgres pg_isready, neo4j cypher-shell (bolt),
       # valkey ping — шаг ждёт реальной готовности всех трёх. Cutover S86: main
       # job — split (дефолт) — поднимает control + business-PG профилем split.
-      - name: Start infrastructure (split default: control + business PG)
+      - name: "Start infrastructure (split default: control + business PG)"
         run: docker compose --profile split up -d --wait
 
       # Миграции ДО init.sh (ловушка 2). С S73 — две истории (control+business):

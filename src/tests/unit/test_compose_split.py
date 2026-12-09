@@ -11,6 +11,7 @@ from pathlib import Path
 import yaml
 
 COMPOSE = Path(__file__).resolve().parents[3] / "docker-compose.yml"
+CI_WORKFLOW = Path(__file__).resolve().parents[3] / ".github" / "workflows" / "ci.yml"
 
 
 def _compose() -> dict:
@@ -98,3 +99,21 @@ def test_split_targets_read_default_env_only() -> None:
     assert "$(ENV_FILE)" not in split_block
     assert "--env-file .env" in split_block
     assert "migrate-split.sh .env" in split_block
+
+
+def test_ci_init_step_requests_split_topology_explicitly() -> None:
+    """R3 (ADR-013 §4a.12): CI-прогон `bash init.sh` — при явном `DB_TOPOLOGY=split`.
+
+    Строгий режим conftest включается только явным запросом топологии: без
+    переменной падение стенда в CI прошло бы зелёным со скипнутыми БД-тестами
+    (fail-open ровно там, где R3 закрывал, BL-108). Bite: удалить `env`-строку.
+    """
+    workflow = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+    init_steps = [
+        step
+        for job in workflow["jobs"].values()
+        for step in job.get("steps", [])
+        if step.get("run", "").strip() == "bash init.sh"
+    ]
+    assert len(init_steps) == 1, "ожидался ровно один шаг `bash init.sh`"
+    assert init_steps[0].get("env", {}).get("DB_TOPOLOGY") == "split"
