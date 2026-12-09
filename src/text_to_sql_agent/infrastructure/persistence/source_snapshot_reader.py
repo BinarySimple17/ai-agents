@@ -41,15 +41,6 @@ _CURRENT_SNAPSHOT_SQL = (
     "WHERE ds_id = %s AND schema_name = %s AND is_current"
 )
 
-# S82/R2: заголовок для пробы устаревания — возраст на часах БД, статус и
-# отчёт reconciliation (для рантайм-вердикта «блокер-класс», R6).
-_CURRENT_HEADER_SQL = (
-    "SELECT snapshot_id, revision, status, "
-    "EXTRACT(EPOCH FROM (now() - taken_at))::float8, reconciliation "
-    "FROM agent_source_snapshots "
-    "WHERE ds_id = %s AND schema_name = %s AND is_current"
-)
-
 _TABLES_SQL = (
     "SELECT table_name, comment FROM agent_source_tables WHERE snapshot_id = %s ORDER BY table_name"
 )
@@ -67,7 +58,7 @@ _CONSTRAINTS_SQL = (
 )
 
 # Описания — вне снимка (R3 ctrl_0003): читаются по реестровому ключу
-# `(ds_id, schema_name)`, переживают ingest; column_name NULL — описание таблицы.
+# `(ds_id, schema_name)`, переживают ingest; column_name NULL — таблица.
 _DESCRIPTIONS_SQL = (
     "SELECT table_name, column_name, description FROM agent_source_descriptions "
     "WHERE ds_id = %s AND schema_name = %s ORDER BY table_name, column_name NULLS FIRST"
@@ -95,23 +86,6 @@ class SourceDescription:
     table_name: str
     column_name: str | None
     description: str
-
-
-@dataclass(frozen=True, slots=True)
-class SourceSnapshotHeader:
-    """Заголовок текущего снимка (S82): ревизия, статус, возраст в секундах.
-
-    Возраст считается **на часах БД** (`now() - taken_at`), не на часах
-    процесса: `taken_at` пишет `DEFAULT now()` control-БД, часы хостов могут
-    расходиться (R2 canon-check S82). `reconciliation` — версионированный
-    JSONB-отчёт (S82/R5), `None` у снимков до S82 и у служебных строк.
-    """
-
-    snapshot_id: int
-    revision: str
-    status: str
-    age_s: float
-    reconciliation: dict[str, object] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,11 +122,6 @@ def _error_reason(exc: psycopg.Error) -> str:
 def _text_or_none(value: object) -> str | None:
     text = str(value) if value is not None else ""
     return text if text else None
-
-
-def _json_object(value: object) -> dict[str, object] | None:
-    """JSONB-колонка → dict; `None`/не-объект — нет отчёта (снимок до S82)."""
-    return value if isinstance(value, dict) else None
 
 
 def _columns_tuple(value: Iterable[object] | None) -> tuple[str, ...] | None:
@@ -236,34 +205,6 @@ class PgSourceSnapshotReader:
             revision=revision,
             tables=tuple(tables_by_name[table] for table in requested),
             descriptions=descriptions,
-        )
-
-    def read_current_header(self, ds_id: str, schema_name: str) -> SourceSnapshotHeader | None:
-        """Заголовок текущего снимка; `None` — снимка нет (не ошибка чтения).
-
-        Сбой соединения/чтения — `SourceSnapshotReadError` (fail-closed): гейт
-        устаревания S82 не имеет права принять недоступный control за «свежо».
-        """
-        schema = str(schema_name).strip().lower()
-        if not schema:
-            raise SourceSnapshotEmptyError("схема снимка не задана — дефект стыка")
-        try:
-            with psycopg.connect(self._dsn, connect_timeout=self._connect_timeout_s) as conn:
-                conn.execute(_SNAPSHOT_SQL)
-                self._bound_statement_timeout(conn)
-                row = conn.execute(_CURRENT_HEADER_SQL, (ds_id, schema)).fetchone()
-        except psycopg.Error as exc:
-            raise SourceSnapshotReadError(
-                f"заголовок снимка источника недоступен ({_error_reason(exc)})"
-            ) from exc
-        if row is None:
-            return None
-        return SourceSnapshotHeader(
-            snapshot_id=int(row[0]),
-            revision=str(row[1]),
-            status=str(row[2]),
-            age_s=float(row[3]),
-            reconciliation=_json_object(row[4]),
         )
 
     def read_current_any(self, ds_id: str, schema_name: str) -> SourceSnapshot | None:
