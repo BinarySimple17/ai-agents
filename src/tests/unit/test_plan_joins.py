@@ -44,6 +44,7 @@ from text_to_sql_agent.application.services.plan_joins_service import (
     _columns_for_direction,
     _fanout_one_side,
     _parse_ranking,
+    _rank_tool_spec,
 )
 from text_to_sql_agent.domain.entities import RunContext
 from text_to_sql_agent.domain.join_plan import (
@@ -586,6 +587,50 @@ def test_model_single_table_choice_builds_zero_edge_plan() -> None:
     assert result.coverage_anchors == ["order_items", "orders"]
     assert result.covered_anchors == 1
     assert len(llm.complete_calls) == 1
+
+
+def test_single_table_choice_leaves_uncovered_anchor_as_assumption() -> None:
+    """Граница C1/I2: zero-edge при непокрытом якоре вопроса — явное допущение.
+
+    Модель могла ошибиться в сторону single_table на многотабличном вопросе;
+    молчаливая потеря сущности запрещена — пользователь видит риск неполноты.
+    """
+    path = _path(("e_orders_items", "orders", "order_items", 1.0), total=1.0)
+    graph = ScriptedGraphStore({("orders", "order_items"): [path]})
+    docs = [*_single_table_docs(), _ddl_doc("order_items")]
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0], "single_table": "orders"})])
+    result = _service(llm, StaticVectorStore(docs), graph, RecordingProposals()).plan(
+        "Сколько всего заказов в базе?", ctx=CTX, permissions=PERMISSIONS_ALL
+    )
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["orders"]
+    assert any("неполным" in note for note in result.plan.assumptions)
+
+
+def test_rank_tool_contract_single_table_required_with_enum() -> None:
+    """S91/I1: контракт тула — single_table обязателен, enum + пустая строка."""
+    spec = _rank_tool_spec(["orders", "order_items"])
+    parameters = spec["function"]["parameters"]
+    assert parameters["required"] == ["ranking", "single_table"]
+    assert parameters["properties"]["single_table"]["enum"] == ["", "order_items", "orders"]
+    # Пустая строка (JOIN) — None на уровне сущности, не «таблица ""».
+    ranking = PathRanking.model_validate({"ranking": [0], "single_table": ""})
+    assert ranking.single_table is None
+
+
+def test_empty_single_table_keeps_join_plan() -> None:
+    """S91/I1: пустая строка single_table — JOIN-план, не FAIL по enum."""
+    path = _path(("e_orders_items", "orders", "order_items", 1.0), total=1.0)
+    graph = ScriptedGraphStore({("orders", "order_items"): [path]})
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0], "single_table": ""})])
+    result = _service(
+        llm, StaticVectorStore(_single_table_docs()), graph, RecordingProposals()
+    ).plan("Сколько всего заказов в базе?", ctx=CTX, permissions=PERMISSIONS_ALL)
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["orders", "order_items"]
+    assert [edge.rel_id for edge in result.plan.edges] == ["e_orders_items"]
 
 
 def test_model_single_table_outside_candidates_fails_closed() -> None:

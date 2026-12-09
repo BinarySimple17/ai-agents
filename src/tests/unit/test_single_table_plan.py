@@ -65,6 +65,24 @@ def test_multi_table_without_edges_reported_by_validator() -> None:
     assert any("не содержит рёбер" in issue for issue in issues)
 
 
+def test_one_table_with_edges_reported_by_validator() -> None:
+    # Обратный дрейф (I1 ревью S91): pydantic-инвариант обходится model_construct
+    # (чекпойнт/битый state) — валидатор обязан поймать «1 таблица + рёбра».
+    plan = JoinPlan.model_construct(
+        tables=["orders"],
+        edges=[_edge()],
+        graph_version=7,
+        assumptions=[],
+        mandatory_predicates={},
+    )
+    issues = validate_join_plan(
+        plan,
+        permissions={"orders": ["*"], "order_items": ["*"]},
+        active_rel_ids=frozenset({"orders_items"}),
+    )
+    assert any("одной таблицы содержит рёбра" in issue for issue in issues)
+
+
 def test_single_table_skeleton_has_no_joins() -> None:
     skeleton = build_skeleton(_single_table_plan())
     assert skeleton.tables == ("orders",)
