@@ -14,26 +14,14 @@ append-only через отсутствие грантов (прецедент 0
 import psycopg
 
 from text_to_sql_agent.application.ports.edge_proposal_store import EdgeProposalError
+from text_to_sql_agent.application.ports.sql_executor import CONNECT_TIMEOUT_S
 from text_to_sql_agent.domain.entities import RunContext
-
-# Приватность + размер: question_sample — пример вопроса без активного пути
-# (ADR-006 §4.4), не переписка; усечение константой (ruling Q6; прецедент
-# _ERROR_MESSAGE_MAX_CHARS=300 адаптера графа).
-_QUESTION_SAMPLE_MAX_CHARS = 300
+from text_to_sql_agent.infrastructure.errors import shorten_message
 
 _INSERT_SQL = """
 INSERT INTO agent_edge_proposals (left_table, right_table, question_sample)
 VALUES (%s, %s, %s)
 """
-
-_CONNECT_TIMEOUT_S = 10  # slow-фейл узла лучше висячего соединения (S00 правило 9)
-
-
-def _shorten(message: str) -> str:
-    message = " ".join(message.split())
-    if len(message) <= _QUESTION_SAMPLE_MAX_CHARS:
-        return message
-    return message[: _QUESTION_SAMPLE_MAX_CHARS - 1] + "…"
 
 
 class PgEdgeProposalStore:
@@ -53,14 +41,16 @@ class PgEdgeProposalStore:
         del ctx  # identity владельца очереди — planner-канал; trace_id — V4 (FSM-трейсинг)
         if not left_table or not right_table:
             raise ValueError("left_table/right_table обязательны")
-        sample = _shorten(question_sample)
+        sample = shorten_message(question_sample)
         if not sample:
             raise ValueError("question_sample пуст (нормализация whitespace)")
         try:
             with psycopg.connect(
                 self._planner_dsn,
-                connect_timeout=_CONNECT_TIMEOUT_S,
+                connect_timeout=CONNECT_TIMEOUT_S,
             ) as conn:
                 conn.execute(_INSERT_SQL, (left_table, right_table, sample))
         except psycopg.Error as exc:
-            raise EdgeProposalError(f"заявку записать не удалось: {_shorten(str(exc))}") from exc
+            raise EdgeProposalError(
+                f"заявку записать не удалось: {shorten_message(str(exc))}"
+            ) from exc

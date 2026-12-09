@@ -33,7 +33,7 @@ from text_to_sql_agent.application.ports.vector_store import (
     KnowledgeDocument,
     VectorStoreError,
 )
-from text_to_sql_agent.infrastructure.memory.errors import shorten_error_message
+from text_to_sql_agent.infrastructure.errors import shorten_message
 from text_to_sql_agent.infrastructure.persistence.source_introspector import (
     SourceColumn,
     SourceConstraint,
@@ -59,7 +59,7 @@ def business_tables_from_catalog(dsn: str) -> tuple[str, ...]:
             rows = conn.execute(query).fetchall()
     except psycopg.Error as exc:
         raise VectorStoreError(
-            f"каталог источников недоступен: {shorten_error_message(str(exc))}"
+            f"каталог источников недоступен: {shorten_message(str(exc))}"
         ) from exc
     tables = tuple(row["table_name"] for row in rows)
     if not tables:
@@ -254,9 +254,7 @@ def relationship_documents(dsn: str, *, model_version: str) -> list[KnowledgeDoc
             rows = conn.execute(query).fetchall()
     except psycopg.Error as exc:
         # Типизированная ошибка стыка (прецедент адаптера памяти), не сырой psycopg
-        raise VectorStoreError(
-            f"реестр связей недоступен: {shorten_error_message(str(exc))}"
-        ) from exc
+        raise VectorStoreError(f"реестр связей недоступен: {shorten_message(str(exc))}") from exc
     for row in rows:
         lines = [
             f"[связь: {row['left_table']} → {row['right_table']}] "

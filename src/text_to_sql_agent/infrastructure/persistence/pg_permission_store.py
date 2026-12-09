@@ -24,9 +24,8 @@ from text_to_sql_agent.application.ports.permission_store import (
 
 # Дефолт схемы мира — контракт домена (PUBLIC_SCHEMA); composition передаёт
 # значение Settings явно, адаптер не читает env (граница слоёв S70).
+from text_to_sql_agent.application.ports.sql_executor import CONNECT_TIMEOUT_S
 from text_to_sql_agent.domain.sql_validation import PUBLIC_SCHEMA
-
-_CONNECT_TIMEOUT_S = 10  # slow-фейл узла лучше висячего соединения (S00 правило 9)
 
 _VERSIONS_SQL = "SELECT name, version FROM settings_version WHERE name = ANY(%s)"
 _ROLES_SQL = "SELECT role FROM agent_user_roles WHERE user_id = %s ORDER BY role"
@@ -112,7 +111,7 @@ class PgPermissionStore:
 
     def settings_versions(self) -> dict[str, int]:
         try:
-            with psycopg.connect(self._planner_dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn:
+            with psycopg.connect(self._planner_dsn, connect_timeout=CONNECT_TIMEOUT_S) as conn:
                 return _read_versions(conn)
         except psycopg.Error as exc:
             raise RightsUnavailableError(
@@ -124,7 +123,7 @@ class PgPermissionStore:
         if not user_id or not user_id.strip():
             raise ValueError("user_id обязателен — identity приходит из проверенного токена")
         try:
-            with psycopg.connect(self._planner_dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn:
+            with psycopg.connect(self._planner_dsn, connect_timeout=CONNECT_TIMEOUT_S) as conn:
                 versions = _read_versions(conn)
                 roles = [row[0] for row in conn.execute(_ROLES_SQL, (user_id,)).fetchall()]
                 tables: dict[str, tuple[str, ...]] = {}
@@ -155,7 +154,7 @@ class PgPermissionStore:
         """
         require_default_ds_id(ds_id)
         try:
-            with psycopg.connect(self._planner_dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn:
+            with psycopg.connect(self._planner_dsn, connect_timeout=CONNECT_TIMEOUT_S) as conn:
                 rows = conn.execute(_SOURCES_SQL, (ds_id,)).fetchall()
         except psycopg.Error as exc:
             raise RightsUnavailableError(
@@ -177,7 +176,7 @@ class PgPermissionStore:
         ValueError (R9: единственный data plane до волны 2)."""
         require_default_ds_id(ds_id)
         try:
-            with psycopg.connect(self._planner_dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn:
+            with psycopg.connect(self._planner_dsn, connect_timeout=CONNECT_TIMEOUT_S) as conn:
                 rows = conn.execute(_CATALOG_SQL, (ds_id,)).fetchall()
         except psycopg.Error as exc:
             raise RightsUnavailableError(
