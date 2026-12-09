@@ -200,7 +200,7 @@ def test_cast_required_pair_is_measured_with_cast(ci_ready, candidate_factory) -
     # Проба обязана реально выполниться с retry-кастом, а не уйти в error.
     overlap = next(item for item in evidence.checks if item.name == "value_overlap")
     assert overlap.measured.get("sampled", 0) > 0
-    assert "probe_failed" not in {error.get("code") for error in evidence.errors}
+    assert "probe_failed" not in {item.code for item in evidence.checks}
 
 
 def test_table_outside_allowlist_is_error_without_evidence(

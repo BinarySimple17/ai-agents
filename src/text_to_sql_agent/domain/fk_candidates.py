@@ -233,7 +233,7 @@ def build_candidate_evidence(
 
 @dataclass(frozen=True, slots=True)
 class CandidateRank:
-    """Позиция кандидата в очереди владельцу: подтверждённые выше, по доле overlap."""
+    """Позиция кандидата в очереди владельцу (R5): группа, затем доля overlap."""
 
     rank: int
     candidate_id: int

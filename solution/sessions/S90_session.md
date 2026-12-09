@@ -46,8 +46,11 @@ BL-101 (политика подавления source-комментариев с
   срезают cost-guard.
 - **R5 — слои и лимиты.** Domain — VO evidence + чистая `rank_candidates`
   (вход: evidence текущей ревизии, только `open`, кандидат есть в снимке;
-  порядок: подтверждённые по доле overlap, затем error/unmeasured по
-  `candidate_id`); infrastructure — SQL/запись; composition — runner (нового
+  порядок групп: `passing` → `failing` → `error` → неизмеренные; внутри
+  `passing`/`failing` — убывание доли overlap, затем `candidate_id`;
+  `error`/неизмеренные — по `candidate_id`, измеренная доля у `error` порядок не
+  меняет; кандидат, чьей таблицы нет в снимке, — отказ прогона fail-closed);
+  infrastructure — SQL/запись; composition — runner (нового
   порта нет); apps — флаг. Cost-guard: bounded-count перед overlap, отдельный
   `EDGE_CI_MAX_CANDIDATES_PER_RUN` (не перегружать предел draft-рёбер). Коды
   выхода: 1 в режиме кандидатов не используется, 2 — error/сбой тулзы.
@@ -196,10 +199,10 @@ BL-105 закрыт; BL-101 закрыт; BL-099(3) → BL-110.
   - Канон тем же коммитом: ADR-006 v1.19 §4.4, ADR-013 v1.17 §4a.14, ADR README,
     ER v1.24/1.25, security v2.16, observability v1.23, RISKS R-S7 v1.9,
     onboarding §5/§6, quality, D-060; BL-110/BL-111 заведены.
-  - Прогоны: `./init.sh` EXIT=0 — **1818 passed, 1 skipped**; `make
-    check-topologies` EXIT=0 — split 145 passed / single 143+2 skipped; live
-    `make edge-ci-gate FK_CANDIDATES=1` — verdict `passing`, ranking 5
-    кандидатов, повтор `writes.unchanged=5`; `make edge-ci-gate`
+  - Прогоны: `./init.sh` EXIT=0; pytest (инфра поднята) **1834 passed, 1
+    skipped**; `make check-topologies` EXIT=0 — split 156 passed / single
+    154+2 skipped; live `make edge-ci-gate FK_CANDIDATES=1` — verdict `passing`,
+    ranking 5 кандидатов, повтор `writes.unchanged=5`; `make edge-ci-gate`
     (рёбра) не затронут.
 - Отклонения от плана:
   - Режим кандидатов передаётся в Makefile переменной `FK_CANDIDATES=1`, а не
@@ -213,10 +216,26 @@ BL-105 закрыт; BL-101 закрыт; BL-099(3) → BL-110.
     (без изменения поведения; существующие тесты рёбер зелёные).
   - Integration-тест политики переименован в `test_source_suppressions.py`, unit —
     в `test_ddl_comment_suppression.py` (коллизия basename в pytest).
+- Ревью (code-reviewer, `11640c3..05c4cab`): Critical — нет; Important 3 — закрыты
+  коммитом `4c4ba5e`: (1) `error`-группа ранжирования — по `candidate_id`
+  (регресс-тест `test_rank_error_group_is_ordered_by_candidate_id_not_overlap`,
+  падал на до-фиксовом порядке), ADR-013 §4a.14 R5 уточнён (группы
+  passing→failing→error, отказ снимка при отсутствии таблицы); (2)
+  `test_fk_candidate_evidence.py`/`test_source_suppressions.py` добавлены в
+  SUBSET `check-topologies` (split 156 / single 154+2skip); (3) герметичные
+  тесты `EdgeCiCandidateRunner` (пустая очередь, cost-guard предела, повтор
+  `unchanged`, ошибки очереди/снимка/прав/allowlist, сбой пробы) и CLI
+  `--fk-candidates` (exit 0/2, взаимоисключение флагов). Minor: имя
+  `EDGE_CI_MAX_CANDIDATES_PER_RUN` в `.env.example`/`ENV_NAMES`/границах
+  Settings, assert реальной пробы в cast-тесте, ссылки feature_list; остальные
+  Minor — BL-112.
 - Перенесено в другие сессии:
   - **BL-110** — guard по `\b`-именам: колонка с именем другой таблицы (бывший
     BL-099(3)); политика подавления её не чинит, guard не ослаблен.
   - **BL-111** — integration-фикстура ingest оставляет тестовых FK-кандидатов
     (`ds_id='s80-test-*'`); продуктовая очередь `ds_id='pg'` не затронута.
+  - **BL-112** — Minor ревью S90: половинчатый `dry_run` у кандидатского
+    runner'а, дубли предикатов allowlist/типов, голые литералы payload,
+    соединение на кандидата в `write_evidence`.
   - Live-прогон на стенде записал evidence для 5 продуктовых кандидатов
     (`ds_id='pg'`) — ожидаемый артефакт проверки, append-only.
