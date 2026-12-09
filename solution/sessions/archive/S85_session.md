@@ -1,6 +1,6 @@
 # S85 — BL-067 3.4: тесты, канон, закрытие feat-038
 
-Этап: V6 (выпускная) — волна 3 BL-067, закрывает feat-038 | Владелец: агент | Зависимости: S84 | Оценка: 1.0 | Статус: ◐ в работе
+Этап: V6 (выпускная) — волна 3 BL-067, закрывает feat-038 | Владелец: агент | Зависимости: S84 | Оценка: 1.0 | Статус: ✅ 2026-12-09
 Фичи: feat-038 — BL-067 волна 3: CI-гейт активации рёбер — пробы через источник, ci_report, draft→active; их dependencies уже в passing
 Роль по фиче: закрывает feat-038 — финальная сессия, через make verify-feature
 
@@ -28,10 +28,10 @@ fail-closed и cost-guard — на месте. Осталось: тест-мат
 
 ## Предусловия
 
-- [ ] S84 закрыта: `grep -c '^| S84 |.*✅' solution/sessions.md` → `1`
-- [ ] `make check` зелёный; `make check-topologies` зелёный
-- [ ] `make edge-ci-gate` и `make activate-edge` работают на сид-рёбрах; DB-guard в control-миграции
-- [ ] feat-038 `active`; feat-037/036 `passing`
+- [x] S84 закрыта: `grep -c '^| S84 |.*✅' solution/sessions.md` → `1`
+- [x] `make check` зелёный; `make check-topologies` зелёный
+- [x] `make edge-ci-gate` и `make activate-edge` работают на сид-рёбрах; DB-guard в control-миграции
+- [x] feat-038 `active`; feat-037/036 `passing`
 - [x] Сессия СТАРТУЕТ: шапка «◐ в работе», ARCH-GATE до кода
 
 ## Задачи
@@ -117,13 +117,13 @@ git diff --name-only "$(git merge-base HEAD feature/db-separate)"..HEAD | grep -
 
 ## Критерии приёмки
 
-- [ ] Тест-матрица покрывает статические проверки, пробы данных, fail-closed, cost-guard, активацию и DB-защиту; пробелы (типы, overlap, join-probe, обратный fan-out, уникальность, источник недоступен, error-отчёт, агентская запись) закрыты
-- [ ] `make check-topologies` зелёный; passed-count `test_edge_ci_gate.py` в single и split совпадает (split не скипает)
-- [ ] Канон синхронен коду (ADR-006 v1.18 без «v1.15»/стале-строк, ADR-013 v1.13, observability/RISKS/ARCHITECTURE/c4-l2/onboarding/ER; ADR-005 не тронут; FK-evidence — BL-105; новых алертов нет)
-- [ ] BL-026 и BL-050(c) закрыты с evidence; реестр беклога обновлён
-- [ ] `make verify-feature F=feat-038` → passing; evidence в `feature_list.json` и отчёте
-- [ ] BL-067: волны 0–3 закрыты, открыт только cutover S86; `progress.md` обновлён
-- [ ] `hw-06/**` и `milestone/v5` не изменены; репозиторий restartable (`./init.sh`)
+- [x] Тест-матрица покрывает статические проверки, пробы данных, fail-closed, cost-guard, активацию и DB-защиту; пробелы (типы, overlap, join-probe, обратный fan-out, уникальность, источник недоступен, error-отчёт, агентская запись) закрыты
+- [x] `make check-topologies` зелёный; passed-count `test_edge_ci_gate.py` в single и split совпадает (split не скипает)
+- [x] Канон синхронен коду (ADR-006 v1.18 без «v1.15»/стале-строк, ADR-013 v1.13, observability/RISKS/ARCHITECTURE/c4-l2/onboarding/ER; ADR-005 не тронут; FK-evidence — BL-105; новых алертов нет)
+- [x] BL-026 и BL-050(c) закрыты с evidence; реестр беклога обновлён
+- [x] `make verify-feature F=feat-038` → passing; evidence в `feature_list.json` и отчёте
+- [x] BL-067: волны 0–3 закрыты, открыт только cutover S86; `progress.md` обновлён
+- [x] `hw-06/**` и `milestone/v5` не изменены; репозиторий restartable (`./init.sh`)
 
 ## Ловушки
 
@@ -136,13 +136,21 @@ git diff --name-only "$(git merge-base HEAD feature/db-separate)"..HEAD | grep -
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ violations — canon-check S85 (2026-12-09, architect): блокеров нет, MUST NOT не затронуты (тесты + docs; слои/зависимости/схема/DDL ER не меняются; D-011/D-037/D-054 соблюдены, cutover — S86); находки W1–W6 + N1–N3 закрыты правкой плана до первого коммита: ADR-006 — дельта v1.18 + зачистка ~:125-126 (не «v1.15»); ADR-005 не правится (W3 S84, канал в D-051/D-056); Task 1 — аудит существующих тестов, реальные unit-пути; «BL-047» → BL-056 (не закрывать); алерты/FK-evidence §4.4 — только по факту кода, иначе BL-105; ADR-013/ER/RISKS — дельта; + adr/README, план v6, c4-l2; self-checks дискриминирующие (passed-count обеих ног, BASE..HEAD)
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ Ready to merge: Yes (scoped re-review) + `7dc9510..1d604b5` — исходно «With fixes» 0C/2I/6M → все findings закрыты `34c17b6`, scoped re-review **Yes** 0C/0I (остаток: счётчик unit 67→68 и формулировка §4.2 — закрыты `1d604b5`)
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - **Task 1 (аудит + пробелы)** — файл `src/tests/integration/test_edge_ci_gate.py` уже в `SUBSET` (S83); реальные unit-файлы — `test_edge_ci_policy.py`/`test_edge_ci_composition.py`/`test_edge_activation.py`. Добавлено 9 интеграционных сценариев: несовместимые типы (failing без проб), нулевой value-overlap, пустой join-probe, обратный fan-out, измеренная неуникальность, cost-guard → `error`, недоступный источник → `error`-отчёт без трассировки, отказ активации по `error`-отчёту, права `agent_planner` (нет INSERT/UPDATE/DELETE на реестр, есть SELECT на active-вью). Найдена и исправлена несогласованность: `_can_probe` запускал пробы при несовместимых типах — `int = date` превращал `failing` в `error`; теперь требуется `types=passing`, cast-пара (`cast_required`) проходит (unit-регресс). Итог: 68 unit + 33 integration edge_ci, обе топологии.
+  - **Task 2 (канон)** — ADR-006 v1.18 (§4.2 стале-строка снята, §4.4 FK-evidence — BL-105), ADR-013 v1.13 §4a.11, ADR-README (v1.13/v1.18), план v6 (статус волны 3), c4-l2 v2.11 (gate/activator в CLI-узле), ARCHITECTURE (apps/infrastructure), RISKS R-S7 v1.7, onboarding-kit §6 (роль проб/PII/cost-guard/runbook). ADR-005 не правился — канал уже в D-051/D-056 (ruling W3 S84).
+  - **Task 3 (закрытие)** — BL-026 закрыт фактом S83–S84 (гейт, `ci_report`, активация, DB-защита, cost-guard, тесты), BL-050(c) исполнен полностью (считыватель S39 + CHECK `ctrl_0007` S84); реестр беклога и архивная запись обновлены; BL-056 (радиус) не закрыт — решение владельца. `make verify-feature F=feat-038` → passing, evidence в `feature_list.json`.
+  - **Evidence:** `make check` EXIT=0 — 1721 passed/24 skipped, contracts 10/0; `make check-topologies` EXIT=0 — single 139 passed/2 skipped, split 141 passed (матрица исполнена, не скипнута); `verify-feature` — PASS: `make check-topologies` exited 0 at 2026-12-09T13:02:14+03:00, `feat-038` state=`passing`; живой прогон S83/S84 (passing→active, failing→`report_not_passing`) не повторялся — код S85 не менял поверхность гейта/активации, кроме `_can_probe`.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - План S85 описывал файлы/версии, устаревшие к факту S83–S84 (unit-путь, ADR-006 v1.15, ADR-005, BL-047, Task 1/SUBSET) — canon-check зафиксировал 6 findings до кода, план переписан в аудит (rulings в ARCH-GATE).
+  - `_can_probe` изменён в composition — это поведенческая находка матрицы (failing статики → error), а не новый скоуп; закрыта регрессом.
+  - Ветка: `feat-038-edge-ci-gate` fast-forward от `feature/db-separate` (S84 уже слита; merge-цикл S85 — в `feature/db-separate`).
+  - Таймаут пробы отдельным интеграционным тестом не воспроизводим детерминированно на демо-стенде — cost-guard покрыт интеграцией, `statement_timeout` — контракт пробы (S83) и unit-границы Settings.
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/ (см. backlog/README.md)]
+  - **S86** — cutover `DB_TOPOLOGY=split` (дефолт сразу, D-054), runbook `.env`/`.env.single`, обе топологии + eval без регресса, ДЗ-06 из тега.
+  - **BL-105** — evidence-режим FK-кандидатов (`--fk-candidates`), не реализован.
+  - **BL-056** — радиус fail-closed проверки `join_operator` (решение владельца), не закрывается S85.
