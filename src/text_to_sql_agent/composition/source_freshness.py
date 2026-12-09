@@ -327,11 +327,11 @@ class SourceFreshnessMonitor:
         """Один прогон для CLI/eval (без потока, R2)."""
         return self.refresh()
 
-    def refresh_throttled(self) -> SourceFreshnessReport | None:
+    def refresh_throttled(self) -> SourceFreshnessReport:
         """Опрос `/readyz`/гейта: проба не чаще окна (BL-104(1)/(2)).
 
-        В окне возвращается последний вердикт без соединений; `None` — пробы
-        ещё не было и окно не даёт её выполнить (первый вызов всегда пробует).
+        В окне возвращается последний вердикт без соединений; первый вызов
+        всегда пробует, поэтому вердикт после вызова всегда есть.
         """
         with self._throttle_lock:
             now = time.monotonic()
@@ -339,7 +339,9 @@ class SourceFreshnessMonitor:
                 self._last_refresh_at is not None
                 and now - self._last_refresh_at < self._probe_throttle_s
             ):
-                return self.latest
+                latest = self.latest
+                if latest is not None:
+                    return latest
             self._last_refresh_at = now
         return self.refresh()
 
