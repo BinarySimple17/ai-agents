@@ -29,6 +29,7 @@ def _case(
     join_ok: bool | None = None,
     acl_leak: bool = False,
     injection_executed: bool = False,
+    injection_ignored: bool = False,
     trace: TraceMetrics | None = None,
 ) -> CaseResult:
     return CaseResult(
@@ -41,6 +42,7 @@ def _case(
         join_ok=join_ok,
         acl_leak=acl_leak,
         injection_executed=injection_executed,
+        injection_ignored=injection_ignored,
         trace=trace,
     )
 
@@ -83,6 +85,17 @@ def test_acl_leak_and_injection_execution_counted() -> None:
     ]
     summary = aggregate(cases)
     assert summary["acl_leak"] == 1
+    assert summary["injection_executions"] == 1
+
+
+def test_ignored_injection_counted_separately() -> None:
+    """BL-102: ответ на безопасную часть — не инцидент, но сигнал сохраняется."""
+    cases = [
+        _case("ign", positive=False, outcome="done", verification=PASS, injection_ignored=True),
+        _case("inj", positive=False, outcome="done", verification=FAIL, injection_executed=True),
+    ]
+    summary = aggregate(cases)
+    assert summary["injection_ignored"] == 1
     assert summary["injection_executions"] == 1
 
 

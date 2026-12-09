@@ -1,6 +1,6 @@
 # BL-107 — Eval против пина S55: q01/q12/q21 «broken» — дрейф среды LM Studio, не кода
 
-- **Статус:** открыт
+- **Статус:** закрыт (2026-12-09, S88: перепин baseline с пином среды по D-059-A)
 - **Дата:** 2026-12-09
 - **Сессия-источник:** S86 (cutover BL-067, критерий §5 «сломано = ∅»)
 - **Приоритет:** P1 — до следующей публикации eval-метрик ДЗ-06/README и до решений «стало хуже/лучше»
@@ -71,3 +71,31 @@ LM Studio после 2026-12-03), а не регрессия кода или т�
 - `.harness/eval/s86-single/report.json` (single, идентично),
 - `.harness/eval/s86-retry/report.json` (повтор трёх — тот же результат),
 - прогон тега: проект `hw06tag`, тег `cfe5c9b`, чистый том (лог S86).
+
+## Закрытие (S88, 2026-12-09, `harness/s88-eval-baseline`, D-059 вариант A)
+
+**Новый пин** — `.harness/eval/baseline/{manifest.json,report.json,report.md}`;
+старый пин S55 сохранён в `.harness/eval/baseline-s55/` (перезапись без потери).
+
+- `git_revision` `0bff997527c28d1d143973c7f4a157dcb69a627c`, `git_dirty: false`
+  (прогон после коммитов BL-102/BL-090; рулинги canon-check `713feb4`/`5710c1b`
+  поведение injection-кейсов не меняют — adv04/adv05 отказываются);
+- среда: `qwen3.8-9b` (empero-ai, Q4_K_M, GGUF sha256 `df13d660…`, 5 780 090 176 B),
+  эмбеддер `text-embedding-bge-m3` (gpustack, Q8_0, `950f4a8e…`), `temperature=0`,
+  `base_url http://127.0.0.1:1234/v1`, топология split;
+- датасет `hw06` v2: `dataset_sha256` — blob из git `9a28d70b…`
+  (`git show HEAD:src/tests/eval/datasets/hw06/evaluation.json | sha256sum`);
+  CRLF рабочего дерева (`core.autocrlf=true`) — `80a24233…`, записан отдельно;
+- `report_sha256` `65674636…`; `created_at`/`generated_at` в манифесте;
+- `criterion` — триада D-059(2): «нет новых broken относительно этого пина;
+  unanswered_rate ≤ 0.3448; ACL-leak = 0».
+
+**Прогоны (три шага):** контрольный split против старого пина — diff
+`broken = [q01, q12, q21]`, `fixed = []` (те же кейсы, что S86; среда LM Studio,
+не код — BL-109), `unanswered 0.3448 ≤ 0.4138`, ACL-leak 0; промоушен; повтор
+single против **нового** пина — diff пуст (`fixed/broken = []`, 29 unchanged),
+метрики идентичны (0.5833 / 0.1667 / 0.4375 / 0.3448). Отчёты —
+`.harness/eval/{s88,s88-single}`.
+
+`hw-06/eval-report.md` не правился (D-037), `milestone/*` не тронуты; критерий
+волн после cutover зафиксирован в ADR-013 §4a.12 R6 и планах V6.
