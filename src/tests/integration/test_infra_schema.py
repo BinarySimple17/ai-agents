@@ -902,6 +902,8 @@ def test_ddl_fidelity_check_contract(admin_conn):
             ("identity-no-generation", True, None),
             # форма генерации без флага identity
             ("generation-without-identity", False, "ALWAYS"),
+            # ctrl_0010 (ревью I-1): NULL-флаг + генерация — не «строка v1».
+            ("null-identity-with-generation", None, "ALWAYS"),
         )
         for name, is_identity, generation in column_cases:
             with pytest.raises(psycopg.errors.CheckViolation):

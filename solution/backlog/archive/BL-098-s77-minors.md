@@ -1,6 +1,6 @@
 # BL-098 — Minor ревью S77: именованные константы в DDL снимка
 
-- **Статус:** открыт
+- **Статус:** закрыт 2026-12-09 (S89) — п.2: именованные фрагменты DDL-рендера (`_KEY_CONSTRAINT_SQL`/`_IDENTITY_CLAUSE_SQL`/`_CONSTRAINT_PREFIX`, identity и CHECK); п.1: применённая `ctrl_0003` не правится (D-028), новые ревизии — raw SQL по конвенции, коды actions не дублируются в Python (приходят из `pg_catalog` и DDL-контракта)
 - **Дата:** 2026-12-07
 - **Сессия-источник:** S77 (code-reviewer, «With fixes» 0C/1I/4M; Important закрыт `ctrl_0004_source_fk_check`)
 - **Приоритет:** P3

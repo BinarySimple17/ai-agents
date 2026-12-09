@@ -767,6 +767,61 @@ def test_ddl_documents_from_current_snapshot(
     check_declared_references(docs, business_tables=sorted(scope.tables))
 
 
+def test_v1_snapshot_rows_read_and_render_without_fidelity_fields(
+    world_schema: str, control_admin_conn, ddl_ds_id: str
+) -> None:
+    """S89/ревью M2: строки снимка v1 (NULL-колонки) читаются и рендерятся как раньше.
+
+    Все прежние интеграционные прогоны пишут снимок через v2-writer (новые поля
+    непустые); здесь строка v1-формы вставляется напрямую — путь
+    «NULL из БД → DTO → рендер» иначе держался только на чтении кода.
+    """
+    schema = world_schema
+    with control_admin_conn.cursor() as cur:
+        snapshot_id = cur.execute(
+            "INSERT INTO agent_source_snapshots "
+            "(ds_id, schema_name, revision, status, is_current) "
+            "VALUES (%s, %s, 'v1:test-form', 'complete', true) RETURNING snapshot_id",
+            (ddl_ds_id, schema),
+        ).fetchone()[0]
+        cur.execute(
+            "INSERT INTO agent_source_tables (snapshot_id, table_name) VALUES (%s, 'orders')",
+            (snapshot_id,),
+        )
+        cur.executemany(
+            "INSERT INTO agent_source_columns "
+            "(snapshot_id, table_name, column_name, ordinal_position, data_type, is_nullable) "
+            "VALUES (%s, 'orders', %s, %s, %s, %s)",
+            [
+                (snapshot_id, "order_id", 1, "integer", False),
+                (snapshot_id, "total", 2, "numeric", False),
+            ],
+        )
+        cur.executemany(
+            "INSERT INTO agent_source_constraints "
+            "(snapshot_id, table_name, constraint_name, constraint_type, columns) "
+            "VALUES (%s, 'orders', %s, %s, %s)",
+            [
+                (snapshot_id, "orders_pkey", "p", ["order_id"]),
+                (snapshot_id, "orders_total_check", "c", ["total"]),
+            ],
+        )
+    control_admin_conn.commit()
+    reader = PgSourceSnapshotReader(_env("POSTGRES_DSN"))
+    snapshot = reader.read_current(ddl_ds_id, schema, {"orders"})
+    orders = snapshot.table("orders")
+    assert orders is not None
+    assert all(column.type_modifier is None for column in orders.columns)
+    assert all(column.is_identity is False for column in orders.columns)
+    check = next(item for item in orders.constraints if item.kind == "c")
+    assert check.definition is None
+    (doc,) = snapshot_ddl_documents(snapshot, model_version="test", business_tables=("orders",))
+    assert '"order_id" integer NOT NULL' in doc.content
+    assert '"total" numeric NOT NULL' in doc.content
+    assert "GENERATED" not in doc.content
+    assert "CHECK" not in doc.content
+
+
 def test_snapshot_reader_missing_snapshot_is_explicit(
     planner_dsn: str, world_schema: str, ddl_ds_id: str
 ) -> None:

@@ -684,13 +684,16 @@ DDL-доки честно теряли точность (§4a.6 R1). Сесси�
 **supersede §4a.6 R1** («схему под них не расширяем») и **§4a.4 R5** («только
 `information_schema.columns`»); прочие рулинги §4a.4/§4a.6 в силе.
 
-- **R1 — аддитивные поля.** `ctrl_0009_snapshot_ddl_fidelity`:
+- **R1 — аддитивные поля.** `ctrl_0009_snapshot_ddl_fidelity`
+  (+ уточнение `ctrl_0010_source_identity_pair` — жёсткая пара identity,
+  S89-ревью I-1):
   `agent_source_columns.type_modifier` (`pg_catalog.format_type(atttypid,
   atttypmod)`), `is_identity`, `identity_generation`; `agent_source_constraints.
   definition` (`pg_get_constraintdef`, только `contype='c'`). Все колонки nullable:
   строки старых снимков читаются и рендерятся как раньше (D-028; применённые
   ревизии не правятся). Форма зафиксирована CHECK: генерация — `ALWAYS|BY DEFAULT`,
-  генерация ↔ флаг identity обязательны парой, `definition` — только у CHECK-строки.
+  генерация ↔ флаг identity обязательны парой (`TRUE`+форма либо `FALSE`/`NULL`+NULL;
+  строка v1 — `NULL/NULL`), `definition` — только у CHECK-строки.
 - **R2 — ревизия `v2:`.** Состав hash-контракта снимка расширен → новая ревизия
   того же мира (`_REVISION_PREFIX = "v2:"`). Старый v1-снимок не совпадает с
   живой `v2:`-ревизией: гейт свежести даёт `revision_mismatch` → отказ 503 до
@@ -704,7 +707,11 @@ DDL-доки честно теряли точность (§4a.6 R1). Сесси�
   PK/UNIQUE рендерятся из ключевых колонок, FK по-прежнему не отдаётся (§4a.4 R4,
   §4a.6 R5). DDL-рендер — именованные фрагменты (BL-098): `GENERATED ALWAYS|BY
   DEFAULT AS IDENTITY`, тип с typmod, `CONSTRAINT <name> CHECK (...)`; identity без
-  формы генерации — отказ (дефект снимка, не тихая потеря).
+  формы генерации — отказ (дефект снимка, не тихая потеря). Предикат CHECK —
+  текст источника и не нормализуется: при quoted mixed-case идентификаторах
+  имена внутри предиката остаются как отдал PostgreSQL, тогда как таблица/колонки
+  рендерятся с нормализованными lower-case именами снимка. Ограничение осознанное
+  (точность предиката важнее; внешние quoted-источники — кандидат в беклог).
 - **R5 — CHECK — недоверенный текст источника.** Предикат попадает в промпт и
   индекс: границы прав/allowlist те же (только объявленные таблицы), но текст
   считается недоверенным (security §2.1); guard `check_declared_references`
