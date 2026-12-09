@@ -312,14 +312,22 @@ def test_readyz_recheck_is_throttled() -> None:
     assert second.blocks_run() is True
 
 
-def test_throttle_window_expires_and_probe_runs_again() -> None:
-    """BL-104(1), review S87: вне окна проба выполняется снова (нулевое окно)."""
+def test_throttle_window_expires_and_probe_runs_again(monkeypatch) -> None:
+    """BL-104(1), review S87: в окне — вердикт без пробы, после окна — проба."""
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(
+        "text_to_sql_agent.composition.source_freshness.time.monotonic",
+        lambda: clock["now"],
+    )
     tracer = RecordingTracer()
     probe = _SequenceProbe([_stale(), _stale()])
-    monitor = SourceFreshnessMonitor(probe, tracer, interval_s=60, probe_throttle_s=0)
+    monitor = SourceFreshnessMonitor(probe, tracer, interval_s=60, probe_throttle_s=60)
     monitor.refresh_throttled()
     monitor.refresh_throttled()
-    assert probe.calls == 2
+    assert probe.calls == 1, "внутри окна вторая проба не выполняется"
+    clock["now"] += 61
+    monitor.refresh_throttled()
+    assert probe.calls == 2, "после окна проба выполняется снова"
 
 
 def test_monitor_probe_failure_is_unknown_warning() -> None:

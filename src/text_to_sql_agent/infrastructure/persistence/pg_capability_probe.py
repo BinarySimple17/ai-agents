@@ -77,6 +77,11 @@ ALL_CHECKS = (
 # RLS — единственная необязательная проверка (R7): PASS/FAIL/UNKNOWN не гейтят
 # прогон; остальные при FAIL дают отказ (R3).
 MANDATORY_CHECKS = frozenset(set(ALL_CHECKS) - {CHECK_RLS})
+# Верхняя граница statement'ов одного прохода: каждая проверка — запрос, а
+# `_check_grants` на PASS делает второй SELECT (`_EXTRA_GRANTS_SQL`); бюджет
+# остановки пробы считается по этой границе, а не по числу проверок
+# (review S87 M3). `SHOW timeout` не в счёт — до bound, короткий.
+MAX_STATEMENTS_PER_PROBE = len(ALL_CHECKS) + 1
 
 # Причины — коды без текста исключений: host/port/user в них не уходят (R8).
 REASON_OK = "ok"
