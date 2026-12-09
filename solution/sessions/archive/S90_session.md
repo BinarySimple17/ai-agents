@@ -1,8 +1,8 @@
 # S90 — Каталог: CI-evidence FK и политика комментариев
 
-Этап: V6 — пост-cutover каталог (политика и evidence) | Владелец: агент | Зависимости: S89 | Оценка: 1.25–1.5 | Статус: ◐ в работе
+Этап: V6 — пост-cutover каталог (политика и evidence) | Владелец: агент | Зависимости: S89 | Оценка: 1.25–1.5 | Статус: ✅ 2026-12-09
 Фичи: feat-040 (регистрация при старте — продуктовый путь, не `harness/*`)
-Роль по фиче: закрывает
+Роль по фиче: закрывает feat-040
 
 ## ⚠️ Прочитай перед началом
 
@@ -176,7 +176,7 @@ BL-105 закрыт; BL-101 закрыт; BL-099(3) → BL-110.
 ## Гейты субагентов (заполняется по факту)
 
 - ARCH-GATE: ✅ needs-decision (architect canon-check, 2026-12-09): нарушений канона нет; findings закрыты правками плана и рулингами R1–R7 (evidence-таблица + measure_candidate/rank_candidates, политика suppressions с sha-пином, Makefile FK_CANDIDATES=1, тесты/оракулы, канон тем же коммитом); BL-099(3) → BL-110; реализация — коммит `05c4cab`, фиксы ревью — отдельным коммитом
-- REVIEW-GATE: [✅ вердикт + BASE7..HEAD7 | N/A — причина]
+- REVIEW-GATE: ✅ Yes (code-reviewer, диапазон `11640c3..64dc4be`: повторное ревью 0C/0I — 3 Important первого прохода закрыты: R5-ранжирование + регресс-тест, integration-тесты в SUBSET обеих топологий, герметичные тесты runner/CLI; Minor → BL-112; evidence HEAD — 1834 passed/1 skipped, split 156 / single 154+2skip)
 
 ## Отчёт по сессии (заполняется по факту)
 
@@ -204,6 +204,8 @@ BL-105 закрыт; BL-101 закрыт; BL-099(3) → BL-110.
     154+2 skipped; live `make edge-ci-gate FK_CANDIDATES=1` — verdict `passing`,
     ranking 5 кандидатов, повтор `writes.unchanged=5`; `make edge-ci-gate`
     (рёбра) не затронут.
+  - `make verify-feature F=feat-040` — **PASS**, state=`passing`, evidence
+    записан (2026-12-09; `make check-topologies` exit 0).
 - Отклонения от плана:
   - Режим кандидатов передаётся в Makefile переменной `FK_CANDIDATES=1`, а не
     `make ... --fk-candidates` (passthrough `--flag` через make не работает —

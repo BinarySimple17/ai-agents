@@ -1065,9 +1065,9 @@
         "feat-038",
         "feat-039"
       ],
-      "state": "active",
-      "status": "in_progress",
-      "evidence": null,
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «make check-topologies» exited 0 at 2026-12-09T23:30:55+03:00 (scripts/verify-feature.sh)",
       "layers": [
         {
           "label": "layer-1-static",

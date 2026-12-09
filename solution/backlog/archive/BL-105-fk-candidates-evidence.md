@@ -1,6 +1,6 @@
 # BL-105 — CI-пробы как evidence и ранжирование очереди FK-кандидатов (I-1, режим `--fk-candidates`)
 
-- **Статус:** в работе (S90)
+- **Статус:** закрыт (S90, feat-040)
 - **Дата:** 2026-12-08
 - **Сессия-источник:** S83 (ARCH-GATE canon-check, warning W8; план S83 Task 4)
 - **Приоритет:** P3
@@ -34,4 +34,12 @@ FK-кандидатов — вход владельца (`agent_fk_candidates`, 
 
 ## Закрытие (заполняется при закрытии)
 
-[что решили и куда: feat-XXX / отказано: причина]
+Закрыт S90/feat-040 (коммит `05c4cab`): append-only `agent_fk_candidate_evidence`
+(`ctrl_0011`, `UNIQUE (candidate_id, snapshot_revision, fingerprint)`, триггер),
+общий `PgEdgeCiProbe.measure_candidate` (`_begin_probe`/`_bounded_rows`), чистая
+`domain.rank_candidates`, режим `make edge-ci-gate FK_CANDIDATES=1`
+(`EDGE_CI_MAX_CANDIDATES_PER_RUN`), события `fk_candidate.run|verdict`; статус
+кандидата/ребра не меняется. Тесты: нулевой overlap → `failing`, cast-retry
+(`types=cast_required`), не-allowlist → `error` без пробы, повтор → `unchanged`;
+канон — ADR-006 §4.4 v1.19, ADR-013 §4a.14, onboarding §6. Коллизия имени
+колонки вынесена в BL-110.
