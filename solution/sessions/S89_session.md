@@ -31,8 +31,8 @@ CHECK-предикаты; DDL-доки теряют точность. Расши
 
 ### Правила для исполнителя
 
-1. Ветка — `feat-039-snapshot-ddl-fidelity` от базы по рулингу D-058;
-   merge — в базу батча (D-049/D-054). `milestone/*` — только по команде владельца.
+1. Ветка — `feat-039-snapshot-ddl-fidelity` от `feature/db-separate` (D-058);
+   merge — в неё. `milestone/*` — только по команде владельца.
 2. Схема — только миграцией control-истории (следующая ревизия; применённые не
    править), строки снимка не правятся (D-028), старые читаются (nullable).
 3. После ingest — re-index (`reconcile → ingest → index → smoke`) и upgrade-заметка

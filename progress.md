@@ -79,10 +79,10 @@
 - **Батч S87–S90 оформлен (2026-12-09, черновик, ждёт D-058):** гигиена (9 BL) ·
   eval (BL-102/090 + BL-107 по рулингу) · снимок typmod/identity/CHECK (BL-100/098) ·
   каталог evidence/policy (BL-105/101). Architect canon-check: needs-decision —
-  блокеры: база веток/коллизия с `v6-post-db-roadmap`, `data_type` не подменять,
-  миграции S90; findings внесены в планы. Нужны два рулинга владельца: (1) база —
-  реинтеграция `feature/db-separate` → `milestone/mvp` сначала или расширение D-049;
-  (2) BL-107 — перепин «нет новых broken» (A) или сохранить «∅» + фича планировщика (B).
+  блокеры закрыты: D-058 — база `feature/db-separate`, рабочие ветки с мержем в неё,
+  roadmap A–G → S91+; `data_type` не подменять и миграции S90 — внесены в планы.
+  Остался рулинг по BL-107: перепин «нет новых broken» (A) или сохранить «∅» +
+  фича планировщика (B); владельцу отправлено объяснение.
   Новый P1: **BL-109** — дрейф планировщика q01/q12/q21 (не среда, не split).
 
 - **S86 ✅ (2026-12-09, `harness/s86-cutover`):** cutover исполнен — split дефолт, BL-067 закрыт. **Evidence:** `./init.sh` 1739/13 skipped; `check-topologies` split 141 / single 139+2skip; smoke single+split PASS; ingest/reconcile/index/sync split OK; eval split+single `broken` 3 (среда LM Studio, BL-107), unanswered 0.3448; ДЗ-06 из тега `hw-06` (cfe5c9b) на проекте `hw06tag` — login 303, ask done, query_trace ok. **Ловушки:** (1) smoke/тег тянут `GATEWAY_LLM_BASE_URL` из `.env` — при routerai-значении контейнеры не видят локальный LM Studio, переопределять `GATEWAY_LLM_BASE_URL=http://host.docker.internal:1234/v1`; (2) контейнерная сеть блокирует PyPI — образ собран host-side (`/tmp/s86-Dockerfile-site`, `/tmp/hw06-Dockerfile`) с `build: !reset null`-оверрайдом; (3) `COMPOSE_FILE` на Windows — разделитель `;` и Windows-путь к оверрайду; (4) ДЗ-06 из тега на текущих V6-томах даёт пустой retrieval (дрейф схемы knowledge-стора) — нужен отдельный `COMPOSE_PROJECT_NAME` со свежими томами (тома `hw06tag_*` сохранены); (5) `make check` гонять без параллельных pytest (advisory-locks) и с `LLM_BASE_URL=http://127.0.0.1:9/v1`, если шлюз недоступен. **Продолжение:** решение владельца по реинтеграции `feature/db-separate` → `milestone/mvp` (PR, CI на milestone) и BL-107; `milestone/*` не сливались/не пушились.

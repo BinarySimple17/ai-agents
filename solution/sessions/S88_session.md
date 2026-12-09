@@ -20,8 +20,7 @@ BL-107:** вариант A — перепин baseline на текущую ср�
 
 ### Правила для исполнителя
 
-1. Ветка — `harness/s88-eval-baseline` от базы по рулингу D-058 (кандидат —
-   `feature/db-separate`); merge — в базу.
+1. Ветка — `harness/s88-eval-baseline` от `feature/db-separate` (D-058); merge — в неё.
 2. Baseline фиксирует **текущую среду**, а не желаемый результат: перепин —
    последней задачей (после BL-102/090, иначе dataset_sha устареет); манифест —
    модель + версия/хеш LM Studio + `git_revision` + дата + `dataset_sha256` +
