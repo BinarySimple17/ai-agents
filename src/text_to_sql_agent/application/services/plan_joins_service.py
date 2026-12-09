@@ -128,6 +128,13 @@ _RANK_TOOL_SPEC: dict[str, Any] = {
                     "type": "string",
                     "description": "Один уточняющий вопрос пользователю (при ambiguous=true)",
                 },
+                "single_table": {
+                    "type": "string",
+                    "description": (
+                        "Если вопросу достаточно одной таблицы и JOIN не нужен — имя этой "
+                        "таблицы из списка якорей. Не указывайте, если нужен JOIN."
+                    ),
+                },
             },
             "required": ["ranking"],
         },
@@ -141,7 +148,9 @@ _RANKING_SYSTEM_PROMPT = (
     "ребра). Вызови тул rank_paths ровно один раз: ranking — индексы кандидатов в порядке "
     "убывания релевантности вопросу (учитывай meaning/intent_tags/usage_notes и то, какие "
     "сущности упомянуты в вопросе). Если кандидаты равнозначны для вопроса — поставь "
-    "ambiguous=true и предложи один уточняющий вопрос. Не выдумывай пути и джойны."
+    "ambiguous=true и предложи один уточняющий вопрос. Если вопросу достаточно одной "
+    "таблицы (второй сущности для соединения нет) — укажи single_table: имя таблицы из "
+    "списка якорей; иначе поле не указывай. Не выдумывай пути и джойны."
 )
 
 # Честный отказ/уточнение — шаблоны кода, не выдумка модели (Task 3: исчерпание →
@@ -212,6 +221,29 @@ class PathRanking(BaseModel):
     ranking: list[int] = Field(min_length=1)
     ambiguous: bool = False
     clarifying_question: str | None = None
+    # Однотабличный исход (BL-109/S91, F2): модель выбирает якорь, план строит код.
+    single_table: str | None = None
+
+
+def _failed_plan_is_single_table(retry_context: Mapping[str, Any] | None) -> bool:
+    """Провалившийся план был zero-edge (BL-109/S91, F6)?
+
+    Однотабличная гипотеза уже проверена и не дала данных — повторять её нельзя;
+    ветка обязана выйти в многотабличный путь или честный отказ.
+    """
+    if not retry_context:
+        return False
+    failed = retry_context.get("failed_plan")
+    if not isinstance(failed, Mapping):
+        return False
+    edges = failed.get("edges")
+    tables = failed.get("tables")
+    return (
+        isinstance(edges, (list, tuple))
+        and not edges
+        and isinstance(tables, (list, tuple))
+        and len(tables) == 1
+    )
 
 
 def _failed_rel_ids(retry_context: Mapping[str, Any] | None) -> frozenset[str]:
@@ -291,6 +323,10 @@ class PlanJoinsService:
 
         candidate_tables = self._candidate_tables(documents, allowed)
         hit_edge_ids = self._hit_edge_ids(documents)
+        # Якоря вопроса (BL-109/S91, F2): table_name не-noise хитов, БЕЗ концов
+        # hit-рёбер. Используются для решения «нужен ли вызов модели»: путь,
+        # вводящий таблицы вне якорей, может быть лишним JOIN (q01/q12/q21).
+        question_anchors = self._question_anchors(documents, allowed)
         if len(candidate_tables) < 2:
             # Джойн строится минимум из двух таблиц; retrieval не дал контекста —
             # спрашиваем пользователя (уточнение контентом узла, не interrupt)
@@ -409,53 +445,79 @@ class PlanJoinsService:
 
         winner = candidates[0]
         llm_calls = 0
-        if len(candidates) > 1:
+        single_table: str | None = None
+        # Ранжирование вызываем, когда кандидатов больше одного ИЛИ единственный
+        # путь вводит таблицы вне якорей вопроса (возможно, JOIN лишний —
+        # BL-109/S91, F2): модель может вернуть single_table. Если все таблицы
+        # пути — якоря, join оправдан, шлюз не тратим.
+        if len(candidates) > 1 or self._needs_single_table_choice(candidates, question_anchors):
             verdict, ranking, llm_calls = self._rank_by_llm(
-                question, candidates, sem_by_rel, replan_hint=_replan_hint(retry_context)
+                question,
+                candidates,
+                sem_by_rel,
+                replan_hint=_replan_hint(retry_context),
+                anchors=question_anchors,
             )
             if verdict is not None:  # FAIL — честный исход без плана (llm_calls внутри)
                 return verdict
-            # Тай-брейк — только среди одинаково покрывающих: разные покрытия
-            # не равнозначны, это решает код, а не вес рёбер (Q3 S60).
-            tie = self._coverage(candidates[0], anchors) == self._coverage(
-                candidates[1], anchors
-            ) and (
-                abs(candidates[0].total_weight - candidates[1].total_weight) <= _WEIGHT_TIE_EPSILON
-            )
-            if ranking.ambiguous or tie:
-                chains = " / ".join(
-                    self._chain_meaning(candidates[i], sem_by_rel) for i in ranking.ranking[:2]
+            if ranking.single_table and not _failed_plan_is_single_table(retry_context):
+                # Модель выбрала одну таблицу — семантика вопроса, код строит план.
+                # Таблица вне якорей = галлюцинация выхода, честный отказ.
+                if ranking.single_table not in question_anchors:
+                    return self._fail(
+                        f"ранжирование выбрало таблицу вне якорей: {ranking.single_table!r}",
+                        llm_calls=llm_calls,
+                    )
+                single_table = ranking.single_table
+            else:
+                # Тай-брейк — только среди одинаково покрывающих: разные покрытия
+                # не равнозначны, это решает код, а не вес рёбер (Q3 S60).
+                tie = (
+                    len(candidates) > 1
+                    and self._coverage(candidates[0], anchors)
+                    == self._coverage(candidates[1], anchors)
+                    and abs(candidates[0].total_weight - candidates[1].total_weight)
+                    <= _WEIGHT_TIE_EPSILON
                 )
-                model_question = ranking.clarifying_question
-                if find_schema_mentions(model_question, allowed):
-                    # Свободный текст модели со схемными идентификаторами не идёт
-                    # пользователю (Q4 S60) — fallback на шаблон бизнес-уровня
-                    model_question = None
-                return PlanJoinsResult(
-                    outcome=PlanOutcome.CLARIFY,
-                    graph_version=graph_version,
-                    clarifying_question=model_question
-                    or _CLARIFY_TIE_QUESTION.format(chains=chains),
-                    candidate_tables=candidate_tables,
-                    hit_edge_ids=hit_edge_ids,
-                    coverage_anchors=sorted(anchors),
-                    llm_calls=llm_calls,
-                )
-            # Победитель — лучший по покрытию среди ранжированных моделью:
-            # модель выбирает смысл связи, покрытие сущностей держит код.
-            winner = self._ranked_winner(candidates, ranking, anchors)
+                if ranking.ambiguous or tie:
+                    chains = " / ".join(
+                        self._chain_meaning(candidates[i], sem_by_rel) for i in ranking.ranking[:2]
+                    )
+                    model_question = ranking.clarifying_question
+                    if find_schema_mentions(model_question, allowed):
+                        # Свободный текст модели со схемными идентификаторами не идёт
+                        # пользователю (Q4 S60) — fallback на шаблон бизнес-уровня
+                        model_question = None
+                    return PlanJoinsResult(
+                        outcome=PlanOutcome.CLARIFY,
+                        graph_version=graph_version,
+                        clarifying_question=model_question
+                        or _CLARIFY_TIE_QUESTION.format(chains=chains),
+                        candidate_tables=candidate_tables,
+                        hit_edge_ids=hit_edge_ids,
+                        coverage_anchors=sorted(anchors),
+                        llm_calls=llm_calls,
+                    )
+                # Победитель — лучший по покрытию среди ранжированных моделью:
+                # модель выбирает смысл связи, покрытие сущностей держит код.
+                winner = self._ranked_winner(candidates, ranking, anchors)
         # Один кандидат: ранжировать нечего — вызов шлюза не тратим (экономия
         # бюджета; модель подключается там, где есть выбор)
 
         try:
-            plan = self._build_plan(winner, sem_by_rel, graph_version)
+            if single_table is not None:
+                plan = self._build_single_table_plan(single_table, graph_version)
+            else:
+                plan = self._build_plan(winner, sem_by_rel, graph_version)
         except ValueError as exc:
             # Дрейф граф↔реестр (направление ≠ left/right) или брак сборки —
             # типизированный честный FAIL, не сырой вылет (ревью I3)
             return self._fail(f"сборка плана не удалась: {exc}")
-        # Непокрытые якоря (F2 S60): молчаливая потеря сущности дала бы неверную
-        # цифру (ADR-003:95) — раскрываем допущением в ответе (usage_notes).
-        uncovered = sorted(anchors.difference(winner.tables))
+        # Непокрытые якоря вопроса (F2 S60): молчаливая потеря сущности дала бы
+        # неверную цифру (ADR-003:95) — раскрываем допущением в ответе
+        # (usage_notes). Якорь — table_name не-noise хита (вопрос), не концы
+        # hit-рёбер: иначе zero-edge план получал бы ложное «результат неполный».
+        uncovered = sorted(question_anchors.difference(plan.tables))
         if uncovered:
             extra = ["Не все сущности вопроса вошли в план расчёта — результат может быть неполным"]
             plan = plan.model_copy(
@@ -475,7 +537,7 @@ class PlanJoinsService:
             candidate_tables=candidate_tables,
             hit_edge_ids=hit_edge_ids,
             coverage_anchors=sorted(anchors),
-            covered_anchors=self._coverage(winner, anchors),
+            covered_anchors=len(anchors.intersection(plan.tables)),
             llm_calls=llm_calls,
         )
 
@@ -518,6 +580,34 @@ class PlanJoinsService:
             for doc in documents
             if doc.doc_kind is DocKind.RELATIONSHIP and doc.source_ref.startswith(prefix)
         )
+
+    @staticmethod
+    def _question_anchors(
+        documents: Sequence[KnowledgeDocument], allowed: set[str]
+    ) -> frozenset[str]:
+        """Якоря вопроса: table_name не-noise хитов ∩ права (канон ADR-006 §4).
+
+        Концы hit-рёбер — мосты покрытия (`_coverage_anchors`), не якоря вопроса:
+        иначе relationship-док orders↔order_items делает order_items якорем и
+        требует JOIN на single-table вопросе (BL-109/S91).
+        """
+        return frozenset(
+            doc.table_name
+            for doc in documents
+            if doc.doc_kind is not DocKind.NOISE
+            and doc.table_name is not None
+            and doc.table_name in allowed
+        )
+
+    @staticmethod
+    def _needs_single_table_choice(candidates: Sequence[JoinPath], anchors: frozenset[str]) -> bool:
+        """Один путь вводит таблицы вне якорей — нужен выбор модели (F2).
+
+        Join на таблицу, которую вопрос не называет, может быть лишним (BL-109).
+        Решает модель: вернуть single_table или ранжирование пути; код лишь
+        решает, стоит ли тратить вызов шлюза.
+        """
+        return len(candidates) == 1 and bool(set(candidates[0].tables) - anchors)
 
     @staticmethod
     def _coverage_anchors(
@@ -604,6 +694,7 @@ class PlanJoinsService:
         sem_by_rel: dict[str, EdgeSemantics],
         *,
         replan_hint: str | None = None,
+        anchors: frozenset[str] = frozenset(),
     ) -> tuple[PlanJoinsResult | None, PathRanking | None, int]:
         """Ранжирование моделью с ретраями M1 (Task 3).
 
@@ -637,7 +728,12 @@ class PlanJoinsService:
                     )
                 role = ROLE_UP[role]
             messages = self._ranking_messages(
-                question, payload, error_text, last_output, replan_hint=replan_hint
+                question,
+                payload,
+                error_text,
+                last_output,
+                replan_hint=replan_hint,
+                anchors=sorted(anchors),
             )
             try:
                 response = self._llm.complete(role, messages, tools=[_RANK_TOOL_SPEC])
@@ -721,9 +817,15 @@ class PlanJoinsService:
         last_output: str | None,
         *,
         replan_hint: str | None = None,
+        anchors: Sequence[str] = (),
     ) -> list[dict[str, str]]:
         """M1-контекст ретрая: последний выход + текст ошибки, не цепочка попыток (D-016)."""
         content = f"Вопрос: {question}\n\n"
+        if anchors:
+            content += (
+                "Якоря вопроса (таблицы, упомянутые/найденные retrieval; "
+                f"однотабличный план допустим по одному из них): {list(anchors)}\n\n"
+            )
         if replan_hint:
             # Перепланирование (S34): планёр получает факты провала — подсказка
             # диагностики (имена из мира пользователя — S9-инвариант diagnose)
@@ -809,6 +911,11 @@ class PlanJoinsService:
             clarifying_question=question_text,
             candidate_tables=candidate_tables,
         )
+
+    @staticmethod
+    def _build_single_table_plan(table: str, graph_version: int) -> JoinPlan:
+        """Zero-edge план однотабличного исхода (BL-109/S91, рулинг F1)."""
+        return JoinPlan(tables=[table], edges=[], graph_version=graph_version)
 
     @staticmethod
     def _build_plan(

@@ -513,9 +513,10 @@ def test_columns_fail_closed_on_registry_drift() -> None:
 # --- Task 2: гибридный сценарий на фейках ---
 
 
-def test_demo_question_builds_plan_without_llm_ranking() -> None:
-    """Демо ДЗ-04: единственный кандидат → план без вызова шлюза (ранжировать нечего)."""
-    llm = ScriptedLLM()
+def test_demo_question_builds_plan_with_one_candidate() -> None:
+    """Демо ДЗ-04: единственный кандидат; путь вводит campaigns вне якорей-доков —
+    S91: модель подтверждает JOIN (single_table или ranking), код строит план."""
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0]})])
     # Пара (campaigns, customers) — единственная со связным путём; порядок
     # кандидатов задают retrieval-доки ([orders, campaigns, customers]).
     graph = ScriptedGraphStore({("campaigns", "customers"): [_DEMO_PATH]})
@@ -538,7 +539,87 @@ def test_demo_question_builds_plan_without_llm_ranking() -> None:
     assert result.hit_edge_ids == ["e_campaigns_orders"]
     # Права переданы в граф deny-by-default (S00 контракт 3)
     assert graph.calls and graph.calls[0][2] == frozenset(PERMISSIONS_ALL)
-    assert llm.complete_calls == []  # один кандидат — шлюз не тратится
+    # S91: один путь, но campaigns не в якорях-доках — модель спрошена;
+    # сценарий подтверждает JOIN (single_table не выбран).
+    assert len(llm.complete_calls) == 1
+
+
+def _single_table_docs() -> list[KnowledgeDocument]:
+    """Доки q01-класса: якорь только orders, но relationship-доки дают кандидатов."""
+    return [
+        _ddl_doc("orders"),
+        KnowledgeDocument(
+            doc_kind=DocKind.RELATIONSHIP,
+            table_name="orders",
+            referenced_tables=["orders", "campaigns"],
+            content="заказ атрибутирован кампании",
+            model_version="bge-m3",
+            source_ref="rel:e_campaigns_orders",
+            score=0.9,
+        ),
+        KnowledgeDocument(
+            doc_kind=DocKind.RELATIONSHIP,
+            table_name="orders",
+            referenced_tables=["orders", "order_items"],
+            content="заказ раскрывается в позиции",
+            model_version="bge-m3",
+            source_ref="rel:e_orders_items",
+            score=0.8,
+        ),
+    ]
+
+
+def test_model_single_table_choice_builds_zero_edge_plan() -> None:
+    """S91/F2: путь вводит order_items, но модель выбрала одну таблицу — zero-edge."""
+    path = _path(("e_orders_items", "orders", "order_items", 1.0), total=1.0)
+    graph = ScriptedGraphStore({("orders", "order_items"): [path]})
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0], "single_table": "orders"})])
+    result = _service(
+        llm, StaticVectorStore(_single_table_docs()), graph, RecordingProposals()
+    ).plan("Сколько всего заказов в базе?", ctx=CTX, permissions=PERMISSIONS_ALL)
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["orders"]
+    assert result.plan.edges == []
+    # coverage_anchors — S60-набор (с концами hit-рёбер: order_items);
+    # покрыт только якорь-док orders — zero-edge план честно это отражает.
+    assert result.coverage_anchors == ["order_items", "orders"]
+    assert result.covered_anchors == 1
+    assert len(llm.complete_calls) == 1
+
+
+def test_model_single_table_outside_anchors_fails_closed() -> None:
+    """S91/F2: таблица вне якорей — галлюцинация выхода, честный FAIL."""
+    path = _path(("e_orders_items", "orders", "order_items", 1.0), total=1.0)
+    graph = ScriptedGraphStore({("orders", "order_items"): [path]})
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0], "single_table": "products"})])
+    result = _service(
+        llm, StaticVectorStore(_single_table_docs()), graph, RecordingProposals()
+    ).plan("Сколько всего заказов в базе?", ctx=CTX, permissions=PERMISSIONS_ALL)
+    assert result.outcome is PlanOutcome.FAIL
+    assert "вне якорей" in (result.error or "")
+
+
+def test_failed_single_table_retry_forces_join_path() -> None:
+    """S91/F6: провалившийся zero-edge план не повторяется — модель ведут к пути."""
+    path = _path(("e_orders_items", "orders", "order_items", 1.0), total=1.0)
+    graph = ScriptedGraphStore({("orders", "order_items"): [path]})
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0], "single_table": "orders"})])
+    result = _service(
+        llm, StaticVectorStore(_single_table_docs()), graph, RecordingProposals()
+    ).plan(
+        "Сколько всего заказов в базе?",
+        ctx=CTX,
+        permissions=PERMISSIONS_ALL,
+        retry_context={
+            "failed_plan": {"tables": ["orders"], "edges": []},
+            "hint": "join order_items не хватило",
+        },
+    )
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["orders", "order_items"]
+    assert [edge.rel_id for edge in result.plan.edges] == ["e_orders_items"]
 
 
 def test_llm_ranking_selects_winner() -> None:
@@ -912,9 +993,12 @@ def test_direction_drift_fails_typed_not_raised() -> None:
     """I3: дрейф направления пути против реестра на уровне сервиса → FAIL, не ValueError."""
     drifted = _path(("e_customers_orders", "orders", "widget", 1.0), total=1.0)
     graph = ScriptedGraphStore({("orders", "customers"): [drifted]})
-    result = _service(
-        ScriptedLLM(), StaticVectorStore(_demo_docs()), graph, RecordingProposals()
-    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
+    # S91: путь вводит таблицу вне якорей (widget) — модель спрашивают о
+    # single_table; сценарий возвращает ранжирование пути, дальше — дрейф сборки.
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0]})])
+    result = _service(llm, StaticVectorStore(_demo_docs()), graph, RecordingProposals()).plan(
+        _QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL
+    )
     assert result.outcome is PlanOutcome.FAIL
     assert "сборка плана не удалась" in (result.error or "")
 
@@ -937,9 +1021,10 @@ def test_service_normalizes_csv_permissions() -> None:
         "campaigns": "campaign_id",
     }
     graph = ScriptedGraphStore({("campaigns", "customers"): [_DEMO_PATH]})
-    result = _service(
-        ScriptedLLM(), StaticVectorStore(_demo_docs()), graph, RecordingProposals()
-    ).plan(_QUESTION, ctx=CTX, permissions=csv_permissions)
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0]})])
+    result = _service(llm, StaticVectorStore(_demo_docs()), graph, RecordingProposals()).plan(
+        _QUESTION, ctx=CTX, permissions=csv_permissions
+    )
     assert result.outcome is PlanOutcome.PLAN
     assert result.plan is not None
 
@@ -1106,9 +1191,10 @@ def test_csv_superstring_key_denied_after_normalization() -> None:
         "campaigns": "campaign_id",
     }
     graph = ScriptedGraphStore({("campaigns", "customers"): [_DEMO_PATH]})
-    result = _service(
-        ScriptedLLM(), StaticVectorStore(_demo_docs()), graph, RecordingProposals()
-    ).plan(_QUESTION, ctx=CTX, permissions=csv_permissions)
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0]})])
+    result = _service(llm, StaticVectorStore(_demo_docs()), graph, RecordingProposals()).plan(
+        _QUESTION, ctx=CTX, permissions=csv_permissions
+    )
     assert result.outcome is PlanOutcome.FAIL
     assert "недоступно целиком" in (result.error or "")
 
