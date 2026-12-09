@@ -20,6 +20,7 @@ composition/презентационный слой над одним адапт
 import threading
 from typing import Protocol
 
+from text_to_sql_agent.application.ports.sql_executor import CONNECT_TIMEOUT_S
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_CAPABILITY_CHECK,
     EVENT_CAPABILITY_FAIL,
@@ -37,11 +38,28 @@ from text_to_sql_agent.infrastructure.persistence.pg_capability_probe import (
 
 __all__ = ["CapabilityMonitor", "CapabilityProbe"]
 
-# stop() ждёт поток не дольше, чем самый медленный проход пробы: connect_timeout
-# 10 s + statement bound (Settings, ≤ 30 s) — берём запас, чтобы close() не
-# зависал на дефекте адаптера. Это деградационный порог, а не гарантия остановки:
-# поток daemon, процесс завершится и с живым потоком.
-_SHUTDOWN_JOIN_TIMEOUT_S = 40.0
+# Проверок в одной пробе (`pg_capability_probe.ALL_CHECKS`): каждая — отдельный
+# statement со своим bound, поэтому проход ограничен этим множителем.
+_PROBE_STATEMENTS = 7
+# Дефолт bound пробы = Settings.capability_check_timeout_s (5 s), только для
+# тестовой сборки без Settings; равенство пинит unit-тест BL-097(3).
+_DEFAULT_PROBE_TIMEOUT_S = 5.0
+
+
+def shutdown_join_bound_s(probe_timeout_s: float) -> float:
+    """Предел ожидания `stop()`: connect + все проверки пробы по своему bound.
+
+    Деградационный порог, а не гарантия остановки: поток daemon, процесс
+    завершится и с живым потоком (S76/R2). Выводится из Settings
+    (`capability_check_timeout_s`), иначе при поднятом таймауте проба переживает
+    `close()`, и отчёт последнего цикла пишется в уже закрытую телеметрию
+    (BL-097(1)).
+    """
+    return CONNECT_TIMEOUT_S + _PROBE_STATEMENTS * float(probe_timeout_s)
+
+
+# Дефолт для тестов: Settings передаёт свой bound через composition.
+_SHUTDOWN_JOIN_TIMEOUT_S = shutdown_join_bound_s(_DEFAULT_PROBE_TIMEOUT_S)
 
 
 class CapabilityProbe(Protocol):
@@ -60,11 +78,13 @@ class CapabilityMonitor:
         *,
         enabled: bool = True,
         interval_s: float = 1800.0,  # 30 мин — дефолт Settings (владелец 2026-12-07)
+        shutdown_join_timeout_s: float = _SHUTDOWN_JOIN_TIMEOUT_S,
     ) -> None:
         self._probe = probe
         self._tracer = tracer
         self._enabled = enabled
         self._interval_s = float(interval_s)
+        self._shutdown_join_timeout_s = float(shutdown_join_timeout_s)
         self._latest: CapabilityReport | None = None
         self._last_signature: tuple[tuple[str, str, str], ...] | None = None
         self._last_failed: tuple[str, ...] = ()
@@ -173,7 +193,7 @@ class CapabilityMonitor:
         self._stop.set()
         thread = self._thread
         if thread is not None:
-            thread.join(timeout=_SHUTDOWN_JOIN_TIMEOUT_S)
+            thread.join(timeout=self._shutdown_join_timeout_s)
 
     def _loop(self) -> None:
         while not self._stop.wait(self._interval_s):
