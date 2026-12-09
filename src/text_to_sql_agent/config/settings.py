@@ -388,9 +388,10 @@ class Settings(BaseSettings):
     # отказывает до соединения (fail-fast в composition), остальной контур живёт.
     # Плоскость — control: endpoint и уникальность учётки проверяет общий валидатор.
     registry_writer_dsn: SecretStr = SecretStr("")
-    # Дефолт до cutover (S86): single — все каналы на одном PG (co-located);
-    # split — control-PG + business-PG, различия только в карте DSN.
-    db_topology: Literal["single", "split"] = "single"
+    # Cutover S86 (D-054, ADR-013 §4a.12): дефолт — split (control-PG + business-PG),
+    # различия только в карте DSN. single (co-located, обе истории на одном PG) —
+    # явный профиль якорей ДЗ и однотопологического прогона (`.env.single`).
+    db_topology: Literal["single", "split"] = "split"
     valkey_url: str
 
     # --- Capability-check источника (S76/BL-067 1.5; ADR-013 §4.4, R7) ---

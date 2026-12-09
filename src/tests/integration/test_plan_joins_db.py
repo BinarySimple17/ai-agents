@@ -117,10 +117,15 @@ def test_planner_is_append_only(settings, proposal_store) -> None:
 
 def test_agent_ro_cannot_write_proposals(settings) -> None:
     """LLM-путь исключён: заявка — settings-plane write кодом узла, не пользовательский SQL
-    (канал исполнения agent_ro остаётся read-only, hw-01 §3.2): сессионный
-    read-only (FIX-007) ловит INSERT раньше грантов."""
+    (канал исполнения agent_ro писать не может, hw-01 §3.2).
+
+    single: сессионный read-only (FIX-007) ловит INSERT раньше грантов.
+    split (S86/R1): agent_ro живёт в business-PG, control-таблицы очереди заявок
+    там нет — канал отказывает ещё раньше (UndefinedTable): изоляция строже."""
+    denied = (psycopg.errors.ReadOnlySqlTransaction, psycopg.errors.InsufficientPrivilege)
+    if settings.db_topology == "split":
+        denied += (psycopg.errors.UndefinedTable,)
     with psycopg.connect(settings.agent_ro_dsn.get_secret_value()) as conn:
-        denied = (psycopg.errors.ReadOnlySqlTransaction, psycopg.errors.InsufficientPrivilege)
         with pytest.raises(denied):
             conn.execute(
                 "INSERT INTO agent_edge_proposals (left_table, right_table, question_sample) "

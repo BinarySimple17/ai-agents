@@ -33,8 +33,8 @@ x-app-env: &app-env
   # недостающую строку env.
   WORLD_SCHEMA: ${WORLD_SCHEMA:-public}
   # Контейнерные DSN (S75/BL-067 1.4): внутри compose-сети адреса — имена
-  # сервисов; переменные заданы явно в .env/.env.split (подстановка паролей в
-  # строку DSN убрана — один источник у хоста и контейнера, без дрейфа).
+  # сервисов; переменные заданы явно в профиле env (.env — split, дефолт;
+  # .env.single — co-located; подстановка паролей в DSN убрана).
   POSTGRES_DSN: ${POSTGRES_CONTAINER_DSN:?POSTGRES_CONTAINER_DSN не задан в .env}
   AGENT_RO_DSN: ${AGENT_RO_CONTAINER_DSN:?AGENT_RO_CONTAINER_DSN не задан в .env}
   # CI-пробы активации рёбер (S83/R3): отдельная роль agent_ci_probe того же
@@ -44,7 +44,9 @@ x-app-env: &app-env
   AGENT_TRACE_DSN: ${AGENT_TRACE_CONTAINER_DSN:?AGENT_TRACE_CONTAINER_DSN не задан в .env}
   AGENT_ANALYTICS_DSN: ${AGENT_ANALYTICS_CONTAINER_DSN:?AGENT_ANALYTICS_CONTAINER_DSN не задан в .env}
   AUTH_OWNER_DSN: ${AUTH_OWNER_CONTAINER_DSN:?AUTH_OWNER_CONTAINER_DSN не задан в .env}
-  DB_TOPOLOGY: ${DB_TOPOLOGY:-single}
+  # Cutover S86: дефолт split — тот же, что Settings.db_topology (R4); single —
+  # явный профиль (.env.single), fallback в compose его молча не включает.
+  DB_TOPOLOGY: ${DB_TOPOLOGY:-split}
   # Capability-check источника (S76/R2): проба при старте и периодически;
   # FAIL — отказ прогона и /readyz 503 (ADR-013 §4a.2).
   CAPABILITY_CHECK_ENABLED: ${CAPABILITY_CHECK_ENABLED:-true}

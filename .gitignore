@@ -11,7 +11,9 @@
 # Секреты: ключи LLM-шлюза — только в .env (см. AGENTS.md: Constraints)
 .env
 .env.local
-# Сгенерированное окружение split-стенда (scripts/split-env.sh) — секреты
+# Сгенерированное окружение co-located профиля (scripts/single-env.sh) — секреты
+.env.single
+# Legacy S75: старые локальные копии split-карты (выведен S86/R2) — не трекать
 .env.split
 # Ключи JWT сервиса auth (S53): пара генерируется `make auth-keys` вне git
 .secrets/

@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # scripts/check-topologies.sh — гейт обеих топологий (S75/BL-067 1.4; R6).
 #
-# single (co-located, .env) → split (control-PG + business-PG, .env.split):
-# каждая топология поднимается, мигрирует и прогоняет общий интеграционный
-# subset (схема/права/каталог, executor, реестр источников, интроспекция S78). fail-closed:
-# любой шаг zero → exit != 0. Тома не удаляются (`down -v` запрещён, D-048).
+# Cutover S86 (R2): split (`.env`, дефолт) → single (co-located, `.env.single`,
+# генерируется scripts/single-env.sh). Каждая топология поднимается, мигрирует и
+# прогоняет общий интеграционный subset (схема/права/каталог, executor, реестр
+# источников, интроспекция S78). fail-closed: любой шаг zero → exit != 0.
+# Тома не удаляются (`down -v` запрещён, D-048). Порядок — split первым: он
+# дефолт, и его поломка не должна маскироваться успехом co-located профиля.
 #
 # Режим: `both` (дефолт), `single`, `split` — для CI-шага и локальной отладки.
-# split-тесты не скипаются молча: conftest при DB_TOPOLOGY=split и недоступном
-# 5433 падает с причиной, а не пропускает набор.
+# split-тесты не скипаются молча: явный DB_TOPOLOGY=split (здесь) при недоступном
+# 5433 падает с причиной, а не пропускает набор (R6 S75; S86/R1 — строгость
+# привязана к явному прогону, не к значению из `.env`).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -28,31 +31,30 @@ SUBSET=(
 )
 
 run_single() {
-    echo "== single: up + migrate + ingest + pytest =="
-    make infra-up
-    make infra-migrate
+    echo "== single: env.single + up + migrate + ingest + pytest =="
+    bash scripts/single-env.sh
+    ENV_FILE=.env.single make infra-up
+    ENV_FILE=.env.single make infra-migrate
     # S81/BL-067 2.6: runtime-каталог читает снимок — без ingest snapshot-путь
     # не тестируется (нет снимка → fail-closed, а не «тихо зелено»).
-    make ingest-source-catalog
-    DB_TOPOLOGY=single uv run --env-file .env pytest -q "${SUBSET[@]}"
+    ENV_FILE=.env.single make ingest-source-catalog
+    DB_TOPOLOGY=single uv run --env-file .env.single pytest -q "${SUBSET[@]}"
     echo "OK: single"
 }
 
 run_split() {
-    echo "== split: env + up + migrate + ingest + pytest =="
-    bash scripts/split-env.sh
+    echo "== split: up + migrate + ingest + pytest =="
     make infra-split-up
     make infra-split-migrate
-    # Снимок — из split-карты DSN: agent_ro@business-PG (make-цель читает .env
-    # single и дала бы снимок чужого инстанса).
-    uv run --env-file .env.split python -m apps.ingest_source_catalog
-    DB_TOPOLOGY=split uv run --env-file .env.split pytest -q "${SUBSET[@]}"
+    # Снимок — из split-карты DSN: agent_ro@business-PG.
+    make ingest-source-catalog
+    DB_TOPOLOGY=split uv run --env-file .env pytest -q "${SUBSET[@]}"
     echo "OK: split"
 }
 
 case "$MODE" in
     single) run_single ;;
     split) run_split ;;
-    both) run_single; run_split ;;
+    both) run_split; run_single ;;
     *) echo "Usage: $0 [both|single|split]" >&2; exit 2 ;;
 esac

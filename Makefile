@@ -3,7 +3,12 @@
 
 SHELL := /bin/bash
 
-.PHONY: setup dev check check-topologies check-topologies-split test lint lint-imports e2e infra-up infra-down infra-split-up infra-split-down infra-split-migrate infra-split-gateway-up infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-migrate-control infra-migrate-business infra-migrate-legacy infra-gateway-up infra-gateway-down hw06-smoke auth-keys index-knowledge ingest-source-catalog reconcile-source-catalog edge-ci-gate activate-edge sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
+# Профиль окружения (cutover S86, R2): `.env` — split (дефолт); co-located профиль
+# якорей/однотопологического прогона — `.env.single` (scripts/single-env.sh):
+# `ENV_FILE=.env.single make infra-up infra-migrate ...`.
+ENV_FILE ?= .env
+
+.PHONY: setup dev check check-topologies check-topologies-split check-topologies-single test lint lint-imports e2e infra-up infra-down infra-split-up infra-split-down infra-split-migrate infra-split-gateway-up infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-migrate-control infra-migrate-business infra-migrate-legacy infra-gateway-up infra-gateway-down hw06-smoke auth-keys index-knowledge ingest-source-catalog reconcile-source-catalog edge-ci-gate activate-edge sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
 
 # Полная установка + верификация с чистого состояния
 # (в Makefile — через `bash init.sh`: на Windows make гоняет рецепты через
@@ -24,9 +29,13 @@ test:
 check-topologies:
 	bash scripts/check-topologies.sh both
 
-# Только split-проход — шаг CI после init.sh (single уже прогнан).
+# Только split-проход — шаг CI (split — дефолт после cutover S86).
 check-topologies-split:
 	bash scripts/check-topologies.sh split
+
+# Только single-проход (co-located профиль `.env.single`) — шаг CI/локальной отладки.
+check-topologies-single:
+	bash scripts/check-topologies.sh single
 
 # Статика: lint + формат (весь код — в src/, включая apps/, миграции и тесты)
 lint:
@@ -55,26 +64,26 @@ dev:
 # DDL-доки — из текущего снимка (S80/BL-067 2.5): сначала make ingest-source-catalog;
 # идемпотентно по source_ref — повторный запуск обновляет, не дублирует
 index-knowledge:
-	uv run --env-file .env python -m apps.index_knowledge
+	uv run --env-file $(ENV_FILE) python -m apps.index_knowledge
 
 # Снимок каталога источника (S79, BL-067 2.3–2.4): офлайн ingest allowlist'а
 # agent_data_sources — одна транзакция control, идемпотентно (та же ревизия — no-op),
 # FK → очередь agent_fk_candidates. LLM/шлюз не нужен; секретов в выводе нет.
 ingest-source-catalog:
-	uv run --env-file .env python -m apps.ingest_source_catalog
+	uv run --env-file $(ENV_FILE) python -m apps.ingest_source_catalog
 
 # Диагностика reconciliation «объявлено/физика/гранты» (S82, BL-067 2.7):
 # read-only, без записи снимка; код 1 — есть блокирующие классы или сбой чтения.
 # Порядок эксплуатации: make reconcile-source-catalog → ingest → index → smoke.
 reconcile-source-catalog:
-	uv run --env-file .env python -m apps.reconcile_source_catalog
+	uv run --env-file $(ENV_FILE) python -m apps.reconcile_source_catalog
 
 # CI-гейт активации рёбер (S83/BL-067 3.1; ADR-006 §4.2): протокол проверок среди
 # draft-рёбер — статика из снимка каталога + пробы на источнике под отдельной
 # ролью agent_ci_probe (AGENT_CI_DSN). Статус ребра не меняется (активация — S84);
 # пишется только ci_report. EDGE=<id> — одно ребро, без него — все draft.
 edge-ci-gate:
-	@uv run --env-file .env python -m apps.edge_ci_gate $(if $(EDGE),--edge $(EDGE),)
+	@uv run --env-file $(ENV_FILE) python -m apps.edge_ci_gate $(if $(EDGE),--edge $(EDGE),)
 
 # Активация draft-ребра по passing-отчёту CI-гейта (S84/BL-067 3.2–3.3;
 # ADR-013 §4a.10): канал владельца реестра REGISTRY_WRITER_DSN, DB-гейт
@@ -82,24 +91,24 @@ edge-ci-gate:
 # Без passing-отчёта — отказ (exit 1), ребро не меняется.
 activate-edge:
 	@test -n "$(EDGE)" || { echo "Usage: make activate-edge EDGE=<edge_id>"; exit 2; }
-	@uv run --env-file .env python -m apps.activate_edge --edge $(EDGE)
+	@uv run --env-file $(ENV_FILE) python -m apps.activate_edge --edge $(EDGE)
 
 # Синк графовой памяти (S07, feat-007): активные строки реестра → Neo4j (только
 # топология, ADR-003 v2.1); запускать после правки реестра и перед тестами путей
 sync-graph:
-	uv run --env-file .env python -m apps.sync_graph
+	uv run --env-file $(ENV_FILE) python -m apps.sync_graph
 
 # Бенч retrieval (S26, feat-021): hit@5 dense-only vs гибрид на фиксированных
 # русских вопросах; инвариант D-026 «гибрид ≥ dense» — код 1 при обратном
 # (ручная Layer-3 операция: реальный эмбеддер шлюза, тестами не вызывается)
 bench-retrieval:
-	uv run --env-file .env python -m apps.bench_retrieval
+	uv run --env-file $(ENV_FILE) python -m apps.bench_retrieval
 
 # --- Инфраструктура (PostgreSQL pgvector+AGE, Valkey) ---
 
 infra-up:
-	docker compose up -d --build --wait
-	docker compose exec -T postgres pg_isready -U postgres -d agent
+	docker compose --env-file $(ENV_FILE) up -d --build --wait
+	docker compose --env-file $(ENV_FILE) exec -T postgres pg_isready -U postgres -d agent
 
 # Оба профиля (D-023/S18 R4): базовая инфра + плоскость телеметрии, если поднята.
 # Профиль gateway (S54) гасится тоже — иначе `make infra-down` оставлял бы дверь
@@ -107,31 +116,29 @@ infra-up:
 infra-down:
 	docker compose --profile gateway --profile observability --profile observability-alerts --profile split down
 
-# --- Split-топология (S75/BL-067 1.4; ADR-013 §4a) ---
-# Окружение — .env.split (генерируется из .env, в git не попадает): host-DSN
-# data plane → 5433, container-DSN → business-postgres. Профиль split не
-# меняет имена/семантику single-целей выше. Тома не удаляются.
+# --- Split-топология — дефолт после cutover S86 (S75/BL-067 1.4; ADR-013 §4a) ---
+# Окружение — `.env` (split-карта, дефолт): host-DSN data plane → 5433,
+# container-DSN → business-postgres. Профиль split не меняет имена/семантику
+# single-целей выше (single-профиль — `.env.single`, ENV_FILE). Тома не удаляются.
 infra-split-up:
-	bash scripts/split-env.sh
-	docker compose --profile split --env-file .env.split up -d --build --wait
-	docker compose --profile split --env-file .env.split exec -T business-postgres \
+	docker compose --profile split --env-file .env up -d --build --wait
+	docker compose --profile split --env-file .env exec -T business-postgres \
 		sh -c 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'
 
 infra-split-down:
-	bash scripts/split-env.sh
-	docker compose --profile split --env-file .env.split rm -sf business-postgres
+	docker compose --profile split --env-file .env rm -sf business-postgres
 
 # control-история → control-PG, business → business-PG (нет stamp: свежие инстансы).
 infra-split-migrate:
-	bash scripts/migrate-split.sh
+	bash scripts/migrate-split.sh .env
 
 # Дверь split-топологии: обе плоскости + gateway; single-цель infra-gateway-up
 # остаётся одноплоскостной и при DB_TOPOLOGY=split отказывает с подсказкой (R5).
 infra-split-gateway-up: infra-split-up
 	@test -f .secrets/auth-jwt.pem -a -f .secrets/auth-jwt.pub.pem || \
 		{ echo "Нет ключей JWT — выполните: make auth-keys (S53)"; exit 2; }
-	bash scripts/migrate-split.sh
-	docker compose --profile split --profile gateway --env-file .env.split up -d --build --wait
+	bash scripts/migrate-split.sh .env
+	docker compose --profile split --profile gateway --env-file .env up -d --build --wait
 	@echo "Gateway (split): http://127.0.0.1:$${GATEWAY_PORT:-8088}/"
 
 # Observability Plane (S18/feat-018, ADR-010 §4): jaeger + prometheus + grafana.
@@ -154,20 +161,20 @@ infra-obs-down:
 # stamp'ом без DDL, свежий — upgrade head обеих (логика — apps/db_migrate.py).
 # .env подхватывает uv (--env-file): DSN из окружения, секреты — вне кода.
 infra-migrate:
-	bash scripts/migrate.sh
+	bash scripts/migrate.sh $(ENV_FILE)
 
 # Отдельная история — для split-стенда S75 (свежий инстанс, DSN через ALEMBIC_DSN).
 # На legacy-томе не использовать: stamp/детекцию режима делает infra-migrate.
 infra-migrate-control:
-	uv run --env-file .env alembic -c alembic.ini upgrade head
+	uv run --env-file $(ENV_FILE) alembic -c alembic.ini upgrade head
 
 infra-migrate-business:
-	uv run --env-file .env alembic -c alembic-business.ini upgrade head
+	uv run --env-file $(ENV_FILE) alembic -c alembic-business.ini upgrade head
 
 # Догон отставшего legacy-тома до terminal-ревизии 0001–0015 (R5): после него
 # infra-migrate штатно сделает stamp. Замороженная цепочка не правится (D-028).
 infra-migrate-legacy:
-	uv run --env-file .env alembic -c alembic-legacy.ini upgrade head
+	uv run --env-file $(ENV_FILE) alembic -c alembic-legacy.ini upgrade head
 
 # Пара ключей JWT для сервиса auth (S53): .secrets/ вне git, без перезаписи.
 auth-keys:
@@ -177,23 +184,25 @@ auth-keys:
 # Миграции — до старта (схема auth и сид демо-пользователей обязательны), затем
 # `--wait` ждёт healthchecks; наружу публикуется только 127.0.0.1:${GATEWAY_PORT}.
 infra-gateway-up: infra-up
-	@TOPOLOGY="$${DB_TOPOLOGY:-$$(grep -E '^DB_TOPOLOGY=' .env 2>/dev/null | cut -d= -f2-)}"; \
-	if [ "$${TOPOLOGY:-single}" = "split" ]; then \
+	@TOPOLOGY="$${DB_TOPOLOGY:-$$(grep -E '^DB_TOPOLOGY=' $(ENV_FILE) 2>/dev/null | cut -d= -f2-)}"; \
+	if [ "$${TOPOLOGY:-split}" = "split" ]; then \
 		echo "DB_TOPOLOGY=split: используйте make infra-split-gateway-up (R5 S75)"; exit 2; fi
 	@test -f .secrets/auth-jwt.pem -a -f .secrets/auth-jwt.pub.pem || \
 		{ echo "Нет ключей JWT — выполните: make auth-keys (S53)"; exit 2; }
 	# Миграции — до старта сервисов (не через $(MAKE): на Windows путь make с
 	# пробелами/скобками ломает sh-обёртку рецепта). Тот же единый вход, что
 	# infra-migrate (S73: две истории, stamp/upgrade).
-	bash scripts/migrate.sh
-	docker compose --profile gateway up -d --build --wait
+	bash scripts/migrate.sh $(ENV_FILE)
+	docker compose --profile gateway --env-file $(ENV_FILE) up -d --build --wait
 	@echo "Gateway: http://127.0.0.1:$${GATEWAY_PORT:-8088}/"
 
 # Только сервисы двери (как infra-obs-down): базовая инфра остаётся поднятой.
 infra-gateway-down:
 	docker compose --profile gateway rm -sf envoy frontend auth agent-api
 
-# L3 smoke прогонов ДЗ-06 (S69/V6 P): single-стенд + Envoy + реальный LLM + guard-нога.
+# L3 smoke прогонов ДЗ-06 (S69/V6 P): стенд + Envoy + реальный LLM + guard-нога.
+# Топология — HW06_SMOKE_TOPOLOGY=single|split|both (дефолт split после S86);
+# single идёт по co-located профилю `.env.single`.
 # НЕ входит в make check/CI: нужен живой шлюз (D-020). Секреты — только из .env.
 hw06-smoke:
 	bash scripts/hw06-smoke.sh

@@ -2,9 +2,10 @@
 # scripts/hw06-smoke.sh — L3 smoke для прогонов ДЗ-06 (V6 P, S69).
 #
 # Что проверяет: стенд + Envoy + реальный LLM-шлюз + guard-нога.
-# Топология (S75/R7): HW06_SMOKE_TOPOLOGY=single|split|both (дефолт single).
-#   1) single: infra-up / infra-migrate / infra-obs-up / infra-gateway-up;
-#      split: infra-split-up / infra-split-migrate / infra-split-gateway-up;
+# Топология (S75/R7, cutover S86/R2): HW06_SMOKE_TOPOLOGY=single|split|both
+# (дефолт split — как у приложения). single — co-located профиль `.env.single`.
+#   1) split: infra-split-up / infra-split-migrate / infra-split-gateway-up;
+#      single: single-env.sh / infra-up / infra-migrate / infra-gateway-up;
 #   2) /auth/login демо-пользователем u_logist (секрет — только из .env);
 #   3) /api/ask → терминальный SSE result outcome=done + строка query_trace;
 #   4) guard-нога: вопрос вне прав (зарплаты) → degrade/rejected/clarify, SQL нет.
@@ -25,8 +26,9 @@ ASK_TIMEOUT_S="${HW06_SMOKE_ASK_TIMEOUT_S:-120}"
 # воспроизводит именно эту конфигурацию, не подменяя .env. `env` — взять шлюз из .env.
 LLM_MODE="${HW06_SMOKE_LLM_MODE:-local}"
 # S75/R7: топология прогона; both — последовательно (реальный LLM платный, не
-# безусловный). Дефолт single — прогоны ДЗ-06 воспроизводятся как раньше.
-TOPOLOGY_MODE="${HW06_SMOKE_TOPOLOGY:-single}"
+# безусловный). Дефолт split — дефолт приложения после cutover S86; single
+# воспроизводит якорь ДЗ-06 на co-located профиле (`.env.single`).
+TOPOLOGY_MODE="${HW06_SMOKE_TOPOLOGY:-split}"
 # Канон адреса — Settings.LOCAL_LLM_BASE_URL (src/text_to_sql_agent/config/settings.py);
 # readiness-проба идёт с хоста, контейнеры — через host.docker.internal: два адреса,
 # у каждого свой override (LOCAL_LLM_BASE_URL / HW06_SMOKE_GATEWAY_URL).
@@ -158,6 +160,10 @@ ok "guard: outcome=${GUARD_OUTCOME}, class=${GUARD_CLASS:-—}, SQL нет"
 
 smoke_single() {
   echo "== stack (single) =="
+  # Cutover S86/R2: co-located профиль — сгенерированный `.env.single`;
+  # ENV_FILE прокидывается во все make-цели (compose/uv читают его).
+  bash scripts/single-env.sh >/dev/null || fail "single-env.sh"
+  export ENV_FILE=.env.single
   make infra-up >/dev/null || fail "make infra-up"
   make infra-migrate >/dev/null || fail "make infra-migrate"
   # S82/BL-067 2.7–2.8: runtime-каталог читает снимок; без ingest гейт
@@ -171,12 +177,12 @@ smoke_single() {
 
 smoke_split() {
   echo "== stack (split) =="
+  # Cutover S86/R2: split-стенд читает `.env` (дефолт-карта).
+  export ENV_FILE=.env
   make infra-split-up >/dev/null || fail "make infra-split-up"
-  bash scripts/split-env.sh
   make infra-split-migrate >/dev/null || fail "make infra-split-migrate"
-  # Снимок — из split-карты DSN (agent_ro@business-PG), не из single-.env.
-  uv run --env-file .env.split python -m apps.ingest_source_catalog >/dev/null \
-    || fail "ingest-source-catalog (split)"
+  # Снимок — из split-карты DSN (agent_ro@business-PG).
+  make ingest-source-catalog >/dev/null || fail "ingest-source-catalog (split)"
   make infra-obs-up >/dev/null || fail "make infra-obs-up"
   make infra-split-gateway-up >/dev/null || fail "make infra-split-gateway-up"
   ok "стек поднят (split)"

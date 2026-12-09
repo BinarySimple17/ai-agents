@@ -53,3 +53,48 @@ def test_container_dsns_are_explicit_not_password_substitution() -> None:
         value = app_env[key]
         assert "CONTAINER_DSN" in value, f"{key}: ожидалась явная *_CONTAINER_DSN"
         assert "PASSWORD" not in value, f"{key}: подстановка пароля в DSN вернулась"
+
+
+def test_topology_default_is_split_everywhere() -> None:
+    """S86/R4: один дефолт — split (Settings, compose-fallback, .env.example).
+
+    Разъезд дефолтов — fail-open: compose/скрипты повели бы себя как single,
+    а Settings/карта DSN — как split (архитектор S86, warning 4).
+    """
+    assert _compose()["services"]["agent-api"]["environment"]["DB_TOPOLOGY"] == (
+        "${DB_TOPOLOGY:-split}"
+    )
+    example = (COMPOSE.parent / ".env.example").read_text(encoding="utf-8")
+    assert "\nDB_TOPOLOGY=split\n" in example
+    assert "AGENT_RO_DSN=postgresql://agent_ro:agent_ro@127.0.0.1:5433/" in example
+    assert "AGENT_RO_CONTAINER_DSN=postgresql://agent_ro:agent_ro@business-postgres:" in example
+
+
+def test_data_plane_container_dsns_point_to_business_pg() -> None:
+    """S86/review I1: оба data-канала (исполнитель и пробы) — на business-PG.
+
+    Регресс от удаления `split-env.sh`: CI-канал остался на control-PG, и
+    `docker-compose` отдавал контейнерам co-located карту; `composition/edge_ci`
+    отвергает такой DSN («канал проб должен быть на плоскости данных»).
+    """
+    example = (COMPOSE.parent / ".env.example").read_text(encoding="utf-8")
+    assert "AGENT_CI_DSN=postgresql://agent_ci_probe:agent_ci_probe@127.0.0.1:5433/" in example
+    assert (
+        "AGENT_CI_CONTAINER_DSN=postgresql://agent_ci_probe:agent_ci_probe"
+        "@business-postgres:" in example
+    )
+
+
+def test_split_targets_read_default_env_only() -> None:
+    """S86/review I3: split-цели не параметризуются `ENV_FILE` (R2: читают `.env`).
+
+    Экспортированный `ENV_FILE=.env.single` (его выставляет `hw06-smoke.sh`) иначе
+    поднял бы split-профиль с co-located картой — тихий дрейф топологии.
+    """
+    makefile = (COMPOSE.parent / "Makefile").read_text(encoding="utf-8")
+    start = makefile.index("\ninfra-split-up:")
+    end = makefile.index("# Observability Plane", start)
+    split_block = makefile[start:end]
+    assert "$(ENV_FILE)" not in split_block
+    assert "--env-file .env" in split_block
+    assert "migrate-split.sh .env" in split_block

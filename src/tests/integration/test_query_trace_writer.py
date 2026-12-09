@@ -272,11 +272,14 @@ class TestAppendOnly:
                     conn.execute(denied_sql)
                 conn.rollback()
 
-    def test_agent_ro_cannot_insert_trace(self, postgres_available) -> None:
+    def test_agent_ro_cannot_insert_trace(self, postgres_available, topology) -> None:
+        denied = (psycopg.errors.ReadOnlySqlTransaction, psycopg.errors.InsufficientPrivilege)
+        if topology == "split":
+            # S86/R1: agent_ro — канал business-PG, query_trace — control-plane:
+            # таблицы не существует, отказ строже read-only (D-054).
+            denied += (psycopg.errors.UndefinedTable,)
         with psycopg.connect(_dsn("AGENT_RO_DSN")) as conn:
-            with pytest.raises(
-                (psycopg.errors.ReadOnlySqlTransaction, psycopg.errors.InsufficientPrivilege)
-            ):
+            with pytest.raises(denied):
                 conn.execute(
                     "INSERT INTO query_trace (trace_id, user_id, question, status) "
                     "VALUES (%s, 'u', 'q', 'ok')",

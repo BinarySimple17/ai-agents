@@ -80,6 +80,7 @@ def _settings(
         model_strong_price_out=0,
         embedding_model="embed-1",
         postgres_dsn="postgresql://postgres:pw@127.0.0.1:5432/agent",
+        db_topology="single",  # S86: фикстура co-located (дефолт приложения — split)
         agent_ro_dsn="postgresql://agent_ro:pw@127.0.0.1:5432/agent",
         agent_planner_dsn="postgresql://agent_planner:pw@127.0.0.1:5432/agent",
         agent_trace_dsn="postgresql://agent_trace:pw@127.0.0.1:5432/agent",

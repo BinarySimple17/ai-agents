@@ -1,6 +1,6 @@
 # ADR-012 — Топология входа: синхронный `agent-api` (V5) как этап к целевой очереди N1; local-first
 
-- **Статус:** Принято (v1.4, 2026-12-04 — S58/feat-033: живой интерфейс прогона; в auth-режиме серверная сессия на `/` создаётся лениво под настройки отображения, `FRONTEND_COOKIE_SECURE` — Secure-флаг cookie; SSE-кадр `step` — §3.7). v1.3, 2026-12-03 — S54/feat-031: дверь Envoy построена, прокси `/api/*` во фронтенде снят; cookie `auth_token` проверяется дважды — `jwt_authn` двери и повторно `agent-api` (§3.1 п.6); v1.2, 2026-12-02 — canon-check S52: сервис `frontend` (FastAPI + NiceGUI, один worker), серверный прокси `/api/*` — временный шов до S54, cookie непрозрачного id серверной сессии (токен на сервере); v1.1, 2026-12-02 — canon-check S50: rulings R1–R6 внесены: без `token`-события в v1, один общий контейнер на процесс + один прогон (503/Retry-After), принадлежность resume — по `user_id` чекпоинта, швы composition; v1.0 — 2026-12-02, решения владельца D-045; резерв BL-028 сработал стартом веб-контура BL-047)
+- **Статус:** Принято (v1.5, 2026-12-09 — S86/cutover: дверь по умолчанию — split (`make infra-split-gateway-up`), §4. v1.4, 2026-12-04 — S58/feat-033: живой интерфейс прогона; в auth-режиме серверная сессия на `/` создаётся лениво под настройки отображения, `FRONTEND_COOKIE_SECURE` — Secure-флаг cookie; SSE-кадр `step` — §3.7). v1.3, 2026-12-03 — S54/feat-031: дверь Envoy построена, прокси `/api/*` во фронтенде снят; cookie `auth_token` проверяется дважды — `jwt_authn` двери и повторно `agent-api` (§3.1 п.6); v1.2, 2026-12-02 — canon-check S52: сервис `frontend` (FastAPI + NiceGUI, один worker), серверный прокси `/api/*` — временный шов до S54, cookie непрозрачного id серверной сессии (токен на сервере); v1.1, 2026-12-02 — canon-check S50: rulings R1–R6 внесены: без `token`-события в v1, один общий контейнер на процесс + один прогон (503/Retry-After), принадлежность resume — по `user_id` чекпоинта, швы composition; v1.0 — 2026-12-02, решения владельца D-045; резерв BL-028 сработал стартом веб-контура BL-047)
 - **Требования prd.md:** FR-1, FR-11, FR-14; NFR-1 (p95/TTFT), NFR-7 (смена провайдера конфигом)
 - **Связанные документы:** [BL-028](../../solution/backlog/archive/BL-028-adr-topology-local-first.md)
   (резерв), [BL-047](../../solution/backlog/archive/BL-047-web-entry-gateway-services.md) (вход в
@@ -280,6 +280,10 @@
   identity-заголовки клиента стираются; секреты — `.env`/Vault, не в коде;
   PII в метрики/спаны не идёт (observability §2.2). Docker compose — не
   NetworkPolicy: границу держат сети compose и тесты конфигурации (S54).
+  После cutover S86 (ADR-013 §4a.12/R2) дверь по умолчанию — split:
+  `make infra-split-gateway-up` (обе плоскости, `agent-api` — единственный
+  сервис контура в сети `business`); `infra-gateway-up` остаётся одноплоскостным
+  профилем и при `DB_TOPOLOGY=split` отказывает с подсказкой.
 - SSRF/инъекции: HTTP-вход не расширяет права агента; SQL по-прежнему проходит
   AST-валидатор и read-only роль `agent_ro` (security §3).
 

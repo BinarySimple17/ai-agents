@@ -64,9 +64,9 @@ jobs:
           version: "0.11.24"
           enable-cache: true
 
-      # .env не в git (.gitignore); `make infra-migrate` (--env-file .env) и
-      # интерполяция compose требуют файл (canon-check F6, проверено на uv 0.11.24:
-      # без файла — «error: No environment file found»)
+      # .env не в git (.gitignore); миграции (--env-file .env) и интерполяция
+      # compose требуют файл (canon-check F6). Cutover S86: шаблон — split-карта
+      # (дефолт), поэтому main job идёт на двух PG; single-профиль — ниже.
       - name: Create .env from committed template (test values only)
         run: cp .env.example .env
 
@@ -74,14 +74,15 @@ jobs:
         run: uv sync --frozen
 
       # Healthcheck'и compose: postgres pg_isready, neo4j cypher-shell (bolt),
-      # valkey ping — шаг ждёт реальной готовности всех трёх
-      - name: Start infrastructure (docker compose up --wait)
-        run: docker compose up -d --wait
+      # valkey ping — шаг ждёт реальной готовности всех трёх. Cutover S86: main
+      # job — split (дефолт) — поднимает control + business-PG профилем split.
+      - name: Start infrastructure (split default: control + business PG)
+        run: docker compose --profile split up -d --wait
 
       # Миграции ДО init.sh (ловушка 2). С S73 — две истории (control+business):
-      # make infra-migrate сам выбирает stamp (legacy-том) / upgrade head.
-      - name: Migrate database (two Alembic histories)
-        run: make infra-migrate
+      # в split каждая история идёт на свой инстанс (scripts/migrate-split.sh).
+      - name: Migrate database (two Alembic histories, split)
+        run: make infra-split-migrate
 
       # S81/BL-067 2.6: runtime-каталог читает снимок control plane — без ingest
       # snapshot-путь уходит в fail-closed, а init.sh проверял бы не тот контур.
@@ -98,13 +99,19 @@ jobs:
       # Единый критерий консистентности (feat-001): uv sync --frozen + ruff +
       # lint-imports + pytest + self-test'ы гвардов
       - name: Verify (bash init.sh)
+        # S86/R3: split — явный запрос топологии (строгий режим conftest:
+        # недоступная БД = FAIL, а не skip). Без переменной split из `.env`
+        # считался бы неявным и падение стенда прошло бы зелёным.
+        env:
+          DB_TOPOLOGY: split
         run: bash init.sh
 
-      # S75/R3: split-топология — шаг этой же job (D-035: без второй job и её
-      # overhead). business-PG поднимается профилем split; `.env.split` генерится
-      # из `.env`; тот же subset, что у локального `make check-topologies`.
-      - name: Split topology (business PG 5433, both histories)
-        run: make check-topologies-split
+      # Cutover S86/R3: main job выше — split (дефолт). Здесь — co-located
+      # профиль якорей: `.env.single` генерится scripts/single-env.sh, тот же
+      # subset, что у локального `make check-topologies` single-ноги (D-035:
+      # одна job, без второй с её overhead).
+      - name: Single co-located topology (anchors profile)
+        run: make check-topologies-single
 
   # BL-035: сканер секретов, заявленный security.md, но не существовавший
   # (canon-check F10 S30). gitleaks-action v3.0.0 (node24): на push — скан
