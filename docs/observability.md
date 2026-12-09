@@ -1,6 +1,6 @@
 # Observability — наблюдаемость Text-to-SQL Agent
 
-- **Статус:** Принято v1.21 (2026-12-08 — S84/BL-067 3.2: события `edge_ci.activated|refused` — активация ребра по passing-отчёту и отказ гейта/свежести; payload без значений ключей/SQL/DSN; ADR-013 §4a.10). v1.20 (2026-12-08 — S83/BL-067 3.1: события `edge_ci.run|check|verdict` — прогон CI-гейта активации рёбер; payload без имён таблиц/значений/DSN; ADR-013 §4a.9). v1.19 (2026-12-07 — S82/BL-067 2.7–2.8: события
+- **Статус:** Принято v1.22 (2026-12-09 — S87/BL-104: `source_catalog.probe_error` — fail-open проба отдельно от блокирующего `unavailable`; throttle опроса `/readyz`; console-формат печатает payload-поля события). v1.21 (2026-12-08 — S84/BL-067 3.2: события `edge_ci.activated|refused` — активация ребра по passing-отчёту и отказ гейта/свежести; payload без значений ключей/SQL/DSN; ADR-013 §4a.10). v1.20 (2026-12-08 — S83/BL-067 3.1: события `edge_ci.run|check|verdict` — прогон CI-гейта активации рёбер; payload без имён таблиц/значений/DSN; ADR-013 §4a.9). v1.19 (2026-12-07 — S82/BL-067 2.7–2.8: события
   `source_catalog.stale|incomplete|reconciled|unavailable|refused`; счётчик
   `agent_source_catalog_events_total{event, reason}` (включая cache hit/miss S81);
   панель `Agent overview` и алерт `AgentSourceCatalogNotReady`; `/readyz` — поле
@@ -164,9 +164,14 @@ CLI); логи uvicorn идут в тот же root-handler (uvicorn запус�
   `verdict`, `classes` (имена классов и счётчики, не таблицы); `source_catalog.stale`
   — WARNING, `reason=age|revision_mismatch`, `age_s`; `source_catalog.incomplete` —
   WARNING, блокирующие классы; `source_catalog.unavailable` — WARNING, сбой чтения
-  снимка/заголовка (fail-closed); `source_catalog.refused` — WARNING, прогон отклонён
+  снимка/заголовка (fail-closed); `source_catalog.probe_error` — WARNING, сбой самой
+  живой пробы (UNKNOWN, fail-open — прогоны идут, поэтому в алерт «каталог не готов»
+  не входит, S87/BL-104); `source_catalog.refused` — WARNING, прогон отклонён
   гейтом (`reason`). События идут по смене вердикта, не каждый цикл; имён таблиц,
   DSN, SQL и текстов исключений в payload нет; вне прогона — спана нет (ADR-013 §4a.8).
+  Повторный опрос `/readyz` при блокирующем вердикте ограничен окном throttle
+  (`PROBE_THROTTLE_S`, 10 s): в окне отдаётся последний вердикт без пробы, тот же
+  механизм перепроверяет `snapshot_blocked()` после внешнего ingest (BL-104(1)/(2)).
 - **CI-гейт активации рёбер (S83/BL-067 3.1):** `edge_ci.run` — итог прогона
   (`counts` по вердиктам, `dry_run`); `edge_ci.check` — факт одной проверки ребра
   (`edge_id`, `check`, `status`, `code`); `edge_ci.verdict` — итог ребра
@@ -298,7 +303,8 @@ best-effort — сбой приёмника не рвёт запрос). Сбо�
 | `source_catalog.reconciled` | verdict, classes | Ingest снимка (S82/BL-067 2.7, R7): вердикт reconciliation и счётчики классов на каждый скоуп; событие пишет ingest-процесс (JSON-лог), без имён таблиц/DSN; константа — EVENT_SOURCE_CATALOG_RECONCILED |
 | `source_catalog.stale` | status, reason, age_s | `SourceFreshnessMonitor` (S82/R1/R7): возраст или живая ревизия — WARNING при смене вердикта; payload без имён таблиц; константа — EVENT_SOURCE_CATALOG_STALE |
 | `source_catalog.incomplete` | status, reason, classes | `SourceFreshnessMonitor` (S82/R5/R7): блокирующие классы reconciliation, реестр не вложен или более новый `incomplete` — WARNING; константа — EVENT_SOURCE_CATALOG_INCOMPLETE |
-| `source_catalog.unavailable` | status, reason | Ingest/монитор (S82/R7): сбой интроспекции на ingest или живой пробы (UNKNOWN, `probe_error`); fail-open для пробы, fail-closed для чтения снимка; без sqlstate/DSN; константа — EVENT_SOURCE_CATALOG_UNAVAILABLE |
+| `source_catalog.unavailable` | status, reason | Ingest/гейт (S82/R7; S87/BL-104): fail-closed сбой чтения снимка/заголовка или интроспекции на ingest — прогон блокируется; без sqlstate/DSN; константа — EVENT_SOURCE_CATALOG_UNAVAILABLE |
+| `source_catalog.probe_error` | status, reason | `SourceFreshnessMonitor` (S87/BL-104(3)): сбой самой живой пробы — UNKNOWN, fail-open (прогоны идут); отдельное событие, чтобы алерт `AgentSourceCatalogNotReady` не ловил fail-open; константа — EVENT_SOURCE_CATALOG_PROBE_ERROR |
 | `source_catalog.refused` | status, reason, age_s | Гейт composition (S82/R3/R7): прогон отклонён до слота/LLM/SQL — WARNING, `message` пользователю фиксированный (S9); константа — EVENT_SOURCE_CATALOG_REFUSED |
 | `source_catalog.cache_hit` | catalog_revision, tables_count, fresh_tables_count | `SnapshotCatalogCache` (S81/BL-067 2.6, R6): все запрошенные таблицы обслужены из A-lite без чтения колонок снимка (ревизия проверена control-запросом); payload без DSN/текстов исключений; константа — EVENT_SOURCE_CATALOG_CACHE_HIT |
 | `source_catalog.cache_miss` | catalog_revision, tables_count, fresh_tables_count, reason | `SnapshotCatalogCache` (S81/BL-067 2.6, R6): заполнение из снимка; `reason=new` — кэша не было, `revision_change` — смена ревизии, `partial` — новые таблицы при той же ревизии (негативного кэша нет — отсутствие не запоминается); константа — EVENT_SOURCE_CATALOG_CACHE_MISS |

@@ -12,6 +12,7 @@ from tests.unit.fakes import RecordingTracer
 from text_to_sql_agent.application.ports.permission_store import SourceDeclaration
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_SOURCE_CATALOG_INCOMPLETE,
+    EVENT_SOURCE_CATALOG_PROBE_ERROR,
     EVENT_SOURCE_CATALOG_REFUSED,
     EVENT_SOURCE_CATALOG_STALE,
     EVENT_SOURCE_CATALOG_UNAVAILABLE,
@@ -297,6 +298,20 @@ def test_monitor_incomplete_and_unavailable_events() -> None:
     assert tracer.events[0].payload["classes"] == {"declared_without_select": 2}
 
 
+def test_readyz_recheck_is_throttled() -> None:
+    """BL-104(1): в окне throttle проба не повторяется, отдаётся последний вердикт."""
+    tracer = RecordingTracer()
+    probe = _SequenceProbe(
+        [SourceFreshnessReport(status=SourceFreshnessStatus.STALE, reason=REASON_AGE)]
+    )
+    monitor = SourceFreshnessMonitor(probe, tracer, interval_s=60, probe_throttle_s=60)
+    first = monitor.refresh_throttled()
+    second = monitor.refresh_throttled()
+    assert first is not None and second is not None
+    assert probe.calls == 1, "в окне throttle второй пробы быть не должно"
+    assert second.blocks_run() is True
+
+
 def test_monitor_probe_failure_is_unknown_warning() -> None:
     tracer = RecordingTracer()
     report = SourceFreshnessReport(
@@ -307,5 +322,6 @@ def test_monitor_probe_failure_is_unknown_warning() -> None:
     monitor = SourceFreshnessMonitor(_SequenceProbe([report]), tracer, interval_s=60)
     monitor.refresh()
     assert monitor.blocks_run() is False
-    assert [trace.event for trace in tracer.events] == [EVENT_SOURCE_CATALOG_UNAVAILABLE]
+    # BL-104(3): fail-open UNKNOWN — отдельное событие, не «каталог не готов».
+    assert [trace.event for trace in tracer.events] == [EVENT_SOURCE_CATALOG_PROBE_ERROR]
     assert tracer.events[0].payload[PAYLOAD_REASON] == REASON_PROBE_ERROR

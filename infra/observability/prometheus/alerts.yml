@@ -96,6 +96,9 @@ groups:
         # §4: каталог источника stale/incomplete/unavailable/refused — причина.
         # Событие эмитится на смену вердикта, поэтому окно покрывает интервал
         # пробы (30 мин); устойчивое состояние смотрится в /readyz.
+        # S87/BL-104(3): fail-open `source_catalog.probe_error` (UNKNOWN, прогоны
+        # идут) сюда НЕ входит — иначе алерт «не готов» шумел бы при живом сервисе;
+        # сбой самой пробы виден отдельной серией event="source_catalog.probe_error".
         expr: |
           increase(
             agent_source_catalog_events_total{
