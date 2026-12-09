@@ -1,6 +1,6 @@
 # BL-108 — Unit-гейт CI-топологии: удаление `DB_TOPOLOGY=split` из шага `init.sh` пройдёт зелёным
 
-- **Статус:** открыт
+- **Статус:** закрыт (2026-12-09, S87: unit-гейт `test_ci_init_step_requests_split_topology_explicitly`; попутно — ci.yml был невалидным YAML)
 - **Дата:** 2026-12-09
 - **Сессия-источник:** S86 (scoped re-review, остаточный Minor)
 - **Приоритет:** P2
@@ -29,3 +29,15 @@ workflow.
 ## Evidence S86
 
 - Первое ревью S86 — Important I4; фикс `c992516`; scoped re-review — остаточный Minor.
+
+## Закрытие
+
+S87: тест `test_ci_init_step_requests_split_topology_explicitly`
+(`src/tests/unit/test_compose_split.py`) парсит `.github/workflows/ci.yml` и требует
+`env.DB_TOPOLOGY == "split"` у единственного шага `bash init.sh`. Bite проверен дважды:
+без `env`-строки тест красный, после возврата — зелёный.
+
+Побочная находка: yaml-парсинг выявил, что workflow был **невалидным YAML** —
+`name: Start infrastructure (split default: control + business PG)` (строка 79)
+содержал `: ` внутри незакавыченного скаляра; GitHub Actions отклонил бы файл целиком,
+и гейт R3 не работал бы даже формально. Имя шага закавычено тем же коммитом.
