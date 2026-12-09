@@ -2,7 +2,7 @@
 
 - **Статус:** Принято v1.22 (2026-12-09 — S87/BL-104: `source_catalog.probe_error` — fail-open проба отдельно от блокирующего `unavailable`; throttle опроса `/readyz`; console-формат печатает payload-поля события). v1.21 (2026-12-08 — S84/BL-067 3.2: события `edge_ci.activated|refused` — активация ребра по passing-отчёту и отказ гейта/свежести; payload без значений ключей/SQL/DSN; ADR-013 §4a.10). v1.20 (2026-12-08 — S83/BL-067 3.1: события `edge_ci.run|check|verdict` — прогон CI-гейта активации рёбер; payload без имён таблиц/значений/DSN; ADR-013 §4a.9). v1.19 (2026-12-07 — S82/BL-067 2.7–2.8: события
   `source_catalog.stale|incomplete|reconciled|unavailable|refused`; счётчик
-  `agent_source_catalog_events_total{event, reason}` (включая cache hit/miss S81);
+  `agent_source_catalog_events_total{event, reason}` (включая cache hit/miss S81 и `event="source_catalog.probe_error"` S87);
   панель `Agent overview` и алерт `AgentSourceCatalogNotReady`; `/readyz` — поле
   `source_catalog`, блокирующий вердикт → 503; ADR-013 §4a.8). v1.18 (2026-12-07 — S81/BL-067 2.6: `catalog.revision` —
   ревизия текущего снимка (`SnapshotCatalogCache`, control plane под planner-DSN),

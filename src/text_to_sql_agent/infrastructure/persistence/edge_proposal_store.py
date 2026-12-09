@@ -18,6 +18,10 @@ from text_to_sql_agent.application.ports.sql_executor import CONNECT_TIMEOUT_S
 from text_to_sql_agent.domain.entities import RunContext
 from text_to_sql_agent.infrastructure.errors import shorten_message
 
+# Приватность сэмпла вопроса (ADR-006 §4.4): политика отдельная от диагностики
+# стыков, хотя значение совпадает — менять по требованиям сэмпла (review S87 M4).
+_QUESTION_SAMPLE_MAX_CHARS = 300
+
 _INSERT_SQL = """
 INSERT INTO agent_edge_proposals (left_table, right_table, question_sample)
 VALUES (%s, %s, %s)
@@ -41,7 +45,7 @@ class PgEdgeProposalStore:
         del ctx  # identity владельца очереди — planner-канал; trace_id — V4 (FSM-трейсинг)
         if not left_table or not right_table:
             raise ValueError("left_table/right_table обязательны")
-        sample = shorten_message(question_sample)
+        sample = shorten_message(question_sample, max_chars=_QUESTION_SAMPLE_MAX_CHARS)
         if not sample:
             raise ValueError("question_sample пуст (нормализация whitespace)")
         try:
