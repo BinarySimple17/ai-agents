@@ -73,7 +73,7 @@ from text_to_sql_agent.application.ports.vector_store import (
     VectorStoreError,
 )
 from text_to_sql_agent.domain.entities import RunContext
-from text_to_sql_agent.infrastructure.memory.errors import shorten_error_message
+from text_to_sql_agent.infrastructure.errors import shorten_message
 from text_to_sql_agent.infrastructure.memory.lexical_entities import matches_glossary_content
 from text_to_sql_agent.infrastructure.memory.text_normalizer import normalize_text
 
@@ -334,7 +334,7 @@ class PgVectorStore:
                 ).fetchall()
         except psycopg.Error as exc:
             raise VectorStoreError(
-                f"векторная память недоступна: {shorten_error_message(str(exc))}"
+                f"векторная память недоступна: {shorten_message(str(exc))}"
             ) from exc
         dense_docs = [_doc_from_row(row) for row in dense_rows]
         fts_docs = [_doc_from_row(row) for row in fts_rows]
@@ -405,6 +405,6 @@ class PgVectorStore:
                     cursor.execute(_DELETE_STALE_SQL, (namespaces, source_refs))
         except psycopg.Error as exc:
             raise VectorStoreError(
-                f"запись в векторную память не удалась: {shorten_error_message(str(exc))}"
+                f"запись в векторную память не удалась: {shorten_message(str(exc))}"
             ) from exc
         return len(documents)

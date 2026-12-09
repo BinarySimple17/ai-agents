@@ -25,8 +25,8 @@ import pytest
 from text_to_sql_agent.application.ports.vector_store import DocKind, KnowledgeDocument
 from text_to_sql_agent.config.settings import load_settings
 from text_to_sql_agent.domain.entities import RunContext
-from text_to_sql_agent.infrastructure.memory.knowledge_sources import business_tables_from_catalog
 from text_to_sql_agent.infrastructure.memory.pgvector_store import PgVectorStore
+from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
 
 _REF_PREFIX = "it-vector:"
 _DIM = 1024
@@ -130,7 +130,7 @@ def _cleanup(dsn: str) -> None:
 def store(postgres_available) -> PgVectorStore:
     settings = load_settings()
     return PgVectorStore(
-        settings.agent_planner_dsn,
+        settings.agent_planner_dsn.get_secret_value(),
         write_dsn=settings.postgres_dsn.get_secret_value(),
     )
 
@@ -198,7 +198,7 @@ def test_denied_table_never_surfaces_even_with_exact_match(seeded) -> None:
     # иначе живой корпус чужой модели (другой эмбеддер) меняет RRF-ранги теста.
     settings = load_settings()
     isolated = PgVectorStore(
-        settings.agent_planner_dsn,
+        settings.agent_planner_dsn.get_secret_value(),
         expected_model_version=_MODEL,
     )
     analyst_docs = isolated.search("премии bonuses", V_BONUSES, ctx=CTX_ANALYST, top_k=50)
@@ -218,7 +218,9 @@ def test_lexical_leg_surfaces_named_entity_first(seeded) -> None:
     кураторской строкой `Синонимы:` — поднимает документ на первое место.
     """
     settings = load_settings()
-    isolated = PgVectorStore(settings.agent_planner_dsn, expected_model_version=_MODEL)
+    isolated = PgVectorStore(
+        settings.agent_planner_dsn.get_secret_value(), expected_model_version=_MODEL
+    )
     docs = isolated.search(
         "Сколько единиц товаров купили клиенты из Германии?",
         V_ORDERS,
@@ -232,7 +234,9 @@ def test_lexical_leg_surfaces_named_entity_first(seeded) -> None:
 def test_lexical_leg_respects_rights_no_signal(seeded) -> None:
     """S61/R2: сущность вне прав сигнала не даёт — документа нет в выдаче (ACL)."""
     settings = load_settings()
-    isolated = PgVectorStore(settings.agent_planner_dsn, expected_model_version=_MODEL)
+    isolated = PgVectorStore(
+        settings.agent_planner_dsn.get_secret_value(), expected_model_version=_MODEL
+    )
     docs = isolated.search(
         "Сколько единиц товаров купили клиенты из Германии?",
         V_ORDERS,
@@ -354,7 +358,11 @@ def test_real_corpus_leaks_no_tables_outside_rights(store) -> None:
     BL-009 M1: список бизнес-таблиц — из каталога agent_data_sources (SoT)."""
     settings = load_settings()
     service_dsn = settings.postgres_dsn.get_secret_value()
-    business_tables = business_tables_from_catalog(service_dsn)
+    # BL-099(1): тот же reader, что у production (`allowlist_provider`
+    # композита) — второго способа читать реестр больше нет.
+    business_tables = tuple(
+        sorted(PgPermissionStore(settings.agent_planner_dsn.get_secret_value()).data_catalog())
+    )
     with psycopg.connect(service_dsn) as conn:
         # Guard — по корпусу ТЕКУЩЕЙ модели (тот же фильтр, что у search, BL-009 M3):
         # строки чужого model_version ('synthetic' сиды тестов) не обязывают тест

@@ -156,9 +156,14 @@ def _settings(tmp_path: Path) -> Settings:
         model_strong_price_in=0.0,
         model_strong_price_out=0.0,
         embedding_model="embed-1",
-        postgres_dsn=SecretStr("postgresql://u:p@127.0.0.1:5432/db"),
-        agent_ro_dsn=SecretStr("postgresql://u:p@127.0.0.1:5432/db"),
-        agent_trace_dsn=SecretStr("postgresql://u:p@127.0.0.1:5432/db"),
+        postgres_dsn=SecretStr("postgresql://postgres:p@127.0.0.1:5432/db"),
+        db_topology="single",  # S86: фикстура co-located (дефолт приложения — split)
+        agent_ro_dsn=SecretStr("postgresql://agent_ro:p@127.0.0.1:5432/db"),
+        agent_planner_dsn=SecretStr("postgresql://agent_planner:p@127.0.0.1:5432/db"),
+        agent_trace_dsn=SecretStr("postgresql://agent_trace:p@127.0.0.1:5432/db"),
+        agent_analytics_dsn=SecretStr(""),
+        auth_owner_dsn=SecretStr(""),
+        registry_writer_dsn=SecretStr(""),
         valkey_url="redis://127.0.0.1:6379/0",
         neo4j_uri="bolt://127.0.0.1:7687",
         neo4j_user="neo4j",
@@ -347,7 +352,18 @@ def test_compose_networks_and_xff_trust() -> None:
     assert set(services["envoy"]["networks"]) == {"internal", "edge"}
     assert set(services["frontend"]["networks"]) == {"internal"}
     assert set(services["auth"]["networks"]) == {"internal", "default"}
-    assert set(services["agent-api"]["networks"]) == {"internal", "default", "telemetry"}
+    assert set(services["agent-api"]["networks"]) == {
+        "internal",
+        "default",
+        "telemetry",
+        "business",
+    }
+    # S75/R2: data plane — отдельная сеть; клиент business-PG только agent-api,
+    # auth (владелец схемы auth) сетевого доступа к бизнес-БД не имеет.
+    assert set(services["business-postgres"]["networks"]) == {"business"}
+    assert "business" not in services["auth"]["networks"]
+    assert "business" not in services["frontend"]["networks"]
+    assert "business" not in services["envoy"]["networks"]
 
     internal_ip = services["envoy"]["networks"]["internal"]["ipv4_address"]
     assert services["auth"]["environment"]["FORWARDED_ALLOW_IPS"] == internal_ip

@@ -12,9 +12,16 @@
 
 from pathlib import Path
 from typing import Literal
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator
+from pydantic import (
+    Field,
+    SecretStr,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Дефолт пустого LLM_BASE_URL (решение владельца D-020): локальный OpenAI-совместимый
@@ -23,6 +30,69 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # 2026-11-18). Хост — 127.0.0.1, НЕ localhost: тот же Windows-овощ, что в DSN-правиле
 # S02 — IPv6 ::1 резолвится первым и молча дропается (+60s на коннект).
 LOCAL_LLM_BASE_URL = "http://127.0.0.1:1234/v1"
+
+# Верхний предел bound'а пробы capability-check = канон SQL-канала
+# (`application.ports.sql_executor.STATEMENT_TIMEOUT_S`, 30 s): проба не может
+# ждать дольше обычного statement. Копия, а не импорт — config не зависит от
+# application (границы слоёв S30); равенство пинит unit-тест BL-097(3).
+CAPABILITY_TIMEOUT_MAX_S = 30
+
+# libpq-порт по умолчанию: DSN без явного порта — тот же инстанс, что с 5432.
+# Ключ endpoint в валидаторе топологии (BL-067 1.1; ADR-013 §4a.1).
+DEFAULT_POSTGRES_PORT = 5432
+
+# Каналы карты DSN (ADR-013 §4; security §2.2). Control plane — сервисный
+# владелец, права/каталог, трейс, аналитика отчёта и auth; data plane —
+# единственный канал исполнения пользовательского SQL (`agent_ro`).
+CONTROL_DSN_FIELDS = (
+    "postgres_dsn",
+    "agent_planner_dsn",
+    "agent_trace_dsn",
+    "agent_analytics_dsn",
+    "auth_owner_dsn",
+    # S84/BL-067 3.2 (ADR-013 §4a.10, R3): канал владельца реестра рёбер —
+    # только операторская команда активации; в control plane, не в runtime.
+    "registry_writer_dsn",
+)
+DATA_DSN_FIELD = "agent_ro_dsn"
+# CI-пробы активации рёбер (S83/BL-067 3.1; ADR-013 §4a.9, R3): отдельная
+# read-only роль agent_ci_probe того же data plane. Опциональный канал: пусто ⇒
+# гейт не собирается (CLI отказывает), остальной контур работает на старом .env.
+# Плоскость канала сверяется с исполнителем в composition/edge_ci при сборке гейта.
+PROBE_DSN_FIELD = "agent_ci_dsn"
+DATA_PLANE_DSN_FIELDS = (DATA_DSN_FIELD, PROBE_DSN_FIELD)
+# Пустой обязательный DSN — отказ старта (не дефолт с секретом, S00 правило 4).
+REQUIRED_DSN_FIELDS = frozenset(
+    {"postgres_dsn", "agent_ro_dsn", "agent_planner_dsn", "agent_trace_dsn"}
+)
+
+
+def _dsn_endpoint(raw: str, field_name: str) -> tuple[tuple[str, int, str], str]:
+    """``(host, port, db)`` и учётка DSN для проверки топологии (только чтение URL).
+
+    DSN не конструируется и не нормализуется (ADR-013 §4a.1: различия топологий —
+    исключительно карта DSN). Порт входит в ключ: split-стенд делит тот же host,
+    различаясь портом (5433). ``ValueError`` от ``urlsplit``/``.port``
+    перевыбрасывается без текста stdlib — при неэкранированном ``#``/``@`` в
+    пароле он содержит фрагмент секрета (canon-check S72 R2).
+    """
+    try:
+        parts = urlsplit(raw)
+        hostname = parts.hostname
+        port = parts.port or DEFAULT_POSTGRES_PORT
+        user = parts.username
+    except ValueError:
+        raise ValueError(
+            f"{field_name}: DSN не разобран как URL (проверьте percent-encoding пароля)"
+        ) from None
+    database = parts.path.lstrip("/")
+    if not hostname:
+        raise ValueError(f"{field_name}: DSN без host")
+    if not user:
+        raise ValueError(f"{field_name}: DSN без учётной записи канала")
+    if not database:
+        raise ValueError(f"{field_name}: DSN без имени БД")
+    return (hostname.lower(), port, database), user
 
 
 def _parse_secret_pairs(raw: SecretStr, env_name: str) -> dict[str, str]:
@@ -121,6 +191,16 @@ class Settings(BaseSettings):
                 "llm_api_key содержит управляющие символы — не годится для заголовка Authorization"
             )
         return SecretStr(raw)
+
+    @field_validator("world_schema")
+    @classmethod
+    def _world_schema_normalized(cls, value: str) -> str:
+        # SQL-идентификатор сравнивается без регистра (sqlglot приводит имена к lower);
+        # пустое значение — опечатка конфигурации, а не «схема по умолчанию».
+        normalized = value.strip().lower()
+        if not normalized:
+            raise ValueError("world_schema не должен быть пустым")
+        return normalized
 
     @field_validator("llm_reasoning_effort")
     @classmethod
@@ -281,11 +361,92 @@ class Settings(BaseSettings):
     embedding_base_url: str = ""
     embedding_model: str
 
-    # --- PostgreSQL (DSN'ы двух каналов — security.md §2.2; пароль внутри — SecretStr) ---
+    # --- Схема мира агента (BL-067 волна 0, п. 0.1; ADR-005 §4) ---
+    # Единственный источник имени схемы: домен env не читает — валидатор и адаптеры
+    # получают значение аргументом через composition. Дефолт `public` — контракт мира
+    # агента (domain.sql_validation.PUBLIC_SCHEMA). Непубличное значение до волны,
+    # которая квалифицирует исполнителя (search_path/квалификация таблиц), отвергается
+    # сборкой composition (canon-check S70: иначе валидация проверит X.t, а исполнится
+    # public.t — расхождение мира прав и мира исполнения).
+    world_schema: str = "public"
+
+    # --- PostgreSQL: карта DSN (BL-067 1.1; ADR-013 §4/§4a; security §2.2) ---
+    # Каждый канал — явный DSN (`SecretStr`: внутри пароль), без сборки из другого
+    # DSN и подстановки логина/пароля. После split `agent_ro` указывает на
+    # business-PG, control-каналы — на control-PG; кодовые пути общие (§4a.1).
     postgres_dsn: SecretStr
     agent_ro_dsn: SecretStr
+    # CI-пробы активации рёбер (S83, R3): роль agent_ci_probe того же data plane —
+    # пробы читают данные вне пользовательского запроса, подмена scope agent_ro
+    # недопустима. Пусто ⇒ CLI гейта отказывает до соединений (опционально до S84).
+    agent_ci_dsn: SecretStr = SecretStr("")
+    agent_planner_dsn: SecretStr
     agent_trace_dsn: SecretStr
+    # Пусто ⇒ аналитический канал отчёта eval не собран (S55: eval-раннер требует
+    # читателя явно; остальной контур работает).
+    agent_analytics_dsn: SecretStr = SecretStr("")
+    # Реальная точка подключения сервиса auth (S53); пусто ⇒ auth не стартует
+    # (fail-fast в composition/auth_runtime — проверка по DSN).
+    auth_owner_dsn: SecretStr = SecretStr("")
+    # Канал владельца реестра рёбер (S84/BL-067 3.2; ADR-013 §4a.10, R3): только
+    # операторская команда активации `make activate-edge` — в runtime агента и
+    # контейнеры не передаётся (контейнерного DSN нет). Пусто ⇒ команда активации
+    # отказывает до соединения (fail-fast в composition), остальной контур живёт.
+    # Плоскость — control: endpoint и уникальность учётки проверяет общий валидатор.
+    registry_writer_dsn: SecretStr = SecretStr("")
+    # Cutover S86 (D-054, ADR-013 §4a.12): дефолт — split (control-PG + business-PG),
+    # различия только в карте DSN. single (co-located, обе истории на одном PG) —
+    # явный профиль якорей ДЗ и однотопологического прогона (`.env.single`).
+    db_topology: Literal["single", "split"] = "split"
     valkey_url: str
+
+    # --- Capability-check источника (S76/BL-067 1.5; ADR-013 §4.4, R7) ---
+    # Проба рубежа 5 на data-канале (`agent_ro`) при старте и периодически.
+    # Выключение — явный opt-out для стендов без внешнего источника; в проде
+    # True: иначе дрейф role-default/GRANT остаётся тихим (onboarding-kit §2).
+    capability_check_enabled: bool = True
+    # Период: 1800 s (30 мин) — дрейф role-default/GRANT это человеческое
+    # изменение, минутная точность не нужна и даёт лишние соединения
+    # planner/data; нижний предел 10 s защищает от случайного нуля и шторма
+    # проб (R2 canon-check S76; решение владельца 2026-12-07).
+    capability_check_interval_s: int = Field(default=1800, ge=10)
+    # Предел самой пробы (statement_timeout её сессии), не канон SQL-канала:
+    # 5 s < 30 s (`STATEMENT_TIMEOUT_S`) — проба дешевле запроса и не держит
+    # `close()` дольше connect_timeout (R5).
+    capability_check_timeout_s: float = Field(default=5.0, gt=0, le=CAPABILITY_TIMEOUT_MAX_S)
+
+    # --- CI-гейт активации рёбер (S83/BL-067 3.1; ADR-013 §4a.9, R8/R9) ---
+    # Предел строк одной таблицы в пробах: выше — cost_guard_refused (error),
+    # полный скан без предела не запускается. 200 000 — демо-масштаб с запасом
+    # под внешний источник. Верхняя граница 1 000 000 (S84/R4): bounded-count
+    # стоит O(cap) при любом размере, но конфиг не должен превращать пробу в
+    # полный скан; `reltuples` — информативная оценка, не условие запуска (W6).
+    edge_ci_max_scan_rows: int = Field(default=200_000, ge=1, le=1_000_000)
+    # Детерминированная выборка ключей для value-overlap (порядок ORDER BY, не
+    # случайный sample): 1000 значений достаточно для «пересечение не пусто»;
+    # наружу уходит только пара целых sampled/matched (PII-инвариант R9).
+    edge_ci_overlap_rows: int = Field(default=1000, ge=1)
+    # Предел одной пробы (SET LOCAL statement_timeout): 5 s < 30 s SQL-канала —
+    # тот же довод, что у capability_check_timeout_s (R5 S76).
+    edge_ci_probe_timeout_s: float = Field(default=5.0, gt=0, le=30)
+    # Предел draft-рёбер на прогон без EDGE (S84/R4, cost-guard): каждое ребро —
+    # ~11 проб на источнике; 50 — демо-масштаб с запасом (draft на стенде ≤ 10),
+    # верх 500 — больший набор не «прогон», а миграция реестра: частями с EDGE.
+    edge_ci_max_edges_per_run: int = Field(default=50, ge=1, le=500)
+    # Предел open-кандидатов на прогон `--fk-candidates` (S90/R5, cost-guard):
+    # кандидат — 2 пробы (overlap + join) после bounded-count, дешевле ребра;
+    # 100 — демо-очередь с запасом, верх 1000 — больший набор закрывают
+    # решениями владельца, а не одним прогоном (отдельный предел от рёбер:
+    # перегружать `EDGE_CI_MAX_EDGES_PER_RUN` нельзя — R5 canon-check S90).
+    edge_ci_max_candidates_per_run: int = Field(default=100, ge=1, le=1000)
+
+    # --- Свежесть снимка каталога источника (S82/BL-067 2.7–2.8; ADR-013 §4a.8, R4) ---
+    # Снимок старше порога — pre-flight отказ до LLM/SQL (не «продолжим на старом»,
+    # ADR-013 §4.3/R5). 86400 s (24 ч) — ритм ручного ingest на демо/eval-стенде;
+    # низ 600 s (10 мин) — не меньше цепочки ingest → index → smoke/eval, иначе
+    # гейт ломает штатный прогон; верх 604800 s (7 сут) — большее значение равно
+    # отключению гейта конфигом (R4 canon-check S82, решение владельца 2026-12-07).
+    source_snapshot_max_age_s: int = Field(default=86400, ge=600, le=604800)
 
     # --- Neo4j (граф связей, ADR-003) ---
     neo4j_uri: str
@@ -293,12 +454,15 @@ class Settings(BaseSettings):
     neo4j_password: SecretStr
 
     # --- Пароли ролей БД (создаёт миграция S02; соединения — S13/S15; FIX-007) ---
+    # Приложением не читаются (с BL-067 1.1 каждый DSN — явный): нужны Alembic
+    # (`os.environ` в миграциях ролей/GRANT) и compose (`x-app-env` собирает DSN).
+    # Оставлены обязательными — .env.example ведёт их как единый источник ролей.
     agent_ro_password: SecretStr
     agent_planner_password: SecretStr
     agent_trace_password: SecretStr
     registry_writer_password: SecretStr
-    # Аналитическая роль представлений (S49/0013, S55/0015): пароль уже в .env;
-    # DSN собирается свойством (один источник с AGENT_ANALYTICS_PASSWORD).
+    # Аналитическая роль представлений (S49/0013, S55/0015): пароль роли читает
+    # миграция как env; канал отчёта включается непустым AGENT_ANALYTICS_DSN.
     # Пусто — eval-раннер не собирает DB-канал отчёта (метрики трейса недоступны).
     agent_analytics_password: SecretStr = SecretStr("")
 
@@ -347,52 +511,70 @@ class Settings(BaseSettings):
     # документированный локальный fallback compose.
     grafana_admin_password: SecretStr = SecretStr("")
 
-    @property
-    def agent_analytics_dsn(self) -> str:
-        """DSN аналитического слоя (S55/feat-032): учётка POSTGRES_DSN →
-        agent_analytics/AGENT_ANALYTICS_PASSWORD.
+    @model_validator(mode="after")
+    def _dsn_map_is_consistent(self) -> "Settings":
+        """Карта DSN согласована с топологией (BL-067 1.1; ADR-013 §4a.1).
 
-        Роль читает только представления `v_metrics_*`/`v_eval_runs` (миграции
-        0013/0015); базовая `query_trace` ей не выдана (security §2.2). Пустой
-        пароль → пустая строка (канал отчёта не собран). Возвращает str с
-        паролем — не логировать/repr-ить (правило секретов модуля).
+        ``single``: все непустые каналы — один endpoint ``(host, port, db)``;
+        ``split``: control-группа равна между собой, ``agent_ro`` — на отдельном
+        data plane (R9: один инстанс, роли различаются DSN; канал каталога удалён
+        S81/R3 — интроспекция под ролью исполнителя). Опциональный
+        ``agent_ci_dsn`` (S83) разбирается и участвует в проверке уникальности
+        учёток; плоскость канала проб сверяет composition/edge_ci при сборке
+        гейта — он нужен одному потребителю и не должен ломать герметичные тесты.
+        Учётные записи непустых каналов попарно различны в рамках endpoint'а:
+        одно имя роли на двух инстансах (planner control/business) легально —
+        иначе канал прав или трейса тихо получил бы чужие привилегии (S72 R2).
         """
-        password = self.agent_analytics_password.get_secret_value().strip()
-        if not password:
-            return ""
-        parts = urlsplit(self.postgres_dsn.get_secret_value())
-        password = quote(password, safe="")
-        netloc = f"agent_analytics:{password}@{parts.netloc.rpartition('@')[2]}"
-        return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+        endpoints: dict[str, tuple[str, int, str]] = {}
+        accounts: dict[str, str] = {}
+        for name in (*CONTROL_DSN_FIELDS, *DATA_PLANE_DSN_FIELDS):
+            raw = getattr(self, name).get_secret_value().strip()
+            if not raw:
+                if name in REQUIRED_DSN_FIELDS:
+                    raise ValueError(f"{name}: обязательный DSN не задан")
+                continue
+            endpoints[name], accounts[name] = _dsn_endpoint(raw, name)
 
-    @property
-    def agent_planner_dsn(self) -> str:
-        """DSN канала retrieval (ruling W1 ARCH-GATE S06): учётка POSTGRES_DSN →
-        agent_planner/AGENT_PLANNER_PASSWORD.
+        control_names = [name for name in CONTROL_DSN_FIELDS if name in endpoints]
+        control_endpoint = endpoints[control_names[0]]
+        for name in control_names[1:]:
+            if endpoints[name] != control_endpoint:
+                raise ValueError(
+                    f"карта DSN: control-каналы {control_names[0]} и {name} "
+                    "указывают на разные endpoint'ы (host, port, db) — "
+                    "control plane должен быть одним инстансом (ADR-013 §4.1)"
+                )
+        # Плоскость определяет канал исполнителя; опциональный канал проб
+        # (`agent_ci_dsn`) сверяется с ним в composition/edge_ci при сборке гейта:
+        # он не нужен остальному контуру и не должен ломать герметичные Settings-тесты.
+        data_endpoint = endpoints[DATA_DSN_FIELD]
+        data_label = DATA_DSN_FIELD
+        if self.db_topology == "single":
+            if data_endpoint != control_endpoint:
+                raise ValueError(
+                    f"DB_TOPOLOGY=single: {data_label} и control-каналы "
+                    "указывают на разные endpoint'ы (host, port, db) — "
+                    "для двух PG задайте DB_TOPOLOGY=split (S75)"
+                )
+        elif data_endpoint == control_endpoint:
+            raise ValueError(
+                f"DB_TOPOLOGY=split: {data_label} совпадает с control-каналами "
+                "по endpoint'у (host, port, db) — data plane должен быть отдельным "
+                "инстансом (ADR-013 §4a.1)"
+            )
 
-        c4-l2 v1.8: «пул agent_planner: retrieval, настройки, EXPLAIN» — не
-        сервисный DSN и не agent_ro (роль чтения прав). Пароль хранится отдельно
-        (SecretStr), в DSN — только подстановка; спецсимволы URL-экранируются.
-        Возвращает str с паролем внутри (DSN-строка для psycopg.connect) — не
-        логировать/repr-ить: правило секретов модуля (ревью S06 Minor-8).
-        """
-        parts = urlsplit(self.postgres_dsn.get_secret_value())
-        password = quote(self.agent_planner_password.get_secret_value(), safe="")
-        netloc = f"agent_planner:{password}@{parts.netloc.rpartition('@')[2]}"
-        return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+        seen: dict[tuple[tuple[str, int, str], str], str] = {}
+        for name, account in accounts.items():
+            key = (endpoints[name], account)
+            if key in seen:
+                raise ValueError(
+                    f"карта DSN: учётная запись '{account}' используется каналами "
+                    f"{seen[key]} и {name} на одном endpoint'е — у каждого канала своя роль"
+                )
+            seen[key] = name
 
-    @property
-    def auth_owner_dsn(self) -> str:
-        """DSN сервиса auth: учётка POSTGRES_DSN → auth_owner/AUTH_OWNER_PASSWORD.
-
-        Отдельная роль-владелец схемы `auth` (ADR-005: агент не прикасается к
-        паролям; миграция 0014). Пароль — SecretStr, в DSN только подстановка;
-        спецсимволы URL-экранируются. Возвращает str с паролем — не логировать.
-        """
-        parts = urlsplit(self.postgres_dsn.get_secret_value())
-        password = quote(self.auth_owner_password.get_secret_value(), safe="")
-        netloc = f"auth_owner:{password}@{parts.netloc.rpartition('@')[2]}"
-        return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+        return self
 
     @property
     def dev_token_map(self) -> dict[str, str]:

@@ -171,10 +171,16 @@ def test_agent_ro_session_is_read_only_at_db_level(ro_dsn) -> None:
             conn.execute("INSERT INTO customers (name, country) VALUES ('probe', 'test')")
 
 
-def test_query_trace_denied_to_agent_ro(executor, ctx) -> None:
+def test_query_trace_denied_to_agent_ro(executor, ctx, topology) -> None:
+    # single: таблица есть на том же PG — отказ грантов (PERMISSION_DENIED).
+    # split (S75): query_trace живёт на control-PG, для agent_ro она не существует
+    # (UndefinedTable → SEMANTICS) — граница сильнее грантовой, доступ тоже закрыт.
+    expected = (
+        SQLFailureClass.SEMANTICS if topology == "split" else SQLFailureClass.PERMISSION_DENIED
+    )
     with pytest.raises(SQLExecutionError) as exc:
         executor.execute(QueryRequest(sql="SELECT * FROM query_trace"), ctx=ctx)
-    assert exc.value.error_class == SQLFailureClass.PERMISSION_DENIED
+    assert exc.value.error_class == expected
 
 
 def test_empty_result_is_valid_outcome_not_error(executor, ctx) -> None:
@@ -286,6 +292,8 @@ def test_role_default_drift_keeps_executor_read_only_lock(ro_dsn, ctx) -> None:
     # побочных эффектов). Проба — current_setting через executor: прямой INSERT
     # здесь не годится — обёртка-подзапрос отвергает DML синтаксически (S13
     # Critical-1), фиксировался бы ложный «красный»
+    # Не канал карты DSN (canon-check S72 R4): имитация дрейфа режима на том же
+    # endpoint исполнителя — подстановка только session-options, не учётки.
     drifted_dsn = make_conninfo(ro_dsn, options="-c default_transaction_read_only=off")
     # Предусловие (ревью-2 Minor-2): drifted-сессия реально стартует read-write —
     # иначе при смене приоритета GUC/DSN-конфликта тест стал бы зелёным вхолостую

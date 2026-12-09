@@ -85,6 +85,7 @@ def _validate(
         skeleton_hash=skeleton_hash if skeleton_hash is not None else skeleton.skeleton_hash,
         permissions={k: list(v) for k, v in PERMISSIONS.items()},
         data_catalog=CATALOG,
+        allowed_schemas=("public",),
         row_limit=ROW_LIMIT,
     )
 

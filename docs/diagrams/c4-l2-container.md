@@ -1,6 +1,6 @@
 # C4 Level 2 — Container
 
-- **Статус:** каноническая схема v2.8 (2026-12-06 — S68/feat-035: Observability Plane + Loki и Alloy — централизованные логи контейнеров, datasource Loki, `trace_id` ↔ Jaeger, дашборд `app-logs`; ADR-010 v1.6). v2.7 (2026-12-04 — S58/feat-033: SSE-поток V5 несёт `status`/`step`/`clarify`/`result`; событие `step` — телеметрия узлов по белому списку). v2.6 (2026-12-04 — S56: as-is приведён к факту — писатель `query_trace`/`agent_audit` построен (S49), кэш вопросов (S16) не построен и не рисуется; целевой N1 — `/metrics` источник `agent-api` (BL-047 закрыт), NetworkPolicy дополнена ingress только от Envoy, «вход и `/metrics` — BL-047» снято как устаревшее. v2.5 (2026-12-03 — S54/feat-031: в блоке V5 дверь `Envoy` — единственный published port `127.0.0.1:${GATEWAY_PORT}`, allow-list маршрутов, `jwt_authn` по cookie `auth_token` на `/api/ask` (и `/api/ask/*`), `/metrics`·`/livez`·`/readyz`·JWKS — 404; серверный прокси `/api/*` во `frontend` снят; `auth`/`agent-api` в `internal`-сети, Prometheus скрейбит `agent-api:8000`. v2.4 (2026-12-03 — S53/feat-030: в блоке V5 сервис `auth` — `/auth/login`, `/auth/jwks.json`, JWT RS256; `agent-api` проверяет подпись `JwtAuthProvider`; пароли — схема `auth` в БД агента. v2.3 (2026-12-02 — S52/feat-029: в блоке V5 появился сервис `frontend` (FastAPI + NiceGUI, один worker) — страницы `/login` и `/`, серверная cookie-сессия, временный прокси `/api/*` до S54; v2.2 — 2026-12-02 — S18/feat-018: Observability Plane built в блоке V5 (Jaeger/Prometheus/Grafana, профиль compose, OTLP/HTTP, конфигурация `infra/observability/`); v2.1 — 2026-12-02 — S50: блок «V5 (построено): синхронный `agent-api`» между as-is MVP и целевым N1 (ADR-012, BL-028); v2.0 — 2026-12-02 — S36: два блока «as-is: MVP на compose» / «целевой контур N1 (не построен)», факт-синхронизация: валидатор в `application/services`, очередь arq — не Streams (BL-053), дедлайн прогона — FSM-гвард `deadline_at`, Streamlit-демо не строится (D-040); v1.9 — 2026-11-21, S09: пул agent_planner +INSERT заявок `agent_edge_proposals`, миграция 0009, D-030; v1.8 — 2026-11-18: развёртывание N1 — `agent-api` FastAPI/uvicorn + `agent-worker` arq, k8s, NetworkPolicy, OTel; v1.7 — Neo4j вместо AGE; v1.6 — решения владельца FIX-005; v1.5 — ревизия 02 + SAP)
+- **Статус:** каноническая схема v2.12 (2026-12-09 — S86/cutover BL-067: split — дефолт, control-PG/business-PG размечены по плоскостям, co-located профиль якорей `.env.single`; ADR-013 §4a.12). v2.11 (2026-12-09 — S85/BL-067 3.4: offline-тулзы `edge-ci-gate` — прогон CI-гейта `draft`-рёбер (`ci_report`, пробы под `agent_ci_probe`) и `activate-edge` — активация `draft → active` под `registry_writer` (SECURITY DEFINER), в runtime-путь не входят; тест-матрица обеих топологий; cutover — S86). v2.10 (2026-12-07 — S82/BL-067 2.7–2.8: `agent-api` — гейт свежести каталога источника после capability (`/ask`, `/resume`: stale/incomplete → 503 `source_catalog_unavailable`; `/readyz` + `source_catalog`; `/livez` без изменений); `ingest-source-catalog` пишет `reconciliation` и `incomplete`-строки; `reconcile-source-catalog` — read-only диагностика). v2.9 (2026-12-06 — S76/BL-067 1.5: `agent-api` — capability-check источника (`/readyz` + гейт FAIL до прогона), проба под `agent_ro`). v2.8 (2026-12-06 — S68/feat-035: Observability Plane + Loki и Alloy — централизованные логи контейнеров, datasource Loki, `trace_id` ↔ Jaeger, дашборд `app-logs`; ADR-010 v1.6). v2.7 (2026-12-04 — S58/feat-033: SSE-поток V5 несёт `status`/`step`/`clarify`/`result`; событие `step` — телеметрия узлов по белому списку). v2.6 (2026-12-04 — S56: as-is приведён к факту — писатель `query_trace`/`agent_audit` построен (S49), кэш вопросов (S16) не построен и не рисуется; целевой N1 — `/metrics` источник `agent-api` (BL-047 закрыт), NetworkPolicy дополнена ingress только от Envoy, «вход и `/metrics` — BL-047» снято как устаревшее. v2.5 (2026-12-03 — S54/feat-031: в блоке V5 дверь `Envoy` — единственный published port `127.0.0.1:${GATEWAY_PORT}`, allow-list маршрутов, `jwt_authn` по cookie `auth_token` на `/api/ask` (и `/api/ask/*`), `/metrics`·`/livez`·`/readyz`·JWKS — 404; серверный прокси `/api/*` во `frontend` снят; `auth`/`agent-api` в `internal`-сети, Prometheus скрейбит `agent-api:8000`. v2.4 (2026-12-03 — S53/feat-030: в блоке V5 сервис `auth` — `/auth/login`, `/auth/jwks.json`, JWT RS256; `agent-api` проверяет подпись `JwtAuthProvider`; пароли — схема `auth` в БД агента. v2.3 (2026-12-02 — S52/feat-029: в блоке V5 появился сервис `frontend` (FastAPI + NiceGUI, один worker) — страницы `/login` и `/`, серверная cookie-сессия, временный прокси `/api/*` до S54; v2.2 — 2026-12-02 — S18/feat-018: Observability Plane built в блоке V5 (Jaeger/Prometheus/Grafana, профиль compose, OTLP/HTTP, конфигурация `infra/observability/`); v2.1 — 2026-12-02 — S50: блок «V5 (построено): синхронный `agent-api`» между as-is MVP и целевым N1 (ADR-012, BL-028); v2.0 — 2026-12-02 — S36: два блока «as-is: MVP на compose» / «целевой контур N1 (не построен)», факт-синхронизация: валидатор в `application/services`, очередь arq — не Streams (BL-053), дедлайн прогона — FSM-гвард `deadline_at`, Streamlit-демо не строится (D-040); v1.9 — 2026-11-21, S09: пул agent_planner +INSERT заявок `agent_edge_proposals`, миграция 0009, D-030; v1.8 — 2026-11-18: развёртывание N1 — `agent-api` FastAPI/uvicorn + `agent-worker` arq, k8s, NetworkPolicy, OTel; v1.7 — Neo4j вместо AGE; v1.6 — решения владельца FIX-005; v1.5 — ревизия 02 + SAP)
 - **Требования prd.md:** FR-1…FR-14 (контур целиком), NFR-1 (p95/TTFT), NFR-7 (смена провайдера конфигом)
 - **Связанные:** ADR-002 (state machine), ADR-003 (хранилища: PG + Neo4j), ADR-005 (RBAC, AuthProvider, рубеж БД), ADR-006 (реестр-SoT, синк снапшота графа), ADR-007 (роутер моделей), ADR-008 (принудительные форматы), ADR-009 (кэш), ADR-010 (Observability Plane), ADR-013 (разделение control/data plane — после ДЗ-06); code-architecture-draft.md (слои и порты); observability.md (сигналы); security.md §5 (сеть)
 
@@ -13,12 +13,13 @@ graph TB
     OWNER["Владелец данных<br/>(ревью реестра связей — SQL-настройки)"]
 
     subgraph APP ["Приложение — один процесс (Python 3.13)"]
-        CLI["CLI (apps/cli --fsm --token)<br/>единственный контур исполнения<br/>+ утилиты: index_knowledge · sync_graph · plan_joins_demo · bench_retrieval"]
+        CLI["CLI (apps/cli --fsm --token)<br/>единственный контур исполнения<br/>+ утилиты: index_knowledge · sync_graph · plan_joins_demo · bench_retrieval ·<br/>edge_ci_gate · activate_edge (offline CI-гейт рёбер)"]
         FSM["FSM на коде (orchestration + application)<br/>15 узлов; маршрут — только код (ADR-002)<br/>AST-валидатор sqlglot — application/services/validate_sql_service.py<br/>бюджет: per-node M1 + recursion_limit + кап 2 ₽"]
     end
 
     subgraph DATA ["Data Plane (docker compose, localhost)"]
-        PG[("PostgreSQL 17 + pgvector<br/>7 бизнес-таблиц · agent_permissions · agent_user_roles ·<br/>agent_relationships (реестр-SoT) · agent_edge_proposals · agent_data_sources ·<br/>settings_version · query_trace · agent_audit<br/>роли: agent_planner · agent_ro (read-only, RLS) · agent_trace · registry_writer<br/>миграции — Alembic (D-009)")]
+        PG[("control-PG — PostgreSQL 17 + pgvector<br/>объекты агента: agent_permissions · agent_user_roles ·<br/>agent_relationships (реестр-SoT) · agent_edge_proposals · agent_data_sources ·<br/>settings_version · query_trace · agent_audit · снимки каталога<br/>роли: agent_planner · agent_trace · registry_writer · agent_analytics<br/>миграции — control-история Alembic (D-009); co-located профиль — и бизнес-таблицы")]
+        BPG[("business-PG — дефолт после cutover S86 (S75, ADR-013 §4a/§4a.12)<br/>vanilla PostgreSQL 17 · 127.0.0.1:5433 · 7 бизнес-таблиц<br/>профиль compose split (дефолт) · сеть business (только agent-api)<br/>роли: agent_ro (read-only, RLS) · agent_ci_probe<br/>co-located профиль якорей — .env.single (бизнес-таблицы на control-PG)")]
         NEO[("Neo4j — граф связей (ADR-003)<br/>производный снапшот active-рёбер;<br/>ensure_synced по ревизии реестра (S35); graph_version — пин на прогон")]
         VK[("Valkey — чекпоинтер сессий clarify<br/>TTL 10 мин (кэш вопросов и очередь — целевое,<br/>не построены)")]
     end
@@ -49,7 +50,7 @@ graph TB
         GW["Envoy (infra/gateway/envoy.yaml, S54)<br/>127.0.0.1:${GATEWAY_PORT} — единственный published port<br/>jwt_authn: cookie auth_token на /api/ask* (default-deny)<br/>allow-list; identity-заголовки клиента стираются<br/>/metrics · /livez · /readyz · JWKS → 404"]
         FE["frontend (src/apps/frontend.py)<br/>FastAPI + NiceGUI, один worker<br/>/login · / — страница агента<br/>auth-режим — identity в cookie auth_token (HttpOnly);<br/>frontend_session — только dev-вход S52<br/>прокси /api/* снят: маршрут держит Envoy"]
         AUTH["auth (src/apps/auth_service.py)<br/>POST /auth/login — пароль → RS256-JWT в cookie auth_token<br/>GET /auth/jwks.json · GET /auth/livez<br/>схема auth (auth_owner): пароли вне агентных ролей"]
-        API["agent-api (src/apps/agent_api.py)<br/>POST /ask — SSE · POST /ask/{thread_id}/resume — SSE<br/>GET /livez · GET /readyz (PG+Valkey) · GET /metrics<br/>verify identity (cookie/Bearer) → прогон; один контейнер; один прогон (503)"]
+        API["agent-api (src/apps/agent_api.py)<br/>POST /ask — SSE · POST /ask/{thread_id}/resume — SSE<br/>GET /livez · GET /readyz (PG+Valkey+capability+source_catalog) · GET /metrics<br/>verify identity → capability FAIL (503) → source catalog stale/incomplete (503) → прогон; один контейнер; один прогон (503)"]
         FSM["FSM на коде (orchestration + application)<br/>тот же GraphRunner.run/resume (синхронный)<br/>SSE-sink трейсера → события status/step/clarify/result"]
     end
 
@@ -79,6 +80,7 @@ graph TB
     API --> FSM
     API -->|"readyz: ping"| PG
     API -->|"readyz: ping"| VK
+    API -.->|"capability: read-only/grants/timeout + свежесть каталога (agent_ro, S76/S82)"| PG
     FSM --> PG
     FSM --> NEO
     FSM --> VK
@@ -194,7 +196,7 @@ graph TB
   Valkey, DevToken/JWT; единственный вместе с composition читает `config`) — обе внутрь:
   `application` (сервисы узлов + порты `LLMProvider`, `VectorStore`, `SchemaGraphStore`,
   `SQLExecutor`, `SemanticCache` (целевой, S16 — порт не создан), `AuthProvider`, `PermissionStore`, `EdgeProposalStore`,
-  `Tracer`, `BudgetGuard`, `GraphRunner`, `InterruptGate`, `CatalogRevision`)
+  `Tracer`, `BudgetGuard`, `GraphRunner`, `InterruptGate`, `CatalogRevision`, `ColumnsCatalog`)
   → `domain` (AgentState, JoinPlan, JoinEdge, QueryPlan, QueryStep, ResultCompact).
   Точки входа `apps` — над `composition`; `apps → {infrastructure, orchestration, config}`
   запрещены напрямую. `orchestration` ↔ `infrastructure` независимы. Правила проверяются
@@ -216,10 +218,11 @@ graph TB
 - **Точки роста за портами** (не меняя схему): `VectorStore` → отдельная векторная БД;
   `SchemaGraphStore` → альтернативное хранилище снапшота (BFS по adjacency — D-015);
   `AuthProvider` → корпоративный SSO; `SQLExecutor` → внешний источник SAP (QuerySpec по
-  HTTPS, ADR-011); `CatalogRevision` → ревизия каталога для A-lite (S47).
+  HTTPS, ADR-011); `CatalogRevision`/`ColumnsCatalog` → снимок каталога control plane
+  (`SnapshotCatalogCache`, A-lite по ревизии; S81, ADR-013 §4a.7).
 
 ---
 
 ## Трассировка
 
-Ревизии: v2.5 (S54: дверь Envoy, прокси снят) · v2.4 (S53: auth/JWT) · v2.0 (as-is / целевое, BL-053, S36) · v1.9 (пул agent_planner, заявки) · v1.8 (N1: agent-api/agent-worker, k8s, OTel) · Связанные ADR: ADR-002…011, ADR-013 · Канон: hw-01/README.md §3.2
+Ревизии: v2.6 (S81: каталог из снимка, A-lite, интроспекция под agent_ro) · v2.5 (S54: дверь Envoy, прокси снят) · v2.4 (S53: auth/JWT) · v2.0 (as-is / целевое, BL-053, S36) · v1.9 (пул agent_planner, заявки) · v1.8 (N1: agent-api/agent-worker, k8s, OTel) · Связанные ADR: ADR-002…011, ADR-013 · Канон: hw-01/README.md §3.2

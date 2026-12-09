@@ -102,7 +102,9 @@ def main() -> None:
     container.llm.reset_request_budget()
     ctx = RunContext(trace_id=f"demo-plan-joins-{uuid4().hex[:8]}", user_id=args.user)
     try:
-        permissions = _permissions(container.settings.agent_planner_dsn, args.user)
+        permissions = _permissions(
+            container.settings.agent_planner_dsn.get_secret_value(), args.user
+        )
         if not permissions:
             print(f"Пользователь {args.user} не имеет прав — подграф пуст (deny-by-default)")
             sys.exit(2)

@@ -55,8 +55,13 @@ def _settings(**overrides: Any) -> Settings:
         "model_strong_price_out": 939.0,
         "embedding_model": "embed-1",
         "postgres_dsn": "postgresql://postgres:postgres@127.0.0.1:5432/agent",
+        # S86: фикстура — co-located; топология явно (дефолт приложения — split).
+        "db_topology": "single",
         "agent_ro_dsn": "postgresql://agent_ro:agent_ro@127.0.0.1:5432/agent",
+        "agent_planner_dsn": "postgresql://agent_planner:agent_planner@127.0.0.1:5432/agent",
         "agent_trace_dsn": "postgresql://agent_trace:agent_trace@127.0.0.1:5432/agent",
+        "agent_analytics_dsn": "",
+        "auth_owner_dsn": "",
         "valkey_url": "redis://127.0.0.1:6379/0",
         "neo4j_uri": "bolt://127.0.0.1:7687",
         "neo4j_user": "neo4j",

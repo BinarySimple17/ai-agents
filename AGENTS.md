@@ -59,6 +59,7 @@ If baseline verification is failing, repair that first — do not add new scope 
 - `main` — только версии продукта (release-срезы, теги `vX.Y.Z`); `dev` — интеграция разработки. Прямые пуши запрещены — только через PR (локально `.githooks/pre-commit`/`pre-push`, подключаются идемпотентно в `init.sh`; серверная защита НЕ включается — branch protection платная на private-репо, решение владельца D-034: контракт держат локальные хуки, CI — контур наблюдаемости поверх).
 - Вся работа — в рабочих ветках: `feat-0XX-<slug>` (фичи), `harness/<тема>` (обвязка). Пуш рабочей ветки в origin свободен; попадание в `dev`/`main` — только PR (`gh pr create --base dev`, release — `--base main`).
 - Вехи: `milestone/v2→v3→v4` почкуются цепочкой (v2←dev, v3←v2, v4←v3) и живут параллельно до приёмки вехи. Рабочие ветки вехи — от её milestone-ветки, мержатся в неё напрямую; merge из одних журнально-доковых путей (`solution/**`, `progress.md`, `DECISIONS.md`) в origin отдельно не пушится — пуш milestone-ветки придерживается до содержательной волны (код/тесты/конфиги/CI/скрипты): прогон CI ~3.5 мин ради журнальной строки не жжётся (D-035/D-036); сама milestone-ветка не сливается в `dev`/`main` без явной команды владельца — реинтеграция через PR (D-024/D-029/D-031). Промежуточная ветка между вехами (решение владельца; `inter/hw05-hw06` — между заморозкой ДЗ-05 и стартом ДЗ-06): объём между вехами (хвосты вехи, беклог-задачи) ведётся рабочими ветками от неё с мержем в неё напрямую; milestone-ветка точки сдачи кодом не обрастает (D-042). Хотфиксы — от ветки своей вехи; хотфиксы V1 — от `dev` → PR → `dev`.
+- Длинный путь разделения БД (BL-067, V6): интеграционная ветка `feature/db-separate` от `milestone/mvp` (решение владельца 2026-12-06, D-049) — все волны 0–3 и cutover ведутся рабочими ветками от неё с мержем в неё напрямую; в `milestone/mvp` — только после полного завершения разделения, одной интеграцией.
 - Release: PR `dev` → `main` + тег версии. Хотфикс release: рабочая ветка от `main` → PR → `main`, затем перенос в `dev`.
 
 Полный граф веток, правила хотфиксов по вехам и детали: [docs/AGENT-OPERATIONS.md](docs/AGENT-OPERATIONS.md).
@@ -121,6 +122,8 @@ Do not proceed to the next layer if the previous one fails. Done checklist:
 - [ ] App reaches ready state, side effects are correct, no debug artifacts remain
 
 Layer 3 (e2e) is required when changes cross component or domain boundaries.
+Для волн разделения БД (ADR-013) обязательна проверка **обеих топологий** — `make check-topologies`
+(single co-located + split, fail-closed); одного `make check` (одна топология по env) недостаточно.
 
 ## Verification Commands
 
@@ -134,9 +137,10 @@ Required checks:
 
 - Tests: `./init.sh` → `uv sync --frozen` + `ruff check` + `ruff format --check` + `lint-imports` + `pytest`
 - Контракты импортов слоёв (S30): `uv run lint-imports` (или `make lint-imports`) — входит в `./init.sh`, нарушение границы слоёв роняет `make check` так же, как lint
-- Инфраструктура (PostgreSQL + Neo4j + Valkey) для тестов с БД: `make infra-up`; тесты без поднятой инфры скипаются с понятной причиной — `./init.sh` остаётся зелёным без Docker. Профили контура входа и наблюдаемости: `make infra-gateway-up` (Envoy + frontend/auth/agent-api), `make infra-obs-up` (`observability`: Jaeger/Prometheus/Grafana), `make infra-obs-alerts-up` (Alertmanager, опц.)
+- Инфраструктура (PostgreSQL + Neo4j + Valkey) для тестов с БД: `make infra-up`; тесты без поднятой инфры скипаются с понятной причиной — `./init.sh` остаётся зелёным без Docker. Профили контура входа и наблюдаемости: `make infra-gateway-up` (Envoy + frontend/auth/agent-api), `make infra-obs-up` (`observability`: Jaeger/Prometheus/Grafana), `make infra-obs-alerts-up` (Alertmanager, опц.). Split-топология — **дефолт после cutover S86** (S75): `make infra-split-up` / `infra-split-migrate` / `infra-split-gateway-up` (business-PG 5433, окружение `.env` — split-карта); co-located профиль якорей — `bash scripts/single-env.sh` → `ENV_FILE=.env.single make infra-up …`
+- Обе топологии (S75/R6; порядок S86 — split первым): `make check-topologies` — split (дефолт, `.env`) → single (co-located, `.env.single`), fail-closed; обязательный гейт для волн разделения БД (feat-036+), `make check` остаётся быстрым однопроходным
 - Одна фича: `make verify-feature F=<feat-XXX>`
-- CI (S30): `.github/workflows/ci.yml` — тот же `bash init.sh` поверх сервисов `docker-compose.yml` (`up -d --wait`) и миграций; прогон — только на `milestone/**` (пуш после слияния + PR с целью milestone); рабочие ветки (`feat-**`, `harness/**`) и `dev`/`main` CI не запускают — минуты Actions бесплатного тарифа ограничены (D-035), локальный рубеж перед пушем — полный `make check`
+- CI (S30; cutover S86): `.github/workflows/ci.yml` — тот же `bash init.sh` поверх split-стенда (`docker compose --profile split up -d --wait`, `infra-split-migrate` — business-PG 5433), плюс шаг co-located профиля (`make check-topologies-single`, `.env.single`); прогон — только на `milestone/**` (пуш после слияния + PR с целью milestone); рабочие ветки (`feat-**`, `harness/**`) и `dev`/`main` CI не запускают — минуты Actions бесплатного тарифа ограничены (D-035), локальный рубеж перед пушем — полный `make check` (+ `make check-topologies` для волн разделения БД)
 
 The repo is in a consistent state when `make check` exits 0.
 
@@ -151,7 +155,7 @@ The repo is in a consistent state when `make check` exits 0.
 - `src/text_to_sql_agent/orchestration/` — LangGraph: граф и условные переходы — только рёбра;
 - `src/text_to_sql_agent/config/` — pydantic-settings, единственная точка чтения env;
 - `src/text_to_sql_agent/composition/` — единственное место сборки зависимостей;
-- `src/apps/` — презентационный слой: cli.py, agent_api.py (HTTP v1 — SSE, `/livez`/`/readyz`/`/metrics`; S50), auth_service.py (сервис `auth` — `/auth/login`, JWKS, `/auth/livez`; S53), frontend.py + frontend_view.py (страницы `/login` и `/`: FastAPI + NiceGUI; прокси `/api/*` снят в S54 — маршрут держит Envoy), generate_auth_keys.py (`make auth-keys`), index_knowledge.py, sync_graph.py, plan_joins_demo.py, bench_retrieval.py, eval_run.py + eval_dataset/eval_verifier/eval_report (eval-сет ДЗ-06, S55);
+- `src/apps/` — презентационный слой: cli.py, agent_api.py (HTTP v1 — SSE, `/livez`/`/readyz`/`/metrics`; S50), auth_service.py (сервис `auth` — `/auth/login`, JWKS, `/auth/livez`; S53), frontend.py + frontend_view.py (страницы `/login` и `/`: FastAPI + NiceGUI; прокси `/api/*` снят в S54 — маршрут держит Envoy), generate_auth_keys.py (`make auth-keys`), index_knowledge.py, sync_graph.py, plan_joins_demo.py, bench_retrieval.py, eval_run.py + eval_dataset/eval_verifier/eval_report (eval-сет ДЗ-06, S55), db_migrate.py (`make infra-migrate` — stamp/upgrade двух историй Alembic, S73);
 - `src/migrations/` — Alembic: единственный способ создать/изменить схему БД (`make infra-migrate`); правка применённой миграции запрещена;
 - `src/tests/` — unit / integration / e2e (БД-тесты скипаются без инфры).
 

@@ -10,9 +10,13 @@ import pytest
 from langgraph.checkpoint.memory import MemorySaver
 from pydantic import SecretStr
 
-from tests.unit.fakes import FakeExecutor
+from tests.unit.fakes import FakeCatalogRevision, FakeColumnsCatalog, FakeExecutor
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
-from text_to_sql_agent.application.ports.permission_store import UserRights
+from text_to_sql_agent.application.ports.permission_store import (
+    DEFAULT_DS_ID,
+    UserRights,
+    require_default_ds_id,
+)
 from text_to_sql_agent.application.ports.vector_store import DocKind, KnowledgeDocument
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.config.settings import Settings
@@ -27,9 +31,8 @@ def _mem_ckpt() -> MemorySaver:
     return MemorySaver()
 
 
-def _settings(tmp_path) -> Settings:
-    return Settings(
-        _env_file=None,
+def _settings(tmp_path, **overrides) -> Settings:
+    values = dict(
         llm_api_key=SecretStr("sk-test"),
         model_cheap="cheap",
         model_mid="mid",
@@ -43,8 +46,12 @@ def _settings(tmp_path) -> Settings:
         model_strong_price_out=0,
         embedding_model="embed-1",
         postgres_dsn="postgresql://postgres:pw@127.0.0.1:5432/agent",
+        db_topology="single",  # S86: базовая фикстура co-located (split — явно в тестах)
         agent_ro_dsn="postgresql://agent_ro:pw@127.0.0.1:5432/agent",
+        agent_planner_dsn="postgresql://agent_planner:pw@127.0.0.1:5432/agent",
         agent_trace_dsn="postgresql://agent_trace:pw@127.0.0.1:5432/agent",
+        agent_analytics_dsn="",
+        auth_owner_dsn="",
         valkey_url="redis://127.0.0.1:6379/0",
         neo4j_uri="bolt://127.0.0.1:7687",
         neo4j_user="neo4j",
@@ -56,6 +63,8 @@ def _settings(tmp_path) -> Settings:
         trace_jsonl_path=tmp_path / "trace.jsonl",
         trace_db_enabled=False,  # S49: писатель не предмет теста — без строк в append-only
     )
+    values.update(overrides)
+    return Settings(_env_file=None, **values)
 
 
 def test_default_container_cannot_write_knowledge(tmp_path) -> None:
@@ -126,9 +135,104 @@ def test_build_container_respects_rrf_alpha_dense(tmp_path) -> None:
     assert container.vector_store._rrf_alpha_dense == 1.0  # noqa: SLF001 — инвариант сборки
 
 
+def test_catalog_revision_injected(tmp_path) -> None:
+    # S70/0.4: ревизия каталога — порт из composition (фейк для тестов wiring)
+    revision = FakeCatalogRevision()
+    container = build_container(
+        _settings(tmp_path), catalog_revision=revision, checkpointer=_mem_ckpt()
+    )
+    assert container.catalog_revision is revision
+
+
+def test_columns_catalog_injected(tmp_path) -> None:
+    # S71/0.3: интроспекция колонок — отдельный порт и инъекция в composition
+    catalog = FakeColumnsCatalog()
+    container = build_container(
+        _settings(tmp_path), columns_catalog=catalog, checkpointer=_mem_ckpt()
+    )
+    assert container.columns_catalog is catalog
+
+
+def test_catalog_pins_planner_dsn_and_world_schema(tmp_path) -> None:
+    # R2 (canon-check S81): снимок каталога, права и ревизия — один planner-DSN
+    # и одна схема Settings; live-адаптеров после 2.6 нет.
+    settings = _settings(tmp_path)
+    container = build_container(settings, checkpointer=_mem_ckpt())
+    reader = container.columns_catalog._reader  # noqa: SLF001 — инвариант сборки
+    assert (
+        reader._dsn  # noqa: SLF001
+        == container.permission_store._planner_dsn  # noqa: SLF001
+        == settings.agent_planner_dsn.get_secret_value()
+    )
+    assert (
+        reader._world_schema  # noqa: SLF001
+        == container.permission_store._world_schema  # noqa: SLF001
+        == settings.world_schema
+    )
+
+
+def test_runtime_catalog_reads_snapshot_under_planner(tmp_path) -> None:
+    """S81/R1/R2: каталог и ревизия — один снимковый адаптер, planner-DSN.
+
+    После 2.6 live-адаптеров нет, путь от топологии не зависит: снимок control
+    plane один в обеих топологиях (ADR-013 §4a.1). Один экземпляр обслуживает оба
+    порта — ключ A-lite и колонки из одного среза.
+    """
+    settings = _settings(
+        tmp_path,
+        db_topology="split",
+        agent_ro_dsn="postgresql://agent_ro:pw@127.0.0.1:5433/agent",
+    )
+    container = build_container(settings, checkpointer=_mem_ckpt())
+    planner_dsn = settings.agent_planner_dsn.get_secret_value()
+    assert container.columns_catalog is container.catalog_revision
+    assert container.columns_catalog._reader._dsn == planner_dsn  # noqa: SLF001
+    assert container.permission_store._planner_dsn == planner_dsn  # noqa: SLF001
+
+
+class _StubCapabilityProbe:
+    """Двойник пробы S76: атрибуты сборки + пустой отчёт без БД."""
+
+    def probe(self):  # сигнатура адаптера; отчёт в тестах не нужен
+        raise AssertionError("unit-тест не должен запускать пробу")
+
+
+def test_capability_probe_wired_to_data_channel_and_planner_allowlist(tmp_path) -> None:
+    """S76/R6: проба — под agent_ro, allowlist — реестр под planner (control)."""
+    settings = _settings(tmp_path)
+    container = build_container(settings, checkpointer=_mem_ckpt())
+    probe = container.capability_probe
+    assert probe._ro_dsn == settings.agent_ro_dsn.get_secret_value()  # noqa: SLF001
+    assert probe._allowlist_provider == container.permission_store.data_catalog  # noqa: SLF001
+    assert probe._world_schema == settings.world_schema  # noqa: SLF001
+    assert probe._statement_timeout_s == settings.capability_check_timeout_s  # noqa: SLF001
+    # Сборка ничего не пробует (ленивый контур, S00 правило 7) и не стартует поток
+    assert container.capability_monitor.latest is None
+    assert container.capability_monitor.enabled is settings.capability_check_enabled
+
+
+def test_capability_probe_injected(tmp_path) -> None:
+    # S76: инъекция фейка пробы — юнит-тесты wiring/гейта без БД (прецедент S70/S71)
+    probe = _StubCapabilityProbe()
+    container = build_container(
+        _settings(tmp_path), capability_probe=probe, checkpointer=_mem_ckpt()
+    )
+    assert container.capability_probe is probe
+
+
+def test_non_public_world_schema_fails_fast(tmp_path) -> None:
+    # canon-check S70 (blocker): исполнитель не квалифицирует таблицы/search_path —
+    # непубличная схема дала бы валидацию X.t при исполнении public.t; отказ сборки
+    settings = _settings(tmp_path).model_copy(update={"world_schema": "analytics"})
+    with pytest.raises(ValueError, match="WORLD_SCHEMA"):
+        build_container(settings, checkpointer=_mem_ckpt())
+
+
 class _FakePermissionStore:
     """Минимальный PermissionStore для юнит-wiring FSM: known user с правами
-    на две таблицы скриптового плана (S11: валидатор сверяет ACL + каталог мира)."""
+    на две таблицы скриптового плана (S11: валидатор сверяет ACL + каталог мира).
+    Интроспекция колонок — `FakeColumnsCatalog` (S71: отдельный порт, не метод прав).
+    """
 
     def __init__(self, *, known: bool = True) -> None:
         self._known = known
@@ -145,15 +249,19 @@ class _FakePermissionStore:
             versions={"permissions": 1, "user_roles": 1},
         )
 
-    def data_catalog(self) -> frozenset[str]:
+    def data_catalog(self, ds_id: str = DEFAULT_DS_ID) -> frozenset[str]:
+        require_default_ds_id(ds_id)
         return frozenset({"orders", "order_items", "customers", "campaigns", "products"})
 
-    def columns_catalog(self, tables: frozenset[str]) -> dict[str, frozenset[str]]:
-        # S33 R2: права '*'-фикстур — узел валидации сверяет именованные колонки
-        return {
-            table: frozenset({"order_id", "customer_id", "total", "item_id", "amount"})
-            for table in tables
+
+def _columns_catalog() -> FakeColumnsCatalog:
+    """S33 R2: права '*'-фикстур — узел валидации сверяет именованные колонки."""
+    return FakeColumnsCatalog(
+        columns={
+            table: ("order_id", "customer_id", "total", "item_id", "amount")
+            for table in ("orders", "order_items", "customers")
         }
+    )
 
 
 def test_fsm_runner_wired_from_settings(tmp_path) -> None:
@@ -231,6 +339,8 @@ def test_fsm_runner_honors_caps_and_completes(tmp_path) -> None:
     container = build_container(
         _settings(tmp_path),
         permission_store=_FakePermissionStore(),
+        columns_catalog=_columns_catalog(),
+        catalog_revision=FakeCatalogRevision(),
         checkpointer=_mem_ckpt(),
         clarify_service=_ScriptedClarify(),  # type: ignore[arg-type]
         plan_joins_service=_ScriptedPlanJoins(),  # type: ignore[arg-type]
@@ -364,6 +474,8 @@ def test_full_happy_path_yields_final_answer(tmp_path) -> None:
     container = build_container(
         _settings(tmp_path),
         permission_store=_FakePermissionStore(),
+        columns_catalog=_columns_catalog(),
+        catalog_revision=FakeCatalogRevision(),
         checkpointer=_mem_ckpt(),
         clarify_service=_Clarify(),  # type: ignore[arg-type]
         plan_joins_service=_PlanJoins(),  # type: ignore[arg-type]
@@ -443,6 +555,8 @@ def test_acl_denied_ends_in_degrade_with_final_answer(tmp_path) -> None:
     container = build_container(
         _settings(tmp_path),
         permission_store=_FakePermissionStore(),
+        columns_catalog=_columns_catalog(),
+        catalog_revision=FakeCatalogRevision(),
         checkpointer=_mem_ckpt(),
         clarify_service=_Clarify(),  # type: ignore[arg-type]
         plan_joins_service=_PlanJoins(),  # type: ignore[arg-type]

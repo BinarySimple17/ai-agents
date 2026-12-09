@@ -100,6 +100,87 @@ EVENT_GENERATE_SQL_UNAVAILABLE = "generate_sql.unavailable"
 # SQL-текста (D-022-аналог)
 EVENT_VALIDATE_SQL_VERDICT = "validate_sql.verdict"
 EVENT_VALIDATE_SQL_UNAVAILABLE = "validate_sql.unavailable"
+# FSM validate_sql (S70/BL-067 0.4): ревизия каталога мира (fingerprint A′,
+# information_schema.columns под ролью планировщика в схеме мира) — проба в
+# '*'-сцене, где узел читает каталог колонок; результат — ключ кэша каталога
+# A-lite (волна 2) и сигнал GRANT-дрейфа. Вердикт валидатора не меняет.
+# payload: catalog_revision, tables_count; константа ключа — PAYLOAD_CATALOG_REVISION.
+EVENT_CATALOG_REVISION = "catalog.revision"
+PAYLOAD_CATALOG_REVISION = "catalog_revision"
+# SourceCatalog A-lite (S81/BL-067 2.6, R6): кэш колонок по ревизии снимка.
+# hit — все запрошенные таблицы из кэша; miss — заполнение из снимка (`reason`:
+# new — кэша не было, revision_change — смена ревизии, partial — новые таблицы
+# при той же ревизии). payload: catalog_revision, tables_count,
+# fresh_tables_count, reason (у miss); без DSN и текстов исключений.
+EVENT_SOURCE_CATALOG_CACHE_HIT = "source_catalog.cache_hit"
+EVENT_SOURCE_CATALOG_CACHE_MISS = "source_catalog.cache_miss"
+# SourceCatalog reconciliation/свежесть (S82/BL-067 2.7–2.8, R7):
+# `reconciled` — INFO на ingest (verdict + счётчики классов); `stale` —
+# WARNING при устаревании (reason: age|revision_mismatch, age_s);
+# `incomplete` — WARNING при блокерах восстановления реестра/снимка
+# (classes: класс→счётчик); `unavailable` — WARNING сбоя заголовка/пробы;
+# `refused` — отказ прогона гейтом (status/reason). Имена таблиц/колонок в
+# payload НЕ уходят — только счётчики (они в reconciliation jsonb); DSN,
+# текстов исключений и комментариев нет.
+EVENT_SOURCE_CATALOG_STALE = "source_catalog.stale"
+EVENT_SOURCE_CATALOG_INCOMPLETE = "source_catalog.incomplete"
+EVENT_SOURCE_CATALOG_RECONCILED = "source_catalog.reconciled"
+EVENT_SOURCE_CATALOG_UNAVAILABLE = "source_catalog.unavailable"
+# BL-104(3): fail-open сбой живой пробы — отдельно от блокирующего unavailable.
+EVENT_SOURCE_CATALOG_PROBE_ERROR = "source_catalog.probe_error"
+EVENT_SOURCE_CATALOG_REFUSED = "source_catalog.refused"
+PAYLOAD_REASON = "reason"
+PAYLOAD_STATUS = "status"
+PAYLOAD_AGE_S = "age_s"
+PAYLOAD_CLASSES = "classes"
+PAYLOAD_TABLES_COUNT = "tables_count"
+PAYLOAD_FRESH_TABLES_COUNT = "fresh_tables_count"
+# Capability-check источника (S76/BL-067 1.5, R11): честный статус рубежа 5 на
+# внешнем источнике. `capability.check` — INFO-снимок на старте и при смене
+# снимка (имя, статус, причина; не каждый цикл); `capability.fail` — WARNING при
+# новом FAIL любой проверки (RLS — сигнал дрейфа, гейт — по overall обязательных);
+# `capability.unavailable` — сбой самой пробы. payload: overall,
+# checks (имя→статус), reasons (имя→код), details (безопасные числа/имена),
+# failed (имена FAIL). Текста DSN/пароля в payload нет (observability §2.2).
+# CI-гейт активации рёбер (S83/BL-067 3.1; ADR-006 §4.2, ADR-013 §4a.9): гейт —
+# детерминированный код, пробы — отдельной ролью. `edge_ci.run` — итог прогона
+# (edges, verdict counts, dry_run); `edge_ci.check` — факт одной проверки ребра;
+# `edge_ci.verdict` — итог ребра. payload: edge_id, check, status/code, verdict,
+# counts — БЕЗ имён таблиц/колонок, значений ключей, SQL с литералами и DSN.
+EVENT_EDGE_CI_RUN = "edge_ci.run"
+EVENT_EDGE_CI_CHECK = "edge_ci.check"
+EVENT_EDGE_CI_VERDICT = "edge_ci.verdict"
+# Активация ребра (S84/BL-067 3.2; ADR-013 §4a.10): `activated` — переход
+# draft→active состоялся (edge_id, version, reviewed_at, actor — роль канала, не
+# identity пользователя); `refused` — отказ гейта/свежести (edge_id, code).
+# Значений ключей, SQL, DSN в payload нет.
+EVENT_EDGE_CI_ACTIVATED = "edge_ci.activated"
+EVENT_EDGE_CI_REFUSED = "edge_ci.refused"
+# Очередь FK-кандидатов (S90/BL-105; ADR-006 §4.4): evidence проб обогащает
+# очередь, но решение владельца не меняет. `fk_candidate.run` — итог прогона
+# (candidates, verdict counts, writes written/unchanged); `fk_candidate.verdict` —
+# вердикт кандидата. payload: candidate_id, verdict, counts — без имён таблиц,
+# значений ключей и DSN.
+EVENT_FK_CANDIDATE_RUN = "fk_candidate.run"
+EVENT_FK_CANDIDATE_VERDICT = "fk_candidate.verdict"
+PAYLOAD_CANDIDATE_ID = "candidate_id"
+PAYLOAD_WRITES = "writes"
+PAYLOAD_EDGE_ID = "edge_id"
+PAYLOAD_CHECK = "check"
+PAYLOAD_CODE = "code"
+PAYLOAD_COUNTS = "counts"
+PAYLOAD_DRY_RUN = "dry_run"
+PAYLOAD_VERSION = "version"
+PAYLOAD_REVIEWED_AT = "reviewed_at"
+PAYLOAD_ACTOR = "actor"
+EVENT_CAPABILITY_CHECK = "capability.check"
+EVENT_CAPABILITY_FAIL = "capability.fail"
+EVENT_CAPABILITY_UNAVAILABLE = "capability.unavailable"
+PAYLOAD_OVERALL = "overall"
+PAYLOAD_CHECKS = "checks"
+PAYLOAD_REASONS = "reasons"
+PAYLOAD_DETAILS = "details"
+PAYLOAD_FAILED = "failed"
 # FSM diagnose_error (S14): вердикт разбора (класс/подсказка в state.diagnosis,
 # futile → degrade без ретрая — ADR-005) + сбой разбора (шлюз/M1 — ретрай не
 # назначается, деталь оператору); payload факты (error_class/retry_futile/

@@ -122,7 +122,11 @@ _SEMANTICS_HINT_TEMPLATE = (
 
 
 class _ColumnsCatalogCallable(Protocol):
-    """Шов каталога колонок (S33 A4/R2): bound-метод PermissionStore.columns_catalog."""
+    """Шов каталога колонок (S33 A4/R2): bound-метод `ColumnsCatalog.columns_catalog`.
+
+    S71: интроспекция — отдельный порт data plane; `ds_id` не передаётся —
+    используется дефолт порта (R9: единственный источник до волны 2).
+    """
 
     def __call__(self, tables: frozenset[str]) -> Mapping[str, Collection[str]]: ...
 
@@ -486,7 +490,8 @@ class DiagnoseService:
         # budget_remaining_roubles — шов бюджета (ruling Q7 ARCH-GATE S09):
         # None = бюджетный контур не подключён — эскалация без проверки
         # (документированный fallback до S15 BudgetGuard, прецедент generate_sql)
-        # columns_catalog — шов каталога колонок (S33 R2: тот же PermissionStore):
+        # columns_catalog — шов каталога колонок (S33 R2; S81: снимковый адаптер,
+        # отдельный порт с S71):
         # None = подсказка semantics без раздела «доступные колонки» (честный
         # fallback — facts из detail/issues остаются)
         self._llm = llm

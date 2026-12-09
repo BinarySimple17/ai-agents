@@ -15,10 +15,10 @@ from pathlib import Path
 
 import psycopg
 import pytest
-from psycopg.conninfo import make_conninfo
 from pydantic import SecretStr
 
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
+from text_to_sql_agent.application.ports.permission_store import DEFAULT_DS_ID
 from text_to_sql_agent.application.services.resolve_access_service import ResolveAccessService
 from text_to_sql_agent.application.services.stub_nodes import initial_state
 from text_to_sql_agent.composition.container import build_container
@@ -36,13 +36,19 @@ def _dsn(env_var: str) -> str:
     return dsn
 
 
+def _required_dsn(env_var: str) -> str:
+    """Обязательный канал карты DSN: отсутствие — fail, не skip (canon-check S72 R4)."""
+    dsn = os.getenv(env_var)
+    if not dsn:
+        pytest.fail(f"{env_var} не задан — скопируйте .env.example в .env")
+    return dsn
+
+
 @pytest.fixture(scope="session")
 def planner_dsn(postgres_available) -> str:
-    # Канал чтения прав — agent_planner (миграция 0002:80-83; ruling R1 S05)
-    password = os.getenv("AGENT_PLANNER_PASSWORD")
-    if not password:
-        pytest.fail("AGENT_PLANNER_PASSWORD не задан — права agent_planner не проверяемы")
-    return make_conninfo(_dsn("POSTGRES_DSN"), user="agent_planner", password=password)
+    # Канал чтения прав — agent_planner (миграция 0002:80-83; ruling R1 S05).
+    # S72/BL-067 1.1: явный DSN канала — подстановка роли из POSTGRES_DSN не собирается.
+    return _required_dsn("AGENT_PLANNER_DSN")
 
 
 @pytest.fixture(scope="function")
@@ -69,6 +75,7 @@ def _settings(tmp_path: Path) -> Settings:
         embedding_model="embed-1",
         postgres_dsn=SecretStr(_dsn("POSTGRES_DSN")),
         agent_ro_dsn=SecretStr(_dsn("AGENT_RO_DSN")),
+        agent_planner_dsn=SecretStr(_required_dsn("AGENT_PLANNER_DSN")),
         agent_trace_dsn=SecretStr(_dsn("AGENT_TRACE_DSN")),
         valkey_url="redis://127.0.0.1:6379/0",
         neo4j_uri="bolt://127.0.0.1:7687",
@@ -115,49 +122,40 @@ class TestPermissionStoreIntegration:
         versions = PgPermissionStore(planner_dsn).settings_versions()
         assert set(versions) == {"permissions", "user_roles"}  # ruling R3: ОБА счётчика
 
-    def test_columns_catalog_covers_world_catalog(self, planner_dsn) -> None:
-        # Инвариант R1 S33: columns_catalog покрывает весь data_catalog()
-        # НЕПУСТО — GRANT-дрейф (таблица в мире без GRANT SELECT планировщику)
-        # иначе молча превращался бы в hallucination-цикл ретраев ('*' + пустой
-        # каталог колонок); дрейф ловится здесь, на стыке
-        store = PgPermissionStore(planner_dsn)
-        world = store.data_catalog()
-        assert world  # мир не пуст по определению (миграции 0002/0003)
-        catalog = store.columns_catalog(frozenset(world))
-        assert set(catalog) == set(world)
-        assert all(cols for cols in catalog.values())
+    def test_data_catalog_has_seeded_seven_tables(self, planner_dsn) -> None:
+        # S71/0.2: поведение на стенде не изменилось — сид 0003 (ds_id='pg')
+        world = PgPermissionStore(planner_dsn).data_catalog()
+        assert world == frozenset(
+            {
+                "customers",
+                "campaigns",
+                "orders",
+                "order_items",
+                "products",
+                "employees",
+                "bonuses",
+            }
+        )
 
-    def test_columns_catalog_known_columns_lowercased(self, planner_dsn) -> None:
-        # Сравнение валидатора — нижний регистр IR; seed 0003 создаёт orders.order_id
+    def test_data_catalog_filters_foreign_ds_id(self, planner_dsn, admin_conn) -> None:
+        # S71/0.2 (canon-check findings): строка чужого источника не входит в мир
+        # агента — удаление WHERE ds_id делает этот тест красным (регресс-пин).
         store = PgPermissionStore(planner_dsn)
-        catalog = store.columns_catalog(frozenset({"orders"}))
-        assert "order_id" in catalog["orders"]
-
-    def test_columns_catalog_empty_tables_no_connection(self, planner_dsn) -> None:
-        # Нет '*'-прав — интроспекция не нужна: пустой результат без соединения
-        store = PgPermissionStore(planner_dsn)
-        assert store.columns_catalog(frozenset()) == {}
-
-    def test_columns_catalog_grant_drift_table_missing(self, planner_dsn, admin_conn) -> None:
-        # R1 S33: таблица в мире/правах, но без GRANT SELECT планировщику —
-        # отсутствует в columns_catalog (дефект стыка решает вызывающий), не
-        # «пустая таблица»
-        store = PgPermissionStore(planner_dsn)
+        foreign_table = "integration_foreign_ds_tbl"
         try:
             with admin_conn.cursor() as cur:
                 cur.execute(
                     "INSERT INTO agent_data_sources (table_name, ds_id, protocol) "
-                    "VALUES ('integration_ghost_tbl', 'pg', 'sql') "
-                    "ON CONFLICT (table_name) DO NOTHING"
+                    "VALUES (%s, 'sap', 'spec') ON CONFLICT (table_name) DO NOTHING",
+                    (foreign_table,),
                 )
             admin_conn.commit()
-            catalog = store.columns_catalog(frozenset({"integration_ghost_tbl", "orders"}))
-            assert "orders" in catalog and catalog["orders"]
-            assert "integration_ghost_tbl" not in catalog
+            assert foreign_table not in store.data_catalog()
+            assert foreign_table not in store.data_catalog(DEFAULT_DS_ID)
         finally:
             with admin_conn.cursor() as cur:
                 cur.execute(
-                    "DELETE FROM agent_data_sources WHERE table_name = 'integration_ghost_tbl'"
+                    "DELETE FROM agent_data_sources WHERE table_name = %s", (foreign_table,)
                 )
             admin_conn.commit()
 

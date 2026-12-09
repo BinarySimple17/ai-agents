@@ -19,11 +19,29 @@ import apps.agent_api as agent_api_module
 from apps.agent_api import _start_run, create_app
 from tests.unit.fakes import RecordingTracer
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
+from text_to_sql_agent.application.services.s9_messages import (
+    CAPABILITY_FAILED_MESSAGE,
+    SOURCE_CATALOG_UNAVAILABLE_MESSAGE,
+)
 from text_to_sql_agent.application.use_cases.answer_question import FSMResult
+from text_to_sql_agent.composition.capability import CapabilityMonitor
 from text_to_sql_agent.composition.runtime import AppRuntime
+from text_to_sql_agent.composition.source_freshness import (
+    REASON_AGE,
+    SourceFreshnessReport,
+    SourceFreshnessStatus,
+)
 from text_to_sql_agent.config.settings import Settings
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.observability.sse_sink_tracer import SseSinkTracer
+from text_to_sql_agent.infrastructure.persistence.pg_capability_probe import (
+    ALL_CHECKS,
+    CHECK_READ_ONLY,
+    CHECK_RLS,
+    CapabilityCheck,
+    CapabilityReport,
+    CapabilityStatus,
+)
 
 _TOKEN = "dev-analyst-token"
 _USER = "u_analyst"
@@ -62,8 +80,12 @@ def _settings(
         model_strong_price_out=0,
         embedding_model="embed-1",
         postgres_dsn="postgresql://postgres:pw@127.0.0.1:5432/agent",
+        db_topology="single",  # S86: фикстура co-located (дефолт приложения — split)
         agent_ro_dsn="postgresql://agent_ro:pw@127.0.0.1:5432/agent",
+        agent_planner_dsn="postgresql://agent_planner:pw@127.0.0.1:5432/agent",
         agent_trace_dsn="postgresql://agent_trace:pw@127.0.0.1:5432/agent",
+        agent_analytics_dsn="",
+        auth_owner_dsn="",
         valkey_url="redis://127.0.0.1:6379/0",
         neo4j_uri="bolt://127.0.0.1:7687",
         neo4j_user="neo4j",
@@ -198,6 +220,33 @@ def _result(
     state: dict[str, Any] | None = None,
 ) -> FSMResult:
     return FSMResult(outcome=outcome, state=state or {}, thread_id=thread_id)
+
+
+class _FixedProbe:
+    """Проба с заданным отчётом (S76/R3: тесты гейта без БД)."""
+
+    def __init__(self, report: CapabilityReport) -> None:
+        self._report = report
+
+    def probe(self) -> CapabilityReport:
+        return self._report
+
+
+def _capability_monitor(status: CapabilityStatus) -> CapabilityMonitor:
+    """Монитор с готовым отчётом; обязательные проверки — `status`, RLS — UNKNOWN."""
+    report = CapabilityReport(
+        tuple(
+            CapabilityCheck(
+                name,
+                CapabilityStatus.UNKNOWN if name == CHECK_RLS else status,
+                "ok",
+            )
+            for name in ALL_CHECKS
+        )
+    )
+    monitor = CapabilityMonitor(_FixedProbe(report), RecordingTracer(), interval_s=60)
+    monitor.refresh()
+    return monitor
 
 
 def _events(body: str) -> list[dict[str, Any]]:
@@ -669,11 +718,14 @@ class _CliAuth:
 class _CliAnswerQuestion:
     def __init__(self, result: FSMResult) -> None:
         self._result = result
+        self.calls: list[tuple[str, str, str | None]] = []
 
     def run(self, question: str, *, user_id: str = "", thread_id: str | None = None) -> FSMResult:
+        self.calls.append(("run", question, thread_id))
         return self._result
 
     def resume(self, answer: str, *, thread_id: str, question: str | None = None) -> FSMResult:
+        self.calls.append(("resume", answer, thread_id))
         return self._result
 
 
@@ -713,3 +765,239 @@ def test_cli_fail_without_text_prints_fixed_message(capsys: pytest.CaptureFixtur
     out = capsys.readouterr().out
     assert code == 1
     assert "Ошибка: фиксированный текст" in out
+
+
+# --- Capability-check источника (S76/R3): гейт до слота/LLM/SQL ---
+
+
+def test_ask_blocked_by_capability_fail_refuses_before_graph(tmp_path) -> None:
+    runtime, container = _runtime(tmp_path, [_result("done")])
+    container.capability_monitor = _capability_monitor(CapabilityStatus.FAIL)
+    client = TestClient(create_app(runtime=runtime))
+    response = client.post("/ask", json={"question": "вопрос"}, headers=_auth())
+    assert response.status_code == 503
+    assert response.json() == {
+        "code": "capability_failed",
+        "message": CAPABILITY_FAILED_MESSAGE,
+    }
+    assert container.answer_question.calls == []  # граф не запускался
+    # Слот не занят отказом: следующий прогон может стартовать
+    assert runtime.try_acquire_run() is True
+    runtime.release_run()
+
+
+class _FakeFreshnessMonitor:
+    """Двойник монитора свежести снимка (S82/R2): вердикт и запись отказа."""
+
+    def __init__(
+        self,
+        blocked: bool,
+        *,
+        recover_on_refresh: bool = False,
+    ) -> None:
+        self._blocked = blocked
+        self._recover_on_refresh = recover_on_refresh
+        self.refusals = 0
+        self.refreshes = 0
+        self.latest: SourceFreshnessReport | None = (
+            SourceFreshnessReport(
+                status=SourceFreshnessStatus.STALE, reason=REASON_AGE, age_s=90000.0
+            )
+            if blocked
+            else None
+        )
+
+    def blocks_run(self) -> bool:
+        return self._blocked
+
+    def refresh_throttled(self) -> None:
+        # BL-104(2): гейт перепроверяет блокирующий вердикт через throttle-метод.
+        self.refreshes += 1
+        if self._recover_on_refresh:
+            self._blocked = False
+            self.latest = SourceFreshnessReport(status=SourceFreshnessStatus.OK)
+
+    def record_refusal(self) -> None:
+        self.refusals += 1
+
+
+def test_ask_blocked_by_stale_snapshot_refuses_before_slot(tmp_path) -> None:
+    """S82/R2/R3: stale/incomplete снимок — 503 source_catalog_unavailable до слота."""
+    runtime, container = _runtime(tmp_path, [_result("done")])
+    monitor = _FakeFreshnessMonitor(blocked=True)
+    container.source_freshness_monitor = monitor
+    client = TestClient(create_app(runtime=runtime))
+    response = client.post("/ask", json={"question": "вопрос"}, headers=_auth())
+    assert response.status_code == 503
+    assert response.json() == {
+        "code": "source_catalog_unavailable",
+        "message": SOURCE_CATALOG_UNAVAILABLE_MESSAGE,
+    }
+    assert container.answer_question.calls == []  # граф/LLM не запускались
+    assert monitor.refusals == 1
+    assert runtime.try_acquire_run() is True  # слот не занят
+    runtime.release_run()
+
+
+def test_ask_recovers_after_snapshot_fix_without_waiting_for_cycle(tmp_path) -> None:
+    """BL-104(2), review S87 I2: гейт `/ask` перепроверяет вердикт и отпускает.
+
+    После внешнего ingest блокирующий вердикт не ждёт цикла пробы: `/ask`
+    перепроверяет его через throttle и выполняет прогон (раньше recovery был
+    покрыт только для `/readyz`).
+    """
+    runtime, container = _runtime(tmp_path, [_result("done")])
+    monitor = _FakeFreshnessMonitor(True, recover_on_refresh=True)
+    container.source_freshness_monitor = monitor
+    client = TestClient(create_app(runtime=runtime))
+    response = client.post("/ask", json={"question": "вопрос"}, headers=_auth())
+    assert response.status_code == 200
+    assert monitor.refreshes == 1  # вердикт перепроверен ровно раз
+    assert len(container.answer_question.calls) == 1
+
+
+def test_resume_blocked_by_stale_snapshot_skips_checkpoint(tmp_path) -> None:
+    runtime, container = _runtime(tmp_path, [_result("done")], owners={"thread-1": _USER})
+    container.source_freshness_monitor = _FakeFreshnessMonitor(blocked=True)
+    client = TestClient(create_app(runtime=runtime))
+    response = client.post("/ask/thread-1/resume", json={"answer": "ответ"}, headers=_auth())
+    assert response.status_code == 503
+    assert response.json()["code"] == "source_catalog_unavailable"
+    assert container.answer_question.calls == []
+
+
+def test_resume_blocked_by_capability_fail_skips_checkpoint(tmp_path) -> None:
+    runtime, container = _runtime(tmp_path, [_result("done")], owners={"thread-1": _USER})
+    container.capability_monitor = _capability_monitor(CapabilityStatus.FAIL)
+    client = TestClient(create_app(runtime=runtime))
+    response = client.post("/ask/thread-1/resume", json={"answer": "ответ"}, headers=_auth())
+    assert response.status_code == 503
+    assert response.json()["code"] == "capability_failed"
+    assert container.fsm_runner.calls == []  # владелец чекпоинта не читался
+
+
+def test_readyz_fail_is_503_with_capability_status(tmp_path) -> None:
+    runtime, container = _runtime(tmp_path, [])
+    container.capability_monitor = _capability_monitor(CapabilityStatus.FAIL)
+    client = TestClient(create_app(runtime=runtime))
+    response = client.get("/readyz")
+    assert response.status_code == 503
+    body = response.json()
+    assert body["status"] == "not_ready"
+    assert body["capability"]["status"] == "fail"
+    assert body["capability"]["checks"][CHECK_READ_ONLY] == "fail"
+
+
+def test_readyz_unknown_does_not_block(tmp_path) -> None:
+    # R3: сбой/неопределимость пробы (UNKNOWN) — fail-open наблюдаемости.
+    runtime, container = _runtime(tmp_path, [])
+    container.capability_monitor = _capability_monitor(CapabilityStatus.UNKNOWN)
+    client = TestClient(create_app(runtime=runtime))
+    response = client.get("/readyz")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ready"
+    assert body["capability"]["status"] == "unknown"
+
+
+def test_readyz_blocked_snapshot_is_503_with_source_catalog(tmp_path) -> None:
+    """S82/R3: stale снимок — 503 и поле source_catalog со статусом/причиной."""
+    runtime, container = _runtime(tmp_path, [])
+    monitor = _FakeFreshnessMonitor(True)
+    container.source_freshness_monitor = monitor
+    client = TestClient(create_app(runtime=runtime))
+    response = client.get("/readyz")
+    assert response.status_code == 503
+    body = response.json()
+    assert body["status"] == "not_ready"
+    assert body["source_catalog"] == {"status": "stale", "reason": REASON_AGE}
+    assert monitor.refreshes == 1  # блокирующий вердикт перепроверен
+
+
+def test_readyz_recovers_after_snapshot_fix_without_waiting_for_cycle(tmp_path) -> None:
+    """S82: ingest починил снимок — /readyz перепроверяет и снимает 503 сразу."""
+    runtime, container = _runtime(tmp_path, [])
+    monitor = _FakeFreshnessMonitor(True, recover_on_refresh=True)
+    container.source_freshness_monitor = monitor
+    client = TestClient(create_app(runtime=runtime))
+    response = client.get("/readyz")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ready"
+    assert body["source_catalog"] == {"status": "ok"}
+    assert monitor.refreshes == 1
+
+
+def test_cli_blocked_by_capability_fail_refuses_without_run(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from apps.cli import _run_fsm
+
+    container = _CliContainer(_result("done"))
+    container.capability_monitor = _capability_monitor(CapabilityStatus.FAIL)
+    code = _run_fsm(container, "вопрос", token=_TOKEN)  # type: ignore[arg-type]
+    out = capsys.readouterr().out
+    assert code == 1
+    assert CAPABILITY_FAILED_MESSAGE in out
+
+
+def test_cli_blocked_by_stale_snapshot_refuses_without_run(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """S82/R3: CLI — тот же фиксированный отказ до FSM, что и API."""
+    from apps.cli import _run_fsm
+
+    container = _CliContainer(_result("done"))
+    monitor = _FakeFreshnessMonitor(True)
+    container.source_freshness_monitor = monitor
+    code = _run_fsm(container, "вопрос", token=_TOKEN)  # type: ignore[arg-type]
+    out = capsys.readouterr().out
+    assert code == 1
+    assert SOURCE_CATALOG_UNAVAILABLE_MESSAGE in out
+    assert monitor.refusals == 1
+    assert container.answer_question.calls == []
+
+
+def test_eval_blocked_by_stale_snapshot_refuses_without_run(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """S82/R3: eval — весь набор не прогоняется, код 2 и S9-текст в stderr."""
+    from types import SimpleNamespace
+
+    import apps.eval_run as eval_module
+
+    monitor = _FakeFreshnessMonitor(True)
+    container = SimpleNamespace(
+        capability_monitor=None,
+        source_freshness_monitor=monitor,
+        eval_metrics_reader=None,
+        close=lambda: None,
+    )
+    env = SimpleNamespace(
+        container=container,
+        dev_tokens={
+            u: "t"
+            for u in (
+                "u_analyst",
+                "u_boris",
+                "u_hr",
+                "u_logist",
+            )
+        },
+        analytics_configured=True,
+    )
+    monkeypatch.setattr(eval_module, "build_eval_process", lambda: env)
+    code = eval_module.main(
+        [
+            "--dataset",
+            "src/tests/eval/datasets/hw06/evaluation.json",
+            "--out",
+            str(tmp_path),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 2
+    assert SOURCE_CATALOG_UNAVAILABLE_MESSAGE in captured.err
+    assert monitor.refusals == 1

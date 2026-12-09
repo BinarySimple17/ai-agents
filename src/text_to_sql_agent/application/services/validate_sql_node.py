@@ -19,16 +19,22 @@ denied → degrade без retry: дефект не чинится ретраем
 фиксированный текст.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any
 
 from pydantic import ValidationError
 
-from text_to_sql_agent.application.ports.permission_store import RightsUnavailableError
+from text_to_sql_agent.application.ports.columns_catalog import ColumnsCatalogProvider
+from text_to_sql_agent.application.ports.permission_store import (
+    DEFAULT_DS_ID,
+    RightsUnavailableError,
+)
 from text_to_sql_agent.application.ports.sql_executor import ROW_LIMIT
 from text_to_sql_agent.application.ports.tracer import (
+    EVENT_CATALOG_REVISION,
     EVENT_VALIDATE_SQL_UNAVAILABLE,
     EVENT_VALIDATE_SQL_VERDICT,
+    PAYLOAD_CATALOG_REVISION,
     Tracer,
 )
 from text_to_sql_agent.application.services.s9_messages import ACL_DENIED_MESSAGE
@@ -61,20 +67,34 @@ State = dict[str, Any]
 def make_validate_sql_node(
     service: ValidateSqlService,
     *,
-    catalog_provider: Callable[[], frozenset[str] | set[str]],
-    columns_catalog_provider: Callable[[frozenset[str]], dict[str, frozenset[str]]] | None = None,
+    catalog_provider: Callable[[str], frozenset[str] | set[str]],
+    allowed_schemas: Collection[str],
+    columns_catalog_provider: ColumnsCatalogProvider | None = None,
+    revision_provider: Callable[[], str] | None = None,
+    ds_id: str = DEFAULT_DS_ID,
     tracer: Tracer | None = None,
 ) -> Any:
     """Фабрика узла validate_sql: детерминированная валидация + маршрутизация.
 
-    ``catalog_provider`` — чтение каталога мира (PermissionStore.data_catalog)
-    на КАЖДЫЙ запрос (инвариант стыка 3: права/мир — не кэш узла).
-    ``columns_catalog_provider`` — фактические колонки (PermissionStore.
-    columns_catalog) по прецеденту того же стыка: чтение на КАЖДЫЙ визит,
-    но ТОЛЬКО при '*'-правах (именованные колонки под '*' сверяются с
-    каталогом — S33 A5; явные списки каталог не трогают). ``None`` при
+    ``catalog_provider`` — чтение каталога мира (`PermissionStore.data_catalog`)
+    на КАЖДЫЙ запрос (инвариант стыка 3: права/мир — не кэш узла); получает
+    ``ds_id`` источника явно.
+    ``allowed_schemas`` — обязательный аргумент мира из Settings (canon-check S70):
+    узел не подставляет дефолт — конфиг и валидатор не разъезжаются молча.
+    ``columns_catalog_provider`` — фактические колонки (`ColumnsCatalog.
+    columns_catalog`, keyword ``ds_id``) по прецеденту того же стыка: чтение на
+    КАЖДЫЙ визит, но ТОЛЬКО при '*'-правах (именованные колонки под '*' сверяются
+    с каталогом — S33 A5; явные списки каталог не трогают). ``None`` при
     '*'-правах → ColumnsCatalogMissError домена → дефект (fail-closed
     wiring, R2 S33).
+    ``ds_id`` — источник мира (R9, S71): до волны 2 единственное легальное
+    значение — ``DEFAULT_DS_ID``; composition передаёт его явно, запрос его не
+    расширяет (QueryRequest не меняется).
+    ``revision_provider`` — ревизия каталога (CatalogRevision, 0.4/S70): проба
+    ровно в том же '*'-сценарии и в том же режиме видимости (planner/схема
+    мира), что чтение колонок; результат — событие трейса ``catalog.revision``,
+    вердикт валидатора не меняет. Сбой пробы — RightsUnavailableError → дефект
+    ``catalog_unavailable`` (fail-closed, S00-8; глотать нельзя — canon-check S70).
     """
 
     def node(state: State) -> dict[str, Any]:
@@ -105,7 +125,7 @@ def make_validate_sql_node(
         if not isinstance(permissions, dict):
             return _defect(flags, "permissions_missing", _DEFECT_MESSAGE, tracer)
         try:
-            data_catalog = catalog_provider()
+            data_catalog = catalog_provider(ds_id)
         except RightsUnavailableError as exc:
             # fail-closed: каталог недоступен → отказ, не «пустой мир» (S00-8)
             return _defect(flags, "catalog_unavailable", _DEFECT_MESSAGE, tracer, detail=str(exc))
@@ -119,11 +139,33 @@ def make_validate_sql_node(
         columns_catalog: dict[str, frozenset[str]] | None = None
         if star_tables and columns_catalog_provider is not None:
             try:
-                columns_catalog = columns_catalog_provider(star_tables)
+                columns_catalog = columns_catalog_provider(star_tables, ds_id=ds_id)
             except RightsUnavailableError as exc:
                 return _defect(
                     flags, "catalog_unavailable", _DEFECT_MESSAGE, tracer, detail=str(exc)
                 )
+            # Ревизия — тот же '*'-сценарий и тот же режим видимости (planner,
+            # схема мира): событие трейса для A-lite/волны 2, не вход вердикта.
+            # Сбой пробы — дефект стыка (fail-closed), не «пустая ревизия» (S00-8).
+            if revision_provider is not None:
+                try:
+                    revision = revision_provider()
+                except RightsUnavailableError as exc:
+                    return _defect(
+                        flags, "catalog_unavailable", _DEFECT_MESSAGE, tracer, detail=str(exc)
+                    )
+                if tracer is not None:
+                    tracer.record(
+                        Trace(
+                            event=EVENT_CATALOG_REVISION,
+                            payload={
+                                PAYLOAD_CATALOG_REVISION: revision,
+                                # Счёт — таблицы '*'-прав (повод пробы), не весь
+                                # скоуп data_catalog(); имя ключа это и называет
+                                "star_tables_count": len(star_tables),
+                            },
+                        )
+                    )
         try:
             result = service.validate(
                 sql,
@@ -132,6 +174,7 @@ def make_validate_sql_node(
                 skeleton_hash=skeleton_hash,
                 permissions=permissions,
                 data_catalog=data_catalog,
+                allowed_schemas=allowed_schemas,
                 row_limit=ROW_LIMIT,
                 columns_catalog=columns_catalog,
             )

@@ -12,9 +12,11 @@ from typing import Any
 
 from text_to_sql_agent.application.ports.auth_provider import AuthProvider
 from text_to_sql_agent.application.ports.budget_guard import BudgetGuard
+from text_to_sql_agent.application.ports.catalog_revision import CatalogRevision
+from text_to_sql_agent.application.ports.columns_catalog import ColumnsCatalog
 from text_to_sql_agent.application.ports.eval_metrics import EvalMetricsReader
 from text_to_sql_agent.application.ports.llm_provider import LLMProvider
-from text_to_sql_agent.application.ports.permission_store import PermissionStore
+from text_to_sql_agent.application.ports.permission_store import DEFAULT_DS_ID, PermissionStore
 from text_to_sql_agent.application.ports.sql_executor import SQLExecutor
 from text_to_sql_agent.application.ports.tracer import Tracer
 from text_to_sql_agent.application.services.build_skeleton_node import make_build_skeleton_node
@@ -37,12 +39,22 @@ from text_to_sql_agent.application.services.resolve_access_service import Resolv
 from text_to_sql_agent.application.services.validate_sql_node import make_validate_sql_node
 from text_to_sql_agent.application.services.validate_sql_service import ValidateSqlService
 from text_to_sql_agent.application.use_cases.answer_question import AnswerQuestion
+from text_to_sql_agent.composition.capability import (
+    CapabilityMonitor,
+    CapabilityProbe,
+    shutdown_join_bound_s,
+)
 from text_to_sql_agent.composition.graph_sync_runner import GraphSyncRunner
+from text_to_sql_agent.composition.source_freshness import (
+    PgSourceFreshnessProbe,
+    SourceFreshnessMonitor,
+)
 from text_to_sql_agent.composition.trace_finalizer_runner import (
     RunFinalizer,
     TraceFinalizerRunner,
 )
 from text_to_sql_agent.config.settings import Settings, load_settings
+from text_to_sql_agent.domain.sql_validation import PUBLIC_SCHEMA
 from text_to_sql_agent.infrastructure.auth.jwt_auth import JwtAuthProvider
 from text_to_sql_agent.infrastructure.cache.valkey_checkpointer import ValkeyCheckpointer
 from text_to_sql_agent.infrastructure.graph.neo4j_graph_store import Neo4jGraphStore
@@ -58,8 +70,14 @@ from text_to_sql_agent.infrastructure.observability.pg_eval_metrics_reader impor
 from text_to_sql_agent.infrastructure.observability.pg_trace_writer import PgTraceWriter
 from text_to_sql_agent.infrastructure.persistence.dev_token_auth import DevTokenAuth
 from text_to_sql_agent.infrastructure.persistence.edge_proposal_store import PgEdgeProposalStore
+from text_to_sql_agent.infrastructure.persistence.pg_capability_probe import PgCapabilityProbe
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
 from text_to_sql_agent.infrastructure.persistence.postgres_executor import PostgresExecutor
+from text_to_sql_agent.infrastructure.persistence.snapshot_columns_catalog import (
+    PgSnapshotCatalogReader,
+    SnapshotCatalogCache,
+)
+from text_to_sql_agent.infrastructure.persistence.source_introspector import PgSourceIntrospector
 from text_to_sql_agent.infrastructure.token_budget import TokenBudgetGuard
 from text_to_sql_agent.orchestration.interrupt_gate import LangGraphInterruptGate
 from text_to_sql_agent.orchestration.routing import FSMGuardCaps
@@ -89,6 +107,19 @@ class Container:
     # Права как публичный доступ CLI (S31 Task 3): снапшот прав прогона для
     # схемы промпта — ТЕ ЖЕ экземпляр и канал, что у тула и resolve_access
     permission_store: PermissionStore
+    # Ревизия каталога мира (S81/BL-067 2.6, R1): ревизия текущего снимка
+    # control plane (ключ A-lite); те же данные — из снимка, не live-интроспекция
+    catalog_revision: CatalogRevision
+    # Интроспекция колонок (S81/BL-067 2.6, R1/R5): тот же снимковый адаптер с
+    # A-lite кэшем — каталог и ревизия читают один срез (ключ — ревизия снимка)
+    columns_catalog: ColumnsCatalog
+    # Capability-check источника (S76/BL-067 1.5, R1): проба — инфраструктурный
+    # адаптер (data-канал), координатор — composition (поток/события/гейт)
+    capability_probe: CapabilityProbe
+    capability_monitor: CapabilityMonitor
+    # S82/BL-067 2.8: свежесть снимка каталога — тот же шов composition, гейт
+    # прогона/readyz до LLM/SQL (R2/R3); старт/остановка — AppRuntime.
+    source_freshness_monitor: SourceFreshnessMonitor
     resolve_access_service: ResolveAccessService
     # Писатель трейса (S49/feat-026, BL-021): None — DB-канал выключен Settings;
     # присутствие наружу — тесты wiring/интеграционные проверки
@@ -149,6 +180,9 @@ def build_container(
     knowledge_writer: bool = False,
     rrf_alpha_dense: float | None = None,
     permission_store: PermissionStore | None = None,
+    catalog_revision: CatalogRevision | None = None,
+    columns_catalog: ColumnsCatalog | None = None,
+    capability_probe: CapabilityProbe | None = None,
     checkpointer: object | None = None,
     clarify_service: ClarifyService | None = None,
     diagnose_service: DiagnoseService | None = None,
@@ -176,6 +210,12 @@ def build_container(
     LLM (S00 правило 7 — LLM в тестах только моки; реальный контур собирает
     сервисы со швом бюджета Q7). `executor` — инъекция SQLExecutor (S14: узел
     execute_sql в FSM — юнит-тесты без БД; None → PostgresExecutor agent_ro).
+    `catalog_revision` — инъекция фейка ревизии каталога (S81/BL-067 2.6; None →
+    `SnapshotCatalogCache`: ревизия текущего снимка control plane под planner-DSN).
+    `columns_catalog` — инъекция фейка интроспекции колонок (S81/BL-067 2.6;
+    None → тот же `SnapshotCatalogCache` с A-lite кэшем по ревизии снимка).
+    `capability_probe` — инъекция фейка пробы способностей источника (S76/BL-067
+    1.5; None → PgCapabilityProbe: data-канал agent_ro, allowlist — planner/control).
 
     `tracer_sinks` — дополнительные приёмники событий (S18: OTel-спаны и
     JSON-логи) в порядке цепочки; `run_finalizers` — приёмники снимка
@@ -183,13 +223,23 @@ def build_container(
     ставится при наличии любого финализатора (R1 ARCH-GATE S18).
     """
     settings = settings or load_settings()
+    # Схема мира — скаляр из Settings (canon-check S70): валидатор и права прочтут
+    # X.t, а исполнитель (agent_ro, search_path=public, таблицы без квалификации) —
+    # public.t. До волны, квалифицирующей исполнителя, непубличное значение — отказ
+    # сборки (прецедент auth: тихого отката нет).
+    if settings.world_schema != PUBLIC_SCHEMA:
+        raise ValueError(
+            f"WORLD_SCHEMA={settings.world_schema!r}: исполнитель SQL пока не квалифицирует "
+            "таблицы и не выставляет search_path — непубличная схема требует волны, "
+            "меняющей исполнителя (canon-check S70)"
+        )
     base_tracer: Tracer = JsonlTracer(settings.trace_jsonl_path)
     if console_trace:
         base_tracer = TeeTracer(base_tracer, ConsoleTracer())
     # Читатель метрик eval-отчёта (S55/feat-032, миграция 0015): отдельная
     # read-only роль аналитического слоя; пустой DSN — канал выключен (отчёт
     # без трейса собирается, раннер eval-сета явно требует читателя).
-    analytics_dsn = settings.agent_analytics_dsn.strip()
+    analytics_dsn = settings.agent_analytics_dsn.get_secret_value().strip()
     eval_metrics_reader: EvalMetricsReader | None = (
         PgEvalMetricsReader(analytics_dsn) if analytics_dsn else None
     )
@@ -242,7 +292,7 @@ def build_container(
         }
     )
     vector_store = PgVectorStore(
-        settings.agent_planner_dsn,
+        settings.agent_planner_dsn.get_secret_value(),
         write_dsn=settings.postgres_dsn.get_secret_value() if knowledge_writer else None,
         expected_model_version=settings.embedding_model,
         **vector_store_kwargs,
@@ -255,12 +305,12 @@ def build_container(
         settings.neo4j_uri,
         settings.neo4j_user,
         settings.neo4j_password.get_secret_value(),
-        planner_dsn=settings.agent_planner_dsn,
+        planner_dsn=settings.agent_planner_dsn.get_secret_value(),
     )
     # Очередь заявок (S09 Task 4): запись — INSERT-only под agent_planner
     # (миграция 0009, ruling Q1 ARCH-GATE S09); append-only через отсутствие
     # UPDATE/DELETE/SELECT-грантов.
-    edge_proposal_store = PgEdgeProposalStore(settings.agent_planner_dsn)
+    edge_proposal_store = PgEdgeProposalStore(settings.agent_planner_dsn.get_secret_value())
     # Узел plan_joins (S09 сервис, подключение к FSM — S10/feat-010): retrieval +
     # граф + ранжирование. Шов бюджета (ruling Q7 S09) переведён на порт
     # BudgetGuard (S15/BL-015): тот же Callable, источник — снапшот прогона.
@@ -285,7 +335,54 @@ def build_container(
     # SELECT 0002:80-83, ruling R1 ARCH-GATE S05); инъекция фейка — юнит-тесты
     # wiring (прецедент rrf_alpha_dense). Identity — DevTokenAuth из Settings
     # (ruling R4: verify в точке входа, сырой user_id не проходит).
-    permission_store = permission_store or PgPermissionStore(settings.agent_planner_dsn)
+    permission_store = permission_store or PgPermissionStore(
+        settings.agent_planner_dsn.get_secret_value(), world_schema=settings.world_schema
+    )
+    # Каталог и ревизия мира (S81/BL-067 2.6, R1/R2/R5): единственный источник —
+    # текущий снимок control plane под planner-DSN (SELECT на agent_source_* уже
+    # грантован); A-lite кэш по ревизии снимка — один экземпляр на оба порта.
+    snapshot_reader = PgSnapshotCatalogReader(
+        settings.agent_planner_dsn.get_secret_value(),
+        world_schema=settings.world_schema,
+        ds_id=DEFAULT_DS_ID,
+    )
+    snapshot_catalog = SnapshotCatalogCache(snapshot_reader, tracer=tracer)
+    catalog_revision = catalog_revision or snapshot_catalog
+    columns_catalog = columns_catalog or snapshot_catalog
+    # Свежесть снимка каталога (S82/BL-067 2.8, R1/R2/R6): тот же planner-канал
+    # для заголовка/реестра и интроспектор S78 под agent_ro для живой ревизии;
+    # порог — Settings, ритм — тот же, что capability-check (метаданные/права).
+    source_freshness_monitor = SourceFreshnessMonitor(
+        PgSourceFreshnessProbe(
+            store=permission_store,
+            reader=snapshot_reader,
+            introspector=PgSourceIntrospector(
+                settings.agent_ro_dsn.get_secret_value(),
+                statement_timeout_s=settings.capability_check_timeout_s,
+            ),
+            world_schema=settings.world_schema,
+            max_age_s=settings.source_snapshot_max_age_s,
+            ds_id=DEFAULT_DS_ID,
+        ),
+        tracer,
+        interval_s=settings.capability_check_interval_s,
+    )
+    # Capability-check (S76/BL-067 1.5, R1/R6): data-канал — agent_ro, allowlist —
+    # реестр на control (planner); проба «как видит исполнитель», не сервисный DSN.
+    capability_probe = capability_probe or PgCapabilityProbe(
+        settings.agent_ro_dsn.get_secret_value(),
+        allowlist_provider=permission_store.data_catalog,
+        world_schema=settings.world_schema,
+        statement_timeout_s=settings.capability_check_timeout_s,
+    )
+    capability_monitor = CapabilityMonitor(
+        capability_probe,
+        tracer,
+        enabled=settings.capability_check_enabled,
+        interval_s=settings.capability_check_interval_s,
+        # BL-097(1): предел ожидания stop() выводится из bound'а пробы Settings.
+        shutdown_join_timeout_s=shutdown_join_bound_s(settings.capability_check_timeout_s),
+    )
     resolve_access_service = ResolveAccessService(permission_store)
     # Identity (S05 + S53): адаптер выбирается настройкой AUTH_PROVIDER; jwt без
     # публичного ключа — отказ сборки, тихого отката в dev нет (R3/R5 S53).
@@ -310,7 +407,7 @@ def build_container(
         diagnose_service = DiagnoseService(
             llm=llm,
             budget_remaining_roubles=budget_guard.remaining_rub,
-            columns_catalog=permission_store.columns_catalog,
+            columns_catalog=columns_catalog.columns_catalog,
         )
     # Финальный контур (S15/feat-015): compact_result — код; interpret_result —
     # strong по компакту (final_answer + ₽-снапшот guard'а R6); degrade — отказ
@@ -379,10 +476,18 @@ def build_container(
             "validate_sql": make_validate_sql_node(
                 validate_sql_service,
                 catalog_provider=permission_store.data_catalog,
+                # Мир валидатора — ровно одно значение Settings (canon-check S70):
+                # ACL ключуется голыми именами таблиц; список схем слил бы миры.
+                allowed_schemas=(settings.world_schema,),
                 # S33 R2: фактические колонки мира (information_schema под
                 # agent_planner) — чтение на каждый визит только при '*'-правах;
-                # тот же PermissionStore, тот же DSN
-                columns_catalog_provider=permission_store.columns_catalog,
+                # S71: отдельный порт ColumnsCatalog, тот же DSN/схема, что ревизия
+                columns_catalog_provider=columns_catalog.columns_catalog,
+                # S70/0.4: ревизия — в том же '*'-сценарии и режиме видимости
+                # (planner + схема мира); событие трейса, вердикт не меняет
+                revision_provider=catalog_revision.revision,
+                # R9 (S71): источник мира — явно из composition, не из запроса
+                ds_id=DEFAULT_DS_ID,
                 tracer=tracer,
             ),
         },
@@ -421,6 +526,11 @@ def build_container(
         degrade_service=degrade_service,
         auth_provider=auth_provider,
         permission_store=permission_store,
+        catalog_revision=catalog_revision,
+        columns_catalog=columns_catalog,
+        capability_probe=capability_probe,
+        capability_monitor=capability_monitor,
+        source_freshness_monitor=source_freshness_monitor,
         resolve_access_service=resolve_access_service,
         checkpointer=checkpointer,
         fsm_runner=fsm_runner,

@@ -5,6 +5,7 @@
 временную папку / явным `_env_file=None`.
 """
 
+import traceback
 from pathlib import Path
 
 import pytest
@@ -30,9 +31,16 @@ ENV_NAMES = (
     "MODEL_STRONG_PRICE_IN",
     "MODEL_STRONG_PRICE_OUT",
     "EMBEDDING_MODEL",
+    "WORLD_SCHEMA",
+    "DB_TOPOLOGY",
     "POSTGRES_DSN",
     "AGENT_RO_DSN",
+    "AGENT_CI_DSN",
+    "AGENT_PLANNER_DSN",
     "AGENT_TRACE_DSN",
+    "AGENT_ANALYTICS_DSN",
+    "AUTH_OWNER_DSN",
+    "REGISTRY_WRITER_DSN",
     "VALKEY_URL",
     "NEO4J_URI",
     "NEO4J_USER",
@@ -60,6 +68,17 @@ ENV_NAMES = (
     "AUTH_LOGIN_RATE_PER_MIN_IP",
     "AUTH_LOGIN_RATE_PER_MIN_LOGIN",
     "AUTH_DEMO_USERS",
+    # S76: capability-check (иначе локальный .env уронит герметичные тесты)
+    "CAPABILITY_CHECK_ENABLED",
+    "CAPABILITY_CHECK_INTERVAL_S",
+    "CAPABILITY_CHECK_TIMEOUT_S",
+    # S83: CI-гейт (иначе локальный .env уронит герметичные тесты)
+    "EDGE_CI_MAX_SCAN_ROWS",
+    "EDGE_CI_OVERLAP_ROWS",
+    "EDGE_CI_PROBE_TIMEOUT_S",
+    "EDGE_CI_MAX_EDGES_PER_RUN",
+    # S90: evidence очереди FK-кандидатов (отдельный предел прогона)
+    "EDGE_CI_MAX_CANDIDATES_PER_RUN",
 )
 
 REQUIRED_ENV = {
@@ -76,8 +95,13 @@ REQUIRED_ENV = {
     "MODEL_STRONG_PRICE_IN": "299",
     "MODEL_STRONG_PRICE_OUT": "939",
     "EMBEDDING_MODEL": "embed-1",
+    # S86: фикстура — co-located карта; топология задаётся явно, чтобы дефолт
+    # split (cutover) не ломал герметичные тесты «одного endpoint'а».
+    "DB_TOPOLOGY": "single",
     "POSTGRES_DSN": "postgresql://postgres:postgres@127.0.0.1:5432/agent",
     "AGENT_RO_DSN": "postgresql://agent_ro:agent_ro@127.0.0.1:5432/agent",
+    "AGENT_CI_DSN": "postgresql://agent_ci_probe:agent_ci_probe@127.0.0.1:5432/agent",
+    "AGENT_PLANNER_DSN": "postgresql://agent_planner:agent_planner@127.0.0.1:5432/agent",
     "AGENT_TRACE_DSN": "postgresql://agent_trace:agent_trace@127.0.0.1:5432/agent",
     "VALKEY_URL": "redis://127.0.0.1:6379/0",
     "NEO4J_URI": "bolt://127.0.0.1:7687",
@@ -123,6 +147,52 @@ def test_load_ok_defaults_and_mapping(clean_env):
     # Не-секретные операционные параметры — единственные с дефолтом в коде
     assert settings.llm_request_timeout_s == 15.0
     assert settings.trace_jsonl_path == Path(".harness/traces/trace.jsonl")
+    # S76/BL-067 1.5: проба источника включена, период 30 мин, предел пробы 5 s
+    assert settings.capability_check_enabled is True
+    assert settings.capability_check_interval_s == 1800
+    assert settings.capability_check_timeout_s == 5.0
+    # S82/BL-067 2.8 (R4): порог свежести снимка — 24 ч, границы 10 мин..7 сут
+    assert settings.source_snapshot_max_age_s == 86400
+
+
+def test_capability_check_bounds(clean_env):
+    """R2/R5: период не меньше 10 s, предел пробы не выше канона SQL-канала (30 s)."""
+    _set_required(clean_env, CAPABILITY_CHECK_INTERVAL_S="5")
+    with pytest.raises(ValidationError, match="capability_check_interval_s"):
+        load_settings()
+    _set_required(clean_env, CAPABILITY_CHECK_TIMEOUT_S="31")
+    with pytest.raises(ValidationError, match="capability_check_timeout_s"):
+        load_settings()
+
+
+def test_source_snapshot_max_age_bounds(clean_env):
+    """R4: низ 600 s (не меньше цепочки ingest→index→smoke), верх 604800 s."""
+    _set_required(clean_env, SOURCE_SNAPSHOT_MAX_AGE_S="599")
+    with pytest.raises(ValidationError, match="source_snapshot_max_age_s"):
+        load_settings()
+    _set_required(clean_env, SOURCE_SNAPSHOT_MAX_AGE_S="604801")
+    with pytest.raises(ValidationError, match="source_snapshot_max_age_s"):
+        load_settings()
+
+
+def test_edge_ci_cost_guard_bounds(clean_env):
+    """S84/R4: полного скана и прогона без cap нет — границы Settings."""
+    _set_required(clean_env, EDGE_CI_MAX_SCAN_ROWS="1000001")
+    with pytest.raises(ValidationError, match="edge_ci_max_scan_rows"):
+        load_settings()
+    _set_required(clean_env, EDGE_CI_MAX_EDGES_PER_RUN="501")
+    with pytest.raises(ValidationError, match="edge_ci_max_edges_per_run"):
+        load_settings()
+    _set_required(clean_env, EDGE_CI_MAX_EDGES_PER_RUN="0")
+    with pytest.raises(ValidationError, match="edge_ci_max_edges_per_run"):
+        load_settings()
+    # S90/BL-105: предел кандидатов — 1..1000 (отдельно от рёбер).
+    _set_required(clean_env, EDGE_CI_MAX_CANDIDATES_PER_RUN="1001")
+    with pytest.raises(ValidationError, match="edge_ci_max_candidates_per_run"):
+        load_settings()
+    _set_required(clean_env, EDGE_CI_MAX_CANDIDATES_PER_RUN="0")
+    with pytest.raises(ValidationError, match="edge_ci_max_candidates_per_run"):
+        load_settings()
 
 
 def test_secret_never_leaks_into_repr(clean_env):
@@ -175,17 +245,144 @@ def test_non_positive_budget_rejected(clean_env):
         load_settings()
 
 
-def test_agent_planner_dsn_swaps_credentials(clean_env):
-    # ruling W1 (S06): retrieval — под ролью agent_planner (c4-l2 v1.8);
-    # пароль — из Settings с URL-экранированием, сервисный пароль не утекает
+def test_agent_planner_dsn_is_explicit_field(clean_env):
+    """S72/BL-067 1.1: DSN канала — явное поле, значение берётся как есть.
+
+    Подстановки учётки/пароля из POSTGRES_DSN больше нет: planner-DSN не содержит
+    сервисный пароль и не собирается из другого DSN.
+    """
     _set_required(
         clean_env,
-        POSTGRES_DSN="postgresql://postgres:service-pw@dbhost:5433/agentdb",
-        AGENT_PLANNER_PASSWORD="pl@nner:pw",
+        POSTGRES_DSN="postgresql://postgres:service-pw@dbhost:5432/agentdb",
+        AGENT_PLANNER_DSN="postgresql://agent_planner:pl%40nner%3Apw@dbhost:5432/agentdb",
+        AGENT_RO_DSN="postgresql://agent_ro:agent_ro@dbhost:5432/agentdb",
+        AGENT_CI_DSN="postgresql://agent_ci_probe:agent_ci_probe@dbhost:5432/agentdb",
+        AGENT_TRACE_DSN="postgresql://agent_trace:agent_trace@dbhost:5432/agentdb",
     )
-    dsn = load_settings().agent_planner_dsn
-    assert dsn == "postgresql://agent_planner:pl%40nner%3Apw@dbhost:5433/agentdb"
+    settings = load_settings()
+    dsn = settings.agent_planner_dsn.get_secret_value()
+    assert dsn == "postgresql://agent_planner:pl%40nner%3Apw@dbhost:5432/agentdb"
     assert "service-pw" not in dsn
+    assert settings.db_topology == "single"  # явный профиль фикстуры (не дефолт)
+
+
+def test_default_topology_is_split(clean_env):
+    """S86 cutover (R4): без DB_TOPOLOGY дефолт — split, split-карта валидна."""
+    _set_required(
+        clean_env,
+        AGENT_RO_DSN="postgresql://agent_ro:agent_ro@127.0.0.1:5433/agent",
+        AGENT_CI_DSN="postgresql://agent_ci_probe:agent_ci_probe@127.0.0.1:5433/agent",
+    )
+    clean_env.delenv("DB_TOPOLOGY", raising=False)
+    settings = load_settings()
+    assert settings.db_topology == "split"
+
+
+def test_empty_required_dsn_rejected(clean_env):
+    """Пустой обязательный DSN — отказ конфигурации, не дефолт с секретом."""
+    _set_required(clean_env, AGENT_PLANNER_DSN="   ")
+    with pytest.raises(ValidationError, match="agent_planner_dsn"):
+        load_settings()
+
+
+def test_single_topology_rejects_separate_endpoint(clean_env):
+    """single: data и control — один endpoint (host, port, db); иначе — ошибка."""
+    _set_required(
+        clean_env,
+        AGENT_RO_DSN="postgresql://agent_ro:agent_ro@127.0.0.1:5433/agent",
+        AGENT_CI_DSN="postgresql://agent_ci_probe:agent_ci_probe@127.0.0.1:5433/agent",
+    )
+    with pytest.raises(ValidationError, match="DB_TOPOLOGY=single"):
+        load_settings()
+
+
+def test_single_topology_rejects_control_group_divergence(clean_env):
+    """single: расхождение внутри control-группы — ошибка конфигурации."""
+    _set_required(
+        clean_env,
+        AGENT_TRACE_DSN="postgresql://agent_trace:agent_trace@127.0.0.1:5433/agent",
+    )
+    with pytest.raises(ValidationError, match="control-каналы"):
+        load_settings()
+
+
+def test_split_topology_requires_separate_data_plane(clean_env):
+    """split: data plane отличается endpoint'ом (порт входит в ключ, ADR-013 §4a.1)."""
+    _set_required(
+        clean_env,
+        DB_TOPOLOGY="split",
+        AGENT_RO_DSN="postgresql://agent_ro:agent_ro@127.0.0.1:5433/agent",
+        AGENT_CI_DSN="postgresql://agent_ci_probe:agent_ci_probe@127.0.0.1:5433/agent",
+    )
+    assert load_settings().db_topology == "split"
+    # co-located (тот же endpoint) в split — не топология разделения
+    _set_required(clean_env, DB_TOPOLOGY="split")
+    with pytest.raises(ValidationError, match="DB_TOPOLOGY=split"):
+        load_settings()
+
+
+def test_dsn_channels_must_not_share_role(clean_env):
+    """Один DSN допустим, одна учётка на двух каналах — нет (R2 canon-check S72)."""
+    _set_required(
+        clean_env,
+        AGENT_PLANNER_DSN="postgresql://postgres:agent_planner@127.0.0.1:5432/agent",
+    )
+    with pytest.raises(ValidationError, match="учётная запись 'postgres'"):
+        load_settings()
+
+
+def test_dsn_parse_error_never_echoes_secret(clean_env):
+    """R2 canon-check S72: сообщение разбора DSN не содержит фрагмент пароля.
+
+    Пин на будущее: правка `_dsn_endpoint`, интерполирующая сырой DSN в текст
+    ошибки, провалит тест — иначе секрет попал бы в fail-fast вывод старта.
+    Цепочка `from exc` здесь непроверяема: pydantic снимает cause/context
+    (`__cause__`/`__context__` = None) при обёртке ValueError в ValidationError.
+    """
+    _set_required(
+        clean_env,
+        AGENT_TRACE_DSN="postgresql://agent_trace:TOPSECRET@127.0.0.1:notaport/agent",
+    )
+    with pytest.raises(ValidationError) as exc:
+        load_settings()
+    rendered = str(exc.value) + repr(exc.value) + "".join(traceback.format_exception(exc.value))
+    assert "TOPSECRET" not in rendered
+
+
+def test_optional_dsn_channels_may_be_empty(clean_env):
+    """analytics/auth_owner/registry_writer опциональны: пусто ⇒ канал не собран."""
+    _set_required(clean_env, AGENT_ANALYTICS_DSN="", AUTH_OWNER_DSN="", REGISTRY_WRITER_DSN="")
+    settings = load_settings()
+    assert settings.agent_analytics_dsn.get_secret_value() == ""
+    assert settings.auth_owner_dsn.get_secret_value() == ""
+    assert settings.registry_writer_dsn.get_secret_value() == ""
+
+
+def test_registry_writer_dsn_is_control_channel(clean_env):
+    """S84/R3: канал владельца реестра — control plane; учётка своя, не общая.
+
+    Канал нужен одной операторской команде активации; пусто — не ошибка сборки
+    runtime (fail-fast только в composition активатора).
+    """
+    _set_required(
+        clean_env,
+        REGISTRY_WRITER_DSN="postgresql://registry_writer:registry_writer@127.0.0.1:5432/agent",
+    )
+    assert load_settings().registry_writer_dsn.get_secret_value().startswith("postgresql://")
+    # data plane в single — тот же endpoint, но роль канала чужая → отказ
+    _set_required(
+        clean_env,
+        REGISTRY_WRITER_DSN="postgresql://agent_planner:agent_planner@127.0.0.1:5432/agent",
+    )
+    with pytest.raises(ValidationError, match="учётная запись 'agent_planner'"):
+        load_settings()
+    # control-канал на data-endpoint в single — расхождение control-группы
+    _set_required(
+        clean_env,
+        REGISTRY_WRITER_DSN="postgresql://registry_writer:registry_writer@127.0.0.1:5433/agent",
+    )
+    with pytest.raises(ValidationError, match="control-каналы"):
+        load_settings()
 
 
 def test_non_positive_timeout_rejected(clean_env):
@@ -343,3 +540,21 @@ def test_clarify_session_ttl_default_is_canon() -> None:
     assert settings.clarify_session_ttl_s == 600
     with pytest.raises(ValidationError):
         Settings(**REQUIRED_ENV, _env_file=None, clarify_session_ttl_s=0)
+
+
+def test_world_schema_defaults_public() -> None:
+    # S70/0.1: дефолт — контракт мира агента (domain.sql_validation.PUBLIC_SCHEMA)
+    settings = Settings(**REQUIRED_ENV, _env_file=None)
+    assert settings.world_schema == "public"
+
+
+def test_world_schema_normalized_lower() -> None:
+    # Сравнение валидатора и SQL-идентификаторов — без регистра (sqlglot lower)
+    settings = Settings(**REQUIRED_ENV, _env_file=None, world_schema=" Analytics ")
+    assert settings.world_schema == "analytics"
+
+
+def test_empty_world_schema_rejected() -> None:
+    # Пустое имя — опечатка конфигурации, а не «схема по умолчанию»
+    with pytest.raises(ValidationError):
+        Settings(**REQUIRED_ENV, _env_file=None, world_schema="   ")

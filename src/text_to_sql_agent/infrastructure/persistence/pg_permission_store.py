@@ -11,42 +11,57 @@ ruling R3), адаптер всегда отдаёт свежий снапшот
 CSV) — `RightsUnavailableError` (отказ), не тихое сужение прав.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 import psycopg
 
 from text_to_sql_agent.application.ports.permission_store import (
+    DEFAULT_DS_ID,
     RIGHTS_VERSION_KEYS,
     RightsUnavailableError,
+    SourceDeclaration,
     UserRights,
+    require_default_ds_id,
 )
 
-_CONNECT_TIMEOUT_S = 10  # slow-фейл узла лучше висячего соединения (S00 правило 9)
+# Дефолт схемы мира — контракт домена (PUBLIC_SCHEMA); composition передаёт
+# значение Settings явно, адаптер не читает env (граница слоёв S70).
+from text_to_sql_agent.application.ports.sql_executor import CONNECT_TIMEOUT_S, STATEMENT_TIMEOUT_S
+from text_to_sql_agent.domain.sql_validation import PUBLIC_SCHEMA
 
 _VERSIONS_SQL = "SELECT name, version FROM settings_version WHERE name = ANY(%s)"
 _ROLES_SQL = "SELECT role FROM agent_user_roles WHERE user_id = %s ORDER BY role"
-# schema_name = 'public' — defense-in-depth (ревью S05 Minor-3): мир агента —
-# публичная схема (ключи карты прав — голые table_name, как agent_permissions.table_name
-# в retrieval-фильтре S06); строка прав непубличной схемы молча не попадает в карту —
-# deny-by-default («недоступная таблица не существует»), не слияние в чужой ключ
+# schema_name из Settings (S70/0.1) — SQL-параметр, не f-string: defense-in-depth
+# (ревью S05 Minor-3) сохраняется, а имя схемы больше не хардкод. Ключи карты прав —
+# голые table_name, как agent_permissions.table_name в retrieval-фильтре S06; строка
+# прав чужой схемы молча не попадает в карту — deny-by-default («недоступная таблица
+# не существует»), не слияние в чужой ключ
 _PERMISSIONS_SQL = (
     "SELECT table_name, columns FROM agent_permissions "
-    "WHERE schema_name = 'public' AND role = ANY(%s) ORDER BY table_name"
+    "WHERE schema_name = %s AND role = ANY(%s) ORDER BY table_name"
 )
 # SoT существования (BL-009): «что вообще есть в мире агента» — различение
-# «не существует» (hallucination) от «вне прав» (denied) в валидаторе S11
-_CATALOG_SQL = "SELECT table_name FROM agent_data_sources"
-# Фактические колонки (S33 R2 — разворот '*' из прав): information_schema
-# фильтруется по привилегиям роли — таблица без GRANT SELECT планировщику
-# колонок не отдаст (отсутствие записи в результате — сигнал GRANT-дрейфа,
-# ruling R1 S33: дефект стыка, не «пустая таблица»)
-_COLUMNS_SQL = (
-    "SELECT table_name, column_name FROM information_schema.columns "
-    "WHERE table_schema = 'public' AND table_name = ANY(%s) "
-    "ORDER BY table_name, ordinal_position"
+# «не существует» (hallucination) от «вне прав» (denied) в валидаторе S11.
+# Источник — SQL-параметр `ds_id` (0.2/S71): до волны 2 одно значение
+# (DEFAULT_DS_ID, R9); чужой источник — ValueError в методе, не пустой мир.
+_CATALOG_SQL = "SELECT table_name FROM agent_data_sources WHERE ds_id = %s"
+# S78/R2: скоуп снимка — реестр полной строкой (схема-декларация + канал).
+_SOURCES_SQL = (
+    "SELECT table_name, schema_name, conn_ref FROM agent_data_sources "
+    "WHERE ds_id = %s ORDER BY schema_name, table_name"
 )
 
 
-def _shorten(message: str) -> str:
-    return " ".join(str(message).split())
+def _error_reason(exc: psycopg.Error) -> str:
+    """Безопасный текст сбоя: sqlstate/класс, без host/port/user из `str(exc)`.
+
+    S79 review (Important 1): текст этих отказов печатает CLI
+    `make ingest-source-catalog`; контракт команды — без DSN/endpoint/user
+    (прецедент `_error_reason` писателя/интроспектора S78/S79).
+    """
+    sqlstate = getattr(exc, "sqlstate", None) or "unknown"
+    return f"sqlstate={sqlstate}, {type(exc).__name__}"
 
 
 def _normalize_columns(raw: str, table_name: str) -> tuple[str, ...]:
@@ -93,16 +108,29 @@ def _read_versions(conn: psycopg.Connection) -> dict[str, int]:
 class PgPermissionStore:
     """Права из PostgreSQL под agent_planner; соединение на вызов (права — на каждый запрос)."""
 
-    def __init__(self, planner_dsn: str) -> None:
+    def __init__(self, planner_dsn: str, *, world_schema: str = PUBLIC_SCHEMA) -> None:
         self._planner_dsn = planner_dsn
+        self._world_schema = world_schema
+
+    @contextmanager
+    def _connection(self) -> Iterator[psycopg.Connection]:
+        """Соединение на вызов с bound'ом statement (BL-097(2)).
+
+        Зависший реестровый SELECT (allowlist периодической пробы) иначе держит
+        поток пробы и `close()`: bound канала исполнения — предел одного
+        statement, как у остальных planner-чтений.
+        """
+        with psycopg.connect(self._planner_dsn, connect_timeout=CONNECT_TIMEOUT_S) as conn:
+            conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT_S}s'")
+            yield conn
 
     def settings_versions(self) -> dict[str, int]:
         try:
-            with psycopg.connect(self._planner_dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn:
+            with self._connection() as conn:
                 return _read_versions(conn)
         except psycopg.Error as exc:
             raise RightsUnavailableError(
-                f"счётчики settings_version недоступны: {_shorten(exc)}"
+                f"счётчики settings_version недоступны: {_error_reason(exc)}"
             ) from exc
 
     def fetch_rights(self, user_id: str) -> UserRights:
@@ -110,19 +138,19 @@ class PgPermissionStore:
         if not user_id or not user_id.strip():
             raise ValueError("user_id обязателен — identity приходит из проверенного токена")
         try:
-            with psycopg.connect(self._planner_dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn:
+            with self._connection() as conn:
                 versions = _read_versions(conn)
                 roles = [row[0] for row in conn.execute(_ROLES_SQL, (user_id,)).fetchall()]
                 tables: dict[str, tuple[str, ...]] = {}
                 if roles:
-                    rows = conn.execute(_PERMISSIONS_SQL, (roles,)).fetchall()
+                    rows = conn.execute(_PERMISSIONS_SQL, (self._world_schema, roles)).fetchall()
                     for table_name, raw_columns in rows:
                         _merge_columns(
                             tables, table_name, _normalize_columns(raw_columns, table_name)
                         )
         except psycopg.Error as exc:
             raise RightsUnavailableError(
-                f"таблицы настроек прав недоступны: {_shorten(exc)}"
+                f"таблицы настроек прав недоступны: {_error_reason(exc)}"
             ) from exc
         return UserRights(
             user_id=user_id,
@@ -132,41 +160,42 @@ class PgPermissionStore:
             versions=versions,
         )
 
-    def data_catalog(self) -> frozenset[str]:
-        """Каталог мира агента одним SELECT (bare-имена, нижний регистр — ключи
-        сравнения валидатора S11 нормализуются так же)."""
+    def data_sources(self, ds_id: str = DEFAULT_DS_ID) -> tuple[SourceDeclaration, ...]:
+        """Объявленный мир полной строкой реестра (S78/R2): таблица, схема, канал.
+
+        Скоуп интроспекции/снимка — реестр, не `Settings` (схема — декларация
+        источника, S74/R3); порядок стабилен (`schema_name`, `table_name`) —
+        снимок и тесты не зависят от порядка вставки.
+        """
+        require_default_ds_id(ds_id)
         try:
-            with psycopg.connect(self._planner_dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn:
-                rows = conn.execute(_CATALOG_SQL).fetchall()
+            with self._connection() as conn:
+                rows = conn.execute(_SOURCES_SQL, (ds_id,)).fetchall()
         except psycopg.Error as exc:
             raise RightsUnavailableError(
-                f"каталог agent_data_sources недоступен: {_shorten(exc)}"
+                f"реестр agent_data_sources недоступен: {_error_reason(exc)}"
+            ) from exc
+        return tuple(
+            SourceDeclaration(
+                table_name=str(table_name).strip().lower(),
+                schema_name=str(schema_name).strip().lower(),
+                conn_ref=str(conn_ref).strip(),
+            )
+            for table_name, schema_name, conn_ref in rows
+            if str(table_name).strip()
+        )
+
+    def data_catalog(self, ds_id: str = DEFAULT_DS_ID) -> frozenset[str]:
+        """Каталог мира агента одним SELECT (bare-имена, нижний регистр — ключи
+        сравнения валидатора S11 нормализуются так же). Чужой `ds_id` —
+        ValueError (R9: единственный data plane до волны 2)."""
+        require_default_ds_id(ds_id)
+        try:
+            with self._connection() as conn:
+                rows = conn.execute(_CATALOG_SQL, (ds_id,)).fetchall()
+        except psycopg.Error as exc:
+            raise RightsUnavailableError(
+                f"каталог agent_data_sources недоступен: {_error_reason(exc)}"
             ) from exc
         names = {str(row[0]).strip().lower() for row in rows}
         return frozenset(name for name in names if name)
-
-    def columns_catalog(self, tables: frozenset[str]) -> dict[str, frozenset[str]]:
-        """Фактические колонки запрошенных таблиц (information_schema под agent_planner).
-
-        Нормализация имён — нижний регистр (IR валидатора сравнивает так же).
-        Запрошенная таблица без видимых колонок — отсутствует в результате
-        (GRANT-дрейф: решение принимает вызывающий — ruling R1 S33); пустой
-        `tables` — пустой результат без соединения (нет '*'-прав — интроспекция
-        не нужна)."""
-        if not tables:
-            return {}
-        requested = {str(t).strip().lower() for t in tables if str(t).strip()}
-        try:
-            with psycopg.connect(self._planner_dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn:
-                rows = conn.execute(_COLUMNS_SQL, (sorted(requested),)).fetchall()
-        except psycopg.Error as exc:
-            raise RightsUnavailableError(
-                f"каталог колонок information_schema недоступен: {_shorten(exc)}"
-            ) from exc
-        columns: dict[str, set[str]] = {}
-        for table_name, column_name in rows:
-            table = str(table_name).strip().lower()
-            column = str(column_name).strip().lower()
-            if table and column:
-                columns.setdefault(table, set()).add(column)
-        return {table: frozenset(cols) for table, cols in columns.items()}

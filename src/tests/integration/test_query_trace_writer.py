@@ -149,6 +149,7 @@ def _settings(tmp_path: Path, *, trace_dsn: str | None = None) -> Settings:
         embedding_model="embed-1",
         postgres_dsn=SecretStr(_dsn("POSTGRES_DSN")),
         agent_ro_dsn=SecretStr(_dsn("AGENT_RO_DSN")),
+        agent_planner_dsn=SecretStr(_dsn("AGENT_PLANNER_DSN")),
         agent_trace_dsn=SecretStr(trace_dsn or _dsn("AGENT_TRACE_DSN")),
         valkey_url=os.getenv("VALKEY_URL", "redis://127.0.0.1:6379/0"),
         neo4j_uri="bolt://127.0.0.1:7687",
@@ -271,11 +272,14 @@ class TestAppendOnly:
                     conn.execute(denied_sql)
                 conn.rollback()
 
-    def test_agent_ro_cannot_insert_trace(self, postgres_available) -> None:
+    def test_agent_ro_cannot_insert_trace(self, postgres_available, topology) -> None:
+        denied = (psycopg.errors.ReadOnlySqlTransaction, psycopg.errors.InsufficientPrivilege)
+        if topology == "split":
+            # S86/R1: agent_ro — канал business-PG, query_trace — control-plane:
+            # таблицы не существует, отказ строже read-only (D-054).
+            denied += (psycopg.errors.UndefinedTable,)
         with psycopg.connect(_dsn("AGENT_RO_DSN")) as conn:
-            with pytest.raises(
-                (psycopg.errors.ReadOnlySqlTransaction, psycopg.errors.InsufficientPrivilege)
-            ):
+            with pytest.raises(denied):
                 conn.execute(
                     "INSERT INTO query_trace (trace_id, user_id, question, status) "
                     "VALUES (%s, 'u', 'q', 'ok')",
@@ -360,7 +364,7 @@ class TestFailOpen:
         self, tmp_path, postgres_available, valkey_available
     ) -> None:
         # Порт закрыт: соединение отбивается сразу, прогон идёт своим контуром
-        bad_dsn = "postgresql://agent_trace:agent_trace@127.0.0.1:59999/agent"
+        bad_dsn = "postgresql://agent_trace:wrong-password@127.0.0.1:5432/agent"
         ck = _container(tmp_path, trace_dsn=bad_dsn)
         try:
             user_id = ck.auth_provider.verify("dev-analyst-token")
@@ -375,10 +379,9 @@ class TestFailOpen:
 
 class TestAnalyticsViews:
     def test_analytics_reads_views_only(self, postgres_available) -> None:
-        password = os.getenv("AGENT_ANALYTICS_PASSWORD")
-        if not password:
-            pytest.skip("AGENT_ANALYTICS_PASSWORD не задан — скопируйте .env.example в .env")
-        dsn = f"postgresql://agent_analytics:{password}@127.0.0.1:5432/agent"
+        dsn = os.getenv("AGENT_ANALYTICS_DSN")
+        if not dsn:
+            pytest.skip("AGENT_ANALYTICS_DSN не задан — скопируйте .env.example в .env")
         with psycopg.connect(dsn) as conn:
             assert conn.execute("SELECT count(*) FROM v_metrics_daily").fetchone()[0] >= 0
             assert conn.execute("SELECT count(*) FROM v_metrics_per_node").fetchone()[0] >= 0

@@ -30,7 +30,7 @@ node_overrides; fix-волна ревью S11 — whole-row/звёзды в вы
 лексическая видимость CTE (C2), фиксированный пользовательский текст отказов (I1).
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from enum import StrEnum
 from typing import Literal
 
@@ -92,6 +92,13 @@ DIALECT_FUNCTION_HINTS: dict[str, str] = {
 # agent_* и прочие — «не существуют для агента»; deny-by-default: квалификация
 # любой другой схемой — отказ, один SELECT не утаскивает топологию БД).
 PUBLIC_SCHEMA = "public"
+
+# Схемы-инфраструктура, закрытые НЕЗАВИСИМО от allowlist мира (ADR-005 §4, рубеж 3):
+# allowlist приходит из конфигурации, но системные схемы и схема аутентификации
+# не открываются настройкой — deny-list главнее allowlist (canon-check S70).
+DENIED_SCHEMAS: frozenset[str] = frozenset({"pg_catalog", "information_schema", "auth"})
+# Префикс системных схем PostgreSQL (pg_toast, pg_temp_* и т.п.) — тот же рубеж.
+DENIED_SCHEMA_PREFIX = "pg_"
 
 # Служебные таблицы агента (agent_permissions, agent_query_trace, …) — сборка
 # префиксом: инфраструктура существует, но вне мира аналитики (ADR-005 рубеж 3) —
@@ -291,6 +298,7 @@ def validate_sql(
     data_catalog: frozenset[str] | set[str],
     row_limit: int,
     columns_catalog: Mapping[str, Sequence[str]] | None = None,
+    allowed_schemas: Collection[str] = frozenset({PUBLIC_SCHEMA}),
 ) -> ValidationVerdict:
     """Вердикт над IR (чистая функция; все входы обязательны — fail-closed wiring).
 
@@ -325,7 +333,9 @@ def validate_sql(
     issues_hallucination: list[str] = []
     _check_into(audit, issues_denied)
     _check_functions(audit, issues_hallucination)
-    _check_tables(audit, permissions, data_catalog, issues_denied, issues_hallucination)
+    _check_tables(
+        audit, permissions, data_catalog, issues_denied, issues_hallucination, allowed_schemas
+    )
     _check_columns(
         audit, permissions, data_catalog, issues_denied, issues_hallucination, columns_catalog
     )
@@ -402,15 +412,19 @@ def _check_tables(
     data_catalog: frozenset[str] | set[str],
     issues_denied: list[str],
     issues_hallucination: list[str],
+    allowed_schemas: Collection[str],
 ) -> None:
     """ACL таблиц (план правило 4, ADR-005 §4): схема → служебные → мир → права.
 
-    Схема вне public и служебные agent_* — denied (инфраструктура существует, но
-    вне мира аналитики). Таблица вне каталога — hallucination («не существует в
-    мире агента», retry оправдан); в каталоге, но вне прав — denied («существует,
-    но вне прав», degrade без retry). Каталог — SoT существования: права, ссылающиеся
-    на отсутствующую в мире таблицу, существующей её не делают.
+    Схема вне allowlist мира и служебные agent_* — denied (инфраструктура существует,
+    но вне мира аналитики). Системные схемы (`pg_*`, `information_schema`) и `auth`
+    закрыты deny-list'ом НЕЗАВИСИМО от allowlist: настройка мира не открывает
+    инфраструктуру (canon-check S70). Таблица вне каталога — hallucination («не
+    существует в мире агента», retry оправдан); в каталоге, но вне прав — denied
+    («существует, но вне прав», degrade без retry). Каталог — SoT существования:
+    права, ссылающиеся на отсутствующую в мире таблицу, существующей её не делают.
     """
+    allowed = {str(schema).strip().lower() for schema in allowed_schemas}
     for qualified in audit.tables:
         schema: str | None = None
         name = qualified
@@ -422,10 +436,14 @@ def _check_tables(
                 "вне мира аналитики"
             )
             continue
-        if schema is not None and schema != PUBLIC_SCHEMA:
+        if schema is not None and (
+            schema in DENIED_SCHEMAS
+            or schema.startswith(DENIED_SCHEMA_PREFIX)
+            or schema not in allowed
+        ):
             issues_denied.append(
-                f"таблица {qualified} вне схемы {PUBLIC_SCHEMA} — "
-                "мир агента ограничен публичной схемой"
+                f"таблица {qualified} вне схемы мира — разрешены схемы: "
+                f"{', '.join(sorted(allowed)) or 'нет'}"
             )
             continue
         if name not in data_catalog:

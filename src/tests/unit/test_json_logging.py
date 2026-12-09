@@ -16,9 +16,13 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_GUARDRAIL_BLOCK,
     EVENT_LLM_TIMEOUT,
     EVENT_RESOLVE_RIGHTS_UNAVAILABLE,
+    EVENT_SOURCE_CATALOG_INCOMPLETE,
+    EVENT_SOURCE_CATALOG_REFUSED,
+    EVENT_SOURCE_CATALOG_STALE,
 )
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.observability.json_logging import (
+    ConsoleFormatter,
     JsonFormatter,
     JsonLogTracer,
     resolve_log_format,
@@ -44,6 +48,36 @@ def _make_tracer(stream, *, trace_id: str | None = _TRACE_ID) -> JsonLogTracer:
         logger_name="agent.events.test",
         trace_id_provider=lambda: trace_id,
     )
+
+
+def test_console_formatter_renders_payload_fields() -> None:
+    """BL-104(4): console-формат печатает поля события, а не только `event:`.
+
+    Стоковый `Formatter` рендерил лишь message — вердикт ingest-события
+    (`status`/`reason`/`classes`) в консоли терялся, хотя §2.2 обещает payload.
+    """
+    import io
+
+    stream = io.StringIO()
+    logger = logging.getLogger("agent.events.console")
+    logger.handlers.clear()
+    logger.propagate = False
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(ConsoleFormatter("%(levelname)s %(message)s"))
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    tracer = JsonLogTracer(logger_name="agent.events.console")
+    tracer.record(
+        Trace(
+            event=EVENT_SOURCE_CATALOG_STALE,
+            payload={"status": "stale", "reason": "age", "age_s": 7200},
+        )
+    )
+    line = stream.getvalue()
+    assert "event: source_catalog.stale" in line
+    assert "age_s=7200" in line
+    assert "reason=age" in line
+    assert "status=stale" in line
 
 
 def test_event_line_is_json_with_trace_id() -> None:
@@ -151,3 +185,17 @@ def test_rights_unavailable_logged_as_warning() -> None:
     tracer.record(Trace(event=EVENT_RESOLVE_RIGHTS_UNAVAILABLE, payload={"user_id": "u_analyst"}))
     entry = _captured_line(stream.getvalue())
     assert entry["level"] == "WARNING"
+
+
+def test_source_catalog_failures_logged_as_warning() -> None:
+    """S82/R7: stale/incomplete/refused — WARNING, иначе алерт по уровню слеп."""
+    import io
+
+    for event in (
+        EVENT_SOURCE_CATALOG_STALE,
+        EVENT_SOURCE_CATALOG_INCOMPLETE,
+        EVENT_SOURCE_CATALOG_REFUSED,
+    ):
+        stream = io.StringIO()
+        _make_tracer(stream).record(Trace(event=event, payload={"status": "stale"}))
+        assert _captured_line(stream.getvalue())["level"] == "WARNING"

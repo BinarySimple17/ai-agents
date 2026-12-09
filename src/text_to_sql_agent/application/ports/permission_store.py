@@ -29,9 +29,55 @@ from typing import Protocol, runtime_checkable
 # ('permissions') — ровно ради этого кейса ADR-005 §4 вводил счётчики.
 RIGHTS_VERSION_KEYS: tuple[str, ...] = ("permissions", "user_roles")
 
+# Единственный data plane до волны 2 (R9, ADR-013 §4.1): routing по источникам не
+# вводится — `ds_id` остаётся параметром с этим значением, не ветвлением в коде.
+# Имя совпадает с сидом `agent_data_sources.ds_id` ('pg', миграция 0003:149-153);
+# волна 2 (S74/S77) заменит константу реестром источников.
+DEFAULT_DS_ID = "pg"
+
+
+def require_default_ds_id(ds_id: str) -> None:
+    """Отказ на чужой источник до волны 2 (R9): молча пустой мир хуже ошибки.
+
+    Ruling R1 ARCH-GATE S71: адаптеры каталогов валидируют вход, а не отдают
+    «все таблицы не существуют» (иначе — hallucination-циклы ретраев). Конвенция
+    порта: нарушение контракта вызова — ValueError (не RightsUnavailableError:
+    это ошибка конфигурации вызывающего, не сбой чтения).
+    """
+    if ds_id != DEFAULT_DS_ID:
+        raise ValueError(
+            f"ds_id={ds_id!r} не поддержан: единственный data plane — {DEFAULT_DS_ID!r} (R9)"
+        )
+
 
 class RightsUnavailableError(Exception):
     """Сбой чтения прав (соединение/БД/повреждённые данные): отказ, не «пустые права»."""
+
+
+class EmptySourceScopeError(ValueError):
+    """Пустой скоуп объявленного мира — отказ, не «пустой мир» (S78/R2).
+
+    Реестр `agent_data_sources` пуст или в нём нет таблиц запрошенной схемы:
+    интроспекция/снимок не должны отдавать пустой каталог под видом «мир пуст»
+    (fail-closed, S00 правило 8). Нарушение декларации/вызова — ValueError,
+    не `RightsUnavailableError` (это не сбой чтения).
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class SourceDeclaration:
+    """Объявленная таблица реестра источников — скоуп снимка каталога (S78/R2).
+
+    `schema_name` — декларация схемы источника (S74/R2: реестр — декларация,
+    runtime-истина до 2.6 — `Settings.world_schema`); `conn_ref` — имя канала
+    подключения в Settings, резолвится composition (fail-closed, R3).
+    Поля 1:1 колонкам `agent_data_sources` — ingest S79 пишет снимок без
+    переименований.
+    """
+
+    table_name: str
+    schema_name: str
+    conn_ref: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,23 +110,28 @@ class PermissionStore(Protocol):
         """Роли + слияние прав по ролям + версии одним снапшотом (user_id непустой)."""
         ...
 
-    def data_catalog(self) -> frozenset[str]:
+    def data_catalog(self, ds_id: str = DEFAULT_DS_ID) -> frozenset[str]:
         """Каталог мира агента: bare-имена таблиц `agent_data_sources` (SoT
-        существования, BL-009). Различение исходов валидатора S11 (ADR-005 §4,
-        plan правило 4): таблица вне каталога — «не существует» (hallucination,
-        retry оправдан); в каталоге, но вне прав — «вне прав» (denied, degrade
-        без retry). Грант SELECT agent_planner — миграция 0002:81; сбой чтения —
-        `RightsUnavailableError` (fail-closed, не «пустой мир»)."""
+        существования, BL-009) для источника `ds_id`. Различение исходов
+        валидатора S11 (ADR-005 §4, plan правило 4): таблица вне каталога —
+        «не существует» (hallucination, retry оправдан); в каталоге, но вне
+        прав — «вне прав» (denied, degrade без retry). Грант SELECT
+        agent_planner — миграция 0002:81; сбой чтения — `RightsUnavailableError`
+        (fail-closed, не «пустой мир»). До волны 2 единственный легальный
+        `ds_id` — `DEFAULT_DS_ID`; чужой — ValueError (R9: routing не введён).
+        """
         ...
 
-    def columns_catalog(self, tables: frozenset[str]) -> dict[str, frozenset[str]]:
-        """Фактические колонки запрошенных таблиц мира: `information_schema.columns`
-        под `agent_planner` (разворот '*' — DDL-интроспекция, зона S11/S09 —
-        предсказано в комментарии формата прав). Ключ — bare-имя таблицы,
-        значения — нижний регистр (как в IR валидатора). Таблица без видимых
-        планировщику колонок (GRANT-дрейф: есть в `agent_data_sources`/правах,
-        но без GRANT SELECT) — ОТСУТСТВУЕТ в результате: вызывающий трактует
-        отсутствие записи для '*'-таблицы как дефект стыка (fail-closed, ruling
-        R1 S33 — не «пустая таблица», не «пустые права»). Сбой чтения —
-        `RightsUnavailableError` (fail-closed)."""
+    def data_sources(self, ds_id: str = DEFAULT_DS_ID) -> tuple[SourceDeclaration, ...]:
+        """Объявленный мир источника: `(table_name, schema_name, conn_ref)` (S78/R2).
+
+        Тот же реестр `agent_data_sources` (SoT существования), что у
+        `data_catalog`, но полной строкой — скоуп интроспекции/снимка (волна 2).
+        Схема читается из реестра (декларация), а не из `Settings`: снимок обязан
+        уважать объявленный мир; расхождение проверяет reconciliation (S82,
+        ADR-013 §4a.8).
+        Пустой результат — легальный пустой реестр, решение о fail-closed
+        принимает потребитель (composition: `EmptySourceScopeError`).
+        Сбой чтения — `RightsUnavailableError`; чужой `ds_id` — ValueError (R9).
+        """
         ...

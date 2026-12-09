@@ -27,7 +27,7 @@ PostgreSQL: WITH не видит внешние алиасы). Видимост�
 доходит до БД (ревью S11 C1; COUNT(*) — агрегат, безопасен).
 """
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 import sqlglot
@@ -1054,12 +1054,18 @@ class ValidateSqlService:
         skeleton_hash: str,
         permissions: Mapping[str, Sequence[str]],
         data_catalog: frozenset[str] | set[str],
+        allowed_schemas: Collection[str],
         row_limit: int,
         columns_catalog: Mapping[str, Sequence[str]] | None = None,
     ) -> ValidateSqlResult:
         """Прогон через парсинг → домен (без IO: каталог приходит из узла —
         ruling R2 S33; ``None``/пустой при '*'-правах → ColumnsCatalogMissError
-        домена, fail-closed)."""
+        домена, fail-closed).
+
+        ``allowed_schemas`` — обязательный аргумент мира (canon-check S70): узел
+        передаёт ровно одно значение из Settings; дефолт домена {PUBLIC_SCHEMA}
+        в сервисе не применяется — иначе конфиг молча разошёлся бы с валидатором.
+        """
         try:
             tree = _parse_tree(sql)
             audit = _build_audit(tree)
@@ -1074,5 +1080,6 @@ class ValidateSqlService:
             data_catalog=data_catalog,
             row_limit=row_limit,
             columns_catalog=columns_catalog,
+            allowed_schemas=allowed_schemas,
         )
         return _result_with_rewrites(sql, tree, verdict, permissions)

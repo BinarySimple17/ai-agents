@@ -13,17 +13,28 @@ replace-транзакцией (ruling N1 ARCH-GATE S26 / BL-009 M3: upsert вс
 apps не импортирует infrastructure напрямую); здесь — только цикл эмбеддинга
 и запись через container.
 
+Порядок операций (S80/BL-067 2.5): сначала `make ingest-source-catalog` (снимок
+схемы в control plane), затем `make index-knowledge`. DDL-доки строятся из
+текущего снимка, а не из файла миграции; без снимка команда падает с явной
+ошибкой и подсказкой про ingest (fallback снят намеренно).
+
 Список бизнес-таблиц — SoT каталог `agent_data_sources` (ADR-011; BL-009 M1):
-новая таблица попадает в DDL-доки добавлением строки в каталог + CREATE TABLE
-в миграцию, без правки кода. Повторный запуск обновляет содержимое и векторы;
-после правки glossary.md/few_shot.md/миграций просто перезапустить.
+новая таблица попадает в DDL-доки добавлением строки в каталог и строки снимка
+(повторный ingest), без правки кода. Повторный запуск обновляет содержимое и
+векторы; после ingest/правки glossary.md/few_shot.md просто перезапустить.
 """
 
 import sys
 
 from text_to_sql_agent.application.ports.vector_store import DocKind
 from text_to_sql_agent.composition.container import build_container
-from text_to_sql_agent.composition.knowledge_docs import build_documents
+from text_to_sql_agent.composition.knowledge_docs import (
+    DdlRenderStats,
+    EmptySourceScopeError,
+    SourceSnapshotReadError,
+    UnknownConnectionRefError,
+    build_documents,
+)
 
 # Батч эмбеддинга: LM Studio принимает списки, но большой батч на одну просьбу
 # рискует таймаутом шлюза (llm_request_timeout_s); 16 чанков — безопасный размер
@@ -32,7 +43,12 @@ _EMBED_BATCH = 16
 
 def main() -> int:
     container = build_container(knowledge_writer=True)
-    docs = build_documents(container)
+    stats = DdlRenderStats()
+    try:
+        docs = build_documents(container, stats=stats)
+    except (SourceSnapshotReadError, EmptySourceScopeError, UnknownConnectionRefError) as exc:
+        print(f"индексация не выполнена: {exc}", file=sys.stderr)
+        return 1
     vectors: list[list[float]] = []
     for start in range(0, len(docs), _EMBED_BATCH):
         batch = docs[start : start + _EMBED_BATCH]
@@ -43,6 +59,9 @@ def main() -> int:
     for kind, count in counts.items():
         if count:
             print(f"  {kind}: {count}")
+    if stats.suppressed:
+        # Аудит политики BL-101 без текста комментариев (у индексатора нет Tracer).
+        print(f"  source-комментариев подавлено политикой: {stats.suppressed}")
     return 0
 
 

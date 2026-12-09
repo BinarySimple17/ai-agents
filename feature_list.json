@@ -922,6 +922,169 @@
           "repair": "Проверить provisioning datasource/derived fields и метки streams; повторить."
         }
       ]
+    },
+    {
+      "id": "feat-036",
+      "name": "BL-067 волна 0+1: антисцепки, карта DSN, две истории Alembic, реестр источников, split-стенд",
+      "description": "Реализация волн 0+1 BL-067 (ADR-013, D-048; план docs/plans/v6-db-separation-and-hw-safety.md §4): 0.1 scope public из конфига (домен не читает env — allowlist схемы аргументом); 0.2 ds_id/scope в сигнатуре каталога (один data plane, R9); 0.3 порт columns_catalog отдельно от PermissionStore; 0.4 проведение порта CatalogRevision (S47) к каталогу — адаптер A′, пин режима видимости, без кэша A-lite; 1.1 явная карта DSN в Settings/`.env.example` вместо подстановки пароля; 1.3 две истории Alembic (control baseline + business history) с одноразовым stamp существующего тома (0011 — бизнес-история, 0012 — оба инстанса; отзыв грантов планёра — в 2.6); 1.2 реестр подключений (conn_ref/schema_name, секреты — именем переменной) + ER; 1.4 второй PG (business, 5433) и обе топологии в compose/CI/тестах; 1.5 capability-check источника при старте/периодически с честным статусом в трейсе. Переходный режим: single (дефолт, co-located) и split — различия только в карте DSN; cutover — S86. `hw-06/**` и `milestone/v5` не изменяются (D-037).",
+      "behavior": "make infra-up && make infra-migrate сохраняют семантику single: обе истории Alembic применяются на одном PG; существующий том конвертируется stamp обоих baseline без правки применённых миграций; make infra-split-up/infra-split-migrate поднимают second PG на 5433 и применяют те же истории; scope схемы берётся из Settings и передаётся в домен/адаптеры (схема не public даёт deny, а не молчаливую подстановку); каталог колонок читается через отдельный порт, data_catalog принимает ds_id; CatalogRevision считает хэш information_schema.columns в скоупе под ролью каталога и меняется при GRANT-дрейфе; реестр источников хранит conn_ref (имя env-переменной) и schema_name; capability-check при старте/периодически публикует честный статус (read-only, timeout, RLS/гранты) в трейс; обе топологии проходят интеграционный набор.",
+      "verification": "make check-topologies",
+      "dependencies": [
+        "feat-002",
+        "feat-005",
+        "feat-011",
+        "feat-013"
+      ],
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «make check-topologies» exited 0 at 2026-12-06T23:28:34+03:00 (scripts/verify-feature.sh)",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run ruff format --check src && uv run lint-imports",
+          "repair": "Fix lint/format/import boundaries (ports stay in application, adapters in infrastructure); re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "make infra-up && make infra-migrate && uv run pytest src/tests/integration/test_infra_schema.py src/tests/integration/test_resolve_access.py src/tests/integration/test_execute_sql.py -q",
+          "repair": "Check both Alembic histories/stamp, schema-scope wiring, DSN map; re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "make check-topologies && make hw06-smoke (single, затем split; L3 — реальный LLM, вне CI)",
+          "repair": "Inspect migrations/topology switch, capability-check event in trace, and smoke outcome; re-run."
+        }
+      ]
+    },
+    {
+      "id": "feat-037",
+      "name": "BL-067 волна 2: SourceCatalog — снимок схемы, ingest, FK-кандидаты, DDL-доки и каталог из снимка",
+      "description": "Реализация волны 2 BL-067 (ADR-013, ADR-011, D-048/D-049; план docs/plans/v6-db-separation-and-hw-safety.md §4, research §9 2.1–2.8): 2.1 DDL снимка каталога источника в control plane — таблицы/колонки/типы/ключи/FK/комментарии и слой кураторских описаний + ER; 2.2 интроспекция со скоупом (базовое множество — information_schema под ролью каталога по allowlist; комментарии/ограничения — pg_catalog/col_description, фильтр по тому же allowlist) + проба has_*_privilege и явный отчёт GRANT-дрейфа; 2.3 offline ingest (`apps/` → `composition`) — снимок одной транзакцией с fingerprint/ревизией; 2.4 FK → отдельная очередь `agent_fk_candidates` (R4, не agent_edge_proposals), дедуп, INSERT-only; 2.5 DDL-доки из снимка вместо файла миграции с сохранением вырезания FK и check_declared_references; 2.6 columns_catalog из снимка + проводка ревизии снимка, кэш каталога A-lite (ключ — ревизия снимка) и отзыв унаследованных грантов планёра на бизнес-таблицы отдельной миграцией бизнес-истории; 2.7 reconciliation «объявлено/физика/гранты» с fail-closed флагом устаревания снимка; 2.8 канон (ADR-013/ADR-011/ADR-003/ADR-006, ER, observability, RISKS). RLS на внешнем источнике — не гарантия агента; PII-значения не читаются. `hw-06/**` и `milestone/v5` не изменяются (D-037).",
+      "behavior": "Команда ingest читает allowlist agent_data_sources на control и интроспектирует data plane под ролью с явными грантами; снимок пишется одной транзакцией, ревизия (fingerprint) меняется при изменении схемы или GRANT-дрейфе; повторный ingest идемпотентен и не создаёт дублей FK-кандидатов; DDL-доки и columns_catalog читаются из снимка, а не из файла миграции/живого каталога, и при отзыве грантов планёра на бизнес-таблицы обе топологии остаются зелёными; устаревший или неполный снимок даёт явный fail-closed сигнал, а не тихий stale; кэш колонок инвалидируется сменой ревизии; eval-baseline не показывает новых ложных галлюцинаций.",
+      "verification": "make check-topologies",
+      "dependencies": [
+        "feat-036",
+        "feat-005",
+        "feat-006",
+        "feat-009",
+        "feat-032"
+      ],
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «make check-topologies» exited 0 at 2026-12-08T00:30:11+03:00 (scripts/verify-feature.sh)",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run ruff format --check src && uv run lint-imports",
+          "repair": "Fix lint/format/import boundaries (snapshot adapter lives in infrastructure, wiring in composition); re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "make infra-up && make infra-migrate && uv run pytest src/tests/unit/test_source_snapshot.py src/tests/unit/test_source_introspection.py src/tests/integration/test_source_catalog.py src/tests/unit/test_knowledge_sources.py -q",
+          "repair": "Check control migrations, allowlist scoping, one-transaction ingest, dedup and snapshot catalog; re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "make check-topologies && make ingest-source-catalog && make index-knowledge && make hw06-smoke (single, затем split; L3 — реальный LLM, вне CI) + eval-baseline без новых ложных галлюцинаций",
+          "repair": "Inspect snapshot/staleness events, both topologies and smoke outcomes; rerun after ingest."
+        }
+      ]
+    },
+    {
+      "id": "feat-038",
+      "name": "BL-067 волна 3: CI-гейт активации рёбер — пробы через источник, ci_report, draft→active",
+      "description": "Реализация волны 3 BL-067 (ADR-006 §4.2/§4.4, ADR-013, D-048/D-049/D-054; план docs/plans/v6-db-separation-and-hw-safety.md §4, research §9 3.1–3.4, BL-026, BL-050(c), карточка I-1 docs/nvidia-report.md §5): 3.1 gate runner — колонки/типы/ключи из снимка каталога источника (волна 2), уникальность/доля сирот/измеренный fan-out — агрегатами на источнике под сервисной ролью с statement_timeout, без EXPLAIN ANALYZE; value-overlap и join-probe с cast-retry (I-1) только по ключевым колонкам ребра и только по allowlist `agent_data_sources`, PII-значения вне проб и вне отчёта; 3.2 `ci_report` (jsonb) — протокол прогона, перевод `draft → active` только по passing-отчёту, активирует владелец под `registry_writer`, агент к реестру read-only, DB-защита отдельной control-миграцией; 3.3 fail-closed: источник недоступен/проба упала → отчёт `error`, активации нет; cost-guard проб (полные сканы, лимиты и таймауты — Settings с «почему»); 3.4 тесты (~12) и канон (ADR-006 §4.2/§4.4, ADR-013, ADR-005, observability, RISKS, onboarding-kit, runbook). Закрывает BL-026 и пункт BL-050(c). `hw-06/**` и `milestone/v5` не изменяются (D-037).",
+      "behavior": "Ребро реестра не может стать active без passing-протокола CI: гейт по фактам источника проверяет существование колонок и совместимость типов, уникальность ключа или долю сирот, измеренный fan-out против заявленной cardinality, поддержку оператора '=' и связность данными (value-overlap + join-probe); расхождение в любую сторону, недоступность источника, сбой или превышение cost-guard дают отчёт failing/error и отказ активации (fail-closed). Активацию выполняет только владелец под registry_writer; агент к реестру read-only; попытка перевода в active без passing-отчёта отклоняется и кодом, и БД. Пробы идут под сервисной ролью только по allowlist, PII-значения не читаются и не попадают в ci_report; события трейса не содержат PII; обе топологии остаются зелёными.",
+      "verification": "make check-topologies",
+      "dependencies": [
+        "feat-036",
+        "feat-037",
+        "feat-007",
+        "feat-013",
+        "feat-023"
+      ],
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «make check-topologies» exited 0 at 2026-12-09T13:02:14+03:00 (scripts/verify-feature.sh)",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run ruff format --check src && uv run lint-imports",
+          "repair": "Fix lint/format/import boundaries (gate policy — domain/application, probes — infrastructure, wiring — composition, CLI — apps); re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "make infra-up && make infra-migrate && uv run pytest src/tests/unit/test_edge_ci_policy.py src/tests/integration/test_edge_ci_gate.py -q",
+          "repair": "Check control snapshot, probe role/allowlist, fail-closed and activation guard; re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "make check-topologies && make ingest-source-catalog && make edge-ci-gate && make activate-edge EDGE=<draft-edge> && make sync-graph && make hw06-smoke (single, затем split)",
+          "repair": "Inspect ci_report, status transition and graph sync; both topologies and smoke must stay green."
+        }
+      ]
+    },
+    {
+      "id": "feat-039",
+      "name": "Снимок: точность DDL — typmod, identity, CHECK (BL-100/098)",
+      "description": "BL-100 + BL-098 (ADR-013 §4a.13, D-028, рулинги canon-check S87): аддитивное расширение снимка каталога источника — nullable-колонки control-истории `agent_source_columns.type_modifier`/`is_identity`/`identity_generation` и `agent_source_constraints.definition` для CHECK (`contype='c'`); интроспектор `PgSourceIntrospector` — `format_type`/`atttypmod`, `attidentity`, `pg_get_constraintdef` в скоупе allowlist; ревизия снимка `v1:` → `v2:` (смена hash-контракта), старый v1 до ingest → `revision_mismatch`/503; DDL-рендер — `numeric(12,2)`, `varchar(n)`, `GENERATED ALWAYS AS IDENTITY`, CHECK-предикаты (именованные константы BL-098, детерминизм/кавычки); `data_type` не подменяется (вход `types_compatible` CI-гейта); FK по-прежнему не отдаётся; ingest + re-index + обе топологии + eval-after против отчёта S86. `hw-XX/**` не изменяются (D-037).",
+      "behavior": "DDL-документы из текущего снимка воспроизводят тип с typmod, identity-атрибуты и CHECK-предикаты источника; старые строки снимка (nullable-колонки) рендерятся как раньше; старый v1-снимок даёт fail-closed 503 (`revision_mismatch`) до обязательного ingest v2; семейства типов CI-гейта (`types_compatible`) не сдвинуты; CHECK-текст — недоверенный текст источника, проходит те же границы прав/allowlist; ревизия снимка детерминирована, повторный ingest идемпотентен; обе топологии зелёные.",
+      "verification": "make check-topologies",
+      "dependencies": [
+        "feat-037",
+        "feat-036"
+      ],
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «make check-topologies» exited 0 at 2026-12-09T21:40:56+03:00 (scripts/verify-feature.sh)",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run ruff format --check src && uv run lint-imports",
+          "repair": "Fix lint/format/import boundaries; re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "make infra-split-migrate && ENV_FILE=.env.single make infra-migrate && uv run pytest -q src/tests/integration/test_infra_schema.py src/tests/integration/test_source_introspection.py src/tests/integration/test_source_catalog.py src/tests/unit/test_source_snapshot.py",
+          "repair": "Check additive control migration (nullable columns), v2 revision contract, old v1 → revision_mismatch, and old rows rendering; re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "make check-topologies && make reconcile-source-catalog && make ingest-source-catalog && make index-knowledge && make hw06-smoke",
+          "repair": "Inspect v2 revision after ingest, idempotent re-ingest, freshness gate and DDL docs; both topologies and smoke must stay green."
+        }
+      ]
+    },
+    {
+      "id": "feat-040",
+      "name": "Каталог: CI-evidence FK-кандидатов и политика комментариев (BL-105/101)",
+      "description": "BL-105 + BL-101 (S90; ADR-006 §4.4, ADR-013 §4a.14, рулинги canon-check S90): (1) режим `--fk-candidates` (`make edge-ci-gate FK_CANDIDATES=1`; passthrough `--flag` в Makefile не работает) — общий измеряющий шаг проб вынесен из gate runner, open-кандидаты `agent_fk_candidates` обогащаются value-overlap/join-probe (allowlist, роль `agent_ci_probe`, агрегаты без PII), evidence — отдельная append-only control-таблица по идентичности кандидата + `snapshot_revision` + fingerprint (идемпотентность R2, ADR-013 §4a.14), запись сервисным DSN, `status` очереди не меняется, ранжирование — чистая функция в `domain`; (2) BL-101 при рулинге владельца — control-таблица политики подавления source-комментариев с чужими таблицами, фильтр рендера DDL-доков, default fail-closed, подавление только конкретного комментария. `hw-XX/**` не изменяются (D-037).",
+      "behavior": "Повторный `--fk-candidates` на неизменном снимке не плодит evidence-строки и не двигает содержимое очереди; evidence содержит только агрегаты проб и идентичность кандидата, cost-guard `EDGE_CI_*` действует, статус кандидата и рёбер меняет только владелец. При рулинге BL-101: комментарий, помеченный в control-политике, не попадает в DDL-док; без политики — fail-closed guard `check_declared_references`, права `agent_*` не расширяются.",
+      "verification": "make check-topologies",
+      "dependencies": [
+        "feat-038",
+        "feat-039"
+      ],
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «make check-topologies» exited 0 at 2026-12-09T23:30:55+03:00 (scripts/verify-feature.sh)",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run ruff format --check src && uv run lint-imports",
+          "repair": "Fix lint/format/import boundaries; re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "make infra-split-migrate && ENV_FILE=.env.single make infra-migrate && uv run pytest -q src/tests/integration/test_infra_schema.py src/tests/integration/test_fk_candidate_evidence.py src/tests/integration/test_source_suppressions.py src/tests/integration/test_edge_ci_gate.py src/tests/unit/test_fk_candidates.py src/tests/unit/test_ddl_comment_suppression.py src/tests/unit/test_edge_ci_policy.py",
+          "repair": "Check control migrations, evidence idempotency (snapshot_revision + fingerprint), candidate ranking and comment-policy filter; re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "make check-topologies && make edge-ci-gate && make edge-ci-gate FK_CANDIDATES=1",
+          "repair": "Inspect candidate evidence and unchanged statuses; both topologies and the ordinary edge gate must stay green."
+        }
+      ]
     }
   ]
 }
