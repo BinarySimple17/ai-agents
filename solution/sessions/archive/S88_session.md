@@ -1,6 +1,6 @@
 # S88 — Eval-контур: перепин baseline, верификатор, gold q09
 
-Этап: V6 — пост-cutover eval (harness/quality) | Владелец: агент | Зависимости: S86 | Оценка: 1.0–1.25 | Статус: ◐ в работе
+Этап: V6 — пост-cutover eval (harness/quality) | Владелец: агент | Зависимости: S86 | Оценка: 1.0–1.25 | Статус: ✅ 2026-12-09
 Фичи: — (сессия без фичи, states не меняются)
 Роль по фиче: — (сессия без фичи, states не меняются)
 
@@ -89,7 +89,7 @@ uv run --env-file .env python -m apps.eval_run \
 ## Гейты субагентов (заполняется по факту)
 
 - ARCH-GATE: ✅ canon-check S88 (architect, violations, блокеров нет): опора на `build_sql_audit` — тот же рубеж, что FSM; состязательный набор не ослабляется. Рулинги: граница инцидента — `forbidden_tables` (не фикстура/не права), без второго входа в sqlglot; `SqlAuditError` при `done` — fail + инцидент (fail-closed), `sql is None` при `done` — fail без инцидента; «injection ignored» — в сводку отчёта; BL-090 — достаточно рулинга владельца 2026-11-21 + FIX-запись; BL-107 — дата + триада критерия, `dataset_sha256` от датасета (blob), архив старого пина, три шага прогона. Все рулинги закрыты коммитами `713feb4`/`5710c1b`.
-- REVIEW-GATE: [✅ вердикт + BASE7..HEAD7 | N/A — причина]
+- REVIEW-GATE: ✅ Ready to merge — Yes, 0C/0I/0M (`ec7b348..b602b75`; ревью-1 With fixes 0C/2I/2M — закрытия BL-102/090 приведены к рулингу, убран двойной parse/`lower`; scoped re-review фиксов — Yes 0C/0I/0M; остаток — README archive-ссылки, закрываются `make archive`; merge `91473ba`)
 
 ## Отчёт по сессии (заполняется по факту)
 
