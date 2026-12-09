@@ -1054,6 +1054,37 @@
           "repair": "Inspect v2 revision after ingest, idempotent re-ingest, freshness gate and DDL docs; both topologies and smoke must stay green."
         }
       ]
+    },
+    {
+      "id": "feat-040",
+      "name": "Каталог: CI-evidence FK-кандидатов и политика комментариев (BL-105/101)",
+      "description": "BL-105 + BL-101 (S90; ADR-006 §4.4, ADR-013 §4a.9, рулинги canon-check S87): (1) режим `--fk-candidates` (`make edge-ci-gate FK_CANDIDATES=1`; passthrough `--flag` в Makefile не работает) — общий измеряющий шаг проб вынесен из gate runner, open-кандидаты `agent_fk_candidates` обогащаются value-overlap/join-probe (allowlist, роль `agent_ci_probe`, агрегаты без PII), evidence — отдельная append-only control-таблица по идентичности кандидата + `snapshot_revision` + fingerprint (идемпотентность R6), запись сервисным DSN, `status` очереди не меняется, ранжирование — чистая функция в `domain`; (2) BL-101 при рулинге владельца — control-таблица политики подавления source-комментариев с чужими таблицами, фильтр рендера DDL-доков, default fail-closed, подавление только конкретного комментария. `hw-XX/**` не изменяются (D-037).",
+      "behavior": "Повторный `--fk-candidates` на неизменном снимке не плодит evidence-строки и не двигает содержимое очереди; evidence содержит только агрегаты проб и идентичность кандидата, cost-guard `EDGE_CI_*` действует, статус кандидата и рёбер меняет только владелец. При рулинге BL-101: комментарий, помеченный в control-политике, не попадает в DDL-док; без политики — fail-closed guard `check_declared_references`, права `agent_*` не расширяются.",
+      "verification": "make check-topologies",
+      "dependencies": [
+        "feat-038",
+        "feat-039"
+      ],
+      "state": "active",
+      "status": "in_progress",
+      "evidence": null,
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run ruff format --check src && uv run lint-imports",
+          "repair": "Fix lint/format/import boundaries; re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "make infra-split-migrate && ENV_FILE=.env.single make infra-migrate && uv run pytest -q src/tests/integration/test_infra_schema.py src/tests/integration/test_edge_ci_gate.py src/tests/unit/test_edge_ci_policy.py",
+          "repair": "Check control migrations, evidence idempotency (snapshot_revision + fingerprint), candidate ranking and comment-policy filter; re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "make check-topologies && make edge-ci-gate && make edge-ci-gate FK_CANDIDATES=1",
+          "repair": "Inspect candidate evidence and unchanged statuses; both topologies and the ordinary edge gate must stay green."
+        }
+      ]
     }
   ]
 }
