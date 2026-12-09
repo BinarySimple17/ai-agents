@@ -353,8 +353,8 @@ class PlanJoinsService:
         candidate_tables = self._candidate_tables(documents, allowed)
         hit_edge_ids = self._hit_edge_ids(documents)
         # Якоря вопроса (BL-109/S91, F2): table_name не-noise хитов, БЕЗ концов
-        # hit-рёбер. Используются для решения «нужен ли вызов модели»: путь,
-        # вводящий таблицы вне якорей, может быть лишним JOIN (q01/q12/q21).
+        # hit-рёбер. Подсказка модели в промпте и база uncovered для zero-edge
+        # плана; вызов модели не гейтится (C1 ревью: путь ≥2 таблиц).
         question_anchors = self._question_anchors(documents, allowed)
         if len(candidate_tables) < 2:
             # Консервативно (ADR-006 §4): одного якоря без пути недостаточно для
