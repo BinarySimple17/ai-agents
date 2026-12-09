@@ -43,6 +43,7 @@ from text_to_sql_agent.application.services.plan_joins_service import (
     PlanOutcome,
     _columns_for_direction,
     _fanout_one_side,
+    _has_relational_cue,
     _parse_ranking,
     _rank_tool_spec,
 )
@@ -740,6 +741,19 @@ def test_hit_edge_endpoint_outside_multitable_plan_stays_assumption() -> None:
     assert result.plan is not None
     assert result.plan.tables == ["customers", "orders"]
     assert any("неполным" in note for note in result.plan.assumptions)
+
+
+def test_relational_cue_matches_and_misses() -> None:
+    """S91: словарь veto — hit/no-hit и осознанный false-positive.
+
+    «категори» в однотабличном вопросе даёт JOIN — цена страховки (BL-114);
+    словарь не претендует на полноту русской морфологии.
+    """
+    assert _has_relational_cue("Покажи выручку по странам клиентов")
+    assert _has_relational_cue("Сколько сотрудников не получили премии?")
+    assert not _has_relational_cue("Сколько всего заказов в базе?")
+    assert not _has_relational_cue("Какова средняя премия сотрудника?")
+    assert _has_relational_cue("Сколько категорий товаров в базе?")
 
 
 def test_relational_cue_vetoes_single_table() -> None:

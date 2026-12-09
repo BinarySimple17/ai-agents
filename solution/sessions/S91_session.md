@@ -172,13 +172,59 @@ make verify-feature F=feat-041
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ needs-decision → рулинги F1–F8 зафиксированы по рекомендации архитектора (2026-12-10): zero-edge `JoinPlan`; `|anchors|=1` — код, иначе модель среди якорей; вариант (в) снят; класс 8 кейсов; eval-до и инвариант рёбер; семантика перепланирования; verification `make check-topologies`; канон тем же коммитом. (architect canon-check S91)
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ Ready to merge: Yes (scoped re-review #3, merge-гейт — зелёный финальный eval I4) + b06ef33..b9900e5 | 0 Critical / 0 Important после трёх fix-волн; C1/I1/I2 закрыты кодом и регрессами; код-veto `single_table` канонизирован (ADR-006 §4, D-061, prd FR-2) как эвристическая страховка, а не решение семантики — условие ревьюера выполнено; остаток Minor → BL-114.
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - **Task 1–2 (домен):** zero-edge `JoinPlan` (1 таблица, 0 рёбер; структурный
+    инвариант «1 таблица ⇒ без рёбер, >1 ⇒ минимум одно»), `Skeleton` ≥1 таблицы,
+    `build_skeleton` — `FROM` без JOIN и без mandatory_predicates; валидатор
+    получает пустой эталон рёбер и отвергает любой JOIN; обратный дрейф
+    «1 таблица + рёбра» ловится и `validate_join_plan`. Тесты:
+    `test_single_table_plan.py` (6) + 2 в `test_validate_sql.py` (`TestZeroEdgeSkeleton`).
+  - **Task 3 (планёр):** модель выбирает `single_table` в существующем
+    `rank_paths` — поле тула обязательное, enum таблиц код-построенных
+    кандидатов, пустая строка = JOIN; вызов при любом кандидате; выбор вне
+    кандидатов — fail-closed; противоречие `single_table`+`ambiguous` — fail;
+    few-shot примеры и императив в конце промпта (малые модели теряли
+    необязательное поле); при провалившемся zero-edge плане — подсказка
+    «однотабличный вариант уже пробовали». <2 таблиц — консервативное
+    уточнение (ADR-006 §4). Перепланирование выходит из zero-edge ветки.
+    **Код-veto** `_has_relational_cue` (разбивка/отрицание/категория/топ-N) не
+    принимает `single_table` — эвристическая страховка, JOIN остаётся дефолтом;
+    канон ADR-006 §4 / D-061 / prd FR-2 обновлён, hit/no-hit и осознанный
+    false-positive запинены, снятие/расширение — BL-114.
+  - **Task 4 (гейты):** `./init.sh` — 1843 passed, 1 skipped; `make check-topologies` —
+    split 156 / single 154 passed (2 skipped); unit-набор после ревью-фиксов —
+    1539 passed; ruff/ruff format — чисто.
+  - **Канон F8:** ADR-006 v1.20, ADR-002 v1.9, prd FR-2 v1.15, state-agent v1.11,
+    c4-l3, sequence-query, ARCHITECTURE, arch-package v1.23, quality-document,
+    RISKS R-P1, DECISIONS D-061, BL-109 закрыт.
+  - **Ревью:** проход 1 — «No» (C1: при единственном пути из якорей модель не
+    спрашивалась; I1: `single_table` ограничен якорями; I2: потерян S60-сигнал
+    для концов hit-рёбер; I3: расхождение документов; I4: eval-evidence).
+    C1/I1/I2 закрыты кодом+регрессами (`test_single_candidate_all_anchors_still_asks_model`,
+    `test_single_table_bridge_table_is_allowed`,
+    `test_hit_edge_endpoint_outside_multitable_plan_stays_assumption`), I3 —
+    выравниванием документов; I4 — перезапуском eval на финальном HEAD.
+  - **Живая проверка планёра (qwen3.8-9b):** q01/q12/q15/q20/q21 → zero-edge
+    корректной таблицы; q02 → orders zero-edge (gold orders); q04 → orders
+    zero-edge (gold orders); q17 — clarification (в retrieval одна таблица,
+    джойн-пути нет — канон ADR-006 §4).
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - **`|anchors|=1` → код без LLM не реализован:** контрпример — вопрос
+    «клиенты, пришедшие из рекламы» при тонком retrieval (один якорь customers)
+    дал бы zero-edge customers и неверную цифру. Канон ADR-006 §4 требует
+    уточнения; документы выровнены под фактическое поведение (модель решает,
+    <2 таблиц — уточнение).
+  - **q17 остаётся clarification:** честный исход без неверной цифры; это
+    свойство retrieval (одна таблица — нет join-пути), не дрейф якорей;
+    кандидат в беклог — см. «Перенесено».
+  - Первый eval-прогон (`.harness/eval/s91`) снят с облачной модели routerai —
+    невалиден для пина S88 (локальный qwen3.8-9b), отброшен; сравнение — только
+    по `.harness/eval/s91-final`.
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/ (см. backlog/README.md)]
+  - [BL-113 — q17-класс: одна таблица в retrieval без join-пути уходит в
+    clarification; нужен отдельный механизм подтверждения однотабличности
+    (LLM-вызов или расширение тула) — не в скоупе BL-109.]
