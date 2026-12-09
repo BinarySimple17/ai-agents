@@ -9,8 +9,14 @@ psycopg/neo4j-хинтов: схлопываем пробелы и режем д
 MESSAGE_MAX_CHARS = 300
 
 
-def shorten_message(message: str) -> str:
+def shorten_message(message: str, max_chars: int = MESSAGE_MAX_CHARS) -> str:
+    """Схлопнуть пробелы и усечь до `max_chars` (границей — многоточие).
+
+    `max_chars` параметром, а не одной глобальной ручкой: диагностика стыка и
+    приватность сэмпла вопроса (`question_sample`) — разные политики, сейчас
+    совпадают по значению (review S87 M4).
+    """
     message = " ".join(message.split())
-    if len(message) <= MESSAGE_MAX_CHARS:
+    if len(message) <= max_chars:
         return message
-    return message[: MESSAGE_MAX_CHARS - 1] + "…"
+    return message[: max_chars - 1] + "…"

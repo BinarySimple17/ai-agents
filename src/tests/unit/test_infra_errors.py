@@ -16,3 +16,8 @@ def test_shorten_message_truncates_to_limit_with_ellipsis() -> None:
     result = shorten_message("x" * (MESSAGE_MAX_CHARS + 50))
     assert len(result) == MESSAGE_MAX_CHARS
     assert result.endswith("…")
+
+
+def test_shorten_message_accepts_separate_policy_limit() -> None:
+    """Review S87 M4: лимит сэмпла вопроса — своя ручка, а не глобальная."""
+    assert shorten_message("abcdef", max_chars=4) == "abc…"

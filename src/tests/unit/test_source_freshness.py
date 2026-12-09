@@ -312,6 +312,16 @@ def test_readyz_recheck_is_throttled() -> None:
     assert second.blocks_run() is True
 
 
+def test_throttle_window_expires_and_probe_runs_again() -> None:
+    """BL-104(1), review S87: вне окна проба выполняется снова (нулевое окно)."""
+    tracer = RecordingTracer()
+    probe = _SequenceProbe([_stale(), _stale()])
+    monitor = SourceFreshnessMonitor(probe, tracer, interval_s=60, probe_throttle_s=0)
+    monitor.refresh_throttled()
+    monitor.refresh_throttled()
+    assert probe.calls == 2
+
+
 def test_monitor_probe_failure_is_unknown_warning() -> None:
     tracer = RecordingTracer()
     report = SourceFreshnessReport(

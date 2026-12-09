@@ -20,7 +20,10 @@ composition/презентационный слой над одним адапт
 import threading
 from typing import Protocol
 
-from text_to_sql_agent.application.ports.sql_executor import CONNECT_TIMEOUT_S
+from text_to_sql_agent.application.ports.sql_executor import (
+    CONNECT_TIMEOUT_S,
+    STATEMENT_TIMEOUT_S,
+)
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_CAPABILITY_CHECK,
     EVENT_CAPABILITY_FAIL,
@@ -32,30 +35,35 @@ from text_to_sql_agent.application.ports.tracer import (
 )
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.persistence.pg_capability_probe import (
+    ALL_CHECKS,
     CapabilityReport,
     CapabilityStatus,
 )
 
 __all__ = ["CapabilityMonitor", "CapabilityProbe"]
 
-# Проверок в одной пробе (`pg_capability_probe.ALL_CHECKS`): каждая — отдельный
-# statement со своим bound, поэтому проход ограничен этим множителем.
-_PROBE_STATEMENTS = 7
+# Проверок в одной пробе: каждая — отдельный statement со своим bound, поэтому
+# проход ограничен этим множителем. Число берём из самого набора (ALL_CHECKS),
+# чтобы новая проверка не осталась вне бюджета остановки (review S87 I1).
+_PROBE_STATEMENTS = len(ALL_CHECKS)
 # Дефолт bound пробы = Settings.capability_check_timeout_s (5 s), только для
 # тестовой сборки без Settings; равенство пинит unit-тест BL-097(3).
 _DEFAULT_PROBE_TIMEOUT_S = 5.0
 
 
 def shutdown_join_bound_s(probe_timeout_s: float) -> float:
-    """Предел ожидания `stop()`: connect + все проверки пробы по своему bound.
+    """Предел ожидания `stop()`: проба + чтение allowlist реестра.
 
-    Деградационный порог, а не гарантия остановки: поток daemon, процесс
-    завершится и с живым потоком (S76/R2). Выводится из Settings
-    (`capability_check_timeout_s`), иначе при поднятом таймауте проба переживает
-    `close()`, и отчёт последнего цикла пишется в уже закрытую телеметрию
-    (BL-097(1)).
+    Проход пробы — своё соединение (`CONNECT_TIMEOUT_S`) + все проверки
+    (`ALL_CHECKS`) по statement bound из Settings; перед проверками проба читает
+    allowlist через `PgPermissionStore` — отдельное соединение с каноническим
+    `STATEMENT_TIMEOUT_S` (BL-097(2)). Оба слагаемых обязательны: без второго
+    худший проход ≈85 s при дефолтах, и `close()` не дождался бы потока
+    (review S87 I1). Деградационный порог, а не гарантия остановки: поток
+    daemon, процесс завершится и с живым потоком (S76/R2).
     """
-    return CONNECT_TIMEOUT_S + _PROBE_STATEMENTS * float(probe_timeout_s)
+    allowlist_read_s = CONNECT_TIMEOUT_S + STATEMENT_TIMEOUT_S
+    return CONNECT_TIMEOUT_S + _PROBE_STATEMENTS * float(probe_timeout_s) + allowlist_read_s
 
 
 # Дефолт для тестов: Settings передаёт свой bound через composition.

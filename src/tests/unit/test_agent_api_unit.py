@@ -839,6 +839,23 @@ def test_ask_blocked_by_stale_snapshot_refuses_before_slot(tmp_path) -> None:
     runtime.release_run()
 
 
+def test_ask_recovers_after_snapshot_fix_without_waiting_for_cycle(tmp_path) -> None:
+    """BL-104(2), review S87 I2: гейт `/ask` перепроверяет вердикт и отпускает.
+
+    После внешнего ingest блокирующий вердикт не ждёт цикла пробы: `/ask`
+    перепроверяет его через throttle и выполняет прогон (раньше recovery был
+    покрыт только для `/readyz`).
+    """
+    runtime, container = _runtime(tmp_path, [_result("done")])
+    monitor = _FakeFreshnessMonitor(True, recover_on_refresh=True)
+    container.source_freshness_monitor = monitor
+    client = TestClient(create_app(runtime=runtime))
+    response = client.post("/ask", json={"question": "вопрос"}, headers=_auth())
+    assert response.status_code == 200
+    assert monitor.refreshes == 1  # вердикт перепроверен ровно раз
+    assert len(container.answer_question.calls) == 1
+
+
 def test_resume_blocked_by_stale_snapshot_skips_checkpoint(tmp_path) -> None:
     runtime, container = _runtime(tmp_path, [_result("done")], owners={"thread-1": _USER})
     container.source_freshness_monitor = _FakeFreshnessMonitor(blocked=True)
