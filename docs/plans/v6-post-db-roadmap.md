@@ -5,6 +5,10 @@
 - **Владелец:** пользователь (решения), агент (исполнение)
 - **Веха:** V6 (выпускная), ветка `milestone/mvp`
 - **Вход:** завершены [план разделения БД](v6-db-separation-and-hw-safety.md): **волны 0–3 + cutover**; BL-026/BL-050/ADR-006 закрыты в P1 (S83–S85).
+- **Черновик батча S87–S90 (2026-12-09, после cutover):** `solution/sessions/S87–S90` —
+  пост-cutover беклог разделения БД (гигиена, eval, снимок, каталог). Старт заблокирован
+  рулингом D-058 (база веток и семантика BL-107); нумерация волн A–G ниже — целевая
+  после рулинга (сдвиг на S91+, если батч идёт первым).
 - **Выход:** готовность к сдаче итогового проекта: функциональность, eval-гейты, документация, тег версии и релизный путь.
 - **Источники:** [prd.md](../prd.md), [ADR-004](../adr/ADR-004-query-decomposition.md), [ADR-005](../adr/ADR-005-rbac-as-data.md), [ADR-006](../adr/ADR-006-relationship-semantics.md), [ADR-007](../adr/ADR-007-model-cascade.md), [ADR-008](../adr/ADR-008-structured-output.md), [ADR-009](../adr/ADR-009-semantic-cache.md), [ADR-011](../adr/ADR-011-external-sap-datasource.md), [ADR-013](../adr/ADR-013-db-separation.md), [BL-реестр](../../solution/backlog/README.md), R6.
 
