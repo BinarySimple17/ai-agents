@@ -873,7 +873,7 @@ def test_source_snapshot_check_contract(admin_conn):
 
 
 def test_ddl_fidelity_check_contract(admin_conn):
-    """S89/ctrl_0009: форма identity и CHECK-предиката зафиксирована DDL.
+    """S89/ctrl_0009+ctrl_0010: форма identity и CHECK-предиката зафиксирована DDL.
 
     Негативные пробы: identity_generation вне {ALWAYS, BY DEFAULT}, генерация без
     флага identity, флаг identity без генерации, `definition` у не-CHECK строки.

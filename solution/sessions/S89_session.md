@@ -85,21 +85,22 @@ allowlist не отдаётся.
 
 ### Task 5: eval-after и канон
 
-Eval после смены DDL-контекста против отчёта S86 (пока BL-107 не решён):
-**новых broken относительно S86 — ∅**; `unanswered ≤ 0.4138`.
-Канон: ADR-013 §4a.13 (supersession), model-card §3, security §2.1, ER v+1,
+Eval после смены DDL-контекста против **пина S88** (BL-107/D-059-A решён в S88;
+критерий волн — «нет новых broken; unanswered ≤ 0.3448; ACL-leak = 0»):
+**новых broken — ∅**; `unanswered ≤ 0.3448`.
+Канон: ADR-013 §4a.13 (supersession), model-card §3, security §2.1, ER v1.23,
 quality-document, RISKS (guard-риск BL-101 — зафиксировать остаточным), BL-100/098 закрыты.
 
-**✅ Самопроверка:** eval-отчёт с diff относительно `s86`; `make check` +
-`make check-topologies` + `git status` чистый.
+**✅ Самопроверка:** eval-отчёт с diff относительно `baseline` (пин S88);
+`make check` + `make check-topologies` + `git status` чистый.
 
 ## Критерии приёмки
 
-- [ ] Снимок хранит typmod/identity/CHECK; `data_type` не изменён; DDL воспроизводит
-- [ ] Ревизия `v2:`; старый v1 даёт `revision_mismatch`/503; ingest + re-index выполнены
-- [ ] `types_compatible` не сдвинут (регресс на typmod-снимке)
-- [ ] Eval: новых broken vs S86 нет; smoke split PASS; обе топологии зелёные
-- [ ] Канон (§4a.13/model-card/security/ER/quality/RISKS) тем же коммитом; BL-100/098 закрыты
+- [x] Снимок хранит typmod/identity/CHECK; `data_type` не изменён; DDL воспроизводит
+- [x] Ревизия `v2:`; старый v1 даёт `revision_mismatch`/503; ingest + re-index выполнены
+- [x] `types_compatible` не сдвинут (регресс на typmod-снимке)
+- [x] Eval: новых broken vs S88-пин нет; smoke split PASS; обе топологии зелёные
+- [x] Канон (§4a.13/model-card/security/ER/quality/RISKS) тем же коммитом; BL-100/098 закрыты
 - [ ] feat-039 `passing` через `make verify-feature`; репо restartable
 
 ## Ловушки
@@ -113,13 +114,49 @@ quality-document, RISKS (guard-риск BL-101 — зафиксировать о
 ## Гейты субагентов (заполняется по факту)
 
 - ARCH-GATE: ✅ canon-check батча S87–S90 (`architect`, 2026-12-09, evidence: `solution/sessions/archive/S87_session.md:101`) — needs-decision с закрытыми блокерами; рулинги для S89 приняты до кода и перенесены в раздел «Рулинги canon-check S87» выше: (1) `data_type` не подменяется — только аддитивные nullable-колонки; (2) ревизия `v1:` → `v2:` явно, ingest обязателен в сессии; (3) канон — новый §4a.13 с supersession, не правка прошлых подразделов; (4) только CHECK (`contype='c'`), UNIQUE/FK — как было. Границы слоёв/ER-модель не пересматриваются.
-- REVIEW-GATE: [✅ вердикт + BASE7..HEAD7 | N/A — причина]
+- REVIEW-GATE: ✅ scoped **Yes** 0C/0I/1M (BASE7 `5b85fc4`..HEAD7 `bddddf9`; первичное `3f29b20..5b85fc4` — With fixes 0C/2I/4M, все Important закрыты, Minor-1 — ревизионный лог ADR/quality/докстринг теста дополнены `ctrl_0010`)
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [что сделано, коммит, прогоны]
+  - Коммит `5b85fc4` — код+тесты+канон: `ctrl_0009_snapshot_ddl_fidelity`
+    (nullable `type_modifier`/`is_identity`/`identity_generation`, `definition`
+    только `contype='c'`; CHECK формы), интроспектор (`format_type`/`attidentity`,
+    `pg_get_constraintdef` в скоупе allowlist), ревизия снимка `v1:` → `v2:`,
+    writer/reader, DDL-рендер (тип с typmod, `GENERATED ALWAYS|BY DEFAULT AS
+    IDENTITY`, CHECK; именованные константы), reconciliation-дрейф новых полей,
+    канон (ADR-013 v1.16 §4a.13 с supersession §4a.6 R1/§4a.4 R5, security v2.15
+    §2.1, ER v1.23, model-card §3, RISKS v1.8 R-D5, onboarding-kit §5,
+    quality-document), feat-039 `active`.
+  - Коммит `bddddf9` — фикс-волна ревью: `ctrl_0010_source_identity_pair`
+    (строгая пара identity — закрыта дыра `NULL`-флаг + генерация), докстринги
+    hash-контракта/DTO, интеграционный тест v1-строк (NULL → DTO → рендер),
+    общий словарь форм identity, ограничение quoted CHECK-предиката в ADR.
+  - BL-100/BL-098 закрыты и перенесены в `solution/backlog/archive/`, реестр
+    беклога обновлён.
+  - Evidence: `./init.sh` EXIT=0 — **1795 passed, 1 skipped**;
+    `make check-topologies` **split 144 / single 142+2skip**; миграции обеих
+    топологий — head `ctrl_0010_source_identity_pair`; ingest split — снимок
+    `v2:d6ffa68b…` (7 таблиц/31 колонка/16 ограничений), повтор — noop;
+    `make index-knowledge` 325 док., DDL `orders/customers/products` содержат
+    identity/typmod/CHECK; `make hw06-smoke` split **PASS**; `bench-retrieval`
+    hit@5 14/14 dense = 14/14 гибрид.
+  - Eval-after (чистый прогон, split, локальная запиненная среда
+    `qwen3.8-9b`/`bge-m3`): diff vs пин S88 — **broken = []**
+    (fixed q12/q19), success 0.625 / accuracy 0.25 / join 0.4375,
+    `unanswered 0.3103 ≤ 0.3448`, ACL-leak 0, injections 0.
 - Отклонения от плана:
-  - [что сделали не так и почему]
+  - Task 5 перебазирован с отчёта S86 на пин S88 (BL-107/D-059-A закрыт в S88;
+    критерий `unanswered ≤ 0.3448`) — план в файле сессии исправлен по ходу.
+  - Первый локальный eval-прогон шёл под параллельной нагрузкой (`init.sh`)
+    и дал ложную новую поломку q20 (degrade, пустой SQL, retry=0); чистый
+    повтор без параллельных процессов — broken = [] (шум среды, не код).
+  - Дыра формы identity закрыта **новой** ревизией `ctrl_0010`, а не правкой
+    применённой `ctrl_0009` (D-028).
 - Перенесено в другие сессии:
-  - [ID сессии / BL-NN]
+  - BL-101 (политика подавления source-комментариев, упоминающих чужие
+    таблицы; guard fail-closed остаётся) — S90.
+  - Ограничение «CHECK-предикат не нормализует quoted mixed-case имена»
+    зафиксировано в ADR-013 §4a.13 R4; при появлении внешнего quoted-источника
+    — кандидат в беклог.
+  - BL-109 (дрейф планировщика q01/q12/q21) — отдельная фича, не S89.
