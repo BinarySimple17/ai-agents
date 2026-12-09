@@ -485,11 +485,17 @@ class EdgeCiGateRunner:
 
     @staticmethod
     def _can_probe(checks: dict[str, CheckResult], allowlist: CheckResult) -> bool:
-        """Пробы — только после зелёной статики и при разрешённом канале (R4)."""
+        """Пробы — только после зелёной статики и при разрешённом канале (R4).
+
+        Несовместимые типы ключа — отказ статики: проба SQL `int = date` упала бы
+        и превратила бы `failing` в `error`, хотя заявка уже опровергнута снимком
+        (типы не доказуемы данными — ADR-006 §4.2).
+        """
         return (
             allowlist.status is CheckStatus.PASSING
             and checks[CHECK_OPERATOR].status is CheckStatus.PASSING
             and checks[CHECK_COLUMNS].status is CheckStatus.PASSING
+            and checks[CHECK_TYPES].status is CheckStatus.PASSING
         )
 
     # --- События ---

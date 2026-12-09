@@ -28,9 +28,20 @@ from text_to_sql_agent.domain.edge_ci import (
     CHECK_ALLOWLIST,
     CHECK_COLUMNS,
     CHECK_FANOUT,
+    CHECK_JOIN_PROBE,
     CHECK_OPERATOR,
     CHECK_ORPHANS,
     CHECK_SNAPSHOT_FRESHNESS,
+    CHECK_TYPES,
+    CHECK_UNIQUENESS,
+    CHECK_VALUE_OVERLAP,
+    CODE_COST_GUARD,
+    CODE_FANOUT_MISMATCH,
+    CODE_JOIN_NO_ROWS,
+    CODE_KEY_NOT_UNIQUE,
+    CODE_PROBE_FAILED,
+    CODE_TYPE_INCOMPATIBLE,
+    CODE_VALUE_OVERLAP_ZERO,
     EdgeDefinition,
     Verdict,
 )
@@ -154,6 +165,11 @@ def _gate(*, dry_run: bool = False) -> tuple[EdgeCiGateRunner, RecordingTracer]:
     return runner, tracer
 
 
+def _gate_with(registry: PgEdgeCiProbe) -> EdgeCiGateRunner:
+    """Гейт с подменённым каналом проб (недоступный источник, cost-guard)."""
+    return build_edge_ci_gate(load_settings(), tracer=RecordingTracer(), registry=registry)
+
+
 def _check(report, name: str) -> object:
     return next(item for item in report.checks if item.name == name)
 
@@ -249,6 +265,26 @@ def test_key_length_mismatch_is_failing_not_passing(ci_ready, edge_factory) -> N
     assert columns.status.value == "failing"
     assert columns.code == "column_count_mismatch"
     # Пробы не идут по неполной заявке — они skipped, а не passing.
+    assert _check(report, CHECK_FANOUT).status.value == "skipped"
+
+
+def test_type_mismatch_is_failing_and_probes_skipped(ci_ready, edge_factory) -> None:
+    """int vs date: заявка опровергнута снимком — `failing`, пробы не тратятся.
+
+    Проба такого ключа упала бы на несовместимом операторе и превратила бы
+    `failing` в `error` (матрица S85: несовместимые типы).
+    """
+    edge_id = edge_factory(
+        left_table="customers",
+        left_columns="{customer_id}",
+        right_table="campaigns",
+        right_columns="{started_at}",
+    )
+    report = _gate()[0].run(edge_id)[0]
+    types = _check(report, CHECK_TYPES)
+    assert types.status.value == "failing", report.as_json()
+    assert types.code == CODE_TYPE_INCOMPATIBLE
+    assert report.verdict is Verdict.FAILING, report.as_json()
     assert _check(report, CHECK_FANOUT).status.value == "skipped"
 
 
@@ -422,6 +458,109 @@ def test_orphan_denominator_counts_null_keys(ci_ready, data_admin_conn) -> None:
     assert right.orphans == 2, "NULL-ключ и несуществующий id — обе строки сироты"
 
 
+def test_fanout_mismatch_reverse_direction_fails(ci_ready, edge_factory) -> None:
+    """Обратная сторона: заявлено `1:n` на orders→customers при фактическом n:1."""
+    edge_id = edge_factory(
+        left_table="orders",
+        left_columns="{customer_id}",
+        right_table="customers",
+        right_columns="{customer_id}",
+        cardinality="1:n",
+    )
+    report = _gate()[0].run(edge_id)[0]
+    fanout = _check(report, CHECK_FANOUT)
+    assert fanout.status.value == "failing", report.as_json()
+    assert fanout.code == CODE_FANOUT_MISMATCH
+    assert report.verdict is Verdict.FAILING
+
+
+def test_measured_duplicate_key_fails_uniqueness(ci_ready, edge_factory) -> None:
+    """Сторона «1» не уникальна по данным (повторы customer_id в orders)."""
+    edge_id = edge_factory(
+        left_table="orders",
+        left_columns="{customer_id}",
+        right_table="customers",
+        right_columns="{customer_id}",
+        cardinality="1:n",
+    )
+    report = _gate()[0].run(edge_id)[0]
+    uniqueness = _check(report, CHECK_UNIQUENESS)
+    assert uniqueness.status.value == "failing", report.as_json()
+    assert uniqueness.code == CODE_KEY_NOT_UNIQUE
+    assert uniqueness.declared["unique_sides"] == ["left"]
+
+
+def test_zero_value_overlap_fails(ci_ready, edge_factory) -> None:
+    """Связность данными: у ключей нет ни одного общего значения (country vs status)."""
+    edge_id = edge_factory(
+        left_table="customers",
+        left_columns="{country}",
+        right_table="orders",
+        right_columns="{status}",
+    )
+    report = _gate()[0].run(edge_id)[0]
+    overlap = _check(report, CHECK_VALUE_OVERLAP)
+    assert overlap.status.value == "failing", report.as_json()
+    assert overlap.code == CODE_VALUE_OVERLAP_ZERO
+
+
+def test_empty_join_probe_fails(ci_ready, edge_factory) -> None:
+    """join-probe не нашёл ни одной строки: заявка не подтверждена данными."""
+    edge_id = edge_factory(
+        left_table="customers",
+        left_columns="{country}",
+        right_table="orders",
+        right_columns="{status}",
+    )
+    report = _gate()[0].run(edge_id)[0]
+    probe = _check(report, CHECK_JOIN_PROBE)
+    assert probe.status.value == "failing", report.as_json()
+    assert probe.code == CODE_JOIN_NO_ROWS
+
+
+def test_probe_cost_guard_is_error(ci_ready, edge_factory) -> None:
+    """Предел скана ниже размера таблицы — `error`, а не «выборочный passing»."""
+    edge_id = edge_factory()
+    registry = PgEdgeCiProbe(
+        _control_dsn(),
+        _probe_dsn(),
+        schema_name="public",
+        max_scan_rows=10,
+        overlap_rows=100,
+        timeout_s=5,
+    )
+    report = _gate_with(registry).run(edge_id)[0]
+    assert report.verdict is Verdict.ERROR, report.as_json()
+    assert any(item["code"] == CODE_COST_GUARD for item in report.errors)
+    # Уникальность PK проходит по объявленному ключу снимка, а fan-out без
+    # измерений сторон — error, а не «выборочно passing».
+    assert _check(report, CHECK_FANOUT).status.value == "error"
+
+
+def test_source_unavailable_is_error_not_traceback(ci_ready, edge_factory, control_conn) -> None:
+    """Источник проб недоступен: отчёт `error` и запись, а не падение прогона."""
+    edge_id = edge_factory()
+    unreachable = "postgresql://agent_ci_probe:ci_probe@127.0.0.1:1/agent_ci_probe"
+    registry = PgEdgeCiProbe(
+        _control_dsn(),
+        unreachable,
+        schema_name="public",
+        max_scan_rows=1000,
+        overlap_rows=100,
+        timeout_s=2,
+        connect_timeout_s=2,
+    )
+    report = _gate_with(registry).run(edge_id)[0]
+    assert report.verdict is Verdict.ERROR, report.as_json()
+    assert any(item["code"] == CODE_PROBE_FAILED for item in report.errors)
+    row = control_conn.execute(
+        "SELECT status, ci_report->>'verdict' FROM agent_relationships WHERE edge_id = %s",
+        (edge_id,),
+    ).fetchone()
+    control_conn.rollback()
+    assert row == ("draft", "error")
+
+
 def test_probe_channel_with_foreign_role_is_rejected(ci_ready) -> None:
     """R3/I7: канал с правами владельца — не граница RBAC/RLS, пробы не идут."""
     probe = PgEdgeCiProbe(
@@ -500,6 +639,29 @@ def test_activate_requires_passing_report(ci_ready, edge_factory, control_conn) 
     assert refused and refused[-1].payload["code"] == "report_not_passing"
 
 
+def test_activate_error_report_refused(ci_ready, edge_factory, control_conn) -> None:
+    """`error`-отчёт (недоступность/таймаут) так же не активирует ребро, как failing."""
+    edge_id = edge_factory()
+    report = {
+        "version": "1",
+        "verdict": "error",
+        "edge_version": 1,
+        "snapshot_revision": "v1:error",
+        "ds_id": "pg",
+        "schema_name": "public",
+        "fingerprint": "test",
+    }
+    control_conn.execute(
+        "UPDATE agent_relationships SET ci_report = %s::jsonb WHERE edge_id = %s",
+        (json.dumps(report), edge_id),
+    )
+    control_conn.commit()
+    with pytest.raises(EdgeActivationRefused) as exc:
+        _activator()[0].activate(edge_id)
+    assert exc.value.code == "report_not_passing"
+    assert _edge_row(control_conn, edge_id) == ("draft", 1, False, "error")
+
+
 def test_activate_without_report_refused(ci_ready, edge_factory, control_conn) -> None:
     edge_id = edge_factory()
     with pytest.raises(EdgeActivationRefused) as exc:
@@ -553,6 +715,17 @@ def test_registry_writer_cannot_select_or_activate_by_update(
         writer_conn.execute("UPDATE agent_relationships SET status = 'active'")
     writer_conn.rollback()
     assert _edge_row(control_conn, edge_id)[0] == "draft"
+
+
+def test_agent_role_cannot_write_registry(ci_ready, control_conn) -> None:
+    """Агентская роль (`agent_planner`) реестр читает, но не пишет — только владелец."""
+    privileges = control_conn.execute(
+        "SELECT has_table_privilege('agent_planner', 'agent_relationships', 'INSERT'), "
+        "has_table_privilege('agent_planner', 'agent_relationships', 'UPDATE'), "
+        "has_table_privilege('agent_planner', 'agent_relationships', 'DELETE')"
+    ).fetchone()
+    control_conn.rollback()
+    assert privileges == (False, False, False)
 
 
 def test_registry_writer_cannot_spoof_ci_report(
