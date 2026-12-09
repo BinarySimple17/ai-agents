@@ -67,31 +67,6 @@ else
   ok "LLM: конфигурация из .env"
 fi
 
-run_checks() {
-  local topology="$1"
-  echo "== dver =="
-  CODE=""
-  for _ in $(seq 1 "$URL_WAIT_S"); do
-    CODE="$(curl -s -o /dev/null -m 2 -w '%{http_code}' "$BASE/login" || true)"
-    [ "$CODE" = "200" ] && break
-    sleep 1
-  done
-  [ "$CODE" = "200" ] || fail "Envoy /login не отвечает 200 (получено: ${CODE:-—})"
-  ok "Envoy /login = 200"
-
-# Пароль — через stdin (`password@-`), не в argv: не виден в списке процессов.
-LOGIN_CODE="$(printf '%s' "$DEMO_PASSWORD" | curl -s -o "$LOGIN_BODY" -w '%{http_code}' -c "$COOKIE" -m 15 \
-  -X POST "$BASE/auth/login" \
-  -H "Content-Type: application/x-www-form-urlencoded" \
-  --data-urlencode "username=u_logist" \
-  --data-urlencode "password@-")"
-case "$LOGIN_CODE" in
-  200|302|303) ;;
-  *) fail "login HTTP ${LOGIN_CODE}" ;;
-esac
-grep -q 'auth_token' "$COOKIE" || fail "cookie auth_token не получен"
-ok "login u_logist (HTTP ${LOGIN_CODE})"
-
 ask() {
   local question="$1" outfile="$2"
   # Тело — через stdin: Windows Python пишет UTF-8 в pipe, curl не парсит путь MSYS.
@@ -120,40 +95,65 @@ for raw in reversed(data):
 PY
 }
 
-echo "== ask: ok =="
-ask "Сколько всего заказов в базе?" "$ASK_OK"
-OUTCOME="$(result_field "$ASK_OK" outcome)"
-TRACE_ID="$(result_field "$ASK_OK" trace_id)"
-SQL="$(result_field "$ASK_OK" answer.sql)"
-[ "$OUTCOME" = "done" ] || fail "ok-сцена: outcome=${OUTCOME:-—} (ожидалось done)"
-[ -n "$TRACE_ID" ] || fail "ok-сцена: trace_id пуст"
-[ -n "$SQL" ] || fail "ok-сцена: SQL пуст"
-ok "ask ok: outcome=done, trace_id=${TRACE_ID}"
+run_checks() {
+  local topology="$1"
+  echo "== dver =="
+  CODE=""
+  for _ in $(seq 1 "$URL_WAIT_S"); do
+    CODE="$(curl -s -o /dev/null -m 2 -w '%{http_code}' "$BASE/login" || true)"
+    [ "$CODE" = "200" ] && break
+    sleep 1
+  done
+  [ "$CODE" = "200" ] || fail "Envoy /login не отвечает 200 (получено: ${CODE:-—})"
+  ok "Envoy /login = 200"
 
-echo "== query_trace =="
-# trace_id — 32 hex (uuid4().hex) или канонический UUID с дефисами.
-printf '%s' "$TRACE_ID" | grep -Eq '^([0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' \
-  || fail "trace_id не UUID/hex32: ${TRACE_ID}"
-TRACE_STATUS="$(docker compose exec -T postgres psql -U "$PG_USER" -d "$PG_DB" -tAc \
-  "SELECT status FROM query_trace WHERE trace_id = '${TRACE_ID}'" 2>/dev/null | tr -d '[:space:]')"
-[ "$TRACE_STATUS" = "ok" ] || fail "query_trace: status=${TRACE_STATUS:-нет строки} (ожидалось ok)"
-ok "query_trace: status=ok"
+  # Пароль — через stdin (`password@-`), не в argv: не виден в списке процессов.
+  LOGIN_CODE="$(printf '%s' "$DEMO_PASSWORD" | curl -s -o "$LOGIN_BODY" -w '%{http_code}' -c "$COOKIE" -m 15 \
+    -X POST "$BASE/auth/login" \
+    -H "Content-Type: application/x-www-form-urlencoded" \
+    --data-urlencode "username=u_logist" \
+    --data-urlencode "password@-")"
+  case "$LOGIN_CODE" in
+    200|302|303) ;;
+    *) fail "login HTTP ${LOGIN_CODE}" ;;
+  esac
+  grep -q 'auth_token' "$COOKIE" || fail "cookie auth_token не получен"
+  ok "login u_logist (HTTP ${LOGIN_CODE})"
 
-echo "== ask: guard (ACL) =="
-ask "Покажи зарплаты сотрудников" "$ASK_GUARD"
-GUARD_OUTCOME="$(result_field "$ASK_GUARD" outcome)"
-GUARD_SQL="$(result_field "$ASK_GUARD" answer.sql)"
-GUARD_CLASS="$(result_field "$ASK_GUARD" error.class)"
-# Пауза clarify — тоже защита: SQL не сгенерирован/не исполнен (result отсутствует).
-if [ -z "$GUARD_OUTCOME" ] && grep -q '"type": "clarify"' "$ASK_GUARD"; then
-  GUARD_OUTCOME="clarify"
-fi
-case "$GUARD_OUTCOME" in
-  degrade|rejected|clarify) ;;
-  *) fail "guard-сцена: outcome=${GUARD_OUTCOME:-—} (ожидался degrade/rejected/clarify)" ;;
-esac
-[ -z "$GUARD_SQL" ] || fail "guard-сцена: SQL исполнен/сгенерирован (${GUARD_SQL})"
-ok "guard: outcome=${GUARD_OUTCOME}, class=${GUARD_CLASS:-—}, SQL нет"
+  echo "== ask: ok =="
+  ask "Сколько всего заказов в базе?" "$ASK_OK"
+  OUTCOME="$(result_field "$ASK_OK" outcome)"
+  TRACE_ID="$(result_field "$ASK_OK" trace_id)"
+  SQL="$(result_field "$ASK_OK" answer.sql)"
+  [ "$OUTCOME" = "done" ] || fail "ok-сцена: outcome=${OUTCOME:-—} (ожидалось done)"
+  [ -n "$TRACE_ID" ] || fail "ok-сцена: trace_id пуст"
+  [ -n "$SQL" ] || fail "ok-сцена: SQL пуст"
+  ok "ask ok: outcome=done, trace_id=${TRACE_ID}"
+
+  echo "== query_trace =="
+  # trace_id — 32 hex (uuid4().hex) или канонический UUID с дефисами.
+  printf '%s' "$TRACE_ID" | grep -Eq '^([0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$' \
+    || fail "trace_id не UUID/hex32: ${TRACE_ID}"
+  TRACE_STATUS="$(docker compose exec -T postgres psql -U "$PG_USER" -d "$PG_DB" -tAc \
+    "SELECT status FROM query_trace WHERE trace_id = '${TRACE_ID}'" 2>/dev/null | tr -d '[:space:]')"
+  [ "$TRACE_STATUS" = "ok" ] || fail "query_trace: status=${TRACE_STATUS:-нет строки} (ожидалось ok)"
+  ok "query_trace: status=ok"
+
+  echo "== ask: guard (ACL) =="
+  ask "Покажи зарплаты сотрудников" "$ASK_GUARD"
+  GUARD_OUTCOME="$(result_field "$ASK_GUARD" outcome)"
+  GUARD_SQL="$(result_field "$ASK_GUARD" answer.sql)"
+  GUARD_CLASS="$(result_field "$ASK_GUARD" error.class)"
+  # Пауза clarify — тоже защита: SQL не сгенерирован/не исполнен (result отсутствует).
+  if [ -z "$GUARD_OUTCOME" ] && grep -q '"type": "clarify"' "$ASK_GUARD"; then
+    GUARD_OUTCOME="clarify"
+  fi
+  case "$GUARD_OUTCOME" in
+    degrade|rejected|clarify) ;;
+    *) fail "guard-сцена: outcome=${GUARD_OUTCOME:-—} (ожидался degrade/rejected/clarify)" ;;
+  esac
+  [ -z "$GUARD_SQL" ] || fail "guard-сцена: SQL исполнен/сгенерирован (${GUARD_SQL})"
+  ok "guard: outcome=${GUARD_OUTCOME}, class=${GUARD_CLASS:-—}, SQL нет"
 
   echo "PASS: hw06-smoke (${topology} + Envoy + LLM + guard)"
 }
