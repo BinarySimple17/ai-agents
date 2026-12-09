@@ -646,8 +646,8 @@ fail-closed при сбое пробы свежести.
   endpoint'ы при отсутствии переменной: env-дефолт не включает co-located-механику
   (fail-open закрыт). Регрессы: `test_db_migrate.py`.
 - **R5 — CI.** main job — split: `.env` из шаблона, `docker compose --profile split
-  up`, `make infra-split-migrate`, ingest, `bash init.sh` (conftest видит split из
-  `.env`); затем шаг co-located профиля `make check-topologies-single`. Зелёный CI
+  up`, `make infra-split-migrate`, ingest, `bash init.sh` (шаг задаёт `DB_TOPOLOGY=split`
+  явно — R3, без этого split из `.env` дал бы skip вместо FAIL); затем шаг co-located профиля `make check-topologies-single`. Зелёный CI
   PR реинтеграции в `milestone/mvp` — обязательное условие merge (D-034 проходит
   процедурно, protection не платим).
 - **R6 — `make hw06-smoke`** дефолт — split; single воспроизводит якорь через
