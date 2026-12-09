@@ -20,6 +20,8 @@
 
 ## Blockers / Risks
 
+- [x] **CI `milestone/mvp` после S90 (2026-12-09):** первый прогон CI для S70–S90 (веха стояла на S69) был красным: CI явно экспортирует `DB_TOPOLOGY=split`, из-за чего ожидаемый skip `test_join_graph_skip_guard` превращался в FAIL (строгий режим conftest), а `migrate(dsn=…)` в `test_migrations_histories` упирался в split-гвард до явного DSN. Код канону соответствует (unit-пин отказа split сохранён) — тесты объявляют намерение: подпроцесс без `DB_TOPOLOGY`, autouse-фикстура скретч-БД; хотфикс `harness/mvp-ci-fix`.
+
 - [x] **BL-108 (P2) закрыт в S87:** unit-тест шага `init.sh` + `DB_TOPOLOGY=split` (R3).
 
 - [x] **BL-107 закрыт в S88 (D-059-A):** baseline перепинен на текущую среду с пином GGUF-хешей (`qwen3.8-9b` `df13d660…`, `bge-m3` `950f4a8e…`), датасет v2 (blob `9a28d70b…`), `git_revision` 0bff997, `report_sha256` `65674636…`; критерий волн — «нет новых broken относительно текущего пина; unanswered ≤ 0.3448; ACL-leak = 0». Контрольный split: broken q01/q12/q21 (среда LM Studio, не код), unanswered 0.3448 ≤ 0.4138, ACL-leak 0; повтор single против нового пина — diff пуст. Дрейф планировщика q01/q12/q21 — BL-109 (P1).

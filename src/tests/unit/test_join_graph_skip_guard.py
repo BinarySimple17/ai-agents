@@ -31,6 +31,11 @@ _TIMEOUT_S = 180  # subprocess-прогон одного модуля — не �
 
 
 def test_join_graph_module_skips_without_infra():
+    # S86/R3 + CI: CI выставляет DB_TOPOLOGY=split явно — строгий режим conftest
+    # превратил бы ожидаемый skip в FAIL. Страж проверяет именно скип без инфры,
+    # поэтому явную топологию из окружения снимаем (остальные dead-DSN — ниже).
+    env = {key: value for key, value in os.environ.items() if key != "DB_TOPOLOGY"}
+    env.update(_DEAD_ENV)
     result = subprocess.run(
         [
             sys.executable,
@@ -42,7 +47,7 @@ def test_join_graph_module_skips_without_infra():
             "no:cacheprovider",
         ],
         cwd=_REPO_ROOT,
-        env={**os.environ, **_DEAD_ENV},
+        env=env,
         capture_output=True,
         text=True,
         timeout=_TIMEOUT_S,
