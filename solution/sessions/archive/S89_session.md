@@ -1,8 +1,8 @@
 # S89 — Снимок: точность DDL (typmod/identity/CHECK)
 
-Этап: V6 — пост-cutover каталог (точность снимка) | Владелец: агент | Зависимости: S87, S88 | Оценка: 1.25–1.5 | Статус: ◐ в работе
+Этап: V6 — пост-cutover каталог (точность снимка) | Владелец: агент | Зависимости: S87, S88 | Оценка: 1.25–1.5 | Статус: ✅ 2026-12-09
 Фичи: feat-039 (регистрация при старте — фичей, не `harness/*`: продуктовый путь)
-Роль по фиче: закрывает
+Роль по фиче: закрывает feat-039
 
 ## ⚠️ Прочитай перед началом
 
@@ -101,7 +101,9 @@ quality-document, RISKS (guard-риск BL-101 — зафиксировать о
 - [x] `types_compatible` не сдвинут (регресс на typmod-снимке)
 - [x] Eval: новых broken vs S88-пин нет; smoke split PASS; обе топологии зелёные
 - [x] Канон (§4a.13/model-card/security/ER/quality/RISKS) тем же коммитом; BL-100/098 закрыты
-- [ ] feat-039 `passing` через `make verify-feature`; репо restartable
+- [x] feat-039 `passing` через `make verify-feature`; репо restartable
+  — `make verify-feature F=feat-039` PASS (`make check-topologies` exit 0,
+  2026-12-09T21:40:56+03:00), evidence в `feature_list.json`.
 
 ## Ловушки
 

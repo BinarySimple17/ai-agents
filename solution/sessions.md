@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S88 — 2026-12-09: harness-сессия закрыта (см. отчёт в sessions/archive/S88_session.md)
+- Последняя ✅: S89 — 2026-12-09: feat-039 — закрыто (см. отчёт в sessions/archive/S89_session.md)
 
 ## Владельцы треков
 
@@ -128,7 +128,7 @@
 | S86 | [sessions/archive/S86_session.md](sessions/archive/S86_session.md) | Cutover: split — дефолт topology, ДЗ-06 из тега | агент | S85 | — (сессия без фичи, states не меняются) | 1.0 | P1 | ✅ 2026-12-09 |
 | S87 | [sessions/archive/S87_session.md](sessions/archive/S87_session.md) | Беклог-гигиена волн разделения БД | агент | S86 | — (сессия без фичи, states не меняются) | 1.25–1.5 | P2 | ✅ 2026-12-09 |
 | S88 | [sessions/archive/S88_session.md](sessions/archive/S88_session.md) | Eval-контур: верификатор, gold q09, перепин baseline | агент | S86 | — (сессия без фичи, states не меняются) | 1.0–1.25 | P1 | ✅ 2026-12-09 |
-| S89 | [sessions/S89_session.md](sessions/S89_session.md) | Снимок: точность DDL (typmod/identity/CHECK) | агент | S87, S88 | feat-039 — закрывает | 1.25–1.5 | P2 | ◐ |
+| S89 | [sessions/archive/S89_session.md](sessions/archive/S89_session.md) | Снимок: точность DDL (typmod/identity/CHECK) | агент | S87, S88 | feat-039 — закрывает | 1.25–1.5 | P2 | ✅ 2026-12-09 |
 | S90 | [sessions/S90_session.md](sessions/S90_session.md) | Каталог: CI-evidence FK и политика комментариев | агент | S89 | feat-040 — закрывает | 1.25–1.5 | P2 | ⬜ |
 
 Статусы: ⬜ не начата · ◐ в работе · ✅ завершена (+дата). Статус обновляется в этой таблице и в шапке файла сессии; при закрытии файл сессии переносится в [sessions/archive/](sessions/archive/) скриптом `make archive` (строка в таблице остаётся как история).
