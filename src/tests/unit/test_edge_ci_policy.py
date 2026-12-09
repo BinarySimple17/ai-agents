@@ -130,6 +130,17 @@ def test_types_compatible_matrix(left: str, right: str, expected: str) -> None:
     assert types_compatible(left, right) == expected
 
 
+def test_typmod_type_string_is_not_a_family_input() -> None:
+    """S89/BL-100: семейства CI-гейта — по базовому `data_type`.
+
+    `type_modifier` (`numeric(12, 2)`) — отдельное поле рендера DDL; если бы им
+    подменяли `data_type`, семейство стало бы `unknown` и совместимая пара
+    `numeric ↔ integer` ложно провалилась бы.
+    """
+    assert types_compatible("numeric", "integer") == CODE_TYPES_COMPATIBLE
+    assert types_compatible("numeric(12, 2)", "integer") == CODE_TYPE_INCOMPATIBLE
+
+
 def test_types_check_cast_required_is_passing_with_code() -> None:
     edge = _edge(left_columns=("email",), right_columns=("customer_id",))
     facts = _facts()

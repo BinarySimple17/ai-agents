@@ -93,14 +93,16 @@ _INSERT_TABLE_SQL = (
 
 _INSERT_COLUMN_SQL = (
     "INSERT INTO agent_source_columns (snapshot_id, table_name, column_name, "
-    "ordinal_position, data_type, is_nullable, column_default, comment) "
-    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
+    "ordinal_position, data_type, is_nullable, column_default, comment, "
+    "type_modifier, is_identity, identity_generation) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
 )
 
 _INSERT_CONSTRAINT_SQL = (
     "INSERT INTO agent_source_constraints (snapshot_id, table_name, constraint_name, "
-    "constraint_type, columns, referenced_table, referenced_columns, on_delete, on_update) "
-    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
+    "constraint_type, columns, referenced_table, referenced_columns, on_delete, on_update, "
+    "definition) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
 )
 
 _INSERT_FK_CANDIDATE_SQL = (
@@ -405,6 +407,9 @@ class PgSourceSnapshotWriter:
                 column.is_nullable,
                 column.column_default,
                 column.comment,
+                column.type_modifier,
+                column.is_identity,
+                column.identity_generation,
             )
             for table in introspection.tables
             for column in table.columns
@@ -425,6 +430,7 @@ class PgSourceSnapshotWriter:
                 ),
                 constraint.on_delete,
                 constraint.on_update,
+                constraint.definition,
             )
             for table in introspection.tables
             for constraint in table.constraints

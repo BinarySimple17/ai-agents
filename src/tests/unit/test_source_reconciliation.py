@@ -157,6 +157,79 @@ def test_drift_against_previous_is_informational() -> None:
     assert report.compared_with == {"snapshot_id": 7, "revision": "v1:old"}
 
 
+def test_fidelity_drift_detects_typmod_identity_and_check_predicate() -> None:
+    """S89/BL-100: дрейф точности DDL виден — typmod/identity/CHECK-предикат.
+
+    Без этих полей в сравнении смена `numeric(10,2)` → `numeric(12,2)`, identity
+    и семантики CHECK прошла бы молча (DDL-доки «свежие», но врут).
+    """
+    old_column = SourceColumn(
+        name="total",
+        ordinal_position=2,
+        data_type="numeric",
+        is_nullable=False,
+        column_default=None,
+        comment=None,
+        type_modifier="numeric(10,2)",
+    )
+    new_column = SourceColumn(
+        name="total",
+        ordinal_position=2,
+        data_type="numeric",
+        is_nullable=False,
+        column_default=None,
+        comment=None,
+        type_modifier="numeric(12,2)",
+        is_identity=True,
+        identity_generation="ALWAYS",
+    )
+    old_check = SourceConstraint(
+        name="orders_status_check",
+        kind="c",
+        columns=("status",),
+        definition="CHECK ((status = ANY (ARRAY['paid'::text])))",
+    )
+    new_check = SourceConstraint(
+        name="orders_status_check",
+        kind="c",
+        columns=("status",),
+        definition="CHECK ((status = ANY (ARRAY['paid'::text, 'shipped'::text])))",
+    )
+    previous = SourceSnapshot(
+        ds_id="pg",
+        schema_name="public",
+        snapshot_id=8,
+        revision="v2:old",
+        tables=(
+            SourceTable(
+                name="orders", comment=None, columns=(old_column,), constraints=(old_check,)
+            ),
+        ),
+        descriptions=(),
+    )
+    current = _introspection(
+        (
+            SourceTable(
+                name="orders",
+                comment=None,
+                columns=(new_column,),
+                constraints=(new_check,),
+            ),
+        )
+    )
+    report = build_reconciliation(
+        declared=frozenset({"orders"}),
+        current=current,
+        previous=previous,
+    )
+    changed_fields = {item["field"] for item in report.classes[CLASS_COLUMN_DRIFT][0]["changed"]}
+    assert {"type_modifier", "is_identity", "identity_generation"} <= changed_fields
+    (constraint_drift,) = report.classes[CLASS_CONSTRAINT_DRIFT]
+    assert constraint_drift["removed"][0]["definition"].startswith("CHECK")
+    assert "shipped" in constraint_drift["added"][0]["definition"]
+    assert report.verdict == VERDICT_COMPLETE
+
+
 def test_constraint_drift_ignores_rename() -> None:
     old_fk = SourceConstraint(
         name="fk_old_name",

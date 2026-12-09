@@ -55,9 +55,21 @@ CLASS_ORDER = (
 BLOCKING_CLASSES = frozenset({CLASS_DECLARED_MISSING, CLASS_DECLARED_WITHOUT_SELECT})
 
 # Поля колонки, расхождение которых считается дрейфом типа/формы (R5).
-_COLUMN_DRIFT_FIELDS = ("ordinal_position", "data_type", "is_nullable", "column_default")
+# S89/BL-100: typmod/identity входят в снимок v2 — их смена обязана быть видна
+# (precision `numeric(12,2)` → `numeric(10,2)` и смена identity меняют DDL-доки).
+_COLUMN_DRIFT_FIELDS = (
+    "ordinal_position",
+    "data_type",
+    "is_nullable",
+    "column_default",
+    "type_modifier",
+    "is_identity",
+    "identity_generation",
+)
 # Поля ограничения, образующие семантическую идентичность (имя не входит:
 # переименование ограничения — не дрейф ключа, прецедент дедупа FK S79/R3).
+# S89: `definition` — семантика CHECK-предиката; его смена при том же имени/колонках
+# иначе осталась бы невидимой (ADR-013 §4a.13).
 _CONSTRAINT_DRIFT_FIELDS = (
     "kind",
     "columns",
@@ -65,6 +77,7 @@ _CONSTRAINT_DRIFT_FIELDS = (
     "referenced_columns",
     "on_delete",
     "on_update",
+    "definition",
 )
 
 
@@ -191,6 +204,7 @@ def _constraint_changes(
 
 
 def _constraint_key(constraint: SourceConstraint) -> tuple[Any, ...]:
+    """Ключ семантической идентичности — синхронно с `_CONSTRAINT_DRIFT_FIELDS`."""
     referenced = constraint.referenced_columns
     return (
         constraint.kind,
@@ -199,6 +213,8 @@ def _constraint_key(constraint: SourceConstraint) -> tuple[Any, ...]:
         () if referenced is None else referenced,
         constraint.on_delete,
         constraint.on_update,
+        # S89: смена CHECK-предиката при том же имени/колонках — дрейф семантики.
+        constraint.definition,
     )
 
 

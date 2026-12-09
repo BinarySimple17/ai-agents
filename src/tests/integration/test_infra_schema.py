@@ -872,6 +872,62 @@ def test_source_snapshot_check_contract(admin_conn):
                         )
 
 
+def test_ddl_fidelity_check_contract(admin_conn):
+    """S89/ctrl_0009: форма identity и CHECK-предиката зафиксирована DDL.
+
+    Негативные пробы: identity_generation вне {ALWAYS, BY DEFAULT}, генерация без
+    флага identity, флаг identity без генерации, `definition` у не-CHECK строки.
+    Без них ослабление CHECK прошло бы зелёным.
+    """
+    with admin_conn.transaction(force_rollback=True):
+        with admin_conn.cursor() as cur:
+            snapshot_id = _insert_snapshot(cur)
+            cur.execute(
+                "INSERT INTO agent_source_tables (snapshot_id, table_name) VALUES (%s, 'orders')",
+                (snapshot_id,),
+            )
+        with admin_conn.transaction():
+            with admin_conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO agent_source_columns"
+                    " (snapshot_id, table_name, column_name, ordinal_position,"
+                    "  data_type, is_nullable, type_modifier, is_identity, identity_generation)"
+                    " VALUES (%s, 'orders', 'id', 1, 'bigint', false, 'bigint', true, 'ALWAYS')",
+                    (snapshot_id,),
+                )
+        column_cases = (
+            # генерация без допустимой формы
+            ("bad-generation", False, "SOMETIMES"),
+            # флаг identity без формы генерации
+            ("identity-no-generation", True, None),
+            # форма генерации без флага identity
+            ("generation-without-identity", False, "ALWAYS"),
+        )
+        for name, is_identity, generation in column_cases:
+            with pytest.raises(psycopg.errors.CheckViolation):
+                with admin_conn.transaction():
+                    with admin_conn.cursor() as cur:
+                        cur.execute(
+                            "INSERT INTO agent_source_columns"
+                            " (snapshot_id, table_name, column_name, ordinal_position,"
+                            "  data_type, is_nullable, is_identity, identity_generation)"
+                            " VALUES (%s, 'orders', %s, 2, 'integer', false, %s, %s)",
+                            (snapshot_id, name, is_identity, generation),
+                        )
+        # Предикат — только у CHECK (contype='c').
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with admin_conn.transaction():
+                with admin_conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO agent_source_constraints"
+                        " (snapshot_id, table_name, constraint_name, constraint_type,"
+                        "  columns, definition)"
+                        " VALUES (%s, 'orders', 'orders_pkey', 'p', '{id}',"
+                        "  'PRIMARY KEY (id)')",
+                        (snapshot_id,),
+                    )
+
+
 def test_source_snapshot_cascade_on_snapshot_delete(admin_conn):
     """V2: snapshot → tables → columns/constraints — composite FK ON DELETE CASCADE;
     удаление снимка не оставляет orphan-строк (ER v1.17 = DDL)."""

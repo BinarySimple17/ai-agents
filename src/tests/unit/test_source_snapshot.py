@@ -50,6 +50,9 @@ def _column(
     is_nullable: bool = False,
     column_default: str | None = None,
     comment: str | None = None,
+    type_modifier: str | None = None,
+    is_identity: bool = False,
+    identity_generation: str | None = None,
 ) -> SourceColumn:
     return SourceColumn(
         name=name,
@@ -58,6 +61,9 @@ def _column(
         is_nullable=is_nullable,
         column_default=column_default,
         comment=comment,
+        type_modifier=type_modifier,
+        is_identity=is_identity,
+        identity_generation=identity_generation,
     )
 
 
@@ -106,8 +112,10 @@ def _fk(
 
 def test_revision_is_versioned_sha256() -> None:
     revision = snapshot_revision(_introspection())
-    assert revision.startswith("v1:")
-    assert len(revision) == len("v1:") + 64
+    # S89/BL-100: состав hash-контракта расширен (typmod/identity/CHECK) —
+    # новая ревизия того же мира, а не тихое сравнение разных форм.
+    assert revision.startswith("v2:")
+    assert len(revision) == len("v2:") + 64
 
 
 def test_revision_independent_of_collection_order() -> None:
@@ -143,6 +151,25 @@ def test_revision_independent_of_collection_order() -> None:
         _introspection((_table(columns=(_column(ordinal=2),)),)),
         _introspection((_table(columns=(_column(data_type="bigint"),)),)),
         _introspection((_table(columns=(_column(column_default="0"),)),)),
+        # S89/BL-100: точность DDL — часть hash-контракта v2.
+        _introspection((_table(columns=(_column(type_modifier="numeric(12, 2)"),)),)),
+        _introspection(
+            (_table(columns=(_column(is_identity=True, identity_generation="ALWAYS"),)),)
+        ),
+        _introspection(
+            (
+                _table(
+                    constraints=(
+                        SourceConstraint(
+                            name="orders_quantity_check",
+                            kind="c",
+                            columns=("quantity",),
+                            definition="CHECK ((quantity > 0))",
+                        ),
+                    )
+                ),
+            )
+        ),
         # Ловушка 3 сессии: смена только ограничений (PK/FK) обязана сменить ревизию.
         _introspection((_table(constraints=(_fk(),)),)),
         _introspection(grants=SourceGrantDrift(missing_select=("products",))),

@@ -25,6 +25,7 @@ from text_to_sql_agent.infrastructure.persistence.source_introspector import (
     SourceColumn,
     SourceGrantDrift,
     _group_constraints,
+    _identity_generation,
     _require_declared_scope,
     evaluate_grant_drift,
 )
@@ -240,6 +241,7 @@ def test_constraint_identifiers_normalized_like_snapshot_columns() -> None:
             ["CustomerID", "LineNo"],
             "a",
             "a",
+            None,
         )
     ]
     grouped = _group_constraints(rows)
@@ -248,3 +250,34 @@ def test_constraint_identifiers_normalized_like_snapshot_columns() -> None:
     assert constraint.columns == ("customerid", "lineno")
     assert constraint.referenced_table == "customers"
     assert constraint.referenced_columns == ("customerid", "lineno")
+
+
+def test_check_constraint_definition_kept_only_for_check() -> None:
+    """S89: предикат CHECK из pg_get_constraintdef — только `contype='c'`."""
+    rows = [
+        (
+            "orders",
+            "orders_quantity_check",
+            "c",
+            ["quantity"],
+            None,
+            None,
+            None,
+            None,
+            "CHECK ((quantity > 0))",
+        ),
+        ("orders", "orders_pkey", "p", ["id"], None, None, None, None, "PRIMARY KEY (id)"),
+    ]
+    constraints = _group_constraints(rows)["orders"]
+    by_name = {item.name: item for item in constraints}
+    assert by_name["orders_quantity_check"].definition == "CHECK ((quantity > 0))"
+    assert by_name["orders_pkey"].definition is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("a", "ALWAYS"), ("d", "BY DEFAULT"), ("", None), ("A", "ALWAYS"), (None, None)],
+)
+def test_identity_generation_mapping(raw: object, expected: str | None) -> None:
+    """S89/BL-100: `attidentity` → форма GENERATED; пусто — не identity."""
+    assert _identity_generation(raw) == expected

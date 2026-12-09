@@ -1,14 +1,16 @@
 """Юнит-тесты сборщиков кураторских знаний (S06, S80) — вторая линия инварианта C1.
 
 Проверяются: DDL из текущего снимка каталога источника (S80/BL-067 2.5) —
-состав таблиц/колонок против замороженного оракула, явный список ожидаемых
-потерь (typmod/CHECK/identity/inline-комментарии — R1 ARCH-GATE S80), отсутствие
-FK-фрагментов, комментарии и кураторские описания в контенте, детерминизм
-рендера и экранирование кавычек; объявление ровно своей таблицы; парсинг
-markdown-заголовков «таблица X» / «таблицы X, Y» / null с отказом на неизвестной
-таблице; guard `check_declared_references` — падает на необъявленном упоминании
-(до-фиксовое поведение C1 — молчаливая утечка), проходит при полном объявлении.
-Поведение на живой БД — integration/test_vector_memory.py и test_source_catalog.py.
+состав таблиц/колонок против замороженного оракула, деградация строк старого
+снимка v1 (typmod/CHECK/identity не сохранены — R1 ARCH-GATE S80) и точность
+строк v2 (S89/BL-100: typmod, GENERATED … AS IDENTITY, CHECK-предикаты),
+отсутствие FK-фрагментов, комментарии и кураторские описания в контенте,
+детерминизм рендера и экранирование кавычек; объявление ровно своей таблицы;
+парсинг markdown-заголовков «таблица X» / «таблицы X, Y» / null с отказом на
+неизвестной таблице; guard `check_declared_references` — падает на необъявленном
+упоминании (до-фиксовое поведение C1 — молчаливая утечка), проходит при полном
+объявлении. Поведение на живой БД — integration/test_vector_memory.py и
+test_source_catalog.py.
 """
 
 from pathlib import Path
@@ -47,7 +49,8 @@ _TABLES = (
 )
 
 # Замороженный оракул состава: таблица -> (колонка, ordinal, тип, nullable, default).
-# Снимок хранит типы без typmod (`numeric`, не `numeric(12,2)`) — явная потеря R1.
+# Оракул — строки старого снимка v1: без typmod/identity/CHECK (они добавлены
+# в v2, S89); тест деградации ниже фиксирует, что рендер v1 не изменился.
 _DEMO_COLUMNS: dict[str, tuple[tuple[str, int, str, bool, str | None], ...]] = {
     "customers": (
         ("customer_id", 1, "integer", False, None),
@@ -186,18 +189,117 @@ def test_snapshot_ddl_matches_frozen_structure_and_declares_own_table() -> None:
         assert "PRIMARY KEY (" in doc.content
 
 
-def test_snapshot_ddl_explicit_expected_losses() -> None:
-    """R1: typmod/CHECK/identity/inline-комментарии снимок не хранит — фиксируем явно."""
+def test_snapshot_ddl_v1_rows_degrade_to_base_type() -> None:
+    """Строки снимка v1 (typmod/CHECK/identity не сохранены) рендерятся как раньше.
+
+    Аддитивность D-028: старые строки nullable-колонок не переписываются, а
+    рендер без новых полей остаётся прежним (base-тип, без CHECK/GENERATED).
+    """
     docs = snapshot_ddl_documents(_demo_snapshot(), model_version="m", business_tables=_TABLES)
     content = "\n".join(doc.content for doc in docs)
-    assert "numeric(12, 2)" not in content  # typmod теряется
+    assert "numeric(12, 2)" not in content  # typmod у v1 не сохранён
     assert '"price" numeric NOT NULL' in content  # тип остаётся без precision
-    assert "CHECK" not in content  # предикат CHECK в снимке не хранится
-    assert "GENERATED" not in content  # identity не снимается интроспектором
+    assert "CHECK" not in content  # предикат CHECK у v1 не сохранён
+    assert "GENERATED" not in content  # identity у v1 не снят
     assert "REFERENCES" not in content  # FK не рендерится (ACL)
     # Снимок без комментариев/описаний не содержит `--`-строк: inline-комментарии
     # 0001 сюда не попадают, их возвращает сид agent_source_descriptions (R2).
     assert "--" not in content
+
+
+def test_snapshot_ddl_v2_renders_typmod_identity_and_check() -> None:
+    """S89/BL-100: `numeric(12,2)`, GENERATED … AS IDENTITY и CHECK-предикат."""
+    table = SourceTable(
+        name="orders",
+        comment=None,
+        columns=(
+            SourceColumn(
+                name="order_id",
+                ordinal_position=1,
+                data_type="bigint",
+                is_nullable=False,
+                column_default=None,
+                comment=None,
+                type_modifier="bigint",
+                is_identity=True,
+                identity_generation="ALWAYS",
+            ),
+            SourceColumn(
+                name="total",
+                ordinal_position=2,
+                data_type="numeric",
+                is_nullable=False,
+                column_default=None,
+                comment=None,
+                type_modifier="numeric(12, 2)",
+            ),
+            SourceColumn(
+                name="status",
+                ordinal_position=3,
+                data_type="text",
+                is_nullable=False,
+                column_default=None,
+                comment=None,
+                type_modifier="text",
+            ),
+        ),
+        constraints=(
+            SourceConstraint(name="orders_pkey", kind="p", columns=("order_id",)),
+            SourceConstraint(
+                name="orders_status_check",
+                kind="c",
+                columns=("status",),
+                definition="CHECK ((status = ANY (ARRAY['paid'::text, 'shipped'::text])))",
+            ),
+        ),
+    )
+    snapshot = SourceSnapshot(
+        ds_id="pg",
+        schema_name="public",
+        snapshot_id=4,
+        revision="v2:test",
+        tables=(table,),
+        descriptions=(),
+    )
+    (doc,) = snapshot_ddl_documents(snapshot, model_version="m", business_tables=("orders",))
+    assert '"order_id" bigint GENERATED ALWAYS AS IDENTITY NOT NULL' in doc.content
+    assert '"total" numeric(12, 2) NOT NULL' in doc.content
+    assert (
+        'CONSTRAINT "orders_status_check" '
+        "CHECK ((status = ANY (ARRAY['paid'::text, 'shipped'::text])))" in doc.content
+    )
+    assert "REFERENCES" not in doc.content
+
+
+def test_snapshot_ddl_identity_without_generation_is_refused() -> None:
+    """Дефект снимка (identity без формы) — отказ, не «тихая» потеря атрибута."""
+    table = SourceTable(
+        name="orders",
+        comment=None,
+        columns=(
+            SourceColumn(
+                name="order_id",
+                ordinal_position=1,
+                data_type="bigint",
+                is_nullable=False,
+                column_default=None,
+                comment=None,
+                is_identity=True,
+                identity_generation=None,
+            ),
+        ),
+        constraints=(),
+    )
+    snapshot = SourceSnapshot(
+        ds_id="pg",
+        schema_name="public",
+        snapshot_id=5,
+        revision="v2:test",
+        tables=(table,),
+        descriptions=(),
+    )
+    with pytest.raises(ValueError, match="identity без формы генерации"):
+        snapshot_ddl_documents(snapshot, model_version="m", business_tables=("orders",))
 
 
 def test_snapshot_ddl_never_renders_foreign_tables() -> None:

@@ -47,13 +47,14 @@ _TABLES_SQL = (
 
 _COLUMNS_SQL = (
     "SELECT table_name, column_name, ordinal_position, data_type, is_nullable, "
-    "column_default, comment FROM agent_source_columns "
+    "column_default, comment, type_modifier, is_identity, identity_generation "
+    "FROM agent_source_columns "
     "WHERE snapshot_id = %s ORDER BY table_name, ordinal_position"
 )
 
 _CONSTRAINTS_SQL = (
     "SELECT table_name, constraint_name, constraint_type, columns, referenced_table, "
-    "referenced_columns, on_delete, on_update FROM agent_source_constraints "
+    "referenced_columns, on_delete, on_update, definition FROM agent_source_constraints "
     "WHERE snapshot_id = %s ORDER BY table_name, constraint_name"
 )
 
@@ -253,7 +254,18 @@ class PgSourceSnapshotReader:
         comments = {str(row[0]).strip().lower(): _text_or_none(row[1]) for row in table_rows}
         columns: dict[str, list[SourceColumn]] = {}
         for row in column_rows:
-            table_name, column_name, ordinal, data_type, is_nullable, default, comment = row
+            (
+                table_name,
+                column_name,
+                ordinal,
+                data_type,
+                is_nullable,
+                default,
+                comment,
+                type_modifier,
+                is_identity,
+                identity_generation,
+            ) = row
             columns.setdefault(str(table_name).strip().lower(), []).append(
                 SourceColumn(
                     name=str(column_name).strip().lower(),
@@ -262,11 +274,25 @@ class PgSourceSnapshotReader:
                     is_nullable=bool(is_nullable),
                     column_default=_text_or_none(default),
                     comment=_text_or_none(comment),
+                    # S89: у строк v1 колонки NULL — рендер откатывается на data_type.
+                    type_modifier=_text_or_none(type_modifier),
+                    is_identity=bool(is_identity) if is_identity is not None else False,
+                    identity_generation=_text_or_none(identity_generation),
                 )
             )
         constraints: dict[str, list[SourceConstraint]] = {}
         for row in constraint_rows:
-            table_name, name, kind, key_columns, ref_table, ref_columns, on_delete, on_update = row
+            (
+                table_name,
+                name,
+                kind,
+                key_columns,
+                ref_table,
+                ref_columns,
+                on_delete,
+                on_update,
+                definition,
+            ) = row
             constraints.setdefault(str(table_name).strip().lower(), []).append(
                 SourceConstraint(
                     name=str(name),
@@ -276,6 +302,7 @@ class PgSourceSnapshotReader:
                     referenced_columns=_columns_tuple(ref_columns),
                     on_delete=None if on_delete is None else str(on_delete),
                     on_update=None if on_update is None else str(on_update),
+                    definition=None if definition is None else str(definition),
                 )
             )
         return {

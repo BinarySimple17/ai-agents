@@ -1023,6 +1023,37 @@
           "repair": "Inspect ci_report, status transition and graph sync; both topologies and smoke must stay green."
         }
       ]
+    },
+    {
+      "id": "feat-039",
+      "name": "Снимок: точность DDL — typmod, identity, CHECK (BL-100/098)",
+      "description": "BL-100 + BL-098 (ADR-013 §4a.13, D-028, рулинги canon-check S87): аддитивное расширение снимка каталога источника — nullable-колонки control-истории `agent_source_columns.type_modifier`/`is_identity`/`identity_generation` и `agent_source_constraints.definition` для CHECK (`contype='c'`); интроспектор `PgSourceIntrospector` — `format_type`/`atttypmod`, `attidentity`, `pg_get_constraintdef` в скоупе allowlist; ревизия снимка `v1:` → `v2:` (смена hash-контракта), старый v1 до ingest → `revision_mismatch`/503; DDL-рендер — `numeric(12,2)`, `varchar(n)`, `GENERATED ALWAYS AS IDENTITY`, CHECK-предикаты (именованные константы BL-098, детерминизм/кавычки); `data_type` не подменяется (вход `types_compatible` CI-гейта); FK по-прежнему не отдаётся; ingest + re-index + обе топологии + eval-after против отчёта S86. `hw-XX/**` не изменяются (D-037).",
+      "behavior": "DDL-документы из текущего снимка воспроизводят тип с typmod, identity-атрибуты и CHECK-предикаты источника; старые строки снимка (nullable-колонки) рендерятся как раньше; старый v1-снимок даёт fail-closed 503 (`revision_mismatch`) до обязательного ingest v2; семейства типов CI-гейта (`types_compatible`) не сдвинуты; CHECK-текст — недоверенный текст источника, проходит те же границы прав/allowlist; ревизия снимка детерминирована, повторный ingest идемпотентен; обе топологии зелёные.",
+      "verification": "make check-topologies",
+      "dependencies": [
+        "feat-037",
+        "feat-036"
+      ],
+      "state": "active",
+      "status": "in_progress",
+      "evidence": null,
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run ruff format --check src && uv run lint-imports",
+          "repair": "Fix lint/format/import boundaries; re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "make infra-split-migrate && ENV_FILE=.env.single make infra-migrate && uv run pytest -q src/tests/integration/test_infra_schema.py src/tests/integration/test_source_introspection.py src/tests/integration/test_source_catalog.py src/tests/unit/test_source_snapshot.py",
+          "repair": "Check additive control migration (nullable columns), v2 revision contract, old v1 → revision_mismatch, and old rows rendering; re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "make check-topologies && make reconcile-source-catalog && make ingest-source-catalog && make index-knowledge && make hw06-smoke",
+          "repair": "Inspect v2 revision after ingest, idempotent re-ingest, freshness gate and DDL docs; both topologies and smoke must stay green."
+        }
+      ]
     }
   ]
 }

@@ -729,7 +729,8 @@ def test_ddl_documents_from_current_snapshot(
     )
     reader = PgSourceSnapshotReader(_env("POSTGRES_DSN"))
     snapshot = reader.read_current(ddl_ds_id, scope.schema_name, scope.tables)
-    assert snapshot.revision.startswith("v1:")
+    # S89/BL-100: hash-контракт расширен (typmod/identity/CHECK) — ревизия v2.
+    assert snapshot.revision.startswith("v2:")
     assert {table.name for table in snapshot.tables} == set(scope.tables)
     # Per-table сверка с интроспекцией: имена, типы, nullable, default — без
     # компенсации потерь в одной таблице выигрышем в другой.
@@ -744,6 +745,15 @@ def test_ddl_documents_from_current_snapshot(
             (column.name, column.data_type, column.is_nullable, column.column_default)
             for column in intro_table.columns
         ]
+    # S89: typmod/identity/CHECK доехали до снимка; data_type остался базовым
+    # (`numeric`, не `numeric(12,2)`) — вход семейств CI-гейта не сдвинут.
+    orders_total = next(column for column in live["orders"].columns if column.name == "total")
+    assert orders_total.data_type == "numeric"
+    assert orders_total.type_modifier == "numeric(12,2)"
+    orders_checks = [
+        constraint for constraint in live["orders"].constraints if constraint.kind == "c"
+    ]
+    assert orders_checks and all(constraint.definition for constraint in orders_checks)
     docs = snapshot_ddl_documents(
         snapshot, model_version="test", business_tables=sorted(scope.tables)
     )
@@ -1072,7 +1082,12 @@ def test_stale_gate_blocks_revision_mismatch(
     default_snapshot_preserved,
     snapshot_writer: PgSourceSnapshotWriter,
 ) -> None:
-    """R1: живая ревизия мира ≠ ревизия снимка → stale/revision_mismatch."""
+    """R1: живая ревизия мира ≠ ревизия снимка → stale/revision_mismatch.
+
+    S89-регресс: снимок, сохранённый до S89 (ревизия `v1:`), после смены
+    hash-контракта не совпадает с живой `v2:`-ревизией — гейт блокирует прогон
+    (503) до `make ingest-source-catalog` (ADR-013 §4a.8 R6).
+    """
     introspection = _snapshot_introspection(planner_dsn, catalog_dsn, world_schema)
     snapshot_writer.write(DEFAULT_DS_ID, [introspection])
     original = control_admin_conn.execute(
