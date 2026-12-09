@@ -47,8 +47,10 @@ gold-разметки eval-сета и канон бизнес-определе�
 
 Выбран вариант 1 (gold → глоссарий): определение «выручки» — канон владельца
 2026-11-21, глоссарий `docs/glossary.md` не менялся. В `gold_sql` q09 добавлено
-`AND o.status IN ('paid', 'shipped')`; версия датасета — 2
-(`dataset_sha256 80a242339efc551b41623d3db2fb8af336d276c550000942e3d9d2915de0c720`).
+`AND o.status IN ('paid', 'shipped')`; версия датасета — 2. `dataset_sha256` —
+канонический git-blob `9a28d70b…` (`git show HEAD:src/tests/eval/datasets/hw06/evaluation.json
+| sha256sum`); хеш рабочего дерева с CRLF (`core.autocrlf=true`) — `80a24233…`,
+в манифесте отдельное поле `dataset_sha256_worktree`.
 
 Эталон execution accuracy подтверждён исполнением gold под `agent_ro`/`u_logist`:
 books 25811.00, electronics 28044.00, home 21972.00, sports 27902.00 — совпадает
