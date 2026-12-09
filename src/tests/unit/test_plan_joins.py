@@ -742,6 +742,24 @@ def test_hit_edge_endpoint_outside_multitable_plan_stays_assumption() -> None:
     assert any("неполным" in note for note in result.plan.assumptions)
 
 
+def test_relational_cue_vetoes_single_table() -> None:
+    """S91: разбивка/отрицание/категория/топ-N — код-veto на single_table.
+
+    Многосущностный вопрос нельзя свести к одной таблице: модель может
+    ошибиться, но неверная цифра не уходит — план остаётся JOIN.
+    """
+    path = _path(("e_orders_items", "orders", "order_items", 1.0), total=1.0)
+    graph = ScriptedGraphStore({("orders", "order_items"): [path]})
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0], "single_table": "orders"})])
+    result = _service(
+        llm, StaticVectorStore(_single_table_docs()), graph, RecordingProposals()
+    ).plan("Покажи выручку по странам клиентов", ctx=CTX, permissions=PERMISSIONS_ALL)
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["orders", "order_items"]
+    assert [edge.rel_id for edge in result.plan.edges] == ["e_orders_items"]
+
+
 def test_failed_single_table_retry_forces_join_path() -> None:
     """S91/F6: провалившийся zero-edge план не повторяется — модель ведут к пути."""
     path = _path(("e_orders_items", "orders", "order_items", 1.0), total=1.0)
@@ -789,9 +807,7 @@ def test_llm_ranking_selects_winner() -> None:
     _, messages, tools = llm.complete_calls[0]
     assert tools is not None and tools[0]["function"]["name"] == "rank_paths"  # ADR-008: тул
     payload = json.loads(
-        messages[1]["content"]
-        .split("Кандидаты путей (JSON):\n", 1)[1]
-        .split("\n\nЕсли", 1)[0]
+        messages[1]["content"].split("Кандидаты путей (JSON):\n", 1)[1].split("\n\nЕсли", 1)[0]
     )
     assert (
         payload[0]["index"] == 0 and payload[0]["tables"] == path_c.tables
@@ -826,9 +842,7 @@ def test_hit_edge_prefilter_ranks_lighter_path_first() -> None:
     assert result.outcome is PlanOutcome.PLAN
     _, messages, _ = llm.complete_calls[0]
     payload = json.loads(
-        messages[1]["content"]
-        .split("Кандидаты путей (JSON):\n", 1)[1]
-        .split("\n\nЕсли", 1)[0]
+        messages[1]["content"].split("Кандидаты путей (JSON):\n", 1)[1].split("\n\nЕсли", 1)[0]
     )
     assert payload[0]["tables"] == ["orders", "customers"]  # hit-путь легче, но впереди
 
@@ -1225,9 +1239,7 @@ def test_temporal_path_ranks_after_plain() -> None:
     assert result.outcome is PlanOutcome.PLAN
     _, messages, _ = llm.complete_calls[0]
     payload = json.loads(
-        messages[1]["content"]
-        .split("Кандидаты путей (JSON):\n", 1)[1]
-        .split("\n\nЕсли", 1)[0]
+        messages[1]["content"].split("Кандидаты путей (JSON):\n", 1)[1].split("\n\nЕсли", 1)[0]
     )
     assert payload[0]["tables"] == ["orders", "order_items"]  # без temporal — вперёд
     assert result.plan is not None

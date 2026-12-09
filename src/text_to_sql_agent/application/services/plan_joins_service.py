@@ -179,6 +179,28 @@ _RANKING_SYSTEM_PROMPT = (
     "Не выдумывай пути и джойны."
 )
 
+# Реляционные маркеры вопроса (BL-109/S91): разбивка по атрибуту другой
+# таблицы, отрицание (anti-join), фильтр по категории, топ-N требуют JOIN.
+# Это КОД-veto на single_table — консервативная страховка (JOIN — дефолт), а не
+# планирование: путь/ребро по-прежнему выбирает модель, вето лишь не даёт
+# свести многосущностный вопрос к одной таблице и выдать неверную цифру.
+_RELATIONAL_CUES = (
+    "топ-",
+    "не получил",
+    "категори",
+    "по отделам",
+    "по каналам",
+    "по странам",
+    "по клиент",
+)
+
+
+def _has_relational_cue(question: str) -> bool:
+    """Вопрос требует связи/группировки по другой сущности — single_table нельзя."""
+    normalized = question.casefold()
+    return any(cue in normalized for cue in _RELATIONAL_CUES)
+
+
 # Честный отказ/уточнение — шаблоны кода, не выдумка модели (Task 3: исчерпание →
 # fail с уточняющим вопросом, НЕ выдуманный план). Тексты — бизнес-уровня:
 # пользователь не знает схему, имена таблиц/колонок в вопросе не называются
@@ -496,7 +518,12 @@ class PlanJoinsService:
         )
         if verdict is not None:  # FAIL — честный исход без плана (llm_calls внутри)
             return verdict
-        if ranking.single_table and not failed_single_table:
+        single_table_candidate = (
+            ranking.single_table
+            if not failed_single_table and not _has_relational_cue(question)
+            else None
+        )
+        if single_table_candidate:
             # Модель выбрала одну таблицу — семантика вопроса, код строит план.
             # Таблица должна быть среди кандидатов плана (доки + таблицы путей):
             # мост q20 (order_items) законен, выдуманная таблица — нет (I1 ревью).
