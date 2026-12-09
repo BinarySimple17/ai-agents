@@ -791,7 +791,7 @@ def test_llm_ranking_selects_winner() -> None:
     payload = json.loads(
         messages[1]["content"]
         .split("Кандидаты путей (JSON):\n", 1)[1]
-        .split("\n\nЕсли соединение", 1)[0]
+        .split("\n\nЕсли", 1)[0]
     )
     assert (
         payload[0]["index"] == 0 and payload[0]["tables"] == path_c.tables
@@ -828,7 +828,7 @@ def test_hit_edge_prefilter_ranks_lighter_path_first() -> None:
     payload = json.loads(
         messages[1]["content"]
         .split("Кандидаты путей (JSON):\n", 1)[1]
-        .split("\n\nЕсли соединение", 1)[0]
+        .split("\n\nЕсли", 1)[0]
     )
     assert payload[0]["tables"] == ["orders", "customers"]  # hit-путь легче, но впереди
 
@@ -1227,7 +1227,7 @@ def test_temporal_path_ranks_after_plain() -> None:
     payload = json.loads(
         messages[1]["content"]
         .split("Кандидаты путей (JSON):\n", 1)[1]
-        .split("\n\nЕсли соединение", 1)[0]
+        .split("\n\nЕсли", 1)[0]
     )
     assert payload[0]["tables"] == ["orders", "order_items"]  # без temporal — вперёд
     assert result.plan is not None
