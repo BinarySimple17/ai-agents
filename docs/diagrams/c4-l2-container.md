@@ -13,7 +13,7 @@ graph TB
     OWNER["Владелец данных<br/>(ревью реестра связей — SQL-настройки)"]
 
     subgraph APP ["Приложение — один процесс (Python 3.13)"]
-        CLI["CLI (apps/cli --fsm --token)<br/>единственный контур исполнения<br/>+ утилиты: index_knowledge · sync_graph · plan_joins_demo · bench_retrieval"]
+        CLI["CLI (apps/cli --fsm --token)<br/>единственный контур исполнения<br/>+ утилиты: index_knowledge · sync_graph · plan_joins_demo · bench_retrieval ·<br/>edge_ci_gate · activate_edge (offline CI-гейт рёбер)"]
         FSM["FSM на коде (orchestration + application)<br/>15 узлов; маршрут — только код (ADR-002)<br/>AST-валидатор sqlglot — application/services/validate_sql_service.py<br/>бюджет: per-node M1 + recursion_limit + кап 2 ₽"]
     end
 

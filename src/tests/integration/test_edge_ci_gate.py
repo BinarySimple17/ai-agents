@@ -540,7 +540,10 @@ def test_probe_cost_guard_is_error(ci_ready, edge_factory) -> None:
 def test_source_unavailable_is_error_not_traceback(ci_ready, edge_factory, control_conn) -> None:
     """Источник проб недоступен: отчёт `error` и запись, а не падение прогона."""
     edge_id = edge_factory()
-    unreachable = "postgresql://agent_ci_probe:ci_probe@127.0.0.1:1/agent_ci_probe"
+    # Keyword-форма без пароля: порт 1 закрыт, DSN не похож на credential.
+    unreachable = (
+        "host=127.0.0.1 port=1 user=agent_ci_probe dbname=agent_ci_probe connect_timeout=2"
+    )
     registry = PgEdgeCiProbe(
         _control_dsn(),
         unreachable,
@@ -722,10 +725,11 @@ def test_agent_role_cannot_write_registry(ci_ready, control_conn) -> None:
     privileges = control_conn.execute(
         "SELECT has_table_privilege('agent_planner', 'agent_relationships', 'INSERT'), "
         "has_table_privilege('agent_planner', 'agent_relationships', 'UPDATE'), "
-        "has_table_privilege('agent_planner', 'agent_relationships', 'DELETE')"
+        "has_table_privilege('agent_planner', 'agent_relationships', 'DELETE'), "
+        "has_table_privilege('agent_planner', 'agent_relationships_active', 'SELECT')"
     ).fetchone()
     control_conn.rollback()
-    assert privileges == (False, False, False)
+    assert privileges == (False, False, False, True)
 
 
 def test_registry_writer_cannot_spoof_ci_report(
