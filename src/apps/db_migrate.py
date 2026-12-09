@@ -22,6 +22,9 @@ DSN: явный аргумент (тесты) → ``ALEMBIC_DSN`` →
 ``DB_TOPOLOGY=split`` — отказ (S75/R5): эта механика применяет обе истории к
 ОДНОМУ DSN; в split плоскости живут на разных инстансах, вход —
 ``scripts/migrate-split.sh``. Иначе business-история молча легла бы на control-PG.
+S86/R4: плоскость определяется и по фактической карте DSN (``POSTGRES_DSN`` vs
+``AGENT_RO_DSN``) — при отсутствии переменной молчаливое co-located-применение
+в split-карте запрещено, иначе fail-open зависел бы от env-дефолта.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import psycopg
 from alembic import command
@@ -116,6 +120,25 @@ def resolve_dsn(explicit: str | None = None) -> str:
     return dsn
 
 
+def dsn_map_is_split() -> bool:
+    """Плоскость по карте DSN (S86/R4): data-канал на другом endpoint'е, чем control.
+
+    Источник истины — значения, а не переменная топологии: без ``DB_TOPOLOGY``
+    (дефолт split) co-located-механика не должна молча применить business-историю
+    на control-PG. Порт входит в ключ (ADR-013 §4a.1), как в Settings.
+    """
+    control = os.environ.get("POSTGRES_DSN", "").strip()
+    data = os.environ.get("AGENT_RO_DSN", "").strip()
+    if not control or not data:
+        return False
+
+    def endpoint(raw: str) -> tuple[str, int, str]:
+        parts = urlsplit(raw)
+        return (parts.hostname or "", parts.port or 5432, parts.path.lstrip("/"))
+
+    return endpoint(control) != endpoint(data)
+
+
 def plan_steps(legacy_revision: str | None, present: Mapping[str, bool]) -> list[Step]:
     """Чистое решение «stamp или upgrade» по состоянию тома (ruling R4).
 
@@ -181,7 +204,12 @@ def apply_steps(steps: list[Step], dsn: str) -> None:
 
 def migrate(dsn: str | None = None) -> None:
     """Привести схему к head обеих историй (stamp legacy-тома или upgrade)."""
-    if os.environ.get("DB_TOPOLOGY", "single").strip().lower() == "split":
+    # R5 S75 + R4 S86: явный split — отказ; split-карта окружения без переменной —
+    # тоже отказ, но только для штатного входа (dsn=None). Явный DSN (тесты,
+    # скретч-базы) — намерение вызывающего, карта окружения его не отменяет.
+    if os.environ.get("DB_TOPOLOGY", "").strip().lower() == "split":
+        raise SplitTopologyMismatch
+    if dsn is None and dsn_map_is_split():
         raise SplitTopologyMismatch
     resolved = resolve_dsn(dsn)
     legacy_present, legacy_revision, present = probe_schema(resolved)

@@ -35,6 +35,8 @@ def _settings(tmp_path: Path, **overrides: object) -> Settings:
         "model_strong_price_out": 0.0,
         "embedding_model": "embed-1",
         "postgres_dsn": SecretStr("postgresql://postgres:p@127.0.0.1:5432/db"),
+        # S86: фикстура — co-located; топология явно (дефолт приложения — split).
+        "db_topology": "single",
         "agent_ro_dsn": SecretStr("postgresql://agent_ro:p@127.0.0.1:5432/db"),
         "agent_planner_dsn": SecretStr("postgresql://agent_planner:p@127.0.0.1:5432/db"),
         "agent_trace_dsn": SecretStr("postgresql://agent_trace:p@127.0.0.1:5432/db"),

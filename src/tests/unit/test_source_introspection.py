@@ -33,7 +33,7 @@ _DUMMY_DSN = "postgresql://catalog:catalog@127.0.0.1:5432/agent"
 
 
 def _settings(**overrides: object) -> Settings:
-    """Single-топология герметично (не зависит от .env.split прогона).
+    """Single-топология герметично (не зависит от текущего `.env` прогона).
 
     Ключи полей — нижним регистром: init-kwargs pydantic-settings перекрывают
     env; верхний регистр (env-имена) kwargs не задаёт и оставил бы значения

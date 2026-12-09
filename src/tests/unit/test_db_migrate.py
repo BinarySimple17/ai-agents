@@ -31,6 +31,32 @@ def test_split_topology_refused_before_any_connection(monkeypatch):
         migrate("postgresql://unused@127.0.0.1:5432/agent")
 
 
+def test_split_dsn_map_refused_without_topology_variable(monkeypatch):
+    """S86/R4: split-карта без DB_TOPOLOGY — отказ, а не молчаливый co-located.
+
+    Дефолт приложения после cutover — split; отсутствие переменной не должно
+    включать механики «обе истории на один DSN» (fail-open по env-дефолту).
+    """
+    monkeypatch.setenv("POSTGRES_DSN", "postgresql://postgres:pw@127.0.0.1:5432/agent")
+    monkeypatch.setenv("AGENT_RO_DSN", "postgresql://agent_ro:pw@127.0.0.1:5433/agent")
+    monkeypatch.delenv("DB_TOPOLOGY", raising=False)
+    monkeypatch.delenv("ALEMBIC_DSN", raising=False)
+    with pytest.raises(SplitTopologyMismatch):
+        migrate()  # штатный вход: DSN из POSTGRES_DSN, карта окружения split
+
+
+def test_co_located_map_allowed_without_topology_variable(monkeypatch):
+    """S86/R4: co-located карта (один endpoint) без переменной — single-механика."""
+    monkeypatch.setenv("POSTGRES_DSN", "postgresql://postgres:pw@127.0.0.1:5432/agent")
+    monkeypatch.setenv("AGENT_RO_DSN", "postgresql://agent_ro:pw@127.0.0.1:5432/agent")
+    monkeypatch.delenv("DB_TOPOLOGY", raising=False)
+    # Guard не срабатывает; до соединения доходим — DSN недоступен, но это уже
+    # другой класс ошибки (psycopg), а не SplitTopologyMismatch.
+    with pytest.raises(Exception) as exc:  # noqa: PT011 - проверяем класс ниже
+        migrate("postgresql://postgres:pw@127.0.0.1:1/agent")
+    assert not isinstance(exc.value, SplitTopologyMismatch)
+
+
 def _pairs(steps):
     return [(step.history, step.operation) for step in steps]
 

@@ -93,6 +93,9 @@ REQUIRED_ENV = {
     "MODEL_STRONG_PRICE_IN": "299",
     "MODEL_STRONG_PRICE_OUT": "939",
     "EMBEDDING_MODEL": "embed-1",
+    # S86: фикстура — co-located карта; топология задаётся явно, чтобы дефолт
+    # split (cutover) не ломал герметичные тесты «одного endpoint'а».
+    "DB_TOPOLOGY": "single",
     "POSTGRES_DSN": "postgresql://postgres:postgres@127.0.0.1:5432/agent",
     "AGENT_RO_DSN": "postgresql://agent_ro:agent_ro@127.0.0.1:5432/agent",
     "AGENT_CI_DSN": "postgresql://agent_ci_probe:agent_ci_probe@127.0.0.1:5432/agent",
@@ -251,7 +254,19 @@ def test_agent_planner_dsn_is_explicit_field(clean_env):
     dsn = settings.agent_planner_dsn.get_secret_value()
     assert dsn == "postgresql://agent_planner:pl%40nner%3Apw@dbhost:5432/agentdb"
     assert "service-pw" not in dsn
-    assert settings.db_topology == "single"  # дефолт до cutover (S86)
+    assert settings.db_topology == "single"  # явный профиль фикстуры (не дефолт)
+
+
+def test_default_topology_is_split(clean_env):
+    """S86 cutover (R4): без DB_TOPOLOGY дефолт — split, split-карта валидна."""
+    _set_required(
+        clean_env,
+        AGENT_RO_DSN="postgresql://agent_ro:agent_ro@127.0.0.1:5433/agent",
+        AGENT_CI_DSN="postgresql://agent_ci_probe:agent_ci_probe@127.0.0.1:5433/agent",
+    )
+    clean_env.delenv("DB_TOPOLOGY", raising=False)
+    settings = load_settings()
+    assert settings.db_topology == "split"
 
 
 def test_empty_required_dsn_rejected(clean_env):

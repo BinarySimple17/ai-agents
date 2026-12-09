@@ -7,15 +7,17 @@
 # Legacy-stamp касается только single (`apps/db_migrate.py`); здесь его нет —
 # split-стенд всегда на свежих инстансах.
 #
-# env: ALEMBIC_DSN экспортируется на каждый шаг — uv --env-file его не
-# перекрывает (проверено на uv 0.11.24: окружение процесса приоритетнее файла).
+# env: аргумент — профиль env (cutover S86/R2): `.env` — split-карта (дефолт);
+# `.env.split` больше не генерируется. ALEMBIC_DSN экспортируется на каждый шаг —
+# uv --env-file его не перекрывает (проверено на uv 0.11.24: окружение процесса
+# приоритетнее файла).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-ENV_FILE=".env.split"
-[ -f "$ENV_FILE" ] || bash scripts/split-env.sh
+ENV_FILE="${1:-.env}"
+[ -f "$ENV_FILE" ] || { echo "FAIL: $ENV_FILE не найден — скопируйте .env.example в .env" >&2; exit 1; }
 
 value() {
     local name="$1" line

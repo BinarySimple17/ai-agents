@@ -53,3 +53,18 @@ def test_container_dsns_are_explicit_not_password_substitution() -> None:
         value = app_env[key]
         assert "CONTAINER_DSN" in value, f"{key}: ожидалась явная *_CONTAINER_DSN"
         assert "PASSWORD" not in value, f"{key}: подстановка пароля в DSN вернулась"
+
+
+def test_topology_default_is_split_everywhere() -> None:
+    """S86/R4: один дефолт — split (Settings, compose-fallback, .env.example).
+
+    Разъезд дефолтов — fail-open: compose/скрипты повели бы себя как single,
+    а Settings/карта DSN — как split (архитектор S86, warning 4).
+    """
+    assert _compose()["services"]["agent-api"]["environment"]["DB_TOPOLOGY"] == (
+        "${DB_TOPOLOGY:-split}"
+    )
+    example = (COMPOSE.parent / ".env.example").read_text(encoding="utf-8")
+    assert "\nDB_TOPOLOGY=split\n" in example
+    assert "AGENT_RO_DSN=postgresql://agent_ro:agent_ro@127.0.0.1:5433/" in example
+    assert "AGENT_RO_CONTAINER_DSN=postgresql://agent_ro:agent_ro@business-postgres:" in example
