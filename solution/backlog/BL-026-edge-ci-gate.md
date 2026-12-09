@@ -1,6 +1,6 @@
 # BL-026 — CI-гейт рёбер `draft → CI → active`: принят в ADR-006, не построен
 
-- **Статус:** открыт
+- **Статус:** закрыт 2026-12-09 (S85/feat-038: гейт активации `draft → active` построен S83–S84)
 - **Дата:** 2026-11-24
 - **Сессия-источник:** S29 (триаж аудита 2026-11-23, E3c)
 - **Приоритет:** P2
@@ -29,4 +29,22 @@ ADR-006 §4.2 — в том же коммите.
 
 ## Закрытие (заполняется при закрытии)
 
-[что решили и куда: feat-XXX / отказано: причина]
+Закрыт S85/feat-038 (2026-12-09). Чем закрыто:
+- **Gate runner** `apps.edge_ci_gate` (`make edge-ci-gate`): статика из снимка источника
+  (колонки/типы/объявленный ключ/оператор `=`) + пробы на data plane под отдельной
+  read-only ролью `agent_ci_probe` (`biz_0003`, `AGENT_CI_DSN`): уникальность/сироты,
+  измеренный fan-out против `cardinality` в обе стороны, value-overlap, join-probe с
+  cast-retry; `ci_report` v1 с `edge_version`/`checks[]`/`cost`/`errors[]`; fail-closed
+  (`error` при недоступности источника/cost-guard), идемпотентный повтор.
+- **Активация** `apps.activate_edge` (`make activate-edge`) под `REGISTRY_WRITER_DSN`:
+  SECURITY DEFINER `agent_activate_edge` (`ctrl_0007` + харденинг `ctrl_0008`),
+  только passing-отчёт v1 по текущему снимку; версия не инкрементируется.
+- **DB-защита:** CHECK `status <> 'active' OR join_operator = '='`, BEFORE INSERT/UPDATE
+  триггер, запрет подмены `ci_report` не владельцем и правки проверяемых колонок
+  active-ребра без понижения в `draft`; агентская роль к реестру read-only.
+- **Cost-guard/PII:** `EDGE_CI_MAX_SCAN_ROWS`/`EDGE_CI_MAX_EDGES_PER_RUN`, только ключевые
+  колонки, наружу — агрегаты (RISKS R-S7).
+- **Тесты:** unit-политика/композиция/активация + интеграционная матрица
+  `test_edge_ci_gate.py` в `SUBSET` `check-topologies.sh` (обе топологии).
+- **Канон:** ADR-006 v1.18, ADR-013 v1.13 §4a.9–§4a.11, ADR-005/`D-051` (канал),
+  observability (`edge_ci.*`), RISKS R-S7, ARCHITECTURE/c4-l2, onboarding-kit §1/§6, ER v1.22.
