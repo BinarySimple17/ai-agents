@@ -35,17 +35,18 @@ from text_to_sql_agent.application.ports.tracer import (
 )
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.persistence.pg_capability_probe import (
-    ALL_CHECKS,
+    MAX_STATEMENTS_PER_PROBE,
     CapabilityReport,
     CapabilityStatus,
 )
 
 __all__ = ["CapabilityMonitor", "CapabilityProbe"]
 
-# Проверок в одной пробе: каждая — отдельный statement со своим bound, поэтому
-# проход ограничен этим множителем. Число берём из самого набора (ALL_CHECKS),
-# чтобы новая проверка не осталась вне бюджета остановки (review S87 I1).
-_PROBE_STATEMENTS = len(ALL_CHECKS)
+# Statement'ов в одном проходе пробы: границу задаёт адаптер
+# (`MAX_STATEMENTS_PER_PROBE` учитывает второй SELECT grants-проверки), а не
+# число проверок — иначе новая проверка с двумя запросами занизила бы бюджет
+# остановки (review S87 I1/M3).
+_PROBE_STATEMENTS = MAX_STATEMENTS_PER_PROBE
 # Дефолт bound пробы = Settings.capability_check_timeout_s (5 s), только для
 # тестовой сборки без Settings; равенство пинит unit-тест BL-097(3).
 _DEFAULT_PROBE_TIMEOUT_S = 5.0

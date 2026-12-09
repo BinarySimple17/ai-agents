@@ -19,7 +19,7 @@ from text_to_sql_agent.infrastructure.persistence.pg_capability_probe import (
     _DEFAULT_PROBE_TIMEOUT_S as PROBE_ADAPTER_TIMEOUT_S,
 )
 from text_to_sql_agent.infrastructure.persistence.pg_capability_probe import (
-    ALL_CHECKS,
+    MAX_STATEMENTS_PER_PROBE,
 )
 
 
@@ -38,16 +38,17 @@ def test_settings_timeout_cap_is_statement_canon() -> None:
     assert CAPABILITY_TIMEOUT_MAX_S == STATEMENT_TIMEOUT_S
 
 
-def test_probe_statement_count_matches_all_checks() -> None:
-    """Review S87 I1: число statement'ов в пробе — из набора, а не литерал."""
-    assert _PROBE_STATEMENTS == len(ALL_CHECKS)
+def test_probe_statement_count_matches_adapter_bound() -> None:
+    """Review S87 I1/M3: бюджет stop() — из границы адаптера, а не литерал."""
+    assert _PROBE_STATEMENTS == MAX_STATEMENTS_PER_PROBE
 
 
 def test_shutdown_join_bound_follows_probe_timeout() -> None:
     """BL-097(1)/S87 I1: connect + проверки + чтение allowlist реестра.
 
-    10 (connect) + 7×5 (проверки) + 10+30 (allowlist: своё соединение и канон
-    statement) = 85; при поднятом bound'е пробы — 10 + 7×30 + 40 = 260.
+    10 (connect) + 8×5 (проверки, включая второй SELECT grants) + 10+30
+    (allowlist: своё соединение и канон statement) = 90; при поднятом bound'е
+    пробы — 10 + 8×30 + 40 = 290.
     """
-    assert shutdown_join_bound_s(5.0) == 85.0
-    assert shutdown_join_bound_s(30.0) == 260.0
+    assert shutdown_join_bound_s(5.0) == 90.0
+    assert shutdown_join_bound_s(30.0) == 290.0
