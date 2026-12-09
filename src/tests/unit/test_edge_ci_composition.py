@@ -24,8 +24,11 @@ from text_to_sql_agent.composition.source_freshness import (
 from text_to_sql_agent.domain.edge_ci import (
     CHECK_ALLOWLIST,
     CHECK_COLUMNS,
+    CHECK_OPERATOR,
     CHECK_SNAPSHOT_FRESHNESS,
+    CHECK_TYPES,
     CODE_COST_GUARD,
+    CODE_OK,
     CODE_PROBE_ROLE_MISMATCH,
     CODE_RIGHTS_UNAVAILABLE,
     CODE_SCHEMA_MISMATCH,
@@ -35,9 +38,13 @@ from text_to_sql_agent.domain.edge_ci import (
     CODE_SNAPSHOT_UNAVAILABLE,
     CODE_SNAPSHOT_UNKNOWN,
     CODE_TABLE_NOT_ALLOWLISTED,
+    CODE_TYPE_INCOMPATIBLE,
+    CODE_TYPES_CAST_REQUIRED,
+    CheckStatus,
     EdgeDefinition,
     ProbeBundle,
     Verdict,
+    check,
 )
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.persistence.pg_edge_ci_probe import (
@@ -328,6 +335,24 @@ def test_cost_guard_error_keeps_reason_in_errors() -> None:
     assert report.verdict is Verdict.ERROR
     assert report.errors[0]["code"] == CODE_COST_GUARD
     assert _check(report, CHECK_COLUMNS).status.value == "passing"
+
+
+def test_can_probe_allows_cast_required_and_blocks_incompatible_types() -> None:
+    """Регресс S85: cast-пара не скипает пробы, несовместимые типы — скипают.
+
+    `types_check` возвращает `passing` с кодом `cast_required` для int↔text —
+    `_can_probe` обязан пропустить; `failing/type_incompatible` — отказ статики,
+    проба `int = date` превратила бы `failing` в `error`.
+    """
+    allowlist = check(CHECK_ALLOWLIST, CheckStatus.PASSING, CODE_OK)
+    checks = {
+        CHECK_OPERATOR: check(CHECK_OPERATOR, CheckStatus.PASSING, CODE_OK),
+        CHECK_COLUMNS: check(CHECK_COLUMNS, CheckStatus.PASSING, CODE_OK),
+        CHECK_TYPES: check(CHECK_TYPES, CheckStatus.PASSING, CODE_TYPES_CAST_REQUIRED),
+    }
+    assert EdgeCiGateRunner._can_probe(checks, allowlist) is True
+    checks[CHECK_TYPES] = check(CHECK_TYPES, CheckStatus.FAILING, CODE_TYPE_INCOMPATIBLE)
+    assert EdgeCiGateRunner._can_probe(checks, allowlist) is False
 
 
 def test_cli_exit_codes_by_verdict() -> None:
