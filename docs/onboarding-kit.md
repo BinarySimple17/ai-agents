@@ -117,7 +117,11 @@ plane переезжают в бизнес-историю **без обнуле�
 
 ## 7. Топология после cutover S86: split-дефолт, co-located профиль, rollback
 
-- **Дефолт** — `split` (`Settings.db_topology`, compose-fallback, `.env.example`):
+- **Дефолт** — `split` (`Settings.db_topology`, compose-fallback, `.env.example`).
+  После обновления с pre-cutover ревизии сверьте свой untracked `.env` с
+  `.env.example`: старый `DB_TOPOLOGY=single`/co-located DSN оставит стенд в
+  single молча — перегенерируйте `.env` из шаблона либо сознательно перейдите на
+  co-located профиль (`.env.single`, ниже).
   `.env` — split-карта (`AGENT_RO_DSN`/`AGENT_CI_DSN` → `5433`,
   `*_CONTAINER_DSN` → `business-postgres`). Подъём: `make infra-split-up` →
   `make infra-split-migrate` → `make ingest-source-catalog` → `make infra-obs-up` →

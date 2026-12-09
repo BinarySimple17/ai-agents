@@ -99,6 +99,11 @@ jobs:
       # Единый критерий консистентности (feat-001): uv sync --frozen + ruff +
       # lint-imports + pytest + self-test'ы гвардов
       - name: Verify (bash init.sh)
+        # S86/R3: split — явный запрос топологии (строгий режим conftest:
+        # недоступная БД = FAIL, а не skip). Без переменной split из `.env`
+        # считался бы неявным и падение стенда прошло бы зелёным.
+        env:
+          DB_TOPOLOGY: split
         run: bash init.sh
 
       # Cutover S86/R3: main job выше — split (дефолт). Здесь — co-located

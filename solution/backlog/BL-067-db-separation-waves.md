@@ -33,7 +33,7 @@
    S86 (cutover — `DB_TOPOLOGY=split` дефолт сразу); `feat-038` заведена 2026-12-08.
    **Исполнено 2026-12-09:** S83–S85 — волна 3 (`feat-038` passing), S86 — cutover
    (split-дефолт, `.env.single` для якорей, CI на split; evidence — отчёт S86,
-   `make check-topologies`, `make hw06-smoke` single+split, eval без регресса,
+   `make check-topologies`, `make hw06-smoke` single+split, eval: split и single идентичны (`broken` q01/q12/q21 — среда LM Studio, BL-107; unanswered 0.3448 ≤ 0.4138),
    ДЗ-06 из тега `hw-06`/cfe5c9b). BL-067 закрыт.
 2. **Волна 2** — каталог-снапшот, `SourceCatalog` (ADR-011:79-84 — тот же импорт
    метаданных), флаг устаревания/консиляция, **кэш каталога колонок** (A-lite; ключ —

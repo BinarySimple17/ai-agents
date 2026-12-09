@@ -121,24 +121,24 @@ infra-down:
 # container-DSN → business-postgres. Профиль split не меняет имена/семантику
 # single-целей выше (single-профиль — `.env.single`, ENV_FILE). Тома не удаляются.
 infra-split-up:
-	docker compose --profile split --env-file $(ENV_FILE) up -d --build --wait
-	docker compose --profile split --env-file $(ENV_FILE) exec -T business-postgres \
+	docker compose --profile split --env-file .env up -d --build --wait
+	docker compose --profile split --env-file .env exec -T business-postgres \
 		sh -c 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'
 
 infra-split-down:
-	docker compose --profile split --env-file $(ENV_FILE) rm -sf business-postgres
+	docker compose --profile split --env-file .env rm -sf business-postgres
 
 # control-история → control-PG, business → business-PG (нет stamp: свежие инстансы).
 infra-split-migrate:
-	bash scripts/migrate-split.sh $(ENV_FILE)
+	bash scripts/migrate-split.sh .env
 
 # Дверь split-топологии: обе плоскости + gateway; single-цель infra-gateway-up
 # остаётся одноплоскостной и при DB_TOPOLOGY=split отказывает с подсказкой (R5).
 infra-split-gateway-up: infra-split-up
 	@test -f .secrets/auth-jwt.pem -a -f .secrets/auth-jwt.pub.pem || \
 		{ echo "Нет ключей JWT — выполните: make auth-keys (S53)"; exit 2; }
-	bash scripts/migrate-split.sh $(ENV_FILE)
-	docker compose --profile split --profile gateway --env-file $(ENV_FILE) up -d --build --wait
+	bash scripts/migrate-split.sh .env
+	docker compose --profile split --profile gateway --env-file .env up -d --build --wait
 	@echo "Gateway (split): http://127.0.0.1:$${GATEWAY_PORT:-8088}/"
 
 # Observability Plane (S18/feat-018, ADR-010 §4): jaeger + prometheus + grafana.

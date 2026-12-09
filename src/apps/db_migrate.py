@@ -42,6 +42,9 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+# Дефолтный порт endpoint-ключа (ADR-013 §4a.1). Копия `config.settings.DEFAULT_POSTGRES_PORT`:
+# контракт слоёв (S30) запрещает apps импортировать config напрямую — менять вместе.
+_DEFAULT_POSTGRES_PORT = 5432
 # Дублирует _DSN_ENV_VARS в src/migrations/alembic_env.py: apps не импортирует
 # migrations (не пакет), а migrations не должен зависеть от apps. Порядок
 # источников и текст ошибки синхронизированы вручную — менять оба места (review M-6).
@@ -134,7 +137,8 @@ def dsn_map_is_split() -> bool:
 
     def endpoint(raw: str) -> tuple[str, int, str]:
         parts = urlsplit(raw)
-        return (parts.hostname or "", parts.port or 5432, parts.path.lstrip("/"))
+        port = parts.port or _DEFAULT_POSTGRES_PORT
+        return (parts.hostname or "", port, parts.path.lstrip("/"))
 
     return endpoint(control) != endpoint(data)
 
@@ -230,8 +234,9 @@ def main() -> int:
         migrate()
     except SplitTopologyMismatch:
         print(
-            "[migrate] ОТКАЗ: DB_TOPOLOGY=split — обе истории нельзя на один DSN. "
-            "Используйте make infra-split-migrate (scripts/migrate-split.sh).",
+            "[migrate] ОТКАЗ: split-топология (DB_TOPOLOGY=split или split-карта DSN) — "
+            "обе истории нельзя на один DSN. Используйте make infra-split-migrate "
+            "(scripts/migrate-split.sh).",
             file=sys.stderr,
         )
         return 2
