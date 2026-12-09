@@ -302,20 +302,7 @@ class PgEdgeCiProbe:
         role = ""
         try:
             with psycopg.connect(self._data_dsn, connect_timeout=self._connect_timeout_s) as conn:
-                conn.execute(_SNAPSHOT_SQL)
-                milliseconds = max(1, int(self._timeout_s * _MS_PER_SECOND))
-                conn.execute(
-                    pgsql.SQL("SET LOCAL statement_timeout = {}").format(
-                        pgsql.Literal(f"{milliseconds}ms")
-                    )
-                )
-                role = str(conn.execute("SELECT current_user").fetchone()[0])
-                if role != PROBE_ROLE:
-                    # Канал с правами владельца/иной роли обошёл бы RBAC/RLS (R3).
-                    raise EdgeCiProbeRoleError(
-                        f"канал проб исполняется ролью {role!r}, ожидалась {PROBE_ROLE!r} "
-                        "(ADR-013 §4a.9, R3)"
-                    )
+                role = self._begin_probe(conn)
                 self._estimates(conn, (edge.left_table, edge.right_table), cost)
                 for side, table, columns in (
                     ("left", edge.left_table, left_columns),
@@ -386,7 +373,101 @@ class PgEdgeCiProbe:
             cast_required=cast_required,
         )
 
+    def measure_candidate(
+        self,
+        *,
+        left_table: str,
+        left_columns: tuple[str, ...],
+        right_table: str,
+        right_columns: tuple[str, ...],
+        cast_required: bool,
+    ) -> ProbeBundle:
+        """Пробы FK-кандидата: value-overlap + join-probe (S90/BL-105, R4).
+
+        Тот же канал и преамбула транзакции, что у ребра (роль `agent_ci_probe`,
+        `REPEATABLE READ READ ONLY`, `statement_timeout`), но без side/orphans/
+        fan-out: ранжированию очереди они не нужны (R4/R5). Cost-guard — тот же
+        bounded-count обеих таблиц **до** overlap; превышение — `error`, не
+        «проверим на части».
+        """
+        if not left_columns or not right_columns or len(left_columns) != len(right_columns):
+            raise EdgeCiKeyShapeError(
+                "форма ключа кандидата невалидна (пусто/разная длина) — пробы не запускаются"
+            )
+        overlap: OverlapMeasurement | None = None
+        join_probe: JoinProbeMeasurement | None = None
+        errors: list[dict[str, str]] = []
+        cost: dict[str, int] = {"statements": 0}
+        started = time.monotonic()
+        role = ""
+        try:
+            with psycopg.connect(self._data_dsn, connect_timeout=self._connect_timeout_s) as conn:
+                role = self._begin_probe(conn)
+                scanned = True
+                for side, table in (("left", left_table), ("right", right_table)):
+                    rows, error = self._bounded_rows(conn, table, f"candidate:{side}", cost)
+                    if error is not None:
+                        errors.append(error)
+                        scanned = False
+                    elif rows is not None:
+                        cost[f"{side}_rows"] = rows
+                if scanned:
+                    try:
+                        with conn.transaction():
+                            overlap = self._overlap_measurement(
+                                conn,
+                                left_table,
+                                left_columns,
+                                right_table,
+                                right_columns,
+                                cast_required,
+                                cost,
+                            )
+                    except psycopg.Error as exc:
+                        errors.append(_error_entry("value_overlap", exc, CODE_PROBE_FAILED))
+                    join_probe, error = self._join_probe(
+                        conn,
+                        left_table,
+                        left_columns,
+                        right_table,
+                        right_columns,
+                        cast_required,
+                        cost,
+                    )
+                    if error is not None:
+                        errors.append(error)
+        except psycopg.Error as exc:
+            raise EdgeCiProbeError(f"источник проб недоступен ({_error_reason(exc)})") from exc
+        cost["elapsed_ms"] = int((time.monotonic() - started) * _MS_PER_SECOND)
+        return ProbeBundle(
+            overlap=overlap,
+            join_probe=join_probe,
+            errors=tuple(errors),
+            cost=cost,
+            role=role,
+            cast_required=cast_required,
+        )
+
     # --- Внутренние шаги ---
+
+    def _begin_probe(self, conn: psycopg.Connection) -> str:
+        """Преамбула пробы: read-only snapshot, таймаут, проверка роли (R3/R4).
+
+        Общая для ребра и кандидата: канал с правами владельца/иной роли обошёл
+        бы RBAC/RLS — это отказ до измерений.
+        """
+        conn.execute(_SNAPSHOT_SQL)
+        milliseconds = max(1, int(self._timeout_s * _MS_PER_SECOND))
+        conn.execute(
+            pgsql.SQL("SET LOCAL statement_timeout = {}").format(pgsql.Literal(f"{milliseconds}ms"))
+        )
+        role = str(conn.execute("SELECT current_user").fetchone()[0])
+        if role != PROBE_ROLE:
+            raise EdgeCiProbeRoleError(
+                f"канал проб исполняется ролью {role!r}, ожидалась {PROBE_ROLE!r} "
+                "(ADR-013 §4a.9, R3)"
+            )
+        return role
 
     @staticmethod
     def _edge_from_row(row: tuple[object, ...]) -> EdgeDefinition:
@@ -450,14 +531,18 @@ class PgEdgeCiProbe:
             for left, right in zip(left_columns, right_columns, strict=True)
         )
 
-    def _side_measurement(
+    def _bounded_rows(
         self,
         conn: psycopg.Connection,
-        side: str,
         table: str,
-        columns: tuple[str, ...],
+        check_name: str,
         cost: dict[str, int],
-    ) -> tuple[SideMeasurement | None, dict[str, str] | None]:
+    ) -> tuple[int | None, dict[str, str] | None]:
+        """Bounded-count таблицы (R8): `LIMIT cap+1`, выше предела — cost-guard.
+
+        Общий шаг ребра и кандидата: полный скан без предела не запускается;
+        превышение — `error` (`cost_guard_refused`), а не «выборочная» проба.
+        """
         cap = self._max_scan_rows + 1
         query = pgsql.SQL(_ROW_COUNT_SQL).format(
             table=_qualified(self._schema_name, table),
@@ -468,13 +553,22 @@ class PgEdgeCiProbe:
                 cost["statements"] += 1
                 rows = int(conn.execute(query).fetchone()[0])
         except psycopg.Error as exc:
-            return None, _error_entry(f"uniqueness:{side}", exc, CODE_PROBE_FAILED)
+            return None, _error_entry(check_name, exc, CODE_PROBE_FAILED)
         if rows > self._max_scan_rows:
-            return None, {
-                "check": f"uniqueness:{side}",
-                "code": CODE_COST_GUARD,
-                "sqlstate": "unknown",
-            }
+            return None, {"check": check_name, "code": CODE_COST_GUARD, "sqlstate": "unknown"}
+        return rows, None
+
+    def _side_measurement(
+        self,
+        conn: psycopg.Connection,
+        side: str,
+        table: str,
+        columns: tuple[str, ...],
+        cost: dict[str, int],
+    ) -> tuple[SideMeasurement | None, dict[str, str] | None]:
+        rows, error = self._bounded_rows(conn, table, f"uniqueness:{side}", cost)
+        if error is not None or rows is None:
+            return None, error
         group_query = pgsql.SQL(_MAX_PER_KEY_SQL).format(
             table=_qualified(self._schema_name, table),
             notnull=self._notnull(columns),

@@ -101,6 +101,15 @@ plane переезжают в бизнес-историю **без обнуле�
   throttle (10 s, `PROBE_THROTTLE_S`): после ingest достаточно повторить запрос
   через несколько секунд — перезапуск `agent-api` не нужен (раньше — ждать цикл
   до 30 мин, ADR-013 §4a.8 R5; BL-104).
+- **Политика комментариев (S90/BL-101):** если `COMMENT ON` источника упоминает
+  таблицу вне allowlist, индексация падает fail-closed (guard
+  `check_declared_references`). Точечное подавление — строка
+  `agent_source_suppressions` (`ctrl_0012`): адрес таблица/колонка, `kind`,
+  `content_sha256` **точного** текста комментария, `reason/decided_by`; владелец
+  вставляет её data-миграцией/сервисным DSN. Политика подавляет только этот текст:
+  комментарий источника изменился — совпадение снято, guard снова fail-closed.
+  Пустая политика ничего не подавляет (default). `make index-knowledge` печатает
+  число подавленных комментариев (аудит).
 - **Роли:** отдельного ingest-пользователя нет; интроспекция идёт `agent_ro` (read-only
   метаданные), запись — сервисным DSN владельца. Права агентных ролей не расширяются.
 
@@ -117,9 +126,16 @@ plane переезжают в бизнес-историю **без обнуле�
   ребро становится `active` только по `passing`-отчёту v1 (свежесть источника `ok`,
   текущий снимок, `join_operator='='`); `failing`/`error`/без отчёта — отказ, статус
   не меняется. Агент к реестру read-only.
+- **Evidence FK-кандидатов (S90/BL-105):** `make edge-ci-gate FK_CANDIDATES=1` —
+  пробы value-overlap/join-probe по open-кандидатам очереди (`agent_fk_candidates`),
+  запись append-only `agent_fk_candidate_evidence` и ранжирование в отчёте.
+  Статус кандидата/ребра не меняется; решение — владелец (принять/отклонить
+  кандидата и при необходимости завести ребро). Повтор идемпотентен (`writes:
+  unchanged`); предел — `EDGE_CI_MAX_CANDIDATES_PER_RUN`.
 - **Runbook эксплуатации:** `make reconcile-source-catalog` (диагностика) →
   `make ingest-source-catalog` (снимок) → `make edge-ci-gate [EDGE=…]` (прогон проб) →
   `make activate-edge EDGE=…` (по passing) → `make sync-graph` (пересборка графа).
+  Очередь FK-кандидатов — `make edge-ci-gate FK_CANDIDATES=1` до решения владельца.
   Пробы — офлайн-шаг, в пользовательском пути ответа их нет.
 
 ## 7. Топология после cutover S86: split-дефолт, co-located профиль, rollback

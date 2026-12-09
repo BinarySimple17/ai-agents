@@ -156,6 +156,15 @@ EVENT_EDGE_CI_VERDICT = "edge_ci.verdict"
 # Значений ключей, SQL, DSN в payload нет.
 EVENT_EDGE_CI_ACTIVATED = "edge_ci.activated"
 EVENT_EDGE_CI_REFUSED = "edge_ci.refused"
+# Очередь FK-кандидатов (S90/BL-105; ADR-006 §4.4): evidence проб обогащает
+# очередь, но решение владельца не меняет. `fk_candidate.run` — итог прогона
+# (candidates, verdict counts, writes written/unchanged); `fk_candidate.verdict` —
+# вердикт кандидата. payload: candidate_id, verdict, counts — без имён таблиц,
+# значений ключей и DSN.
+EVENT_FK_CANDIDATE_RUN = "fk_candidate.run"
+EVENT_FK_CANDIDATE_VERDICT = "fk_candidate.verdict"
+PAYLOAD_CANDIDATE_ID = "candidate_id"
+PAYLOAD_WRITES = "writes"
 PAYLOAD_EDGE_ID = "edge_id"
 PAYLOAD_CHECK = "check"
 PAYLOAD_CODE = "code"

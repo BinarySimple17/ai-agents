@@ -29,6 +29,7 @@ import sys
 from text_to_sql_agent.application.ports.vector_store import DocKind
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.composition.knowledge_docs import (
+    DdlRenderStats,
     EmptySourceScopeError,
     SourceSnapshotReadError,
     UnknownConnectionRefError,
@@ -42,8 +43,9 @@ _EMBED_BATCH = 16
 
 def main() -> int:
     container = build_container(knowledge_writer=True)
+    stats = DdlRenderStats()
     try:
-        docs = build_documents(container)
+        docs = build_documents(container, stats=stats)
     except (SourceSnapshotReadError, EmptySourceScopeError, UnknownConnectionRefError) as exc:
         print(f"индексация не выполнена: {exc}", file=sys.stderr)
         return 1
@@ -57,6 +59,9 @@ def main() -> int:
     for kind, count in counts.items():
         if count:
             print(f"  {kind}: {count}")
+    if stats.suppressed:
+        # Аудит политики BL-101 без текста комментариев (у индексатора нет Tracer).
+        print(f"  source-комментариев подавлено политикой: {stats.suppressed}")
     return 0
 
 

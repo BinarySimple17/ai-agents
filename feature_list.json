@@ -1076,7 +1076,7 @@
         },
         {
           "label": "layer-2-runtime",
-          "cmd": "make infra-split-migrate && ENV_FILE=.env.single make infra-migrate && uv run pytest -q src/tests/integration/test_infra_schema.py src/tests/integration/test_edge_ci_gate.py src/tests/unit/test_edge_ci_policy.py",
+          "cmd": "make infra-split-migrate && ENV_FILE=.env.single make infra-migrate && uv run pytest -q src/tests/integration/test_infra_schema.py src/tests/integration/test_fk_candidate_evidence.py src/tests/integration/test_source_suppressions.py src/tests/integration/test_edge_ci_gate.py src/tests/unit/test_fk_candidates.py src/tests/unit/test_ddl_comment_suppression.py src/tests/unit/test_edge_ci_policy.py",
           "repair": "Check control migrations, evidence idempotency (snapshot_revision + fingerprint), candidate ranking and comment-policy filter; re-run."
         },
         {

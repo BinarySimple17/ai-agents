@@ -58,7 +58,9 @@ AGENT_TABLES = (
     "agent_source_columns",
     "agent_source_constraints",
     "agent_source_descriptions",
+    "agent_source_suppressions",  # политика подавления комментариев (S90, BL-101)
     "agent_fk_candidates",  # очередь FK-кандидатов (S79, BL-067 2.4)
+    "agent_fk_candidate_evidence",  # evidence CI-проб очереди (S90, BL-105)
     "settings_version",
     "query_trace",
     "agent_audit",
@@ -704,8 +706,13 @@ def test_source_snapshot_tables_and_grants(admin_conn):
             "agent_source_columns",
             "agent_source_constraints",
             "agent_source_descriptions",
-        }, "состав объектов снимка разошёлся с DDL ctrl_0003"
-        for table in (*_SOURCE_PLANNER_READ_TABLES, "agent_source_constraints"):
+            "agent_source_suppressions",
+        }, "состав объектов снимка разошёлся с DDL ctrl_0003/ctrl_0012"
+        for table in (
+            *_SOURCE_PLANNER_READ_TABLES,
+            "agent_source_constraints",
+            "agent_source_suppressions",
+        ):
             expected_select = table in _SOURCE_PLANNER_READ_TABLES
             select_allowed = cur.execute(
                 "SELECT has_table_privilege('agent_planner', %s, 'SELECT')", (table,)
@@ -744,6 +751,67 @@ def test_fk_candidates_queue_has_no_agent_grants(admin_conn):
             " WHERE grantee = 'agent_ro' AND table_name = 'agent_fk_candidates'"
         ).fetchone()[0]
         assert agent_ro_grants == 0, "очередь — control plane, agent_ro грантов не имеет"
+
+
+def test_fk_candidate_evidence_oracles(admin_conn):
+    """S90/R1/R2: evidence — append-only, только владелец, FK/уникальность/CHECK."""
+    with admin_conn.cursor() as cur:
+        for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+            allowed = cur.execute(
+                "SELECT has_table_privilege('agent_planner', 'agent_fk_candidate_evidence', %s)",
+                (privilege,),
+            ).fetchone()[0]
+            assert allowed is False, (
+                f"planner {privilege} на agent_fk_candidate_evidence запрещён (S90/R1)"
+            )
+        agent_ro_grants = cur.execute(
+            "SELECT count(*) FROM information_schema.role_table_grants"
+            " WHERE grantee = 'agent_ro' AND table_name = 'agent_fk_candidate_evidence'"
+        ).fetchone()[0]
+        assert agent_ro_grants == 0, "evidence — control plane, agent_ro грантов не имеет"
+    revision = "v2:" + "0" * 64
+    fingerprint = "1" * 64
+    with admin_conn.transaction(force_rollback=True):
+        with admin_conn.cursor() as cur:
+            candidate_id = cur.execute(
+                "INSERT INTO agent_fk_candidates"
+                " (ds_id, schema_name, left_table, left_columns, right_table, right_columns)"
+                " VALUES ('pg', 'public', 'orders', '{customer_id}', 'customers', '{id}')"
+                " RETURNING candidate_id"
+            ).fetchone()[0]
+            insert = (
+                "INSERT INTO agent_fk_candidate_evidence"
+                " (candidate_id, snapshot_revision, fingerprint, verdict, checks)"
+                " VALUES (%s, %s, %s, 'failing', '[]'::jsonb)"
+            )
+            cur.execute(insert, (candidate_id, revision, fingerprint))
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            with admin_conn.transaction():
+                admin_conn.execute(insert, (candidate_id, revision, fingerprint))
+        with pytest.raises(psycopg.errors.RaiseException):
+            with admin_conn.transaction():
+                admin_conn.execute(
+                    "UPDATE agent_fk_candidate_evidence SET verdict = 'passing'"
+                    " WHERE candidate_id = %s",
+                    (candidate_id,),
+                )
+        with pytest.raises(psycopg.errors.RaiseException):
+            with admin_conn.transaction():
+                admin_conn.execute(
+                    "DELETE FROM agent_fk_candidate_evidence WHERE candidate_id = %s",
+                    (candidate_id,),
+                )
+        with pytest.raises(psycopg.errors.CheckViolation):
+            with admin_conn.transaction():
+                admin_conn.execute(
+                    "INSERT INTO agent_fk_candidate_evidence"
+                    " (candidate_id, snapshot_revision, fingerprint, verdict, checks)"
+                    " VALUES (%s, %s, %s, 'ok', '[]'::jsonb)",
+                    (candidate_id, revision, "2" * 64),
+                )
+        with pytest.raises(psycopg.errors.ForeignKeyViolation):
+            with admin_conn.transaction():
+                admin_conn.execute(insert, (-1, revision, fingerprint))
 
 
 def test_source_snapshot_reserved_columns(admin_conn):

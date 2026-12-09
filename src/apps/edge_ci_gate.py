@@ -1,17 +1,23 @@
-"""CI-гейт активации рёбер: протокол проверок по draft-рёбрам (S83/BL-067 3.1).
+"""CI-гейт активации рёбер и evidence очереди FK-кандидатов (S83/S90).
 
-Запуск: `make edge-ci-gate [EDGE=<edge_id>]` (без EDGE — все `draft`). Гейт —
-детерминированный код, LLM не вызывается; пробы идут read-only на источнике под
-ролью `agent_ci_probe` (ADR-013 §4a.9). **Статус ребра не меняется**: запись —
-только `ci_report`; активация `draft → active` — S84 (владелец/`registry_writer`).
+Запуск: `make edge-ci-gate [EDGE=<edge_id>]` (без EDGE — все `draft`) или
+`make edge-ci-gate FK_CANDIDATES=1` (режим `--fk-candidates`, S90/BL-105).
+Гейт — детерминированный код, LLM не вызывается; пробы идут read-only на
+источнике под ролью `agent_ci_probe` (ADR-013 §4a.9). **Статус ребра и
+кандидата не меняется**: запись — только `ci_report` / append-only evidence;
+активация `draft → active` — S84 (владелец/`registry_writer`), решение по
+кандидату — владелец очереди.
 
-Отчёт — JSON в stdout (контракт `ci_report`, R5): `verdict`, `checks[]`
-фиксированного порядка, `snapshot_revision`, `edge_version`, счётчики `cost`,
-`errors[]` без текста исключений. PII/строк данных и DSN в выводе нет.
+Отчёт — JSON в stdout. Ребро — контракт `ci_report` v1 (R5): `verdict`,
+`checks[]` фиксированного порядка, `snapshot_revision`, `edge_version`,
+счётчики `cost`, `errors[]` без текста исключений. Кандидаты — контракт
+`fk_candidate_evidence` v1 (R3): evidence + ranking, без значений ключей.
+PII/строк данных и DSN в выводе нет.
 
-Коды выхода (R7): 0 — все `passing`; 1 — есть `failing` (проверка опровергла
-заявку); 2 — есть `error` (проверить нельзя) или сбой тулзы. `--dry-run` — без
-проб источника и без записи, только контракт статики: код 0.
+Коды выхода (R7/R5): рёбра — 0 все `passing`, 1 есть `failing`, 2 есть `error`
+или сбой тулзы; `--dry-run` — без проб/записи, код 0. Кандидаты — 0 (включая
+`failing`: опровергнутый кандидат — нормальный исход) и 2 (error/сбой);
+`--dry-run` в режиме кандидатов не поддерживается.
 """
 
 import argparse
@@ -22,6 +28,7 @@ from text_to_sql_agent.composition.edge_ci import (
     EdgeCiGateError,
     EdgeCiProbeError,
     build_edge_ci_gate_from_env,
+    build_fk_candidate_runner_from_env,
 )
 from text_to_sql_agent.domain.edge_ci import Verdict
 
@@ -56,13 +63,29 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="без проб источника и записи ci_report: только статика и контракт",
     )
+    parser.add_argument(
+        "--fk-candidates",
+        action="store_true",
+        help="режим очереди FK-кандидатов: пробы и append-only evidence, "
+        "решение владельца не меняется",
+    )
     args = parser.parse_args(argv)
+    if args.fk_candidates and args.edge:
+        parser.error("--edge и --fk-candidates взаимоисключающие")
+    if args.fk_candidates and args.dry_run:
+        parser.error("--dry-run не поддерживается в режиме --fk-candidates")
     try:
-        runner = build_edge_ci_gate_from_env(dry_run=args.dry_run)
-        reports = runner.run(args.edge)
+        if args.fk_candidates:
+            candidate_report = build_fk_candidate_runner_from_env().run()
+        else:
+            runner = build_edge_ci_gate_from_env(dry_run=args.dry_run)
+            reports = runner.run(args.edge)
     except (EdgeCiGateError, EdgeCiProbeError, ValueError) as exc:
         print(f"edge-ci-gate не выполнен: {exc}", file=sys.stderr)
         return _EXIT_ERROR
+    if args.fk_candidates:
+        print(json.dumps(candidate_report.as_json(), ensure_ascii=False, indent=2, sort_keys=True))
+        return _EXIT_ERROR if candidate_report.verdict is Verdict.ERROR else _EXIT_PASSING
     payload = [report.as_json() for report in reports]
     print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
     return _exit_code(reports, dry_run=args.dry_run)

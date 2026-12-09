@@ -23,6 +23,7 @@ from text_to_sql_agent.application.ports.vector_store import DocKind, KnowledgeD
 from text_to_sql_agent.composition.container import Container
 from text_to_sql_agent.composition.source_catalog import UnknownConnectionRefError, declared_scopes
 from text_to_sql_agent.infrastructure.memory.knowledge_sources import (
+    DdlRenderStats,
     check_declared_references,
     markdown_documents,
     relationship_documents,
@@ -42,7 +43,9 @@ _GLOSSARY_MD = _REPO_ROOT / "docs" / "glossary.md"
 _FEWSHOT_MD = _REPO_ROOT / "docs" / "few_shot.md"
 
 
-def build_documents(container: Container) -> list[KnowledgeDocument]:
+def build_documents(
+    container: Container, *, stats: DdlRenderStats | None = None
+) -> list[KnowledgeDocument]:
     """Канонические документы (ADR-003 §4) + шумовой корпус (S26, D-026).
 
     Порядок — кураторские знания первыми, шум после (Task 4): неймспейсы одной
@@ -59,7 +62,10 @@ def build_documents(container: Container) -> list[KnowledgeDocument]:
     for scope in scopes:
         snapshot = reader.read_current(DEFAULT_DS_ID, scope.schema_name, scope.tables)
         docs += snapshot_ddl_documents(
-            snapshot, model_version=model_version, business_tables=sorted(scope.tables)
+            snapshot,
+            model_version=model_version,
+            business_tables=sorted(scope.tables),
+            stats=stats,
         )
     docs += relationship_documents(service_dsn, model_version=model_version)
     docs += markdown_documents(
@@ -84,6 +90,7 @@ def build_documents(container: Container) -> list[KnowledgeDocument]:
 # Ре-экспорт для точки входа (F1 S30): apps ловит ошибки снимка и печатает
 # понятное сообщение вместо traceback, не импортируя infrastructure напрямую.
 __all__ = [
+    "DdlRenderStats",
     "EmptySourceScopeError",
     "SourceSnapshotEmptyError",
     "SourceSnapshotMissingError",

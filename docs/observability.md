@@ -1,6 +1,6 @@
 # Observability — наблюдаемость Text-to-SQL Agent
 
-- **Статус:** Принято v1.22 (2026-12-09 — S87/BL-104: `source_catalog.probe_error` — fail-open проба отдельно от блокирующего `unavailable`; throttle опроса `/readyz`; console-формат печатает payload-поля события). v1.21 (2026-12-08 — S84/BL-067 3.2: события `edge_ci.activated|refused` — активация ребра по passing-отчёту и отказ гейта/свежести; payload без значений ключей/SQL/DSN; ADR-013 §4a.10). v1.20 (2026-12-08 — S83/BL-067 3.1: события `edge_ci.run|check|verdict` — прогон CI-гейта активации рёбер; payload без имён таблиц/значений/DSN; ADR-013 §4a.9). v1.19 (2026-12-07 — S82/BL-067 2.7–2.8: события
+- **Статус:** Принято v1.23 (2026-12-09 — S90/BL-105/101: события `fk_candidate.run|verdict` — прогон evidence очереди FK-кандидатов; payload без имён таблиц/значений/DSN; аудит политики подавления комментариев — поля `agent_source_suppressions` + счётчик в выводе `index-knowledge`; ADR-013 §4a.14). v1.22 (2026-12-09 — S87/BL-104: `source_catalog.probe_error` — fail-open проба отдельно от блокирующего `unavailable`; throttle опроса `/readyz`; console-формат печатает payload-поля события). v1.21 (2026-12-08 — S84/BL-067 3.2: события `edge_ci.activated|refused` — активация ребра по passing-отчёту и отказ гейта/свежести; payload без значений ключей/SQL/DSN; ADR-013 §4a.10). v1.20 (2026-12-08 — S83/BL-067 3.1: события `edge_ci.run|check|verdict` — прогон CI-гейта активации рёбер; payload без имён таблиц/значений/DSN; ADR-013 §4a.9). v1.19 (2026-12-07 — S82/BL-067 2.7–2.8: события
   `source_catalog.stale|incomplete|reconciled|unavailable|refused`; счётчик
   `agent_source_catalog_events_total{event, reason}` (включая cache hit/miss S81 и `event="source_catalog.probe_error"` S87);
   панель `Agent overview` и алерт `AgentSourceCatalogNotReady`; `/readyz` — поле
@@ -184,6 +184,14 @@ CLI); логи uvicorn идут в тот же root-handler (uvicorn запус�
   `code`: `report_not_passing|no_report|snapshot_stale|not_draft|...` либо
   `freshness_<status>` пробы S82). События операторской команды, не runtime-пути
   ответа; значений ключей, SQL, DSN в payload нет.
+- **Evidence очереди FK-кандидатов (S90/BL-105; ADR-013 §4a.14):** `fk_candidate.run` —
+  итог прогона (`candidates`, `counts` по вердиктам, `writes` written/unchanged);
+  `fk_candidate.verdict` — вердикт кандидата (`candidate_id`, `verdict`). Payload —
+  без имён таблиц, значений ключей и DSN; `--dry-run` в режиме кандидатов не
+  поддерживается. **Политика подавления комментариев (S90/BL-101):** у индексатора
+  нет Tracer — аудит решения: поля `agent_source_suppressions`
+  (`reason/decided_by/decided_at`) + счётчик подавлений в выводе `make
+  index-knowledge` (без текста комментариев).
 - **Guardrails (S51/feat-028):** имя события — `guardrail_block` без суффикса
   (S18 маппит «событие Tracer → инструмент» по имени); запись
   `guardrail_block(injection)` в security §3 — это **категория** payload'а, не имя.

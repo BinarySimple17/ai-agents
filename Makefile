@@ -82,8 +82,11 @@ reconcile-source-catalog:
 # draft-рёбер — статика из снимка каталога + пробы на источнике под отдельной
 # ролью agent_ci_probe (AGENT_CI_DSN). Статус ребра не меняется (активация — S84);
 # пишется только ci_report. EDGE=<id> — одно ребро, без него — все draft.
+# FK_CANDIDATES=1 (S90/BL-105) — режим очереди: пробы и append-only evidence,
+# статус кандидата/ребра не меняется. Passthrough `--flag` через make не работает
+# (R5 canon-check S90): режим передаётся переменной.
 edge-ci-gate:
-	@uv run --env-file $(ENV_FILE) python -m apps.edge_ci_gate $(if $(EDGE),--edge $(EDGE),)
+	@uv run --env-file $(ENV_FILE) python -m apps.edge_ci_gate $(if $(EDGE),--edge $(EDGE),) $(if $(FK_CANDIDATES),--fk-candidates,)
 
 # Активация draft-ребра по passing-отчёту CI-гейта (S84/BL-067 3.2–3.3;
 # ADR-013 §4a.10): канал владельца реестра REGISTRY_WRITER_DSN, DB-гейт

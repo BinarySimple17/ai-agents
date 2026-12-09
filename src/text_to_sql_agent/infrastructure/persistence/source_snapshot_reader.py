@@ -66,6 +66,13 @@ _DESCRIPTIONS_SQL = (
     "WHERE ds_id = %s AND schema_name = %s ORDER BY table_name, column_name NULLS FIRST"
 )
 
+# Политика подавления source-комментариев (S90/BL-101): control-таблица, читается
+# в той же транзакции, что описания; default fail-closed — пустая политика.
+_SUPPRESSIONS_SQL = (
+    "SELECT table_name, column_name, kind, content_sha256 FROM agent_source_suppressions "
+    "WHERE ds_id = %s AND schema_name = %s ORDER BY table_name, column_name NULLS FIRST"
+)
+
 _MS_PER_SECOND = 1000
 
 
@@ -91,8 +98,18 @@ class SourceDescription:
 
 
 @dataclass(frozen=True, slots=True)
+class SourceSuppression:
+    """Подавление source-комментария (S90/BL-101): адрес + `kind` + sha256 текста."""
+
+    table_name: str
+    column_name: str | None
+    kind: str
+    content_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
 class SourceSnapshot:
-    """Текущий снимок одного скоупа + кураторские описания (вне снимка)."""
+    """Текущий снимок одного скоупа + описания и политика комментариев (вне снимка)."""
 
     ds_id: str
     schema_name: str
@@ -100,11 +117,26 @@ class SourceSnapshot:
     revision: str
     tables: tuple[SourceTable, ...]
     descriptions: tuple[SourceDescription, ...]
+    suppressions: tuple[SourceSuppression, ...] = ()
 
     def table(self, name: str) -> SourceTable | None:
         for table in self.tables:
             if table.name == name:
                 return table
+        return None
+
+    def suppression_for(
+        self, table_name: str, column_name: str | None = None
+    ) -> SourceSuppression | None:
+        """Политика для комментария таблицы (`column_name=None`) или колонки."""
+        kind = "table_comment" if column_name is None else "column_comment"
+        for item in self.suppressions:
+            if (
+                item.table_name == table_name
+                and item.column_name == column_name
+                and item.kind == kind
+            ):
+                return item
         return None
 
     def description_for(self, table_name: str, column_name: str | None = None) -> str | None:
@@ -170,6 +202,7 @@ class PgSourceSnapshotReader:
                 column_rows = conn.execute(_COLUMNS_SQL, (snapshot_id,)).fetchall()
                 constraint_rows = conn.execute(_CONSTRAINTS_SQL, (snapshot_id,)).fetchall()
                 description_rows = conn.execute(_DESCRIPTIONS_SQL, (ds_id, schema)).fetchall()
+                suppression_rows = conn.execute(_SUPPRESSIONS_SQL, (ds_id, schema)).fetchall()
         except psycopg.Error as exc:
             raise SourceSnapshotReadError(
                 f"снимок источника недоступен ({_error_reason(exc)})"
@@ -200,6 +233,15 @@ class PgSourceSnapshotReader:
             )
             for row in description_rows
         )
+        suppressions = tuple(
+            SourceSuppression(
+                table_name=str(row[0]).strip().lower(),
+                column_name=None if row[1] is None else str(row[1]).strip().lower(),
+                kind=str(row[2]),
+                content_sha256=str(row[3]),
+            )
+            for row in suppression_rows
+        )
         return SourceSnapshot(
             ds_id=ds_id,
             schema_name=schema,
@@ -207,6 +249,7 @@ class PgSourceSnapshotReader:
             revision=revision,
             tables=tuple(tables_by_name[table] for table in requested),
             descriptions=descriptions,
+            suppressions=suppressions,
         )
 
     def read_current_any(self, ds_id: str, schema_name: str) -> SourceSnapshot | None:
@@ -244,6 +287,7 @@ class PgSourceSnapshotReader:
             revision=revision,
             tables=tuple(tables_by_name[name] for name in sorted(tables_by_name)),
             descriptions=(),
+            suppressions=(),
         )
 
     @staticmethod

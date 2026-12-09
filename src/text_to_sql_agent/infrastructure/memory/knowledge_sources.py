@@ -21,6 +21,8 @@ relationship — left+right; markdown — явные метаданные заг
 
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 
 import psycopg
@@ -43,6 +45,7 @@ from text_to_sql_agent.infrastructure.persistence.source_introspector import (
 from text_to_sql_agent.infrastructure.persistence.source_snapshot_reader import (
     SourceSnapshot,
     SourceSnapshotEmptyError,
+    SourceSuppression,
 )
 
 # Заголовок раздела glossary/few_shot: `## [термин: X] — таблица Y` (одна) или
@@ -134,6 +137,22 @@ def _quote_ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def comment_sha256(text: str) -> str:
+    """sha256 точного текста source-комментария — пин политики подавления (BL-101)."""
+    return sha256(text.encode("utf-8")).hexdigest()
+
+
+@dataclass(slots=True)
+class DdlRenderStats:
+    """Аудит рендера DDL: сколько source-комментариев подавлено политикой.
+
+    У индексатора нет Tracer (S90/R7): решение политики аудитируется полями
+    строки `agent_source_suppressions` + этим счётчиком в выводе `index-knowledge`.
+    """
+
+    suppressed: int = 0
+
+
 def _comment_lines(text: str | None, label: str) -> list[str]:
     """Многострочный комментарий/описание → `--`-строки; метка — у первой строки."""
     if not text:
@@ -141,6 +160,25 @@ def _comment_lines(text: str | None, label: str) -> list[str]:
     lines = text.splitlines() or [""]
     first = f"-- {label}: {lines[0]}".rstrip()
     return [first, *(f"-- {line}".rstrip() for line in lines[1:])]
+
+
+def _comment_lines_with_policy(
+    text: str | None,
+    label: str,
+    *,
+    suppression: SourceSuppression | None,
+    stats: DdlRenderStats | None,
+) -> list[str]:
+    """Комментарий источника с учётом политики BL-101 (описания не подавляются).
+
+    Совпадение адреса и `content_sha256` — подавляем ровно этот текст; смена
+    комментария источника снимает совпадение и возвращает fail-closed guard.
+    """
+    if text and suppression is not None and suppression.content_sha256 == comment_sha256(text):
+        if stats is not None:
+            stats.suppressed += 1
+        return []
+    return _comment_lines(text, label)
 
 
 def _column_definition(column: SourceColumn) -> str:
@@ -183,7 +221,11 @@ def _check_constraint_definition(constraint: SourceConstraint) -> str | None:
 
 
 def snapshot_ddl_documents(
-    snapshot: SourceSnapshot, *, model_version: str, business_tables: Sequence[str]
+    snapshot: SourceSnapshot,
+    *,
+    model_version: str,
+    business_tables: Sequence[str],
+    stats: DdlRenderStats | None = None,
 ) -> list[KnowledgeDocument]:
     """DDL бизнес-таблиц из текущего снимка каталога источника (S80/BL-067 2.5).
 
@@ -197,6 +239,11 @@ def snapshot_ddl_documents(
     FK-фрагменты не рендерятся: имена чужих таблиц в DDL — утечка вне прав (C1);
     семантику джойнов несёт relationship-док и граф связей (S07). Таблица без
     колонок — дефект стыка, а не «пустая таблица» (R6).
+
+    S90/BL-101: source-комментарий, помеченный политикой `agent_source_suppressions`
+    (адрес + `content_sha256`), не рендерится — guard `check_declared_references`
+    остаётся fail-closed по умолчанию. Кураторские описания и CHECK-предикаты
+    политика не покрывает; `stats` учитывает подавления для аудита индексации.
     """
     docs = []
     for table_name in sorted(business_tables):
@@ -207,14 +254,22 @@ def snapshot_ddl_documents(
                 "дефект ingest/стыка (R6)"
             )
         lines = [_DDL_HEADER.format(table=table_name)]
-        lines += _comment_lines(table.comment, "Комментарий")
+        lines += _comment_lines_with_policy(
+            table.comment,
+            "Комментарий",
+            suppression=snapshot.suppression_for(table_name),
+            stats=stats,
+        )
         lines += _comment_lines(snapshot.description_for(table_name), "Описание")
         lines.append(f"CREATE TABLE {_quote_ident(table.name)} (")
         definitions: list[tuple[str, list[str]]] = []
         for column in sorted(table.columns, key=lambda item: item.ordinal_position):
-            comments = _comment_lines(column.comment, "Комментарий") + _comment_lines(
-                snapshot.description_for(table_name, column.name), "Описание"
-            )
+            comments = _comment_lines_with_policy(
+                column.comment,
+                "Комментарий",
+                suppression=snapshot.suppression_for(table_name, column.name),
+                stats=stats,
+            ) + _comment_lines(snapshot.description_for(table_name, column.name), "Описание")
             definitions.append((_column_definition(column), comments))
         key_constraints = sorted(table.constraints, key=lambda item: (item.kind, item.columns))
         for constraint in key_constraints:

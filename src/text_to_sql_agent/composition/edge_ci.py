@@ -30,7 +30,10 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_EDGE_CI_REFUSED,
     EVENT_EDGE_CI_RUN,
     EVENT_EDGE_CI_VERDICT,
+    EVENT_FK_CANDIDATE_RUN,
+    EVENT_FK_CANDIDATE_VERDICT,
     PAYLOAD_ACTOR,
+    PAYLOAD_CANDIDATE_ID,
     PAYLOAD_CHECK,
     PAYLOAD_CODE,
     PAYLOAD_COUNTS,
@@ -40,6 +43,7 @@ from text_to_sql_agent.application.ports.tracer import (
     PAYLOAD_STATUS,
     PAYLOAD_VERDICT,
     PAYLOAD_VERSION,
+    PAYLOAD_WRITES,
     Tracer,
 )
 from text_to_sql_agent.composition.source_freshness import (
@@ -96,6 +100,13 @@ from text_to_sql_agent.domain.edge_ci import (
     value_overlap_check,
 )
 from text_to_sql_agent.domain.entities import Trace
+from text_to_sql_agent.domain.fk_candidates import (
+    FkCandidateRow,
+    FkCandidateRunReport,
+    build_candidate_evidence,
+    candidate_types_check,
+    rank_candidates,
+)
 from text_to_sql_agent.infrastructure.observability.json_logging import (
     LOG_FORMAT_CONSOLE,
     configure_logging,
@@ -112,6 +123,10 @@ from text_to_sql_agent.infrastructure.persistence.pg_edge_ci_probe import (
     EdgeCiRegistryError,
     EdgeCiWriteConflictError,
     PgEdgeCiProbe,
+)
+from text_to_sql_agent.infrastructure.persistence.pg_fk_candidate_evidence import (
+    FkCandidateStoreError,
+    PgFkCandidateStore,
 )
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
 from text_to_sql_agent.infrastructure.persistence.snapshot_columns_catalog import (
@@ -166,6 +181,7 @@ __all__ = [
     "EdgeActivationError",
     "EdgeActivationRefused",
     "EdgeActivator",
+    "EdgeCiCandidateRunner",
     "EdgeCiGateError",
     "EdgeCiGateRunner",
     "EdgeCiProbeError",
@@ -175,6 +191,8 @@ __all__ = [
     "build_edge_activator_from_env",
     "build_edge_ci_gate",
     "build_edge_ci_gate_from_env",
+    "build_fk_candidate_runner",
+    "build_fk_candidate_runner_from_env",
 ]
 
 
@@ -211,7 +229,97 @@ def _skipped(names: tuple[str, ...], code: str) -> dict[str, CheckResult]:
     return {name: check(name, CheckStatus.SKIPPED, code) for name in names}
 
 
-class EdgeCiGateRunner:
+class _SourceGateBase:
+    """Общая часть гейта рёбер и режима кандидатов: источник, свежесть, allowlist.
+
+    S90/BL-105: очередь FK-кандидатов проверяется теми же шагами (свежесть
+    снимка S82, реестр источников, снимок каталога, канал проб), поэтому общие
+    методы вынесены без изменения семантики; вердикты/проверки остаются в
+    domain, специфика ребра/кандидата — в наследниках.
+    """
+
+    def __init__(
+        self,
+        *,
+        registry: PgEdgeCiProbe,
+        snapshot_reader: PgSourceSnapshotReader,
+        freshness: SourceFreshnessProbe,
+        permissions: PermissionStore,
+        tracer: Tracer,
+        dry_run: bool = False,
+        ds_id: str = DEFAULT_DS_ID,
+        world_schema: str,
+    ) -> None:
+        self._registry = registry
+        self._snapshot_reader = snapshot_reader
+        self._freshness = freshness
+        self._permissions = permissions
+        self._tracer = tracer
+        self._dry_run = dry_run
+        self._ds_id = ds_id
+        self._world_schema = world_schema.strip().lower()
+
+    def _declarations(self) -> dict[str, SourceDeclaration] | None:
+        """Реестр источников: таблица → объявленный источник (allowlist, S78/R2).
+
+        `None` — реестр недоступен: это error инфраструктуры, а не «таблицы нет
+        в allowlist» (I5 ревью S83).
+        """
+        try:
+            return {
+                declaration.table_name.strip().lower(): declaration
+                for declaration in self._permissions.data_sources(self._ds_id)
+            }
+        except RightsUnavailableError:
+            return None
+
+    @staticmethod
+    def _source(left: SourceDeclaration | None, right: SourceDeclaration | None) -> tuple[str, str]:
+        """Схема/канал ребра из реестра; обе таблицы объявлены — иначе пусто (отказ)."""
+        if left is None or right is None:
+            return "", ""
+        return left.schema_name, left.conn_ref
+
+    def _freshness_check(self) -> CheckResult:
+        try:
+            report = self._freshness.probe()
+        except _FRESHNESS_PROBE_ERRORS:
+            return check(CHECK_SNAPSHOT_FRESHNESS, CheckStatus.ERROR, CODE_SNAPSHOT_UNAVAILABLE)
+        if report.status is SourceFreshnessStatus.OK:
+            return check(CHECK_SNAPSHOT_FRESHNESS, CheckStatus.PASSING, CODE_OK)
+        code = _FRESHNESS_CODES.get(report.status, CODE_SNAPSHOT_UNKNOWN)
+        return check(
+            CHECK_SNAPSHOT_FRESHNESS,
+            CheckStatus.ERROR,
+            code,
+            evidence={"reason": report.reason or ""},
+        )
+
+    def _read_snapshot(
+        self, schema_name: str, tables: tuple[str, ...]
+    ) -> tuple[SourceSnapshot | None, str]:
+        """Снимок скоупа или причина отказа отдельным кодом контракта (I4)."""
+        if not schema_name:
+            # После зелёного allowlist недостижимо; страховка не должна врать
+            # про «несколько источников» — это отсутствие канала чтения.
+            return None, CODE_SNAPSHOT_UNAVAILABLE
+        try:
+            return (
+                self._snapshot_reader.read_current(self._ds_id, schema_name, tables),
+                CODE_OK,
+            )
+        except SourceSnapshotMissingError:
+            return None, CODE_SNAPSHOT_MISSING
+        except SourceSnapshotEmptyError:
+            return None, CODE_SNAPSHOT_INCOMPLETE
+        except SourceSnapshotReadError:
+            return None, CODE_SNAPSHOT_UNAVAILABLE
+
+    def _emit(self, event: str, payload: dict[str, object]) -> None:
+        self._tracer.record(Trace(event=event, payload=payload))
+
+
+class EdgeCiGateRunner(_SourceGateBase):
     """Прогон CI-гейта по draft-рёбрам реестра (без изменения статуса ребра)."""
 
     def __init__(
@@ -227,14 +335,16 @@ class EdgeCiGateRunner:
         world_schema: str,
         max_edges_per_run: int,
     ) -> None:
-        self._registry = registry
-        self._snapshot_reader = snapshot_reader
-        self._freshness = freshness
-        self._permissions = permissions
-        self._tracer = tracer
-        self._dry_run = dry_run
-        self._ds_id = ds_id
-        self._world_schema = world_schema.strip().lower()
+        super().__init__(
+            registry=registry,
+            snapshot_reader=snapshot_reader,
+            freshness=freshness,
+            permissions=permissions,
+            tracer=tracer,
+            dry_run=dry_run,
+            ds_id=ds_id,
+            world_schema=world_schema,
+        )
         self._max_edges_per_run = max_edges_per_run
 
     def run(self, edge_id: str | None = None) -> tuple[CiReport, ...]:
@@ -308,7 +418,9 @@ class EdgeCiGateRunner:
             elif allowlist.status is CheckStatus.ERROR:
                 checks.update(_errors(CHECK_ORDER[3:], allowlist.code))
             else:
-                snapshot, snapshot_code = self._read_snapshot(schema_name, edge)
+                snapshot, snapshot_code = self._read_snapshot(
+                    schema_name, (edge.left_table, edge.right_table)
+                )
                 if snapshot is None:
                     # Причина чтения снимка — отдельный код (I4): freshness не
                     # перетирается, зависимые проверки — error с этой причиной.
@@ -394,42 +506,6 @@ class EdgeCiGateRunner:
 
     # --- Шаги ---
 
-    def _declarations(self) -> dict[str, SourceDeclaration] | None:
-        """Реестр источников: таблица → объявленный источник (allowlist, S78/R2).
-
-        `None` — реестр недоступен: это error инфраструктуры, а не «таблицы нет
-        в allowlist» (I5 ревью S83).
-        """
-        try:
-            return {
-                declaration.table_name.strip().lower(): declaration
-                for declaration in self._permissions.data_sources(self._ds_id)
-            }
-        except RightsUnavailableError:
-            return None
-
-    @staticmethod
-    def _source(left: SourceDeclaration | None, right: SourceDeclaration | None) -> tuple[str, str]:
-        """Схема/канал ребра из реестра; обе таблицы объявлены — иначе пусто (отказ)."""
-        if left is None or right is None:
-            return "", ""
-        return left.schema_name, left.conn_ref
-
-    def _freshness_check(self) -> CheckResult:
-        try:
-            report = self._freshness.probe()
-        except _FRESHNESS_PROBE_ERRORS:
-            return check(CHECK_SNAPSHOT_FRESHNESS, CheckStatus.ERROR, CODE_SNAPSHOT_UNAVAILABLE)
-        if report.status is SourceFreshnessStatus.OK:
-            return check(CHECK_SNAPSHOT_FRESHNESS, CheckStatus.PASSING, CODE_OK)
-        code = _FRESHNESS_CODES.get(report.status, CODE_SNAPSHOT_UNKNOWN)
-        return check(
-            CHECK_SNAPSHOT_FRESHNESS,
-            CheckStatus.ERROR,
-            code,
-            evidence={"reason": report.reason or ""},
-        )
-
     def _allowlist_check(
         self,
         edge: EdgeDefinition,
@@ -473,28 +549,6 @@ class EdgeCiGateRunner:
             )
         return check(CHECK_ALLOWLIST, CheckStatus.PASSING, CODE_OK)
 
-    def _read_snapshot(
-        self, schema_name: str, edge: EdgeDefinition
-    ) -> tuple[SourceSnapshot | None, str]:
-        """Снимок ребра или причина отказа отдельным кодом контракта (I4)."""
-        if not schema_name:
-            # После зелёного allowlist недостижимо; страховка не должна врать
-            # про «несколько источников» — это отсутствие канала чтения.
-            return None, CODE_SNAPSHOT_UNAVAILABLE
-        try:
-            return (
-                self._snapshot_reader.read_current(
-                    self._ds_id, schema_name, (edge.left_table, edge.right_table)
-                ),
-                CODE_OK,
-            )
-        except SourceSnapshotMissingError:
-            return None, CODE_SNAPSHOT_MISSING
-        except SourceSnapshotEmptyError:
-            return None, CODE_SNAPSHOT_INCOMPLETE
-        except SourceSnapshotReadError:
-            return None, CODE_SNAPSHOT_UNAVAILABLE
-
     @staticmethod
     def _can_probe(checks: dict[str, CheckResult], allowlist: CheckResult) -> bool:
         """Пробы — только после зелёной статики и при разрешённом канале (R4).
@@ -535,8 +589,219 @@ class EdgeCiGateRunner:
             },
         )
 
-    def _emit(self, event: str, payload: dict[str, object]) -> None:
-        self._tracer.record(Trace(event=event, payload=payload))
+
+class EdgeCiCandidateRunner(_SourceGateBase):
+    """Evidence по open-кандидатам очереди FK (S90/BL-105, R4/R5).
+
+    Шаги: свежесть снимка → реестр источников (allowlist) → снимок каталога →
+    статика типов → value-overlap/join-probe тем же каналом `agent_ci_probe` →
+    запись append-only evidence. Статус кандидата/ребра не меняется; решение
+    остаётся за владельцем (`agent_fk_candidates`).
+    """
+
+    def __init__(
+        self,
+        *,
+        registry: PgEdgeCiProbe,
+        snapshot_reader: PgSourceSnapshotReader,
+        freshness: SourceFreshnessProbe,
+        permissions: PermissionStore,
+        tracer: Tracer,
+        store: PgFkCandidateStore,
+        dry_run: bool = False,
+        ds_id: str = DEFAULT_DS_ID,
+        world_schema: str,
+        max_candidates_per_run: int,
+    ) -> None:
+        super().__init__(
+            registry=registry,
+            snapshot_reader=snapshot_reader,
+            freshness=freshness,
+            permissions=permissions,
+            tracer=tracer,
+            dry_run=dry_run,
+            ds_id=ds_id,
+            world_schema=world_schema,
+        )
+        self._store = store
+        self._max_candidates_per_run = max_candidates_per_run
+
+    def run(self) -> FkCandidateRunReport:
+        try:
+            candidates = self._store.read_open(self._ds_id, self._world_schema)
+        except FkCandidateStoreError as exc:
+            raise EdgeCiGateError(str(exc)) from exc
+        if len(candidates) > self._max_candidates_per_run:
+            raise EdgeCiGateError(
+                f"open-кандидатов {len(candidates)} больше предела "
+                f"{self._max_candidates_per_run} на прогон "
+                "(EDGE_CI_MAX_CANDIDATES_PER_RUN) — закройте решения владельца "
+                "или поднимите предел"
+            )
+        if not candidates:
+            # Пустая очередь — легитимное состояние (FK-кандидатов нет), не error.
+            return FkCandidateRunReport(
+                snapshot_revision=None,
+                verdict=Verdict.PASSING,
+                evidence=(),
+                ranking=(),
+                writes={"written": 0, "unchanged": 0},
+            )
+        freshness = self._freshness_check()
+        if freshness.status is not CheckStatus.PASSING:
+            return self._error_report(
+                freshness.code,
+                {"check": CHECK_SNAPSHOT_FRESHNESS, "code": freshness.code, "sqlstate": "unknown"},
+            )
+        declarations = self._declarations()
+        if declarations is None:
+            return self._error_report(
+                CODE_RIGHTS_UNAVAILABLE,
+                {
+                    "check": CHECK_ALLOWLIST,
+                    "code": CODE_RIGHTS_UNAVAILABLE,
+                    "sqlstate": "unknown",
+                },
+            )
+        eligible, errors = self._eligible(candidates, declarations)
+        if not eligible:
+            return self._error_report(CODE_TABLE_NOT_ALLOWLISTED, *errors)
+        tables = tuple(
+            sorted({table for row in eligible for table in (row.left_table, row.right_table)})
+        )
+        snapshot, snapshot_code = self._read_snapshot(self._world_schema, tables)
+        if snapshot is None:
+            return self._error_report(
+                snapshot_code,
+                {"check": "snapshot", "code": snapshot_code, "sqlstate": "unknown"},
+            )
+        facts = _facts(snapshot)
+        evidence = []
+        cost: dict[str, int] = {}
+        writes = {"written": 0, "unchanged": 0}
+        for row in eligible:
+            left_facts = facts.get(row.left_table)
+            right_facts = facts.get(row.right_table)
+            types = candidate_types_check(
+                row.left_columns,
+                row.right_columns,
+                left_facts.columns if left_facts else {},
+                right_facts.columns if right_facts else {},
+            )
+            bundle = None
+            probe_error = CODE_PROBE_FAILED
+            if types.status is CheckStatus.PASSING and not self._dry_run:
+                cast_required = types.code == CODE_TYPES_CAST_REQUIRED
+                try:
+                    bundle = self._registry.measure_candidate(
+                        left_table=row.left_table,
+                        left_columns=row.left_columns,
+                        right_table=row.right_table,
+                        right_columns=row.right_columns,
+                        cast_required=cast_required,
+                    )
+                except EdgeCiProbeError as exc:
+                    # Текст исключения не сохраняем: он может нести host/DSN.
+                    probe_error = getattr(exc, "code", CODE_PROBE_FAILED)
+            item = build_candidate_evidence(
+                row,
+                snapshot.revision,
+                types_check=types,
+                bundle=bundle,
+                probe_error=probe_error,
+            )
+            evidence.append(item)
+            for key, value in item.cost.items():
+                if key != "elapsed_ms":
+                    cost[key] = cost.get(key, 0) + value
+            self._emit(
+                EVENT_FK_CANDIDATE_VERDICT,
+                {PAYLOAD_CANDIDATE_ID: row.candidate_id, PAYLOAD_VERDICT: item.verdict.value},
+            )
+            if self._dry_run:
+                continue
+            try:
+                result = self._store.write_evidence(item)
+            except FkCandidateStoreError as exc:
+                raise EdgeCiGateError(str(exc)) from exc
+            writes[result] += 1
+        ranking = rank_candidates(
+            {item.candidate.candidate_id: item for item in evidence},
+            tuple(row.candidate_id for row in eligible),
+        )
+        verdict_counts = {verdict.value: 0 for verdict in Verdict}
+        for item in evidence:
+            verdict_counts[item.verdict.value] += 1
+        overall = (
+            Verdict.ERROR
+            if errors or any(item.verdict is Verdict.ERROR for item in evidence)
+            else Verdict.FAILING
+            if any(item.verdict is Verdict.FAILING for item in evidence)
+            else Verdict.PASSING
+        )
+        report = FkCandidateRunReport(
+            snapshot_revision=snapshot.revision,
+            verdict=overall,
+            evidence=tuple(evidence),
+            ranking=ranking,
+            cost=cost,
+            errors=tuple(errors),
+            writes=writes,
+        )
+        if not self._dry_run:
+            self._emit(
+                EVENT_FK_CANDIDATE_RUN,
+                {
+                    PAYLOAD_COUNTS: verdict_counts,
+                    PAYLOAD_WRITES: dict(writes),
+                    "candidates": len(eligible),
+                },
+            )
+        return report
+
+    def _eligible(
+        self,
+        candidates: tuple[FkCandidateRow, ...],
+        declarations: dict[str, SourceDeclaration],
+    ) -> tuple[list[FkCandidateRow], list[dict[str, str]]]:
+        """Кандидаты в allowlist одного канала; прочие — безопасная ошибка без проб."""
+        eligible: list[FkCandidateRow] = []
+        errors: list[dict[str, str]] = []
+        for row in candidates:
+            left = declarations.get(row.left_table)
+            right = declarations.get(row.right_table)
+            if left is None or right is None:
+                errors.append(self._error(row, CHECK_ALLOWLIST, CODE_TABLE_NOT_ALLOWLISTED))
+                continue
+            if (left.schema_name, left.conn_ref) != (right.schema_name, right.conn_ref) or (
+                left.conn_ref not in _PROBE_CONN_REFS or not left.schema_name
+            ):
+                errors.append(self._error(row, CHECK_ALLOWLIST, CODE_EDGE_MULTI_SOURCE))
+                continue
+            if self._world_schema and left.schema_name.strip().lower() != self._world_schema:
+                errors.append(self._error(row, CHECK_ALLOWLIST, CODE_SCHEMA_MISMATCH))
+                continue
+            eligible.append(row)
+        return eligible, errors
+
+    @staticmethod
+    def _error(row: FkCandidateRow, check_name: str, code: str) -> dict[str, str]:
+        return {
+            "candidate_id": str(row.candidate_id),
+            "check": check_name,
+            "code": code,
+            "sqlstate": "unknown",
+        }
+
+    def _error_report(self, code: str, *errors: dict[str, str]) -> FkCandidateRunReport:
+        return FkCandidateRunReport(
+            snapshot_revision=None,
+            verdict=Verdict.ERROR,
+            evidence=(),
+            ranking=(),
+            errors=tuple(errors)
+            or ({"check": "fk_candidates", "code": code, "sqlstate": "unknown"},),
+        )
 
 
 def _endpoint(dsn: str) -> tuple[str, int, str]:
@@ -559,7 +824,7 @@ def _assert_probe_on_data_plane(settings: Settings, probe_dsn: str) -> None:
         )
 
 
-def build_edge_ci_gate(
+def _build_source_gate_deps(
     settings: Settings,
     *,
     registry: PgEdgeCiProbe | None = None,
@@ -567,9 +832,8 @@ def build_edge_ci_gate(
     freshness: SourceFreshnessProbe | None = None,
     permissions: PermissionStore | None = None,
     tracer: Tracer | None = None,
-    dry_run: bool = False,
-) -> EdgeCiGateRunner:
-    """Собрать гейт (DSN/лимиты — composition; роль проб — R3)."""
+) -> dict[str, object]:
+    """Общие зависимости гейта рёбер и режима кандидатов (DSN/каналы/пробы)."""
     data_dsn = settings.agent_ci_dsn.get_secret_value().strip()
     if not data_dsn:
         raise EdgeCiGateError(
@@ -593,16 +857,66 @@ def build_edge_ci_gate(
     if tracer is None:
         configure_logging(resolve_log_format(settings.log_format, default=LOG_FORMAT_CONSOLE))
         tracer = JsonlTracer(settings.trace_jsonl_path)
+    return {
+        "registry": configured,
+        "snapshot_reader": snapshot_reader or PgSourceSnapshotReader(control_dsn),
+        "freshness": freshness_probe,
+        "permissions": permission_store,
+        "tracer": tracer,
+    }
+
+
+def build_edge_ci_gate(
+    settings: Settings,
+    *,
+    registry: PgEdgeCiProbe | None = None,
+    snapshot_reader: PgSourceSnapshotReader | None = None,
+    freshness: SourceFreshnessProbe | None = None,
+    permissions: PermissionStore | None = None,
+    tracer: Tracer | None = None,
+    dry_run: bool = False,
+) -> EdgeCiGateRunner:
+    """Собрать гейт (DSN/лимиты — composition; роль проб — R3)."""
     return EdgeCiGateRunner(
-        registry=configured,
-        snapshot_reader=snapshot_reader
-        or PgSourceSnapshotReader(settings.postgres_dsn.get_secret_value()),
-        freshness=freshness_probe,
-        permissions=permission_store,
-        tracer=tracer,
+        **_build_source_gate_deps(
+            settings,
+            registry=registry,
+            snapshot_reader=snapshot_reader,
+            freshness=freshness,
+            permissions=permissions,
+            tracer=tracer,
+        ),
         dry_run=dry_run,
         world_schema=settings.world_schema,
         max_edges_per_run=settings.edge_ci_max_edges_per_run,
+    )
+
+
+def build_fk_candidate_runner(
+    settings: Settings,
+    *,
+    registry: PgEdgeCiProbe | None = None,
+    snapshot_reader: PgSourceSnapshotReader | None = None,
+    freshness: SourceFreshnessProbe | None = None,
+    permissions: PermissionStore | None = None,
+    tracer: Tracer | None = None,
+    store: PgFkCandidateStore | None = None,
+    dry_run: bool = False,
+) -> EdgeCiCandidateRunner:
+    """Собрать режим evidence очереди FK-кандидатов (S90/BL-105)."""
+    return EdgeCiCandidateRunner(
+        **_build_source_gate_deps(
+            settings,
+            registry=registry,
+            snapshot_reader=snapshot_reader,
+            freshness=freshness,
+            permissions=permissions,
+            tracer=tracer,
+        ),
+        store=store or PgFkCandidateStore(settings.postgres_dsn.get_secret_value()),
+        dry_run=dry_run,
+        world_schema=settings.world_schema,
+        max_candidates_per_run=settings.edge_ci_max_candidates_per_run,
     )
 
 
@@ -632,6 +946,11 @@ def build_edge_ci_gate_from_env(
 ) -> EdgeCiGateRunner:
     """Гейт из окружения (точка запуска `apps`): Settings читает composition."""
     return build_edge_ci_gate(load_settings(), dry_run=dry_run, tracer=tracer)
+
+
+def build_fk_candidate_runner_from_env(*, tracer: Tracer | None = None) -> EdgeCiCandidateRunner:
+    """Режим кандидатов из окружения (точка запуска `apps`)."""
+    return build_fk_candidate_runner(load_settings(), tracer=tracer)
 
 
 # --- Активация ребра (S84/BL-067 3.2–3.3; ADR-013 §4a.10, R1/R3/R5) ---

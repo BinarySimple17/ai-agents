@@ -1,6 +1,6 @@
 # ADR-013 — Разделение control plane / data plane: топология двух БД принята, реализация — после ДЗ-06
 
-- **Статус:** Принято (2026-12-02; решение владельца — рулинги R1–R11 по research S44, 2026-12-01); v1.16 (2026-12-09, S89/BL-100/098) — точность DDL-снимка: аддитивные nullable-колонки `type_modifier`/`is_identity`/`identity_generation` (`ctrl_0009` + уточнение `ctrl_0010_source_identity_pair` — строгая пара identity) и CHECK-предикат `definition`; ревизия снимка `v1:` → `v2:`, старый снимок до ingest — `revision_mismatch`/503; `data_type` не подменяется (вход семейств CI-гейта); рулинги R1–R6 в §4a.13 (supersession §4a.6 R1 и §4a.4 R5); v1.15 (2026-12-09, S88) — eval-baseline перепинен по D-059: среда запинена хешами GGUF (`qwen3.8-9b` `df13d660…`, `bge-m3` `950f4a8e…`), датасет `hw06` v2 (blob `9a28d70b…`), `git_revision` `0bff997`, `report_sha256` `65674636…`, критерий — «нет новых broken относительно текущего пина; unanswered ≤ 0.3448; ACL-leak = 0»; повтор single против нового пина — diff пуст, R6 обновлён; v1.14 (2026-12-09, S86/cutover BL-067) — `DB_TOPOLOGY=split` — дефолт: `.env` = split-карта, `.env.single` — генерируемый co-located профиль (`scripts/single-env.sh`), `.env.split`/`split-env.sh` выведены, single-цели параметризуются `ENV_FILE`; строгость БД в тестах — по явному запросу топологии (split из `.env` без инфры — skip, half-stand — FAIL); `db_migrate` fail-closed по DSN-карте; CI main job — split, single — отдельным шагом; рулинги R1–R9 в §4a.12; v1.13 (2026-12-09, S85/BL-067 3.4) — финальная сессия волны 3: тест-матрица (типы/overlap/join-probe/обратный fan-out/уникальность/недоступный источник/cost-guard/error-отчёт/права агентской роли) исполняется обеими топологиями; BL-026/BL-050(c) закрываются по результатам `make verify-feature`, канон — §4a.11; cutover — S86, новых миграций нет; v1.12 (2026-12-08, S84/BL-067 3.2–3.3) — активация `draft → active`: SECURITY DEFINER `agent_activate_edge`, DB-гейт `ctrl_0007` + харденинг `ctrl_0008` (`search_path` = pg_catalog, квалификация; temp-двойники не обходят), CHECK оператора, триггер INSERT/UPDATE, запрет подмены `ci_report` и правки проверяемых колонок active-ребра, канал `REGISTRY_WRITER_DSN`, cost-guard `EDGE_CI_MAX_EDGES_PER_RUN`, рулинги R1–R5 + закрытие W1–W7 в §4a.10; v1.11 (2026-12-08, S83/fix-волна ревью) — жёсткая форма ключа (`column_count_mismatch`), `schema_mismatch`/`rights_unavailable`/`probe_role_mismatch`, отдельные коды чтения снимка, идемпотентность через `SELECT … FOR UPDATE` без no-op-UPDATE, семантика `probed_at`; v1.10 (2026-12-08, S83/BL-067 3.1) — CI-гейт активации рёбер: gate runner (`apps.edge_ci_gate`, `make edge-ci-gate`) по draft-рёбрам, отдельная read-only роль проб `agent_ci_probe` (`biz_0003`, `AGENT_CI_DSN`), контракт `ci_report` v1 с `edge_version`/`checks[]`/`cost`/`errors[]`, рулинги R1–R10 в §4a.9; v1.9 (2026-12-07, S82/BL-067 2.7–2.8) — reconciliation «объявлено/физика/гранты» (`reconciliation` jsonb, `incomplete`-строки), гейт свежести снимка (возраст + живая ревизия `revision_mismatch`), `SOURCE_SNAPSHOT_MAX_AGE_S`, события/метрики, рулинги R1–R8 в §4a.8; fix-волна ревью S82 — разрешение incomplete успешным ingest, UNKNOWN пробы, ingest-события; v1.8 (2026-12-07, S81/BL-067 2.6) — runtime-каталог из снимка (`SnapshotCatalogCache`, A-lite по ревизии), удаление live-адаптеров A′, интроспекция под `agent_ro`, отзыв грантов планёра `biz_0002_revoke_planner_grants`, `AGENT_CATALOG_DSN` удалён, рулинги R1–R6 в §4a.7; v1.7 (2026-12-07, S80/BL-067 2.5) — DDL-доки из текущего снимка (`source_snapshot_reader`, рендер в `knowledge_sources`, сид описаний `ctrl_0006_desc_seed`), рулинги R1–R6 в §4a.6; v1.6 (2026-12-07, S79/BL-067 2.3+2.4) — ingest-снимок (`v1:`+sha256, идемпотентность no-op/ре-активация/новая строка) и очередь FK-кандидатов `agent_fk_candidates` (`ctrl_0005`), рулинги R1–R5 в §4a.5; v1.5 (2026-12-07, S78/BL-067 2.2) — интроспекция источника со скоупом и GRANT-дрейф (`PgSourceIntrospector`, резолв `conn_ref` в composition), рулинги R1–R6 в §4a.4; v1.4 (2026-12-07, S77/BL-067 2.1) — снимок каталога источника в control plane (`ctrl_0003_source_snapshot`, уточнение `ctrl_0004_source_fk_check`), рулинги R1–R5 в §4a.3; v1.3 (2026-12-06, S76/BL-067 1.5) — capability-check источника: декларативные пробы, FAIL = `/readyz` 503 + отказ прогона S9, рулинги R1–R11 в §4a.2; v1.2 (2026-12-06, S75/BL-067 1.4) — второй PG и split-профиль, канал каталога `AGENT_CATALOG_DSN`, обе топологии в тестах; v1.1 (2026-12-06) — §4a: переходный режим и cutover
+- **Статус:** Принято (2026-12-02; решение владельца — рулинги R1–R11 по research S44, 2026-12-01); v1.17 (2026-12-09, S90/BL-105/101) — evidence очереди FK-кандидатов (`--fk-candidates`, append-only `agent_fk_candidate_evidence` `ctrl_0011`, идемпотентность `candidate_id`+`snapshot_revision`+`fingerprint`, ранжирование в `domain`) и политика подавления source-комментариев (`agent_source_suppressions` `ctrl_0012`, адрес + `content_sha256`-пин, default fail-closed, фильтр рендера DDL-доков); рулинги R1–R7 в §4a.14; v1.16 (2026-12-09, S89/BL-100/098) — точность DDL-снимка: аддитивные nullable-колонки `type_modifier`/`is_identity`/`identity_generation` (`ctrl_0009` + уточнение `ctrl_0010_source_identity_pair` — строгая пара identity) и CHECK-предикат `definition`; ревизия снимка `v1:` → `v2:`, старый снимок до ingest — `revision_mismatch`/503; `data_type` не подменяется (вход семейств CI-гейта); рулинги R1–R6 в §4a.13 (supersession §4a.6 R1 и §4a.4 R5); v1.15 (2026-12-09, S88) — eval-baseline перепинен по D-059: среда запинена хешами GGUF (`qwen3.8-9b` `df13d660…`, `bge-m3` `950f4a8e…`), датасет `hw06` v2 (blob `9a28d70b…`), `git_revision` `0bff997`, `report_sha256` `65674636…`, критерий — «нет новых broken относительно текущего пина; unanswered ≤ 0.3448; ACL-leak = 0»; повтор single против нового пина — diff пуст, R6 обновлён; v1.14 (2026-12-09, S86/cutover BL-067) — `DB_TOPOLOGY=split` — дефолт: `.env` = split-карта, `.env.single` — генерируемый co-located профиль (`scripts/single-env.sh`), `.env.split`/`split-env.sh` выведены, single-цели параметризуются `ENV_FILE`; строгость БД в тестах — по явному запросу топологии (split из `.env` без инфры — skip, half-stand — FAIL); `db_migrate` fail-closed по DSN-карте; CI main job — split, single — отдельным шагом; рулинги R1–R9 в §4a.12; v1.13 (2026-12-09, S85/BL-067 3.4) — финальная сессия волны 3: тест-матрица (типы/overlap/join-probe/обратный fan-out/уникальность/недоступный источник/cost-guard/error-отчёт/права агентской роли) исполняется обеими топологиями; BL-026/BL-050(c) закрываются по результатам `make verify-feature`, канон — §4a.11; cutover — S86, новых миграций нет; v1.12 (2026-12-08, S84/BL-067 3.2–3.3) — активация `draft → active`: SECURITY DEFINER `agent_activate_edge`, DB-гейт `ctrl_0007` + харденинг `ctrl_0008` (`search_path` = pg_catalog, квалификация; temp-двойники не обходят), CHECK оператора, триггер INSERT/UPDATE, запрет подмены `ci_report` и правки проверяемых колонок active-ребра, канал `REGISTRY_WRITER_DSN`, cost-guard `EDGE_CI_MAX_EDGES_PER_RUN`, рулинги R1–R5 + закрытие W1–W7 в §4a.10; v1.11 (2026-12-08, S83/fix-волна ревью) — жёсткая форма ключа (`column_count_mismatch`), `schema_mismatch`/`rights_unavailable`/`probe_role_mismatch`, отдельные коды чтения снимка, идемпотентность через `SELECT … FOR UPDATE` без no-op-UPDATE, семантика `probed_at`; v1.10 (2026-12-08, S83/BL-067 3.1) — CI-гейт активации рёбер: gate runner (`apps.edge_ci_gate`, `make edge-ci-gate`) по draft-рёбрам, отдельная read-only роль проб `agent_ci_probe` (`biz_0003`, `AGENT_CI_DSN`), контракт `ci_report` v1 с `edge_version`/`checks[]`/`cost`/`errors[]`, рулинги R1–R10 в §4a.9; v1.9 (2026-12-07, S82/BL-067 2.7–2.8) — reconciliation «объявлено/физика/гранты» (`reconciliation` jsonb, `incomplete`-строки), гейт свежести снимка (возраст + живая ревизия `revision_mismatch`), `SOURCE_SNAPSHOT_MAX_AGE_S`, события/метрики, рулинги R1–R8 в §4a.8; fix-волна ревью S82 — разрешение incomplete успешным ingest, UNKNOWN пробы, ingest-события; v1.8 (2026-12-07, S81/BL-067 2.6) — runtime-каталог из снимка (`SnapshotCatalogCache`, A-lite по ревизии), удаление live-адаптеров A′, интроспекция под `agent_ro`, отзыв грантов планёра `biz_0002_revoke_planner_grants`, `AGENT_CATALOG_DSN` удалён, рулинги R1–R6 в §4a.7; v1.7 (2026-12-07, S80/BL-067 2.5) — DDL-доки из текущего снимка (`source_snapshot_reader`, рендер в `knowledge_sources`, сид описаний `ctrl_0006_desc_seed`), рулинги R1–R6 в §4a.6; v1.6 (2026-12-07, S79/BL-067 2.3+2.4) — ingest-снимок (`v1:`+sha256, идемпотентность no-op/ре-активация/новая строка) и очередь FK-кандидатов `agent_fk_candidates` (`ctrl_0005`), рулинги R1–R5 в §4a.5; v1.5 (2026-12-07, S78/BL-067 2.2) — интроспекция источника со скоупом и GRANT-дрейф (`PgSourceIntrospector`, резолв `conn_ref` в composition), рулинги R1–R6 в §4a.4; v1.4 (2026-12-07, S77/BL-067 2.1) — снимок каталога источника в control plane (`ctrl_0003_source_snapshot`, уточнение `ctrl_0004_source_fk_check`), рулинги R1–R5 в §4a.3; v1.3 (2026-12-06, S76/BL-067 1.5) — capability-check источника: декларативные пробы, FAIL = `/readyz` 503 + отказ прогона S9, рулинги R1–R11 в §4a.2; v1.2 (2026-12-06, S75/BL-067 1.4) — второй PG и split-профиль, канал каталога `AGENT_CATALOG_DSN`, обе топологии в тестах; v1.1 (2026-12-06) — §4a: переходный режим и cutover
 - **Требования prd.md:** §3 (сегодня одна БД — не-цель №1 снимается суперсессией при реализации, R10), FR-6 (RBAC/рубежи), FR-13 (кэш вопросов); `.docs/hw-list.md` ДЗ-06 (дедлайн 17.01.2027)
 - **Связанные документы:** [solution/research/db-separation.md](../../solution/research/db-separation.md) — SoT исследования (факты F1–F9, гипотезы H1–H10, инварианты, волны 0–3, рулинги R1–R11, «сейчас»-список §10.1); ADR-003 (§2/§4 — одна БД: **в силе до реализации**, §4.6 здесь); ADR-005 (§4 — DSN-карта, роль исполнителя); ADR-011 (прецедент «решение сейчас — реализация позже»; `SourceCatalog` — импорт метаданных волны 2); BL-067 (трекер волн); security §2.1 (второй замок read-only — S45); docs/nvidia-report.md (I-7 — eval-фикстуры; I-1 — CI-пробы)
 - **Контекст принятия:** research S44 (read-only, отчёт — SoT) сверил код, миграции и канон: объекты агента и бизнес-таблицы живут в одной БД и одной истории миграций (4 из 10 миграций касаются data plane). Владелец принял топологию разделения и порядок реализации (R1, R6 — 2026-12-01) с двухшаговым каноном (R10): решение фиксируется сейчас, чтобы ближайшие сессии не переделывали ядро мимо принятой топологии, а канон текущей реализации не начал описывать два инстанса при одном в коде.
@@ -723,6 +723,57 @@ DDL-доки честно теряли точность (§4a.6 R1). Сесси�
   коммитом: этот §, model-card §3, security §2.1, ER v1.23, quality-document,
   RISKS; BL-100/098 закрыты.
 
+### 4a.14. S90 — evidence очереди FK-кандидатов и политика подавления комментариев (BL-105/101)
+
+Очередь `agent_fk_candidates` (§4a.5) несла только идентичность кандидата, а
+комментарий источника мог уронить индексацию упоминанием чужой таблицы. Сессия
+добавляет измеренные доказательства кандидатов и точечную control-политику
+подавления комментариев. Суперсессия: **§4a.6 R5** («снимок под DTO S78 без новых
+полей») — снимок получает аддитивное поле `suppressions`; прочие рулинги §4a.5/
+§4a.6 в силе.
+
+- **R1 — evidence-таблица.** `ctrl_0011_fk_candidate_evidence`:
+  `agent_fk_candidate_evidence(candidate_id bigint REFERENCES agent_fk_candidates
+  ON DELETE NO ACTION, snapshot_revision, fingerprint, verdict, checks jsonb,
+  cost jsonb, errors jsonb, created_at)`; `UNIQUE (candidate_id,
+  snapshot_revision, fingerprint)`; append-only триггером (писатель — сервисный
+  `POSTGRES_DSN`, грантов агентным ролям нет). Денормализации идентичности нет:
+  она живёт в очереди (одна истина).
+- **R2 — идемпотентность.** `INSERT … ON CONFLICT ON CONSTRAINT … DO NOTHING`;
+  fingerprint — sha256 детерминированной части evidence (без `elapsed_ms`/
+  `estimated_*`). Повтор на том же снимке/данных даёт `unchanged`, смена данных —
+  новую строку (история не затирается). Триггер `settings_version` не вешается:
+  кандидаты в граф не входят.
+- **R3 — контракт `fk_candidate_evidence` v1.** Отдельный от `ci_report`: у
+  кандидата нет версии ребра; проверки фиксированного порядка — типы ключа
+  (статика снимка), value-overlap, join-probe; наружу только агрегаты, без
+  значений ключей и PII. Evidence не активирует ребро и не меняет `status`.
+- **R4 — общий измеряющий шаг.** `PgEdgeCiProbe.measure_candidate` на том же
+  адаптере (не синтетический `EdgeDefinition`): общая преамбула транзакции
+  (`agent_ci_probe`, `REPEATABLE READ READ ONLY`, `statement_timeout`) и
+  bounded-count обеих таблиц **до** overlap; side/orphans/fan-out не измеряются —
+  ранжированию не нужны и удваивали бы стоимость.
+- **R5 — слои и лимиты.** Domain — VO evidence + чистая `rank_candidates`
+  (подтверждённые по доле overlap, затем error/unmeasured по `candidate_id`);
+  infrastructure — SQL; composition — runner; apps — флаг. Отдельный
+  `EDGE_CI_MAX_CANDIDATES_PER_RUN`; коды выхода: 0 (включая `failing` — нормальный
+  исход кандидата), 2 — error/сбой.
+- **R6 — политика подавления.** `ctrl_0012_source_suppressions`:
+  `agent_source_suppressions(ds_id, schema_name, table_name, column_name NULL =
+  таблица, kind IN (table_comment|column_comment), content_sha256 NOT NULL,
+  reason/decided_by/decided_at NOT NULL)`; уникальность — два partial index
+  (таблица/колонка). `content_sha256` — пин точного текста: смена комментария
+  источника возвращает fail-closed («подавляется конкретный комментарий, не
+  таблица»). Default — пустая политика, ничего не подавляет; грантов агентным
+  ролям нет; `action` не вводится (одно действие, KISS).
+- **R7 — путь и guard.** `PgSourceSnapshotReader` читает политику в той же
+  транзакции (аддитивное `SourceSnapshot.suppressions`) → фильтр
+  `_comment_lines_with_policy` в `snapshot_ddl_documents`; guard
+  `check_declared_references` **не меняется**. Кураторские описания и CHECK-
+  предикаты политика не покрывает. Аудит: поля политики + счётчик подавлений в
+  выводе `index-knowledge` (Tracer у индексатора нет). Коллизия имени колонки с
+  именем чужой таблицы — отдельно (BL-110), guard не ослабляется.
+
 ## 5. Последствия
 
 **Положительные:**
@@ -770,6 +821,11 @@ DDL-доки честно теряли точность (§4a.6 R1). Сесси�
 
 ## Трассировка
 
+- **v1.17 (2026-12-09):** §4a.14 — рулинги S90 (evidence очереди FK-кандидатов:
+  `ctrl_0011`, `--fk-candidates`, ранжирование; политика подавления комментариев:
+  `ctrl_0012`, `content_sha256`-пин, фильтр DDL-рендера; supersession §4a.6 R5);
+  ER v1.24 (evidence) / v1.25 (suppressions), ADR-006 §4.4 v1.19, security §2.1,
+  observability, onboarding §5/§6, RISKS R-S7; BL-105/101 закрыты, BL-099(3) → BL-110.
 - **v1.16 (2026-12-09):** §4a.13 — рулинги S89 (точность DDL-снимка: `type_modifier`/
   `is_identity`/`identity_generation`/`definition`, `ctrl_0009`, ревизия `v2:`,
   supersession §4a.6 R1 и §4a.4 R5); ER v1.23, model-card §3, security §2.1, RISKS;
