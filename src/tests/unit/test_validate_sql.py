@@ -601,8 +601,7 @@ class TestZeroEdgeSkeleton:
 
     def test_join_rejected_by_zero_edge_plan(self):
         result = _validate(
-            "SELECT COUNT(*) FROM orders o INNER JOIN customers c "
-            "ON o.customer_id = c.id LIMIT 10",
+            "SELECT COUNT(*) FROM orders o INNER JOIN customers c ON o.customer_id = c.id LIMIT 10",
             plan=self._PLAN,
         )
         assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
