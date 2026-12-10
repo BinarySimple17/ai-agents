@@ -25,11 +25,12 @@ state.permissions/graph_version в state, interrupt() — V4/S04, S08.
 """
 
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from text_to_sql_agent.application.ports.edge_proposal_store import (
     EdgeProposalError,
@@ -83,6 +84,11 @@ _MAX_CANDIDATE_TABLES = 6
 _K_PATHS_PER_PAIR = 3
 # Топ-5 кандидатов на ранжирование моделью (ADR-007 §4 матрица plan_joins)
 _MAX_RANK_CANDIDATES = 5
+# Few-shot ориентиры в промпте ранжирования (BL-109/S91): готовые решения
+# похожих вопросов удерживают модель от лишнего JOIN (q01). Кап — контекст и
+# стоимость: два примера по 500 символов.
+_FEW_SHOT_EXAMPLES_LIMIT = 2
+_FEW_SHOT_EXAMPLE_CHARS = 500
 # Ретраи M1 / резерв эскалации / роль попытки 3 — общие константы политики
 # (application/services/m1_policy.py; унификация при третьем потребителе — S10,
 # предсказано комментарием констант clarify S08)
@@ -102,37 +108,55 @@ _RANKING_ROLE_START: Role = "cheap"
 # свободный JSON-текст (отвергнутый вариант B ADR-008); pydantic ниже —
 # валидация СУЩНОСТИ выхода, формат гарантирует механизм тула.
 _RANK_TOOL_NAME = "rank_paths"
-_RANK_TOOL_SPEC: dict[str, Any] = {
-    "type": "function",
-    "function": {
-        "name": _RANK_TOOL_NAME,
-        "description": (
-            "Ранжирование кандидатов путей джойна по релевантности вопросу. "
-            "Пути построены кодом — джойны выдумывать нельзя, ранжируйте только "
-            "существующие индексы."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "ranking": {
-                    "type": "array",
-                    "items": {"type": "integer"},
-                    "minItems": 1,
-                    "description": "Индексы кандидатов в порядке убывания релевантности",
+
+
+def _rank_tool_spec(table_options: Sequence[str]) -> dict[str, Any]:
+    """Тул ранжирования; `single_table` — обязательное поле с enum кандидатов.
+
+    C1 ревью S91: малые модели заполняют только обязательные поля, и
+    необязательный `single_table` молча терялся. Пустая строка = нужен JOIN.
+    Enum — только таблицы код-построенных путей: выдуманная таблица невозможна.
+    """
+    return {
+        "type": "function",
+        "function": {
+            "name": _RANK_TOOL_NAME,
+            "description": (
+                "Ранжирование кандидатов путей джойна по релевантности вопросу. "
+                "Пути построены кодом — джойны выдумывать нельзя, ранжируйте только "
+                "существующие индексы."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ranking": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "minItems": 1,
+                        "description": "Индексы кандидатов в порядке убывания релевантности",
+                    },
+                    "ambiguous": {
+                        "type": "boolean",
+                        "description": "true, если кандидаты равнозначны и нужен уточняющий вопрос",
+                    },
+                    "clarifying_question": {
+                        "type": "string",
+                        "description": "Один уточняющий вопрос пользователю (при ambiguous=true)",
+                    },
+                    "single_table": {
+                        "type": "string",
+                        "enum": ["", *sorted(set(table_options))],
+                        "description": (
+                            "Если вопросу достаточно одной таблицы и JOIN не нужен — имя "
+                            "этой таблицы из списка кандидатов. Пустая строка — нужен JOIN."
+                        ),
+                    },
                 },
-                "ambiguous": {
-                    "type": "boolean",
-                    "description": "true, если кандидаты равнозначны и нужен уточняющий вопрос",
-                },
-                "clarifying_question": {
-                    "type": "string",
-                    "description": "Один уточняющий вопрос пользователю (при ambiguous=true)",
-                },
+                "required": ["ranking", "single_table"],
             },
-            "required": ["ranking"],
         },
-    },
-}
+    }
+
 
 _RANKING_SYSTEM_PROMPT = (
     "Ты — планировщик SQL-джойнов в аналитическом агенте. Тебе дают вопрос пользователя "
@@ -141,8 +165,47 @@ _RANKING_SYSTEM_PROMPT = (
     "ребра). Вызови тул rank_paths ровно один раз: ranking — индексы кандидатов в порядке "
     "убывания релевантности вопросу (учитывай meaning/intent_tags/usage_notes и то, какие "
     "сущности упомянуты в вопросе). Если кандидаты равнозначны для вопроса — поставь "
-    "ambiguous=true и предложи один уточняющий вопрос. Не выдумывай пути и джойны."
+    "ambiguous=true и предложи один уточняющий вопрос. Если вопросу достаточно одной "
+    "таблицы (второй сущности для соединения нет) — укажи single_table: имя таблицы из "
+    "списка кандидатов; если JOIN нужен — пустая строка. Вопрос, который считает или "
+    "усредняет один показатель одной сущности без разбивки и без атрибутов второй "
+    "таблицы, отвечается одной таблицей: JOIN добавляет только потери и дубли строк. "
+    "Название сущности в вопросе («премия сотрудника», «выручка по заказам») само по "
+    "себе не делает её атрибутом второй таблицы: если показатель хранится в одной "
+    "таблице, JOIN не нужен. Но если вопрос просит разбивку по атрибуту другой "
+    "таблицы («по отделам», «по категориям», «по каналам») — нужен JOIN, "
+    "single_table пустая. Таблицу выбирай по показателю, а не по сущности-фильтру: "
+    "количество/сумма позиций — `order_items`, премия — `bonuses`, заказ — `orders`, "
+    "выручка/сумма заказа — `orders`. "
+    "Если среди примеров есть решение без JOIN — предпочитай single_table. "
+    "Не выдумывай пути и джойны."
 )
+
+# Реляционные маркеры вопроса (BL-109/S91): разбивка по атрибуту другой
+# таблицы, отрицание (anti-join), фильтр по категории, топ-N требуют JOIN.
+# Это КОД-veto на single_table — консервативная страховка (JOIN — дефолт), а не
+# планирование: путь/ребро по-прежнему выбирает модель, вето лишь не даёт
+# свести многосущностный вопрос к одной таблице и выдать неверную цифру.
+_RELATIONAL_CUES = ("топ-", "не получил", "категори")
+# Разбивка «по <сущность/атрибут другой таблицы>» — общий маркер, без перечня
+# имён. Исключение — фильтр той же таблицы («по оплаченным заказам»), но только
+# для конкретного вхождения «по»: если в вопросе есть ещё одна разбивка
+# («по странам … по оплаченным заказам»), она по-прежнему требует JOIN.
+# «(?:^|\s)» ловит и начало предложения, и перенос/табуляцию, не только пробел.
+_BREAKDOWN_CUE = re.compile(r"(?:^|\s)по\s+")
+_SAME_TABLE_FILTER_PREFIXES = ("оплаченн",)
+
+
+def _has_relational_cue(question: str) -> bool:
+    """Вопрос требует связи/группировки по другой сущности — single_table нельзя."""
+    normalized = question.casefold()
+    if any(cue in normalized for cue in _RELATIONAL_CUES):
+        return True
+    return any(
+        not normalized.startswith(_SAME_TABLE_FILTER_PREFIXES, match.end())
+        for match in _BREAKDOWN_CUE.finditer(normalized)
+    )
+
 
 # Честный отказ/уточнение — шаблоны кода, не выдумка модели (Task 3: исчерпание →
 # fail с уточняющим вопросом, НЕ выдуманный план). Тексты — бизнес-уровня:
@@ -212,6 +275,35 @@ class PathRanking(BaseModel):
     ranking: list[int] = Field(min_length=1)
     ambiguous: bool = False
     clarifying_question: str | None = None
+    # Однотабличный исход (BL-109/S91, F2): модель выбирает таблицу, план строит
+    # код; пустая строка (обязательное поле тула) означает «нужен JOIN».
+    single_table: str | None = None
+
+    @field_validator("single_table", mode="before")
+    @classmethod
+    def _empty_single_table_as_none(cls, value: Any) -> Any:
+        return value or None
+
+
+def _failed_plan_is_single_table(retry_context: Mapping[str, Any] | None) -> bool:
+    """Провалившийся план был zero-edge (BL-109/S91, F6)?
+
+    Однотабличная гипотеза уже проверена и не дала данных — повторять её нельзя;
+    ветка обязана выйти в многотабличный путь или честный отказ.
+    """
+    if not retry_context:
+        return False
+    failed = retry_context.get("failed_plan")
+    if not isinstance(failed, Mapping):
+        return False
+    edges = failed.get("edges")
+    tables = failed.get("tables")
+    return (
+        isinstance(edges, (list, tuple))
+        and not edges
+        and isinstance(tables, (list, tuple))
+        and len(tables) == 1
+    )
 
 
 def _failed_rel_ids(retry_context: Mapping[str, Any] | None) -> frozenset[str]:
@@ -291,9 +383,15 @@ class PlanJoinsService:
 
         candidate_tables = self._candidate_tables(documents, allowed)
         hit_edge_ids = self._hit_edge_ids(documents)
+        # Якоря вопроса (BL-109/S91, F2): table_name не-noise хитов, БЕЗ концов
+        # hit-рёбер. Подсказка модели в промпте и база uncovered для zero-edge
+        # плана; вызов модели не гейтится (C1 ревью: путь ≥2 таблиц).
+        question_anchors = self._question_anchors(documents, allowed)
         if len(candidate_tables) < 2:
-            # Джойн строится минимум из двух таблиц; retrieval не дал контекста —
-            # спрашиваем пользователя (уточнение контентом узла, не interrupt)
+            # Консервативно (ADR-006 §4): одного якоря без пути недостаточно для
+            # PLAN — вопрос мог называть сущность, для которой нужен джойн, но
+            # retrieval не дал второй таблицы. Честное уточнение, не угаданная
+            # цифра (zero-edge здесь был бы код-решением о семантике).
             return PlanJoinsResult(
                 outcome=PlanOutcome.CLARIFY,
                 clarifying_question=(
@@ -409,18 +507,53 @@ class PlanJoinsService:
 
         winner = candidates[0]
         llm_calls = 0
-        if len(candidates) > 1:
-            verdict, ranking, llm_calls = self._rank_by_llm(
-                question, candidates, sem_by_rel, replan_hint=_replan_hint(retry_context)
-            )
-            if verdict is not None:  # FAIL — честный исход без плана (llm_calls внутри)
-                return verdict
+        single_table: str | None = None
+        # Модель спрашиваем всегда, когда есть кандидат: JoinPath по построению —
+        # ≥2 таблиц, поэтому однотабличный исход (zero-edge) достижим ТОЛЬКО её
+        # выбором (BL-109/S91, C1 ревью). Путь даже из «якорей» может быть лишним
+        # JOIN (q12/q17/q21): экономия одного cheap-вызова не стоит P1-цифры.
+        failed_single_table = _failed_plan_is_single_table(retry_context)
+        verdict, ranking, llm_calls = self._rank_by_llm(
+            question,
+            candidates,
+            sem_by_rel,
+            replan_hint=_replan_hint(retry_context),
+            anchors=question_anchors,
+            examples=self._few_shot_examples(documents),
+            failed_single_table=failed_single_table,
+        )
+        if verdict is not None:  # FAIL — честный исход без плана (llm_calls внутри)
+            return verdict
+        single_table_candidate = (
+            ranking.single_table
+            if not failed_single_table and not _has_relational_cue(question)
+            else None
+        )
+        if single_table_candidate:
+            # Модель выбрала одну таблицу — семантика вопроса, код строит план.
+            # Таблица должна быть среди кандидатов плана (доки + таблицы путей):
+            # мост q20 (order_items) законен, выдуманная таблица — нет (I1 ревью).
+            if ranking.ambiguous:
+                return self._fail(
+                    "ранжирование вернуло и single_table, и ambiguous — "
+                    "противоречивый выход модели",
+                    llm_calls=llm_calls,
+                )
+            plan_tables = set(candidate_tables).union(*(set(path.tables) for path in candidates))
+            if ranking.single_table not in plan_tables:
+                return self._fail(
+                    f"ранжирование выбрало таблицу вне кандидатов плана: {ranking.single_table!r}",
+                    llm_calls=llm_calls,
+                )
+            single_table = ranking.single_table
+        else:
             # Тай-брейк — только среди одинаково покрывающих: разные покрытия
             # не равнозначны, это решает код, а не вес рёбер (Q3 S60).
-            tie = self._coverage(candidates[0], anchors) == self._coverage(
-                candidates[1], anchors
-            ) and (
-                abs(candidates[0].total_weight - candidates[1].total_weight) <= _WEIGHT_TIE_EPSILON
+            tie = (
+                len(candidates) > 1
+                and self._coverage(candidates[0], anchors) == self._coverage(candidates[1], anchors)
+                and abs(candidates[0].total_weight - candidates[1].total_weight)
+                <= _WEIGHT_TIE_EPSILON
             )
             if ranking.ambiguous or tie:
                 chains = " / ".join(
@@ -444,18 +577,24 @@ class PlanJoinsService:
             # Победитель — лучший по покрытию среди ранжированных моделью:
             # модель выбирает смысл связи, покрытие сущностей держит код.
             winner = self._ranked_winner(candidates, ranking, anchors)
-        # Один кандидат: ранжировать нечего — вызов шлюза не тратим (экономия
-        # бюджета; модель подключается там, где есть выбор)
 
         try:
-            plan = self._build_plan(winner, sem_by_rel, graph_version)
+            if single_table is not None:
+                plan = self._build_single_table_plan(single_table, graph_version)
+            else:
+                plan = self._build_plan(winner, sem_by_rel, graph_version)
         except ValueError as exc:
             # Дрейф граф↔реестр (направление ≠ left/right) или брак сборки —
             # типизированный честный FAIL, не сырой вылет (ревью I3)
             return self._fail(f"сборка плана не удалась: {exc}")
-        # Непокрытые якоря (F2 S60): молчаливая потеря сущности дала бы неверную
-        # цифру (ADR-003:95) — раскрываем допущением в ответе (usage_notes).
-        uncovered = sorted(anchors.difference(winner.tables))
+        # Непокрытые якоря вопроса (S60): молчаливая потеря сущности дала бы
+        # неверную цифру (ADR-003:95) — раскрываем допущением в ответе
+        # (usage_notes). Для zero-edge плана база — якоря вопроса (без концов
+        # hit-рёбер, иначе однотабличный план получал бы ложное «неполный»);
+        # для многотабличного — coverage-якоря S60 (концы hit-рёбер включены —
+        # страховка от потери сущности сохранена, I2 ревью).
+        uncovered_basis = question_anchors if not plan.edges else anchors
+        uncovered = sorted(uncovered_basis.difference(plan.tables))
         if uncovered:
             extra = ["Не все сущности вопроса вошли в план расчёта — результат может быть неполным"]
             plan = plan.model_copy(
@@ -475,7 +614,7 @@ class PlanJoinsService:
             candidate_tables=candidate_tables,
             hit_edge_ids=hit_edge_ids,
             coverage_anchors=sorted(anchors),
-            covered_anchors=self._coverage(winner, anchors),
+            covered_anchors=len(anchors.intersection(plan.tables)),
             llm_calls=llm_calls,
         )
 
@@ -520,6 +659,39 @@ class PlanJoinsService:
         )
 
     @staticmethod
+    def _question_anchors(
+        documents: Sequence[KnowledgeDocument], allowed: set[str]
+    ) -> frozenset[str]:
+        """Якоря вопроса: table_name не-noise хитов ∩ права (канон ADR-006 §4).
+
+        Концы hit-рёбер — мосты покрытия (`_coverage_anchors`), не якоря вопроса:
+        иначе relationship-док orders↔order_items делает order_items якорем и
+        требует JOIN на single-table вопросе (BL-109/S91).
+        """
+        return frozenset(
+            doc.table_name
+            for doc in documents
+            if doc.doc_kind is not DocKind.NOISE
+            and doc.table_name is not None
+            and doc.table_name in allowed
+        )
+
+    @staticmethod
+    def _few_shot_examples(documents: Sequence[KnowledgeDocument]) -> tuple[str, ...]:
+        """Готовые SQL похожих вопросов из retrieval — ориентир для single_table.
+
+        Модель видит пример без JOIN (например, «сколько всего заказов» →
+        `COUNT(*) FROM orders`) и реже тянет лишний путь. Только FEW_SHOT-доки:
+        relationship/glossary — семантика, не решения (BL-109/S91).
+        """
+        examples = [
+            doc.content[:_FEW_SHOT_EXAMPLE_CHARS]
+            for doc in documents
+            if doc.doc_kind is DocKind.FEW_SHOT and doc.content
+        ]
+        return tuple(examples[:_FEW_SHOT_EXAMPLES_LIMIT])
+
+    @staticmethod
     def _coverage_anchors(
         documents: Sequence[KnowledgeDocument],
         paths_by_rel_ids: Mapping[tuple[str, ...], JoinPath],
@@ -532,13 +704,7 @@ class PlanJoinsService:
         требовал бы таблицы, о которых вопрос не говорил, и «минимальный план»
         перестал бы работать. Шумовой корпус — дистрактор, не знание.
         """
-        anchors = {
-            doc.table_name
-            for doc in documents
-            if doc.doc_kind is not DocKind.NOISE
-            and doc.table_name is not None
-            and doc.table_name in allowed
-        }
+        anchors = set(PlanJoinsService._question_anchors(documents, allowed))
         hit = set(hit_edge_ids)
         for path in paths_by_rel_ids.values():
             for edge in path.edges:
@@ -604,6 +770,9 @@ class PlanJoinsService:
         sem_by_rel: dict[str, EdgeSemantics],
         *,
         replan_hint: str | None = None,
+        anchors: frozenset[str] = frozenset(),
+        examples: Sequence[str] = (),
+        failed_single_table: bool = False,
     ) -> tuple[PlanJoinsResult | None, PathRanking | None, int]:
         """Ранжирование моделью с ретраями M1 (Task 3).
 
@@ -615,6 +784,7 @@ class PlanJoinsService:
         S10: PlanJoinsResult.llm_calls).
         """
         payload = self._ranking_payload(candidates, sem_by_rel)
+        table_options = sorted({table for path in candidates for table in path.tables})
         error_text: str | None = None
         last_output: str | None = None
         role: Role = _RANKING_ROLE_START
@@ -637,10 +807,18 @@ class PlanJoinsService:
                     )
                 role = ROLE_UP[role]
             messages = self._ranking_messages(
-                question, payload, error_text, last_output, replan_hint=replan_hint
+                question,
+                payload,
+                error_text,
+                last_output,
+                replan_hint=replan_hint,
+                anchors=sorted(anchors),
+                examples=examples,
+                failed_single_table=failed_single_table,
             )
             try:
-                response = self._llm.complete(role, messages, tools=[_RANK_TOOL_SPEC])
+                tool_spec = _rank_tool_spec(table_options)
+                response = self._llm.complete(role, messages, tools=[tool_spec])
             except BudgetExceededError as exc:
                 # ₽-кап сработал ДО вызова (S03-адаптер): вызов не засчитывается
                 # (note canon-check S63), отказ — типизированный budget_stop
@@ -721,9 +899,28 @@ class PlanJoinsService:
         last_output: str | None,
         *,
         replan_hint: str | None = None,
+        anchors: Sequence[str] = (),
+        examples: Sequence[str] = (),
+        failed_single_table: bool = False,
     ) -> list[dict[str, str]]:
         """M1-контекст ретрая: последний выход + текст ошибки, не цепочка попыток (D-016)."""
         content = f"Вопрос: {question}\n\n"
+        if anchors:
+            content += (
+                "Якоря вопроса (таблицы, упомянутые/найденные retrieval; "
+                f"однотабличный план допустим по одному из них): {list(anchors)}\n\n"
+            )
+        if failed_single_table:
+            # F6: zero-edge план уже провалился — single_table не повторяем,
+            # иначе модель тратит выход впустую и ранжирует вслепую.
+            content += (
+                "Однотабличный вариант уже пробовали — он не дал нужных данных; "
+                "выбери путь с JOIN.\n\n"
+            )
+        if examples:
+            content += "Похожие решённые вопросы (few-shot, ориентир):\n"
+            content += "\n\n".join(examples)
+            content += "\n\n"
         if replan_hint:
             # Перепланирование (S34): планёр получает факты провала — подсказка
             # диагностики (имена из мира пользователя — S9-инвариант diagnose)
@@ -732,6 +929,13 @@ class PlanJoinsService:
                 f"нужных данных. {replan_hint}\n\n"
             )
         content += f"Кандидаты путей (JSON):\n{json.dumps(payload, ensure_ascii=False, indent=2)}"
+        # Императив в конце (recency): малые модели иначе заполняют только
+        # обязательный ranking и молча тянут JOIN (C1 ревью S91).
+        content += (
+            "\n\nЕсли вопрос не просит разбивку по атрибуту другой таблицы и соединение "
+            "не нужно — single_table = имя одной таблицы из кандидатов; если просит "
+            "разбивку (по отделам/категориям/каналам) — single_table = пустая строка."
+        )
         messages = [
             {"role": "system", "content": _RANKING_SYSTEM_PROMPT},
             {"role": "user", "content": content},
@@ -809,6 +1013,11 @@ class PlanJoinsService:
             clarifying_question=question_text,
             candidate_tables=candidate_tables,
         )
+
+    @staticmethod
+    def _build_single_table_plan(table: str, graph_version: int) -> JoinPlan:
+        """Zero-edge план однотабличного исхода (BL-109/S91, рулинг F1)."""
+        return JoinPlan(tables=[table], edges=[], graph_version=graph_version)
 
     @staticmethod
     def _build_plan(

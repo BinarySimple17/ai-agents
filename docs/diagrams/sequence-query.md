@@ -48,8 +48,8 @@ sequenceDiagram
     PJ->>DB: retrieval: DDL, глоссарий, usage_notes (фильтр scope)
     PJ->>NEO: find_join_paths: k взвешенных путей по снапшоту реестра<br/>(active-рёбра, фильтр intent_tags/temporal· graph_version — ADR-006 §4.3)
     PJ->>PJ: Reason: покрытие якорей — код-фильтр пре-ранка,<br/>ранжирование топ-5 — ребро «заказ атрибутирован кампании»· JoinPlan: 4 таблицы<br/>→ T1 срабатывает (код, ≥ 4 таблиц· декомпозиция — целевая)
-    PJ->>SK: JoinPlan (edge_id рёбер)
-    SK->>SK: JOIN-скелет от кода: ключи, тип,<br/>mandatory_predicates → skeleton_hash
+    PJ->>SK: JoinPlan (edge_id рёбер; однотабличный вопрос — zero-edge: single_table среди якорей)
+    SK->>SK: JOIN-скелет от кода: ключи, тип,<br/>mandatory_predicates → skeleton_hash<br/>(zero-edge план — FROM без JOIN)
     SK->>PQ: скелет (T1 — декомпозиция)
     PQ->>PQ: Reason: как разбить на простые шаги<br/>(retry по M1 при невалидном плане)
     PQ-->>V: QueryPlan s1→s2→s3 (инварианты — код:<br/>≤ 4 шагов, ≤ 3 таблиц, топология, whitelist key-колонок)

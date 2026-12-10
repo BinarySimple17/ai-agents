@@ -14,7 +14,7 @@
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # JoinPlan ≤ 4 таблиц (hw-01 §3.4: план джойна — верхняя граница сложности вопроса;
 # больше — задача декомпозиции plan_query, не джойн-план).
@@ -67,11 +67,28 @@ class JoinPlan(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    tables: list[str] = Field(min_length=2, max_length=MAX_JOIN_PLAN_TABLES)
-    edges: list[JoinPlanEdge] = Field(min_length=1)
+    tables: list[str] = Field(min_length=1, max_length=MAX_JOIN_PLAN_TABLES)
+    edges: list[JoinPlanEdge] = Field(default_factory=list)
     graph_version: int = Field(ge=0)
     assumptions: list[str] = Field(default_factory=list)
     mandatory_predicates: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _single_table_invariant(self) -> "JoinPlan":
+        """Однотабличный план — zero-edge (BL-109/S91, рулинг F1).
+
+        Одна таблица — законный план без рёбер (single-table вопрос); несколько
+        таблиц без рёбер — дефект сборки (таблицы не связаны). Связность/ACL
+        рёбер проверяет `validate_join_plan` кодом, здесь — структурный инвариант.
+        """
+        if len(self.tables) == 1 and self.edges:
+            raise ValueError(
+                "план из одной таблицы не может иметь рёбер — "
+                "однотабличный исход описывается zero-edge планом"
+            )
+        if len(self.tables) > 1 and not self.edges:
+            raise ValueError("план из нескольких таблиц требует минимум одного ребра")
+        return self
 
 
 def plan_rel_ids(plan: Mapping[str, Any] | None) -> frozenset[str]:
@@ -140,6 +157,16 @@ def validate_join_plan(
             "на этой стадии не поддерживается"
         )
 
+    if len(plan.tables) == 1 and plan.edges:
+        issues.append(
+            "план из одной таблицы содержит рёбра — однотабличный исход "
+            "описывается zero-edge планом"
+        )
+    if len(plan.tables) > 1 and not plan.edges:
+        issues.append(
+            f"план из {len(plan.tables)} таблиц не содержит рёбер — таблицы не связаны; "
+            "однотабличный исход описывается планом из одной таблицы без рёбер"
+        )
     edge_tables: set[str] = set()
     for edge in plan.edges:
         edge_tables.update((edge.from_table, edge.to_table))
@@ -148,9 +175,12 @@ def validate_join_plan(
                 f"ребро {edge.rel_id} ({edge.from_table}→{edge.to_table}) — выдуманный "
                 "джойн: его нет среди активных рёбер снапшота реестра"
             )
-    dangling = sorted(set(plan.tables) - edge_tables)
-    if dangling:
-        issues.append(f"таблицы {dangling} заявлены в плане, но не задействованы ни в одном ребре")
+    if plan.edges:
+        dangling = sorted(set(plan.tables) - edge_tables)
+        if dangling:
+            issues.append(
+                f"таблицы {dangling} заявлены в плане, но не задействованы ни в одном ребре"
+            )
     phantom = sorted(edge_tables - set(plan.tables))
     if phantom:
         issues.append(f"рёбра ссылаются на таблицы вне списка плана: {phantom}")
