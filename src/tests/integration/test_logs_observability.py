@@ -8,7 +8,8 @@
 
 Проверяется контракт acceptance:
 - datasource Loki здоров, retention 14 дней и compactor включены;
-- stream-метки низкой кардинальности (project/service/container + allowlist);
+- stream-метки низкой кардинальности (project/service/container + allowlist;
+  внутренние ярлыки Loki — вне проверки);
 - строки доступны по проекту, каждый запущенный контейнер виден как сервис;
 - JSON-логи разбираются по полям level/event/trace_id (trace_id — 32 hex, тот же
   формат открывает трейс в Jaeger через derived field). Строка для проверки
@@ -50,6 +51,13 @@ _HEX32 = re.compile(r"^[0-9a-f]{32}$")
 # ключ обратной корреляции Jaeger → логи (tracesToLogsV2).
 _REQUIRED_LABELS = {"project", "service", "container", "service_name"}
 _ALLOWED_LABELS = _REQUIRED_LABELS | {"__name__", "filename", "job"}
+# Внутренние ярлыки Loki — не метки клиента: automatic stream sharding
+# (limits.shard_streams, включён в 3.3) добавляет `__stream_shard__` потоку,
+# превысившему desired_rate; стартовая вспышка логов Postgres пробивает порог
+# на секунды, а ярлык виден в /labels ещё ~6 ч (окно по умолчанию) — закрытый
+# allowlist без этого исключения даёт ложный красный `make check` после старта
+# стенда. grafana.com/docs/loki/latest/operations/automatic-stream-sharding
+_LOKI_INTERNAL_LABELS = {"__stream_shard__"}
 _APP_SERVICES = {"agent-api", "auth", "frontend"}
 _TRACE_SERVICE = "agent-api"
 _MIN_CONTAINERS = 10
@@ -200,7 +208,10 @@ def test_stream_labels_are_low_cardinality(settings: Any, auth: tuple[str, str])
     assert response.status_code == _HTTP_OK, response.text
     labels = set(response.json()["data"])
     assert _REQUIRED_LABELS <= labels, labels
-    assert labels <= _ALLOWED_LABELS, f"высококардинальные метки: {labels - _ALLOWED_LABELS}"
+    client_labels = labels - _LOKI_INTERNAL_LABELS
+    assert client_labels <= _ALLOWED_LABELS, (
+        f"высококардинальные метки: {client_labels - _ALLOWED_LABELS}"
+    )
 
 
 def test_every_running_container_is_a_service(settings: Any, auth: tuple[str, str]) -> None:
