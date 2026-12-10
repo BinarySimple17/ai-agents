@@ -755,6 +755,13 @@ def test_relational_cue_matches_and_misses() -> None:
     assert not _has_relational_cue("Сколько всего заказов в базе?")
     assert not _has_relational_cue("Какова средняя премия сотрудника?")
     assert not _has_relational_cue("Какова суммарная выручка по оплаченным заказам?")
+    # Исключение «по оплаченным» — только на своё вхождение: другая разбивка
+    # в том же вопросе по-прежнему даёт veto (регресс scoped-ревью S91).
+    assert _has_relational_cue("Выручка по странам клиентов по оплаченным заказам")
+    assert _has_relational_cue("Выручка по оплаченным заказам по каналам продаж")
+    # «по» в начале предложения/после переноса — тот же маркер разбивки.
+    assert _has_relational_cue("По каким странам больше всего клиентов?")
+    assert _has_relational_cue("Выручка:\nпо каналам продаж")
     assert _has_relational_cue("Сколько категорий товаров в базе?")
 
 

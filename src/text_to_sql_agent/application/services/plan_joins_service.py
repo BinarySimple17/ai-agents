@@ -25,6 +25,7 @@ state.permissions/graph_version в state, interrupt() — V4/S04, S08.
 """
 
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from enum import StrEnum
 from typing import Any
@@ -187,10 +188,12 @@ _RANKING_SYSTEM_PROMPT = (
 # свести многосущностный вопрос к одной таблице и выдать неверную цифру.
 _RELATIONAL_CUES = ("топ-", "не получил", "категори")
 # Разбивка «по <сущность/атрибут другой таблицы>» — общий маркер, без перечня
-# имён. Исключение — фильтр той же таблицы («по оплаченным заказам»), он
-# однотабличный по смыслу.
-_BREAKDOWN_CUE = " по "
-_SAME_TABLE_FILTERS = ("по оплаченным",)
+# имён. Исключение — фильтр той же таблицы («по оплаченным заказам»), но только
+# для конкретного вхождения «по»: если в вопросе есть ещё одна разбивка
+# («по странам … по оплаченным заказам»), она по-прежнему требует JOIN.
+# «(?:^|\s)» ловит и начало предложения, и перенос/табуляцию, не только пробел.
+_BREAKDOWN_CUE = re.compile(r"(?:^|\s)по\s+")
+_SAME_TABLE_FILTER_PREFIXES = ("оплаченн",)
 
 
 def _has_relational_cue(question: str) -> bool:
@@ -198,8 +201,9 @@ def _has_relational_cue(question: str) -> bool:
     normalized = question.casefold()
     if any(cue in normalized for cue in _RELATIONAL_CUES):
         return True
-    return _BREAKDOWN_CUE in normalized and not any(
-        same_table in normalized for same_table in _SAME_TABLE_FILTERS
+    return any(
+        not normalized.startswith(_SAME_TABLE_FILTER_PREFIXES, match.end())
+        for match in _BREAKDOWN_CUE.finditer(normalized)
     )
 
 
