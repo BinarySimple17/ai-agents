@@ -1,6 +1,6 @@
 # V6 — план: BL-109 (дрейф планировщика) + ReAct-профиль агента (Reason → Act → Observe)
 
-- **Статус:** ревизия 3 (2026-12-10) — ревью архитектора учтено, решения владельца по §7 приняты (2026-12-10): план готов к старту с S91; ADR-014 — до S92
+- **Статус:** ревизия 4 (2026-12-10) — ревью архитектора учтено, решения владельца по §7 приняты (2026-12-10): план готов к старту с S91; ADR-014 — до S92. **S91 ✅ закрыта 2026-12-10** (BL-109, feat-041 `passing`, eval v5, baseline перепинен); дальше — S92 Toolbox
 - **Дата:** 2026-12-10
 - **Владелец:** пользователь (решения), агент (исполнение)
 - **Веха:** V6 (выпускная); ветка — по решению §7-9 (до реинтеграции `feature/db-separate` → `milestone/mvp`: от `feature/db-separate`, после — от `milestone/mvp`)
@@ -86,7 +86,7 @@ resolve_access → clarify? → plan_joins → build_skeleton
 | Этап | Сессии | Содержание | Зависит от | Оценка |
 |---|---|---|---|---|
 | **P. Подготовка** | — | Решения §7, ADR-014, выбор ветки | — | 0,3–0,5 |
-| **0. BL-109** | S91 | Дрейф планировщика, регресс, eval-after, перепин baseline; `feat-041` закрывает | P | 1 |
+| **0. BL-109** | S91 | Дрейф планировщика, регресс, eval-after, перепин baseline; `feat-041` закрывает. **✅ S91 закрыта 2026-12-10** | P | 1 |
 | **1. Toolbox** | S92 | Порт `Toolbox`; `search_knowledge`, `inspect_schema`, `submit_sql`; SOP; трейс/метрики тулов; `feat-042` начинается | P, 0 | 1,5 |
 | **2. Цикл** | S93–S94 | Узлы `reason`/`act`, state, капы, врезка после `build_skeleton`, маршрут `diagnose_error → reason`, тесты; `feat-042` остаётся active | 1 | 3 |
 | **3. A/B и канон** | S95 | A/B, метрики, ADR-014/канон/диаграммы, закрытие `feat-042` | 2 | 1,5 |
@@ -98,7 +98,7 @@ resolve_access → clarify? → plan_joins → build_skeleton
 
 | Сессия | Что делаем | Канон / гейт | Оценка |
 |---|---|---|---|
-| S91 | BL-109: диагностический снимок «до» и падающий регресс; **zero-edge `JoinPlan`** (1 таблица, 0 рёбер) в domain + однотабличный `Skeleton`; planner: модель выбирает `single_table` в `rank_paths` при любом кандидате (обязательное поле, пустая строка = JOIN), план строит код; <2 таблиц — консервативное уточнение; семантика перепланирования; 8 single-table кейсов; eval-after и перепин baseline | ARCH-GATE (canon-check S91, F1–F8); `make check` + `check-topologies`; многотабличный инвариант рёбер | 1 |
+| S91 | ✅ **Закрыта 2026-12-10.** BL-109: диагностический снимок «до» и падающий регресс; **zero-edge `JoinPlan`** (1 таблица, 0 рёбер) в domain + однотабличный `Skeleton`; planner: модель выбирает `single_table` в `rank_paths` при любом кандидате (обязательное поле, пустая строка = JOIN), план строит код; <2 таблиц — консервативное уточнение; семантика перепланирования; 8 single-table кейсов; eval-after и перепин baseline (fixed q01/q12/q21, broken = [], unanswered 0.2759) | ARCH-GATE (canon-check S91, F1–F8); `make check` + `check-topologies`; многотабличный инвариант в структурном виде | 1 |
 | S92 | `application/ports/toolbox.py` (`specs()`, `run(call) -> ToolResult`); адаптеры: `search_knowledge` (vector+graph), `inspect_schema` (`columns_catalog` из снимка + reconciliation), `submit_sql` (pydantic-схема); ошибки типизированы, текст безопасен; `docs/tools.md` | Слои: порт — application, адаптеры — infrastructure, сборка — composition; ADR-014 принят | 1,5 |
 | S93 | Узлы `reason_node`/`act_node`: `llm.complete(role, messages, tools=...)`, `ToolCall` → observation; state-поля `react_messages`, `react_rounds`, `pending_tool_calls`, `submitted`, `react_exit_reason`; `MAX_ROUNDS` из остатка капа; обрезка observation; scripted-траектории | ARCH-GATE; капы на рёбрах; нет `Command(goto)`/prebuilt | 2 |
 | S94 | Врезка в граф: `build_skeleton → reason`, `act → reason`, `reason → submit_sql`, `submit_sql → validate_sql`; `diagnose_error → reason` только по SQL-ошибке; `AGENT_MODE` fallback; ACL-deny → `degrade`; property-тест «нет SQL мимо валидатора»; resume/checkpointer | Граф — только рёбра; `make check-topologies` | 1 |
