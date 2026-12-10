@@ -586,6 +586,27 @@ class TestNestedTraversal:
         assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
 
 
+class TestZeroEdgeSkeleton:
+    """BL-109/S91: zero-edge план однотабличного вопроса — пустой эталон рёбер.
+
+    F1: план из одной таблицы законен; любой JOIN в SQL отвергается (SQL не
+    пишется без JoinPlan), «таблицы ⊆ план» держит одну таблицу.
+    """
+
+    _PLAN = JoinPlan(tables=["orders"], edges=[], graph_version=1)
+
+    def test_single_table_select_without_join_ok(self):
+        result = _validate("SELECT COUNT(*) FROM orders LIMIT 10", plan=self._PLAN)
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_join_rejected_by_zero_edge_plan(self):
+        result = _validate(
+            "SELECT COUNT(*) FROM orders o INNER JOIN customers c ON o.customer_id = c.id LIMIT 10",
+            plan=self._PLAN,
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+
+
 class TestNestedBodyResidualPins:
     """BL-051(a) п.3 — регрессионные тесты правила «таблицы ⊆ план» (S39).
 

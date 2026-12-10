@@ -44,7 +44,7 @@ class Skeleton(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    tables: tuple[str, ...] = Field(min_length=2)  # порядок FROM/JOIN (первая — FROM)
+    tables: tuple[str, ...] = Field(min_length=1)  # порядок FROM/JOIN (первая — FROM)
     from_table: str = Field(min_length=1)
     join_sections: tuple[str, ...]
     mandatory_predicates: tuple[str, ...] = Field(default_factory=())
@@ -64,6 +64,27 @@ def build_skeleton(plan: JoinPlan) -> Skeleton:
     без квалификации (``"mandt"``) — SAP-ключ, на ОБЕ таблицы ребра
     (ADR-006 §4.7: MANDT/языковой ключ фильтруют каждую сторону).
     """
+    if not plan.edges:
+        # Однотабличный план (BL-109/S91, рулинг F1): FROM — единственная
+        # таблица, JOIN-секций нет. Обязательные предикаты привязаны к рёбрам —
+        # при их наличии без рёбер это дрейф сборки, а не «пустой WHERE».
+        if len(plan.tables) != 1:
+            raise ValueError(
+                f"план без рёбер должен содержать ровно одну таблицу, получено "
+                f"{len(plan.tables)} — скелет не может быть построен"
+            )
+        if plan.mandatory_predicates:
+            raise ValueError(
+                "mandatory_predicates привязаны к рёбрам, а план не содержит рёбер — "
+                "план не является цепочкой джойнов (дрейф сборки плана)"
+            )
+        return Skeleton(
+            tables=tuple(plan.tables),
+            from_table=plan.tables[0],
+            join_sections=(),
+            mandatory_predicates=(),
+            skeleton_hash=skeleton_digest((), ()),
+        )
     if plan.edges[0].from_table != plan.tables[0]:
         raise ValueError(
             f"первая таблица плана {plan.tables[0]} не совпадает с началом первого "

@@ -1085,6 +1085,37 @@
           "repair": "Inspect candidate evidence and unchanged statuses; both topologies and the ordinary edge gate must stay green."
         }
       ]
+    },
+    {
+      "id": "feat-041",
+      "name": "Планировщик: дрейф якорей q01/q12/q21 (BL-109)",
+      "description": "BL-109 (P1; S86/S88; canon-check S91 F1–F8): однозначные single-table вопросы получают лишний JOIN и/или лишнюю колонку. Корень — доменный: однотабличного плана не существовало (`JoinPlan` ≥2 таблиц/≥1 ребро, `Skeleton` ≥2, `plan_joins` → CLARIFY). Фикс: zero-edge `JoinPlan` (1 таблица, 0 рёбер) под исходом PLAN; валидатор с пустым эталоном рёбер отвергает JOIN, «таблицы ⊆ план» держит одну таблицу. Однотабличность: модель в существующем `rank_paths` выбирает `single_table` (обязательное поле тула, enum таблиц кандидатов, пустая строка = JOIN) из таблиц код-построенных кандидатов; вызов — при любом кандидате; <2 таблиц — консервативное уточнение (ADR-006 §4). Вариант «генератор не добавляет колонку» снят (промпт/валидатор). Класс — 8 single-table кейсов (q01,q02,q04,q12,q15,q17,q20,q21), ожидания по каждому; снимок «до» и многотабличный инвариант «при непустом gold рёбра плана до = после». Канон F8 тем же коммитом. `hw-XX/**` не изменяются (D-037).",
+      "behavior": "Single-table вопрос, для которого модель выбрала `single_table` (обязательное поле тула), даёт zero-edge план (1 таблица, 0 рёбер) и `COUNT(*)` без JOIN (q01 gold 400); q12/q15/q21 — ровно одна колонка. Валидатор пропускает 1 таблицу/0 рёбер и отвергает любой JOIN; многотабличные планы и их рёбра не меняются; eval-after: новых broken — ∅, unanswered_rate ≤ baseline, ACL-leak = 0; перепин baseline отделён от фикса, старый пин S88 сохранён для diff.",
+      "verification": "make check-topologies",
+      "dependencies": [
+        "feat-009",
+        "feat-010"
+      ],
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «make check-topologies» exited 0 at 2026-12-10T03:22:14+03:00 (scripts/verify-feature.sh)",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run ruff format --check src && uv run lint-imports",
+          "repair": "Fix lint/format/import boundaries; re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "uv run pytest -q src/tests/unit -k \"join_plan or skeleton or plan_joins or generate_sql\" src/tests/unit/test_plan_joins.py src/tests/unit/test_generate_sql.py",
+          "repair": "Reproduce single-table class at unit level (zero-edge plan, 1 table, no JOIN); fix domain/planner; re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "make check && make check-topologies",
+          "repair": "Both topologies green; eval-after against S88 pin: 8 single-table expectations, multi-table edge invariant, no new broken, unanswered_rate <= baseline, ACL-leak = 0."
+        }
+      ]
     }
   ]
 }
