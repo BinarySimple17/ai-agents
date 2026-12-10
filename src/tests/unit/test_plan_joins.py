@@ -750,9 +750,11 @@ def test_relational_cue_matches_and_misses() -> None:
     словарь не претендует на полноту русской морфологии.
     """
     assert _has_relational_cue("Покажи выручку по странам клиентов")
+    assert _has_relational_cue("Покажи выручку по рекламным кампаниям")
     assert _has_relational_cue("Сколько сотрудников не получили премии?")
     assert not _has_relational_cue("Сколько всего заказов в базе?")
     assert not _has_relational_cue("Какова средняя премия сотрудника?")
+    assert not _has_relational_cue("Какова суммарная выручка по оплаченным заказам?")
     assert _has_relational_cue("Сколько категорий товаров в базе?")
 
 

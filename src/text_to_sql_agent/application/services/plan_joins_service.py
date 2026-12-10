@@ -174,7 +174,8 @@ _RANKING_SYSTEM_PROMPT = (
     "таблице, JOIN не нужен. Но если вопрос просит разбивку по атрибуту другой "
     "таблицы («по отделам», «по категориям», «по каналам») — нужен JOIN, "
     "single_table пустая. Таблицу выбирай по показателю, а не по сущности-фильтру: "
-    "количество/сумма позиций — `order_items`, премия — `bonuses`, заказ — `orders`. "
+    "количество/сумма позиций — `order_items`, премия — `bonuses`, заказ — `orders`, "
+    "выручка/сумма заказа — `orders`. "
     "Если среди примеров есть решение без JOIN — предпочитай single_table. "
     "Не выдумывай пути и джойны."
 )
@@ -184,21 +185,22 @@ _RANKING_SYSTEM_PROMPT = (
 # Это КОД-veto на single_table — консервативная страховка (JOIN — дефолт), а не
 # планирование: путь/ребро по-прежнему выбирает модель, вето лишь не даёт
 # свести многосущностный вопрос к одной таблице и выдать неверную цифру.
-_RELATIONAL_CUES = (
-    "топ-",
-    "не получил",
-    "категори",
-    "по отделам",
-    "по каналам",
-    "по странам",
-    "по клиент",
-)
+_RELATIONAL_CUES = ("топ-", "не получил", "категори")
+# Разбивка «по <сущность/атрибут другой таблицы>» — общий маркер, без перечня
+# имён. Исключение — фильтр той же таблицы («по оплаченным заказам»), он
+# однотабличный по смыслу.
+_BREAKDOWN_CUE = " по "
+_SAME_TABLE_FILTERS = ("по оплаченным",)
 
 
 def _has_relational_cue(question: str) -> bool:
     """Вопрос требует связи/группировки по другой сущности — single_table нельзя."""
     normalized = question.casefold()
-    return any(cue in normalized for cue in _RELATIONAL_CUES)
+    if any(cue in normalized for cue in _RELATIONAL_CUES):
+        return True
+    return _BREAKDOWN_CUE in normalized and not any(
+        same_table in normalized for same_table in _SAME_TABLE_FILTERS
+    )
 
 
 # Честный отказ/уточнение — шаблоны кода, не выдумка модели (Task 3: исчерпание →
