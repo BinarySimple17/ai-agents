@@ -29,6 +29,7 @@ from apps.cli import (
     MAX_TOOL_CALLS,
     RETRIEVAL_TOP_K,
     RETRIEVAL_UNAVAILABLE_NOTE,
+    UNCONFIRMED_ANSWER_NOTE,
     run_agent_flow,
 )
 from tests.unit.fakes import UNIT_CTX, RecordingTracer
@@ -47,7 +48,11 @@ from text_to_sql_agent.application.ports.sql_executor import (
     SQLExecutionError,
     SQLFailureClass,
 )
-from text_to_sql_agent.application.ports.vector_store import VectorStoreError
+from text_to_sql_agent.application.ports.vector_store import (
+    DocKind,
+    KnowledgeDocument,
+    VectorStoreError,
+)
 from text_to_sql_agent.application.services.run_sql_tool import TOOL_NAME
 from text_to_sql_agent.infrastructure.llm.openai_provider import OpenAIProvider
 from text_to_sql_agent.infrastructure.observability.console_tracer import ConsoleTracer
@@ -86,11 +91,22 @@ class FakeAgentLLM:
 
 
 class FakeStore:
-    """Двойник VectorStore: выдаёт документы или ошибку, запоминает вызовы поиска."""
+    """Двойник VectorStore: выдаёт документы или ошибку, запоминает вызовы поиска.
 
-    def __init__(self, docs: list[Any] | None = None, error: Exception | None = None) -> None:
+    lookup_docs — ответы на точные запросы схемного замыкания (F14): поиск по
+    имени таблицы возвращает якорь-DDL вместе с соседями выдачи.
+    """
+
+    def __init__(
+        self,
+        docs: list[Any] | None = None,
+        error: Exception | None = None,
+        *,
+        lookup_docs: dict[str, list[Any]] | None = None,
+    ) -> None:
         self._docs = docs or []
         self._error = error
+        self._lookup_docs = lookup_docs or {}
         self.calls: list[dict[str, Any]] = []
 
     def search(
@@ -100,6 +116,8 @@ class FakeStore:
         self.calls.append({"ctx": ctx, "top_k": top_k, "vector": query_embedding, "query": query})
         if self._error is not None:
             raise self._error
+        if query in self._lookup_docs:
+            return self._lookup_docs[query]
         return self._docs
 
 
@@ -143,6 +161,36 @@ def _tool_turn(sql: str = "SELECT count(*) FROM customers WHERE country = 'RU'")
 def _text_turn(text: str = "5 клиентов") -> list[Any]:
     """Текстовый ход: дельты + терминальный финал со stop."""
     return [StreamChunk(text_delta=text), StreamFinal(model="fake", finish_reason="stop")]
+
+
+def _context_doc(
+    kind: DocKind,
+    content: str,
+    ref: str,
+    *,
+    table: str | None = None,
+    referenced: list[str] | None = None,
+) -> KnowledgeDocument:
+    """Документ контекста нужного вида (DDL/связь/глоссарий/шум) для сборки блока."""
+    return KnowledgeDocument(
+        doc_kind=kind,
+        table_name=table,
+        # Якорь обязан быть объявлен в referenced_tables (иначе документ «публичный»)
+        referenced_tables=referenced or ([table] if table else []),
+        content=content,
+        model_version="test-embedder",
+        source_ref=ref,
+    )
+
+
+class FlakyTool(FakeTool):
+    """Двойник RunSqlTool: первый вызов успешен, последующие — ошибка SQL (F14)."""
+
+    def run(self, arguments: dict[str, Any], *, ctx: Any) -> QueryResult:
+        self.calls.append({"arguments": arguments, "ctx": ctx})
+        if len(self.calls) == 1:
+            return self._result
+        raise SQLExecutionError("column ca.type does not exist", SQLFailureClass.SYNTAX)
 
 
 def test_agent_flow_happy_path_streams_answer_with_real_number() -> None:
@@ -468,7 +516,9 @@ def test_agent_flow_gateway_down_at_first_turn_degrades_valid_outcome() -> None:
 
 def test_agent_flow_observation_error_is_data_not_crash() -> None:
     # Ошибка исполнения SQL — Observation-ошибка в истории (паритет S13), не
-    # traceback: цикл продолжается, модель отвечает после ошибки
+    # traceback: цикл продолжается, модель отвечает после ошибки. Но успешных
+    # запросов нет — текст не ответ из данных (S99103 F14): buffered-исход —
+    # предупреждение вместо текста, agent.answer не эмитится
     tool = FakeTool(
         error=SQLExecutionError("БД отклонила запрос (timeout)", SQLFailureClass.TIMEOUT)
     )
@@ -477,13 +527,228 @@ def test_agent_flow_observation_error_is_data_not_crash() -> None:
     answer = run_agent_flow(
         "вопрос", llm=llm, tool=tool, vector_store=FakeStore(), ctx=UNIT_CTX, tracer=tracer
     )
-    assert answer == "Не удалось получить данные"
+    assert answer == UNCONFIRMED_ANSWER_NOTE
     obs = next(e for e in tracer.events if e.event == "agent.observation")
     assert obs.payload["ok"] is False
     assert obs.payload["error_class"] == "timeout"
+    assert not any(e.event == "agent.answer" for e in tracer.events)
+    degrade = next(e for e in tracer.events if e.event == "agent.degrade")
+    assert "не подтверждён данными" in degrade.payload["reason"]
     second = llm.calls[1]["messages"]
     tool_message = next(m for m in second if m["role"] == "tool")
     assert "ОШИБКА" in tool_message["content"]  # модель видит ошибку как данные
+
+
+def test_agent_flow_fabricated_answer_after_failed_sql_not_accepted() -> None:
+    # Регресс S99103 F14 (флагманский вопрос ДЗ-03): модель написала
+    # несуществующую колонку (ca.type), получила ошибку БД и выдала выдуманные
+    # числа. До правки этот текст уходил как agent.answer («✓ ответ») — теперь
+    # стрим не отзывает напечатанное, но исход помечается деградацией, а числа
+    # сопровождаются предупреждением «не подтверждён данными»
+    tool = FakeTool(
+        error=SQLExecutionError("column ca.type does not exist", SQLFailureClass.SYNTAX)
+    )
+    llm = FakeAgentLLM([_tool_turn(), _text_turn("Итого 12 345 клиентов из 2886 компаний")])
+    printed: list[str] = []
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "Клиенты из Германии, пришедшие из рекламных кампаний",
+        llm=llm,
+        tool=tool,
+        vector_store=FakeStore(),
+        ctx=UNIT_CTX,
+        tracer=tracer,
+        printer=printed.append,
+    )
+    assert answer == "Итого 12 345 клиентов из 2886 компаний\n" + UNCONFIRMED_ANSWER_NOTE
+    # Экран: текст уже напечатан дельтами, предупреждение — следом (стрим не отзывает)
+    assert printed == [
+        "Итого 12 345 клиентов из 2886 компаний",
+        "\n",
+        UNCONFIRMED_ANSWER_NOTE,
+        "\n",
+    ]
+    assert not any(e.event == "agent.answer" for e in tracer.events)  # не ответ
+    degrade = next(e for e in tracer.events if e.event == "agent.degrade")
+    assert "не подтверждён данными" in degrade.payload["reason"]
+
+
+def test_agent_flow_answer_after_successful_query_accepted_despite_later_error() -> None:
+    # Данные в прогоне есть: первый запрос успешен, уточняющий упал — текст
+    # опирается на Observation, это ответ (гвард бьёт только при нуле успешных)
+    llm = FakeAgentLLM(
+        [_tool_turn(), _tool_turn("SELECT channel FROM campaigns"), _text_turn("Ответ: 5 клиентов")]
+    )
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "вопрос",
+        llm=llm,
+        tool=FlakyTool(),
+        vector_store=FakeStore(),
+        ctx=UNIT_CTX,
+        tracer=tracer,
+    )
+    assert answer == "Ответ: 5 клиентов"
+    assert any(e.event == "agent.answer" for e in tracer.events)
+    assert not any(e.event == "agent.degrade" for e in tracer.events)
+
+
+def test_agent_flow_cap_exhausted_final_after_failed_sql_not_accepted() -> None:
+    # Финал после капа получает тот же гвард: текст без данных — деградация
+    tool = FakeTool(
+        error=SQLExecutionError("column ca.type does not exist", SQLFailureClass.SYNTAX)
+    )
+    llm = FakeAgentLLM([_tool_turn(), _text_turn("Выручка: 259 898")])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "вопрос",
+        llm=llm,
+        tool=tool,
+        vector_store=FakeStore(),
+        ctx=UNIT_CTX,
+        max_tool_calls=1,
+        tracer=tracer,
+    )
+    assert answer == UNCONFIRMED_ANSWER_NOTE  # buffered: выдуманный текст не «ответ»
+    assert not any(e.event == "agent.answer" for e in tracer.events)
+
+
+def test_agent_flow_pulls_ddl_of_tables_referenced_by_retrieved_docs() -> None:
+    # S99103 F14: найденные документы (связь, few-shot, глоссарий) ссылаются на
+    # campaigns, но ddl:campaigns не попал в топ-8 — модель гадала колонку канала.
+    # Контекст закрывается точным поиском по имени таблицы (FTS-нога, S26);
+    # поиск идёт тем же ctx — ACL-фильтр остаётся в SQL (NFR-4)
+    rel = _context_doc(
+        DocKind.RELATIONSHIP,
+        "[связь: campaigns → orders] join_type=inner",
+        "rel:e_campaigns_orders",
+        referenced=["campaigns", "orders"],
+    )
+    ddl_orders = _context_doc(
+        DocKind.DDL, "[таблица: orders] DDL: ... status, total", "ddl:orders", table="orders"
+    )
+    ddl_campaigns = _context_doc(
+        DocKind.DDL,
+        "[таблица: campaigns] DDL: ... channel, started_at",
+        "ddl:campaigns",
+        table="campaigns",
+    )
+    store = FakeStore(
+        [rel, ddl_orders], lookup_docs={"[таблица: campaigns] DDL": [rel, ddl_campaigns]}
+    )
+    llm = FakeAgentLLM([_tool_turn(), _text_turn("8 клиентов")])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "Клиенты из Германии, пришедшие из рекламных кампаний",
+        llm=llm,
+        tool=FakeTool(),
+        vector_store=store,
+        ctx=UNIT_CTX,
+        tracer=tracer,
+    )
+    assert answer == "8 клиентов"
+    system = llm.calls[0]["messages"][0]["content"]
+    assert "[таблица: campaigns] DDL" in system  # DDL подтянут в промпт
+    assert system.count("[таблица: orders] DDL") == 1  # уже был — второй раз не тянем
+    # Замыкание — В НАЧАЛЕ блока: format_retrieval_block режет хвост по капу,
+    # схема не должна оказаться срезанной (M1 ревью)
+    assert system.index("[таблица: campaigns] DDL") < system.index("[связь: campaigns")
+    # Точный поиск: по имени таблицы, тем же ctx и с небольшим top_k
+    assert store.calls[1]["query"] == "[таблица: campaigns] DDL"
+    assert store.calls[1]["ctx"] == UNIT_CTX
+    assert store.calls[1]["top_k"] == 5
+    retrieve = next(e for e in tracer.events if e.event == "agent.retrieve")
+    assert retrieve.payload["closure"] == ["ddl:campaigns"]
+    assert retrieve.payload["docs"] == 3  # 2 найденных + 1 подтянутый DDL
+
+
+def test_agent_flow_noise_references_do_not_pull_ddl() -> None:
+    # Шум объявляет таблицы, которые упоминает (ruling N2 S26), но знанием не
+    # является: его ссылки — не повод тянуть схему (лишний round-trip и слот)
+    noise = _context_doc(
+        DocKind.NOISE, "[шум: отчёт] bonuses, salary", "noise:0001", referenced=["bonuses"]
+    )
+    store = FakeStore([noise])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "вопрос",
+        llm=FakeAgentLLM([_text_turn("Ответ")]),
+        tool=FakeTool(),
+        vector_store=store,
+        ctx=UNIT_CTX,
+        tracer=tracer,
+    )
+    assert answer == "Ответ"
+    assert len(store.calls) == 1  # только основной поиск, замыкания нет
+    assert next(e for e in tracer.events if e.event == "agent.retrieve").payload["closure"] == []
+
+
+def test_agent_flow_closure_failure_degrades_context_not_run() -> None:
+    # Замыкание схемы — улучшение контекста: сбой точного поиска не роняет
+    # прогон, контур отвечает как раньше, факт фиксируется деградацией
+    rel = _context_doc(
+        DocKind.RELATIONSHIP,
+        "[связь: campaigns → orders] join_type=inner",
+        "rel:e_campaigns_orders",
+        referenced=["campaigns"],
+    )
+
+    # Первый поиск обязан пройти: FakeStore с ошибкой не различает запросы,
+    # поэтому сбой замыкания моделируем через отказ на повторном вызове
+    class ClosureFailingStore(FakeStore):
+        def search(self, query, query_embedding, *, ctx, top_k):  # type: ignore[no-untyped-def]
+            self.calls.append(
+                {"ctx": ctx, "top_k": top_k, "vector": query_embedding, "query": query}
+            )
+            if self.calls[-1]["query"].startswith("[таблица:"):
+                raise VectorStoreError("память недоступна")
+            return self._docs
+
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "вопрос",
+        llm=FakeAgentLLM([_text_turn("Ответ")]),
+        tool=FakeTool(),
+        vector_store=ClosureFailingStore([rel]),
+        ctx=UNIT_CTX,
+        tracer=tracer,
+    )
+    assert answer == "Ответ"
+    degrade = next(e for e in tracer.events if e.event == "agent.degrade")
+    assert "схемное замыкание недоступно" in degrade.payload["reason"]
+    assert next(e for e in tracer.events if e.event == "agent.retrieve").payload["closure"] == []
+
+
+def test_agent_flow_closure_embed_failure_degrades_context_not_run() -> None:
+    # Сбой эмбеддера на шаге замыкания — тоже деградация контекста: первый
+    # embed (вопрос) прошёл, второй (запросы DDL) упал — прогон продолжается
+    rel = _context_doc(
+        DocKind.RELATIONSHIP,
+        "[связь: campaigns → orders] join_type=inner",
+        "rel:e_campaigns_orders",
+        referenced=["campaigns"],
+    )
+
+    class ClosureEmbedFails(FakeAgentLLM):
+        def embed(self, texts):  # type: ignore[no-untyped-def]
+            if not hasattr(self, "_embedded_once"):
+                self._embedded_once = True
+                return super().embed(texts)
+            raise LLMProviderError("эмбеддер недоступен")
+
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "вопрос",
+        llm=ClosureEmbedFails([_text_turn("Ответ")]),
+        tool=FakeTool(),
+        vector_store=FakeStore([rel]),
+        ctx=UNIT_CTX,
+        tracer=tracer,
+    )
+    assert answer == "Ответ"
+    degrade = next(e for e in tracer.events if e.event == "agent.degrade")
+    assert "схемное замыкание недоступно" in degrade.payload["reason"]
+    assert next(e for e in tracer.events if e.event == "agent.retrieve").payload["closure"] == []
 
 
 def test_agent_flow_unknown_tool_name_not_dispatched_silently() -> None:

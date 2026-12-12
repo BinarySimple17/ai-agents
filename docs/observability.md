@@ -134,7 +134,7 @@ best-effort — сбой приёмника не рвёт запрос). Сбо�
 | Событие | Payload | Этап |
 |---|---|---|
 | `agent.start` | question, trace_id, mode (agent / tool_loop) | вопрос принят |
-| `agent.retrieve` | docs, source_refs | объединённый контур ДЗ-03 (feat-020): контекст знаний собран (после фильтра прав); недоступность retrieval — не здесь, а `agent.degrade` («контур продолжит без контекста») |
+| `agent.retrieve` | docs, source_refs, closure | объединённый контур ДЗ-03 (feat-020): контекст знаний собран (после фильтра прав); `closure` — DDL-документы, подтянутые схемным замыканием (F14), при их отсутствии — пустой список; недоступность retrieval — не здесь, а `agent.degrade` («контур продолжит без контекста») |
 | `agent.round` | call | вызов модели (порядковый номер) |
 | `agent.tool_call` | name, sql | модель позвала тул |
 | `agent.observation` | ok; columns, rows_preview (≤5 строк), row_count, truncated — либо error_class, error | результат тулa / отказ |

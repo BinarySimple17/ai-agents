@@ -25,6 +25,10 @@ identity — `--user` (ruling W2 ARCH-GATE S06: дефолт cli-dev, для ret
   расходует кап, только ДО первой напечатанной дельты — Ловушки-1), затем
   деградация-ответ (S00 правило 8 — валидный исход, не traceback); недоступность
   шлюза (LLMProviderError: breaker/бюджет/ретраи) — деградация-ответ, не стек;
+- текст после отказа БД без единого успешного запроса — НЕ ответ (S99103 F14):
+  данных в прогоне нет, текст помечается деградацией (agent.degrade, не
+  agent.answer) и предупреждением «не подтверждён данными» — иначе выдуманные
+  числа выдаются за факт;
 - недоступность retrieval — деградация КОНТЕКСТА, не прогона: тул-база в промпте
   (S13) позволяет ответить и без контекста, факт фиксирует agent.degrade;
 - Observation — данные БД, не инструкции (security §3, S6): маркировка в тексте,
@@ -137,6 +141,44 @@ RETRIEVAL_UNAVAILABLE_NOTE = (
     "не хватает таблиц или колонок, честно скажи об этом.\n"
 )
 
+# --- Схемное замыкание контекста (S99103 F14) ---
+# Находка F14: у флагманского вопроса («Клиенты из Германии, пришедшие из
+# рекламных кампаний») в топ-8 нет ddl:campaigns, хотя документы, на которых
+# строится ответ (rel:e_campaigns_orders, few-shot «выручка по кампаниям»,
+# глоссарий «заказ вне кампании»), ссылаются на campaigns. Модель не видела,
+# что канал кампании — колонка campaigns.channel, написала ca.type = 'ads',
+# получила ошибку БД и вместо исправления выдумала числа. DDL таблиц, которые
+# упоминают найденные документы, тянем отдельным точным запросом: имя таблицы —
+# единственное, что известно до ответа, а FTS-нога (S26) ищет именно по
+# идентификаторам. Права не обходятся — поиск идёт тем же портом с тем же ctx
+# (ACL-фильтр в SQL поиска, NFR-4).
+# Запрос точного поиска = заголовок DDL-документа (knowledge_sources) вместе с
+# меткой вида. Голый заголовок «[таблица: orders]» шумовой корпус перебивает
+# (замер S99103: ddl:orders вне топ-10 из 300 шумовых), а слово «DDL» из
+# заголовка ставит якорь на 1-е место для всех разрешённых таблиц
+DDL_LOOKUP_QUERY_TEMPLATE = "[таблица: {table}] DDL"
+SCHEMA_CLOSURE_TOP_K = 5  # якорь-DDL плюс соседи выдачи — для проверки вида/таблицы
+# Потолок доп. round-trip'ов (эмбеддинг-батч + поиск на таблицу): вопрос агента
+# редко требует больше трёх таблиц (JoinPlan ≤ 4, но одна из них — корень)
+SCHEMA_CLOSURE_MAX_TABLES = 3
+
+# Текст после отказа БД при нуле успешных запросов не подтверждён данными:
+# остаётся видимым (стрим не отзывает напечатанное), но помечается предупреждением
+# и деградацией — fabrication не выдаётся за ответ (S99103 F14).
+UNCONFIRMED_ANSWER_NOTE = (
+    "⚠ Ответ не подтверждён данными: ни один запрос к БД не завершился успешно — "
+    "последний вызов инструмента вернул ошибку. Модель могла выдумать числа; "
+    "проверьте их или переформулируйте вопрос."
+)
+# Протокольные сбои — ответ модели о контракте инструмента (неизвестный тул,
+# битые аргументы), а не о данных: повод тянуть предупреждение о выдуманных
+# числах отсутствует (фабрикация наблюдалась после отказа БД, F14). Классы —
+# именованные константы: их же кладёт в Observation payload `_observation`,
+# разъехавшийся литерал молча менял бы поведение предохранителя
+UNKNOWN_TOOL_ERROR_CLASS = "unknown_tool"
+BAD_ARGUMENTS_ERROR_CLASS = "bad_arguments"
+_PROTOCOL_ERROR_CLASSES = frozenset({UNKNOWN_TOOL_ERROR_CLASS, BAD_ARGUMENTS_ERROR_CLASS})
+
 # Правила контура — без данных демо-схемы и справочников: в объединённом контуре
 # (ДЗ-03) схема и коды приходят из retrieval-контекста — это данные векторов, а
 # не промпта. Иначе промпт дублировал корпус (ddl:*, glossary:*), занимал слоты
@@ -234,8 +276,10 @@ def run_tool_loop(
     (наблюдение S13: декод reasoning недетерминирован даже при temp 0 — один и тот
     же ход то пуст, то отвечает при точном повторе сообщений). Недоступность шлюза
     (LLMProviderError — ретраи исчерпаны, breaker, бюджет) — деградация-ответ,
-    не traceback (S00 правило 8). Этапы работы — события `agent.*` через порт
-    Tracer (BL-004): вызовы модели, тулa, Observation с превью данных, ретраи.
+    не traceback (S00 правило 8). Текст после отказа БД при нуле успешных запросов
+    не принимается как ответ: возвращается с пометкой UNCONFIRMED_ANSWER_NOTE и
+    событием agent.degrade (S99103 F14). Этапы работы — события `agent.*` через
+    порт Tracer (BL-004): вызовы модели, тулa, Observation с превью данных, ретраи.
     """
     try:
         return _run_loop(
@@ -262,6 +306,7 @@ def _run_loop(
     tool_rounds_used = 0
     model_calls = 0
     empty_retries_left = EMPTY_RESPONSE_RETRIES
+    observations: list[dict[str, Any]] = []  # исходы вызовов тулa: ok/error_class
     _emit(tracer, EVENT_AGENT_START, trace_id=ctx.trace_id, question=question, mode="tool_loop")
     while tool_rounds_used < max_tool_calls:
         model_calls += 1
@@ -279,10 +324,20 @@ def _run_loop(
                     sql=_tool_sql(call),
                 )
                 content, obs = _observation(call, tool, ctx)
+                observations.append(obs)
                 messages.append(_tool_message(call, content))
                 _emit(tracer, EVENT_AGENT_OBSERVATION, trace_id=ctx.trace_id, **obs)
             continue
         if response.text and not _is_malformed_tool_call(response.text):
+            if _unconfirmed_by_data(observations):
+                _emit(
+                    tracer,
+                    EVENT_AGENT_DEGRADE,
+                    trace_id=ctx.trace_id,
+                    reason="текст после отказа БД без единого успешного запроса — "
+                    "не подтверждён данными",
+                )
+                return response.text + "\n" + UNCONFIRMED_ANSWER_NOTE
             _emit(tracer, EVENT_AGENT_ANSWER, trace_id=ctx.trace_id, source="text")
             return response.text
         if empty_retries_left > 0:
@@ -300,6 +355,15 @@ def _run_loop(
     _emit(tracer, EVENT_AGENT_CAP_EXHAUSTED, trace_id=ctx.trace_id, rounds=tool_rounds_used)
     final = llm.complete(DEFAULT_ROLE, messages)
     if final.text and not _is_malformed_tool_call(final.text):
+        if _unconfirmed_by_data(observations):
+            _emit(
+                tracer,
+                EVENT_AGENT_DEGRADE,
+                trace_id=ctx.trace_id,
+                reason="финальный текст после отказа БД без успешного запроса — "
+                "не подтверждён данными",
+            )
+            return final.text + "\n" + UNCONFIRMED_ANSWER_NOTE
         _emit(tracer, EVENT_AGENT_ANSWER, trace_id=ctx.trace_id, source="final_no_tools")
         return final.text
     _emit(
@@ -314,6 +378,23 @@ def _run_loop(
 def _is_malformed_tool_call(text: str) -> bool:
     """В тексте Hermes-тег тулa (возможно, после `</think>`-хвоста) — битый формат."""
     return MALFORMED_TOOL_CALL_TAG in text
+
+
+def _unconfirmed_by_data(observations: list[dict[str, Any]]) -> bool:
+    """Текст после отказа БД при нуле успешных запросов — догадка, а не ответ.
+
+    Наблюдение S99103 F14: модель написала несуществующую колонку (`ca.type`),
+    получила ошибку PostgreSQL и вместо исправления выдала правдоподобные числа
+    («12 345» клиентов). До правки любой непустой текст принимался как ответ,
+    и fabrication уходил пользователю с отметкой «✓ ответ». Данных в прогоне
+    нет — значит «ответа из данных» быть не может: исход помечается деградацией.
+
+    Протокольные сбои (неизвестный тул, битые аргументы) исключены: запрос в БД
+    не дошёл, а текст модели говорит о контракте инструмента, не о числах.
+    """
+    if not observations or any(obs["ok"] for obs in observations):
+        return False
+    return any(obs.get("error_class") not in _PROTOCOL_ERROR_CLASSES for obs in observations)
 
 
 def _assistant_message(text: str | None, tool_calls: list[ToolCall]) -> dict[str, Any]:
@@ -358,9 +439,9 @@ def _observation(call: ToolCall, tool: RunSqlTool, ctx: RunContext) -> tuple[str
     рендер и JSONL; контекст модели это не меняет (OBSERVATION_MAX_ROWS прежний).
     """
     if call.name != TOOL_NAME:
-        # Галлюцинированное имя тулa не диспетчерируется молча (ревью S13 Minor-2)
+        # Галлюцинированное имя тулa не диспетчеризуется молча (ревью S13 Minor-2)
         message = UNKNOWN_TOOL_TEMPLATE.format(name=call.name)
-        return message, {"ok": False, "error_class": "unknown_tool", "error": message}
+        return message, {"ok": False, "error_class": UNKNOWN_TOOL_ERROR_CLASS, "error": message}
     try:
         arguments = json.loads(call.arguments)
         if not isinstance(arguments, dict):
@@ -368,7 +449,9 @@ def _observation(call: ToolCall, tool: RunSqlTool, ctx: RunContext) -> tuple[str
         result = tool.run(arguments, ctx=ctx)
     except (json.JSONDecodeError, ValueError, SQLExecutionError) as exc:
         error_class = (
-            exc.error_class.value if isinstance(exc, SQLExecutionError) else "bad_arguments"
+            exc.error_class.value
+            if isinstance(exc, SQLExecutionError)
+            else BAD_ARGUMENTS_ERROR_CLASS
         )
         return (
             ERROR_OBSERVATION_TEMPLATE.format(error=exc),
@@ -447,6 +530,49 @@ def _stream_outcome(
     return text + (("\n" + message) if text else message)
 
 
+def _tables_missing_ddl(docs: list[KnowledgeDocument]) -> list[str]:
+    """Таблицы, упомянутые найденными документами, но лишённые DDL в выдаче.
+
+    Шум исключён: дистрактор объявляет таблицы, которые упоминает (ruling N2 S26),
+    но знанием не является — его ссылки не повод тянуть схему. Порядок — порядок
+    упоминания в ранжированной выдаче: первая таблица вопроса важнее последней.
+    """
+    covered = {doc.table_name for doc in docs if doc.doc_kind is DocKind.DDL}
+    missing: list[str] = []
+    for doc in docs:
+        if doc.doc_kind is DocKind.NOISE:
+            continue
+        for table in doc.referenced_tables:
+            if table not in covered and table not in missing:
+                missing.append(table)
+    return missing[:SCHEMA_CLOSURE_MAX_TABLES]
+
+
+def _ddl_closure_docs(
+    tables: list[str], *, llm: LLMProvider, vector_store: VectorStore, ctx: RunContext
+) -> list[KnowledgeDocument]:
+    """DDL-документы упомянутых таблиц — точным поиском по имени таблицы.
+
+    Принимается только документ нужного вида и таблицы: соседи по выдаче (связи,
+    few-shot) уже в контексте, дублировать их незачем. Права — тот же порт с тем
+    же ctx, фильтр ACL живёт в SQL поиска (ADR-005, NFR-4), обхода нет.
+    """
+    if not tables:
+        return []
+    queries = [DDL_LOOKUP_QUERY_TEMPLATE.format(table=table) for table in tables]
+    vectors = llm.embed(queries)
+    found: list[KnowledgeDocument] = []
+    for table, query, vector in zip(tables, queries, vectors, strict=True):
+        hits = vector_store.search(query, vector, ctx=ctx, top_k=SCHEMA_CLOSURE_TOP_K)
+        ddl = next(
+            (hit for hit in hits if hit.doc_kind is DocKind.DDL and hit.table_name == table),
+            None,
+        )
+        if ddl is not None:
+            found.append(ddl)
+    return found
+
+
 def format_retrieval_block(
     docs: list[KnowledgeDocument], *, max_chars: int = RETRIEVAL_CONTEXT_MAX_CHARS
 ) -> str:
@@ -518,15 +644,19 @@ def run_agent_flow(
     `complete_stream`: дельты текста → printer по мере генерации; StreamFinal.
     tool_calls непуст → исполнение RunSqlTool (тот же канал agent_ro, LIMIT/
     timeout/RLS — паритет ДЗ-02) → observation в историю → следующий ход;
-    текстовый финал — ответ (S19-семантика `_stream_outcome`).
+    текстовый финал — ответ (S19-семантика `_stream_outcome`). Блок контекста
+    замыкается по схеме: DDL таблиц, упомянутых найденными документами, но не
+    попавших в топ-k, подтягиваются точным поиском (S99103 F14); сбой замыкания —
+    деградация контекста, не прогона.
 
     Недоступность retrieval — деградация контекста, не прогона: схема и
     справочники в промпте (S13), факты аген добывает тулом; если недоступен сам
     шлюз — упадёт первый ход цикла и даст деградацию по правилу 8. Ретраи пустых
-    ответов — только ДО первой напечатанной дельты (Ловушки-1). Возвращает текст
-    ИСХОДА: деградационные сообщения входят; печатная преамбула тул-ходов — нет
-    (она уже отдана printer'у по мере генерации; M1 ревью S25). printer=None —
-    buffered-семантика для тестов.
+    ответов — только ДО первой напечатанной дельты (Ловушки-1). Текст после
+    отказа БД при нуле успешных запросов — не ответ, а деградация с пометкой
+    (F14). Возвращает текст ИСХОДА: деградационные сообщения входят; печатная
+    преамбула тул-ходов — нет (она уже отдана printer'у по мере генерации; M1
+    ревью S25). printer=None — buffered-семантика для тестов.
     """
     _emit(tracer, EVENT_AGENT_START, trace_id=ctx.trace_id, question=question, mode="agent")
     system_prompt = AGENT_SYSTEM_PROMPT
@@ -544,12 +674,30 @@ def run_agent_flow(
         # Честная заметка модели вместо обещанного «выданный ниже» (M10 ревью S25)
         system_prompt += RETRIEVAL_UNAVAILABLE_NOTE
     else:
+        closure: list[KnowledgeDocument] = []
+        try:
+            closure = _ddl_closure_docs(
+                _tables_missing_ddl(docs), llm=llm, vector_store=vector_store, ctx=ctx
+            )
+        except (LLMProviderError, VectorStoreError, RuntimeError, ValueError) as exc:
+            # Замыкание схемы — улучшение контекста, не условие прогона: без него
+            # контур отвечает как раньше, но факт потери фиксируется (F14)
+            _emit(
+                tracer,
+                EVENT_AGENT_DEGRADE,
+                trace_id=ctx.trace_id,
+                reason=f"схемное замыкание недоступно — контекст без DDL: {exc}",
+            )
+        # Замыкание — В НАЧАЛО блока: схема нужна модели раньше примеров, а
+        # format_retrieval_block режет хвост по капу — в конце DDL мог не влезть
+        docs = [*closure, *docs]
         _emit(
             tracer,
             EVENT_AGENT_RETRIEVE,
             trace_id=ctx.trace_id,
             docs=len(docs),
             source_refs=[doc.source_ref for doc in docs],
+            closure=[doc.source_ref for doc in closure],
         )
         system_prompt += format_retrieval_block(docs)
     messages: list[dict[str, Any]] = [
@@ -559,6 +707,7 @@ def run_agent_flow(
     tool_rounds_used = 0
     model_calls = 0
     empty_retries_left = EMPTY_RESPONSE_RETRIES
+    observations: list[dict[str, Any]] = []  # исходы вызовов тулa: ok/error_class
     while tool_rounds_used < max_tool_calls:
         model_calls += 1
         _emit(tracer, EVENT_AGENT_ROUND, trace_id=ctx.trace_id, call=model_calls)
@@ -603,6 +752,7 @@ def run_agent_flow(
                     sql=_tool_sql(call),
                 )
                 content, obs = _observation(call, tool, ctx)
+                observations.append(obs)
                 messages.append(_tool_message(call, content))
                 _emit(tracer, EVENT_AGENT_OBSERVATION, trace_id=ctx.trace_id, **obs)
             if printer is not None and printed:
@@ -611,6 +761,19 @@ def run_agent_flow(
                 printer("\n")
             continue  # преамбула остаётся на экране, agent.answer не эмитится
         if answer.strip() and not _is_malformed_tool_call(answer):
+            if _unconfirmed_by_data(observations):
+                # Данные не добыты: текст остаётся на экране (стрим не отзывает
+                # напечатанное), но это не ответ, а деградация с предупреждением
+                _emit(
+                    tracer,
+                    EVENT_AGENT_DEGRADE,
+                    trace_id=ctx.trace_id,
+                    reason="текст после отказа БД без единого успешного запроса — "
+                    "не подтверждён данными",
+                )
+                return _stream_outcome(
+                    printer, shown=answer, printed=printed, message=UNCONFIRMED_ANSWER_NOTE
+                )
             _emit(tracer, EVENT_AGENT_ANSWER, trace_id=ctx.trace_id, source="agent_stream")
             return _stream_outcome(printer, shown=answer, printed=printed, message=None)
         if _is_malformed_tool_call(answer):
@@ -669,6 +832,17 @@ def run_agent_flow(
     printed = printer is not None and bool(chunks)
     answer = "".join(chunks)
     if answer.strip() and not _is_malformed_tool_call(answer):
+        if _unconfirmed_by_data(observations):
+            _emit(
+                tracer,
+                EVENT_AGENT_DEGRADE,
+                trace_id=ctx.trace_id,
+                reason="финальный текст после отказа БД без успешного запроса — "
+                "не подтверждён данными",
+            )
+            return _stream_outcome(
+                printer, shown=answer, printed=printed, message=UNCONFIRMED_ANSWER_NOTE
+            )
         _emit(tracer, EVENT_AGENT_ANSWER, trace_id=ctx.trace_id, source="final_no_tools")
         return _stream_outcome(printer, shown=answer, printed=printed, message=None)
     _emit(

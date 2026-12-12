@@ -17,6 +17,7 @@ from apps.cli import (
     OBSERVATION_MAX_ROWS,
     OBSERVATION_PREVIEW_ROWS,
     SYSTEM_PROMPT,
+    UNCONFIRMED_ANSWER_NOTE,
     main,
     run_tool_loop,
 )
@@ -86,11 +87,13 @@ def test_tool_call_then_final_answer() -> None:
 
 
 def test_execution_error_returns_to_model_as_observation() -> None:
+    # Текст после отказа БД без успешного запроса — не ответ (S99103 F14):
+    # виден, но с пометкой «не подтверждён данными» (буферный контур, ДЗ-02)
     executor = FakeExecutor(
         error=SQLExecutionError("БД отклонила запрос (timeout)", SQLFailureClass.TIMEOUT)
     )
     llm = FakeLLM([_tool_call(), _text("Упало по таймауту, упростил")])
-    assert _loop(llm, executor) == "Упало по таймауту, упростил"
+    assert _loop(llm, executor) == "Упало по таймауту, упростил\n" + UNCONFIRMED_ANSWER_NOTE
     tool_message = llm.calls[1]["messages"][-1]
     assert "ОШИБКА" in tool_message["content"]
     assert "timeout" in tool_message["content"]
