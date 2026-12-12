@@ -129,7 +129,7 @@ make check          # runs ./init.sh (Python: uv sync + ruff + pytest)
 Required checks:
 
 - Tests: `./init.sh` → `uv sync --frozen` + `ruff check` + `ruff format --check` + `pytest`
-- Инфраструктура (PostgreSQL + Valkey) для тестов с БД: `make infra-up`; тесты без поднятой инфры скипаются с понятной причиной — `./init.sh` остаётся зелёным без Docker
+- Инфраструктура (PostgreSQL + Neo4j) для тестов с БД: `make infra-up` (Valkey-кэш в стандартный путь не входит — `docker compose up -d valkey` по требованию); тесты без поднятой инфры скипаются с понятной причиной — `./init.sh` остаётся зелёным без Docker
 - Одна фича: `make verify-feature F=<feat-XXX>`
 
 The repo is in a consistent state when `make check` exits 0.

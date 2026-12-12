@@ -333,10 +333,14 @@ baseline (по решению владельца, D-026), здесь не пот
 ```bash
 git switch milestone/v3
 cp .env.example .env        # шаблон; для LM Studio дефолты рабочие (ключ sk-local)
-make infra-up               # docker compose: postgres(pgvector) :5432, neo4j :7687, valkey :6379
+make infra-up               # docker compose: postgres(pgvector) :5432, neo4j :7687
 make infra-migrate          # схема БД до head — alembic upgrade head
 curl -s 127.0.0.1:1234/v1/models   # шлюз отвечает и видит все три модели
 ```
+
+`make infra-up` поднимает только то, что нужно ДЗ-04: postgres и neo4j
+(valkey — кэш ответов ADR-009 — в прогонах не участвует и из стандартного
+пути исключён; поднять при будущей надобности: `docker compose up -d valkey`).
 
 `make infra-migrate` создаёт схему, роли БД (`agent_ro`, `agent_planner`,
 `agent_trace`, `registry_writer`) и сид бизнес-данных (миграция 0003) — без
