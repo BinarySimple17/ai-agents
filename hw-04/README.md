@@ -8,13 +8,13 @@
 - [x] **связи между объектами.** Реестр `agent_relationships` в PostgreSQL,
   Neo4j — снапшот топологии, пути строит `find_join_paths` (раздел «Связи
   между объектами»). Доказательство: `make sync-graph` — 7 вершин, 5 рёбер,
-  `graph_version=9`; путь демо-вопроса — два рёбра (`e_campaigns_orders`,
+  `graph_version=71`; путь демо-вопроса — два ребра (`e_campaigns_orders`,
   `e_customers_orders`).
 - [x] **результат ответа.** Разделы «Пример запроса/ответа» и «Ручная
-  проверка». Доказательство: `plan_joins_demo` — `PLAN (graph_version=9)`,
-  путь, два допущения; ответ CLI на тот же вопрос — 20; эталонные ответы CLI
-  (выручка 259 898,00, 33 заказа без кампании) сверены прямым SQL (живые
-  прогоны 2026-12-12).
+  проверка»; дословные логи прогонов — [run-log.md](run-log.md). Доказательство:
+  `plan_joins_demo` — `PLAN (graph_version=71)`, путь, два допущения; ответ CLI
+  на тот же вопрос — 20; эталонные ответы CLI (выручка 259 898,00, 33 заказа
+  без кампании) сверены прямым SQL (живые прогоны 2026-12-12).
 
 ## Гибридный поиск: как всё устроено
 
@@ -45,7 +45,7 @@ docs/few_shot.md (5 примеров)                ─┤    referenced_tables
                                     (vector HNSW, content_tsv GIN, unique source_ref)
 ```
 
-**Схема 2 — онлайн: как рождается ответ** (`search` → план)
+**Схема 2 — онлайн: как строится ответ** (`search` → план)
 
 ```text
 вопрос ── normalize (ё→е, снять U+0301) ──┬─→ embed ─→ dense-нога: 1-(embedding<=>q), LIMIT 50
@@ -89,12 +89,10 @@ docs/few_shot.md (5 примеров)                ─┤    referenced_tables
 | 4 | top-8 | шум в работу не идёт; таблицы документов ∩ права | `candidate_tables=[campaigns, orders, customers]`, `hit_edge_ids=[e_campaigns_orders]` |
 | 5 | кандидаты | граф перебирает пары и строит пути; семантика — из реестра по `rel_id` | 3 пути: `campaigns↔orders` (1.2, hit), `campaigns↔orders↔customers` (2.2, hit), `orders↔customers` (1.0) |
 | 6 | пути + семантика | pre-rank кодом (hit → без temporal → короче → вес), выбор моделью через тул `rank_paths` | победитель: `campaigns↔orders↔customers` |
-| 7 | победитель | валидатор `JoinPlan`: ≤4 таблиц, `rel_id` ⊆ снапшот, связность, ACL колонок | `PLAN (graph_version=9)` + 2 допущения из `usage_notes` |
+| 7 | победитель | валидатор `JoinPlan`: ≤4 таблиц, `rel_id` ⊆ снапшот, связность, ACL колонок | `PLAN (graph_version=71)` + 2 допущения из `usage_notes` |
 
 Ребро `e_customers_orders` в top-8 не попало — его слоты занял шумовой
-корпус. Граф это компенсировал: кандидатов-таблиц хватило, чтобы достроить
-второй хоп. Модель не строит джойны: выдуманный `rel_id` отсекается
-валидатором до исполнения.
+корпус. Хватило кандидатов-таблиц, чтобы граф достроил второй хоп.
 
 ## Связи между объектами
 
@@ -112,30 +110,23 @@ make infra-up && make infra-migrate && make sync-graph   # снапшот рее
 Вывод синка (2026-12-12, живой прогон):
 
 ```text
-Граф синхронизирован: 7 вершин, 5 рёбер, graph_version=9
+Граф синхронизирован: 7 вершин, 5 рёбер, graph_version=71
 ```
 
-(7 вершин — все бизнес-таблицы демо-схемы; повторный запуск идемпотентен.)
+(7 вершин — все бизнес-таблицы демо-схемы; повторный запуск идемпотентен.
+`graph_version` — счётчик `settings_version` с именем `relationships`, его
+поднимает триггер при каждой правке реестра, поэтому на другой базе число
+будет другим.)
 
 Пути строит детерминированный код по снапшоту (`find_join_paths`): k
-взвешенных путей по активным рёбрам, фильтр прав deny-by-default — путь
-через недоступную таблицу не существует в мире агента (LLM пути не строит).
+взвешенных путей по активным рёбрам (k = 3 на пару таблиц), фильтр прав
+deny-by-default — путь через недоступную таблицу не существует в мире агента
+(LLM пути не строит).
 
-Семантика рёбер пути для демо-пары ДЗ-04 «клиенты, пришедшие из рекламы» —
-вывод `path_semantics` (2026-12-12, живой прогон, пользователь u_logist):
-
-```text
-Путь: customers -> orders -> campaigns (weight=2.2)
-  ребро e_customers_orders: join_type=inner, meaning='клиент разместил заказ'
-    intent_tags=['buyer', 'client']
-    usage_notes: customers.created_at — критерий «новый клиент» (по created_at)
-  ребро e_campaigns_orders: join_type=inner, meaning='заказ атрибутирован кампании'
-    intent_tags=['attribution', 'ads']
-    usage_notes: «пришли из рекламы» = first-touch: первый заказ клиента из
-      ads-кампании; any-touch завышает цифру; campaign_id надёжен с 2026-03;
-      NULL campaign_id — заказы вне кампаний, INNER JOIN их молча теряет
-      (ADR-006 §4.7)
-```
+Семантика рёбер пути (`meaning`, `intent_tags`, `usage_notes`) в граф не
+дублируется — читается из реестра по `rel_id` (`path_semantics`). Вывод для
+демо-вопроса «клиенты, пришедшие из рекламы» — в [логе прогонов](run-log.md)
+(2026-12-12, пользователь u_logist).
 
 Допущение first-touch живёт в `usage_notes` ребра (миграция 008): технически
 верный INNER JOIN по `campaign_id` молча считает any-touch и завышает цифру —
@@ -146,8 +137,8 @@ make infra-up && make infra-migrate && make sync-graph   # снапшот рее
 [test_join_graph_skip_guard.py](../src/tests/unit/test_join_graph_skip_guard.py)):
 джойн не выдумывается — путь по реальным рёбрам или пустой; прав нет —
 пути нет (u_analyst без campaigns путь orders→campaigns не получает);
-ребро вне active-вьюхи — честная ошибка дрейфа; правка реестра → повторный
-синк меняет граф (`graph_version` = счётчику настроек).
+ребро вне active-вьюхи — ошибка дрейфа, не выдуманная семантика; правка
+реестра → повторный синк меняет граф (растёт `graph_version`).
 
 ## Гибридный поиск: retrieval + граф → JoinPlan (plan_joins)
 
@@ -157,6 +148,9 @@ make infra-up && make infra-migrate && make sync-graph   # снапшот рее
 Модель только ранжирует готовых кандидатов через тул `rank_paths`
 (ADR-008, structured output) — маршрут, сборку плана и валидацию ведёт код;
 выдуманный edge_id вне снапшота отсекается валидатором `domain/join_plan.py`.
+План несёт `graph_version` снапшота (сверка версий графовой ноги и плана) и
+`mandatory_predicates` рёбер — заготовку под генерацию SQL (узел
+`generate_sql` ещё не реализован).
 
 Ретраи M1 (D-016): попытка 2 — та же модель + текст ошибки, попытка 3 — роль
 вверх при остатке бюджета; исчерпание — честный отказ с уточняющим вопросом,
@@ -165,7 +159,7 @@ make infra-up && make infra-migrate && make sync-graph   # снапшот рее
 
 ## Пример запроса/ответа
 
-Демо-вопрос вехи (layer-3 живой прогон, 2026-12-12):
+Демо-вопрос ДЗ-04 (живой прогон, 2026-12-12):
 
 ```bash
 make sync-graph && make index-knowledge
@@ -177,7 +171,7 @@ uv run --env-file .env python -m apps.plan_joins_demo "клиенты, приш�
 ```text
 Вопрос: «клиенты, пришедшие из рекламы» (пользователь u_logist)
 Retrieval: кандидаты-таблицы ['campaigns', 'orders', 'customers']; рёбра с релевантностью: e_campaigns_orders
-Исход: PLAN (graph_version=9)
+Исход: PLAN (graph_version=71)
 Путь: campaigns ↔ orders ↔ customers
   джойн 1: campaigns(campaign_id) = orders(campaign_id) [e_campaigns_orders, inner]
   джойн 2: orders(customer_id) = customers(customer_id) [e_customers_orders, inner]
@@ -186,14 +180,11 @@ Retrieval: кандидаты-таблицы ['campaigns', 'orders', 'customers'
   - customers.created_at — критерий «новый клиент» (по created_at)
 ```
 
-Ребро `e_customers_orders` в top-8 не попало (слоты занял шумовой корпус) —
-путь через него даёт графовая нога. Ранжирование путей — моделью; при
-`LLM_REASONING_EFFORT=none` (режим стриминга ДЗ-03) 9B-модель ошибочно
-предпочитает короткий путь `campaigns ↔ orders` — демо гонять с
-reasoning-каналом.
-
-`mandatory_predicates` рёбер — skeleton-якоря для build_skeleton (S10);
-graph_version плана = пину снапшота (сверка версий графовой ноги и плана).
+Ребро `e_customers_orders` в top-8 не попало — путь через него достроил граф
+(см. разбор примера). Ранжирование путей — моделью: при
+`LLM_REASONING_EFFORT=none` 9B-модель ошибно предпочитает короткий путь
+`campaigns ↔ orders`, поэтому для демо reasoning-канал оставляют включённым
+(см. «Шаг 0»).
 
 Ответ CLI на тот же вопрос (живой прогон 2026-12-12):
 
@@ -203,42 +194,60 @@ uv run python -m apps.cli "клиенты, пришедшие из реклам�
 
 ```text
 → run_sql: SELECT COUNT(DISTINCT o.customer_id) AS clients_from_ads
-           FROM orders o WHERE o.campaign_id IS NOT NULL
-**Клиенты, пришедшие из рекламы:** **20**
+           FROM orders o
+           JOIN campaigns ca ON o.campaign_id = ca.campaign_id
+           WHERE ca.channel = 'ads';
+**Клиенты, пришедшие из рекламы:** **10**
 ```
 
-Ожидаемый результат — 20: клиенты хотя бы с одним заказом в кампании (в сиде
-таковы все). CLI-контур (retrieval + тул `run_sql`) в V3 не проходит через
-`plan_joins`, поэтому допущение first-touch на этот ответ не влияет;
-раскрытие допущения в ответе заложено за interpret_result (feat-015).
+Ожидаемый результат — 10: клиенты с заказом в кампании канала `ads` (any-touch).
+Так ответ стабилен с тех пор, как `ddl:campaigns` попадает в контекст: DDL
+таблиц, упомянутых найденными документами, CLI подтягивает точным поиском
+(раньше `campaigns.channel` модель не видела и считала по
+`o.campaign_id IS NOT NULL` — 20: заказ в любой кампании). Канон `usage_notes`
+для «пришли из рекламы» — first-touch (8): это допущение применяет
+`plan_joins` (раздел выше), CLI-контур в V3 через него не проходит; раскрытие
+допущения в ответе заложено за interpret_result (feat-015). Текст после
+провалившегося `run_sql` при нуле успешных запросов CLI больше не выдаёт за
+ответ — помечает «не подтверждён данными» (см. [лог прогонов](run-log.md)).
 
 Инварианты ([test_plan_joins.py](../src/tests/unit/test_plan_joins.py) —
 42 unit, [test_plan_joins_db.py](../src/tests/integration/test_plan_joins_db.py)
 — 4 integration): JoinPlan ≤ 4 таблиц по rel_id, связность, ключи джойна — из
 ребра реестра; выдуманный edge_id, таблицы вне прав, ключи вне ACL —
-отсекаются (deny-by-default); исчерпание ретраев — честный отказ; заявка в
+отсекаются (deny-by-default); исчерпание ретраев — отказ без плана; заявка в
 очередь рёбер — INSERT-only (planner не может UPDATE/SELECT/DELETE,
 agent_ro не может INSERT).
 
 ## Гибридная векторная память: dense+FTS, взвешенный RRF
 
-Поиск — гибрид двух ног внутри адаптера `PgVectorStore` (feat-021, канон
-D-026): (A) dense — pgvector cosine, HNSW; (B) FTS — generated-колонка
-`content_tsv = to_tsvector('russian', content)` + GIN (миграция 0010).
+Поиск — гибрид двух ног внутри адаптера `PgVectorStore`: (A) dense — pgvector
+cosine по HNSW; (B) FTS — PostgreSQL `ts_rank` по generated-колонке
+`content_tsv = to_tsvector('russian', content)` с GIN-индексом (миграция 0010).
 Идентификаторы режутся на лексемы (`e_customers_orders` → `e`, `custom`,
-`order`), поэтому нога включается гейтом: есть латинский токен — документ
-обязан совпасть хотя бы с одним идентификатором, ранжирование — OR всех
-лексем; нет латинского токена — прежний plainto-AND (русский вопрос остаётся
-dense-ведомым). Слияние — взвешенный RRF:
-`score = 0.9/(60+rank_dense) + 0.1/(60+rank_fts)`; α_dense=0.9 — якорь
-канона (невзвешенный RRF проигрывает чистому dense: BEIR ArguAna nDCG@10
-0.560 vs 0.642); каждая нога берёт ≤ 50 строк, срез top_k — после слияния.
-При α=0.9 документ FTS-only сам в top-8 не входит (`0.1/61 < 0.9/68`),
-поэтому хвост (позиции 7–8) отдаётся rescue-квоте: до двух кураторских
-документов FTS-ноги вне dense-ноги, только для вопроса с идентификатором;
-якорь RRF (1–6) не сдвигается. На core-14 это не меняет ни одной позиции,
-на identifier-вопросах возвращает потерянный dense документ (пример:
-`rel:e_orders_items`, dense-ранг 62 → позиция 8).
+`order`). Если в вопросе есть латинский токен, FTS-нога отбирает документы,
+совпавшие хотя бы с одной латинской лексемой и хотя бы с одной лексемой
+вопроса, и ранжирует их по `ts_rank`; без латинского токена работает
+`plainto_tsquery` (AND всех слов), и русский вопрос остаётся dense-ведомым.
+
+Обе ноги берут не больше 50 строк. Их ранги складываются взвешенным RRF:
+
+    score = 0.9/(60 + rank_dense) + 0.1/(60 + rank_fts)
+
+Ранги 1-based: `rank_dense` и `rank_fts` — позиции документа в своей ноге;
+документ, найденный только одной ногой, получает вклад только от неё.
+`top_k` отрезается после слияния. Вес dense — 0.9 против 0.1 у FTS, поэтому
+порядок задаёт dense, а FTS лишь сдвигает документы, найденные обеими ногами.
+
+При таком весе документ, найденный только FTS-ногой, сам в top-8 не попадает
+(`0.1/61 < 0.9/68`), поэтому хвост выдачи (позиции 7–8) отдаётся
+rescue-квоте: до двух документов FTS-ноги, которых нет в dense-ноге,
+с `doc_kind != 'noise'`, и только для вопроса с латинским идентификатором.
+Позиции 1–6 при этом не меняются. Эффект квоты виден только на вопросах с
+идентификатором: «Какие статусы бывают: paid, shipped, cancelled?» — цель
+`ddl:orders` в dense на 11-м месте, в гибриде на 4-м; «Как связаны orders и
+order_items?» — `rel:e_orders_items` вне dense top-50, в гибриде на 8-м
+(живой прогон 2026-12-12, см. [логе прогонов](run-log.md)).
 
 Фильтр прав — в обеих ногах до слияния (NFR-4 ACL-leak = 0): джойн с
 настройками прав живёт в SQL каждой ноги по всем `referenced_tables`.
@@ -249,16 +258,18 @@ dense-ведомым). Слияние — взвешенный RRF:
 бизнес-таблиц — каталог `agent_data_sources` (SoT: новая таблица попадает
 в DDL-доки без правки кода).
 
-Для честного замера корпус дополнен 300 шумовыми документами
-(`doc_kind='noise'`, stdlib-генератор с фиксированным сидом; каждый
-дистрактор упоминает ту же таблицу и лексику, что цель). Шум ранжируется
-вместе с реальными документами, но не попадает в промпт и не даёт
-кандидатов plan_joins.
+Без шума замер тривиален (цель — один из двух десятков документов), поэтому
+корпус дополнен 300 шумовыми документами (`doc_kind='noise'`,
+stdlib-генератор с фиксированным сидом): каждый дистрактор собран вокруг
+одной-двух бизнес-таблиц и их доменной лексики, поэтому похож на настоящее
+знание. Шум ранжируется вместе с реальными документами, но не попадает в
+промпт и не даёт кандидатов plan_joins.
 
-Замер hit@5 — `make bench-retrieval` (layer-3, 14 фиксированных русских
+Замер hit@5 — `make bench-retrieval` (живой прогон: 14 фиксированных русских
 вопросов с известными целями, top_k=8; живой корпус 324 документа =
 24 кураторских + 300 шумовых). Фрагмент вывода — 4 строки из 14, «…» по месту
-пропущенных (порядок — как в датасете бенча):
+пропущенных (порядок — как в датасете бенча); полный вывод — в
+[логе прогонов](run-log.md):
 
 ```text
 Бенч retrieval: hit@5 на 14 вопросах (top_k=8, пользователь u_logist, корпус = кураторский + шумовой)
@@ -278,7 +289,7 @@ dense-ведомым). Слияние — взвешенный RRF:
 Baseline зафиксирован в [model-card §1](../docs/model-card.md); реранкер —
 кандидат только при недостаточном baseline (D-026), не потребовался.
 Инварианты ([test_hybrid_memory.py](../src/tests/integration/test_hybrid_memory.py)
-— 7 integration; unit — [test_pgvector_store.py](../src/tests/unit/test_pgvector_store.py),
+— 9 integration; unit — [test_pgvector_store.py](../src/tests/unit/test_pgvector_store.py),
 [test_noise_corpus.py](../src/tests/unit/test_noise_corpus.py)):
 
 - ACL-leak = 0: точный текстовый матч по недоступной таблице не
@@ -297,6 +308,7 @@ LM Studio с моделями `qwen3.8-9b` и `text-embedding-bge-m3` на
 ```bash
 git switch milestone/v3
 cp .env.example .env   # для LM Studio дефолты рабочие (ключ sk-local)
+# LLM_REASONING_EFFORT оставить пустым: с none демо plan_joins выбирает короткий путь
 make infra-up          # postgres(pgvector) :5432 + neo4j :7687 (valkey не нужен)
 make infra-migrate     # схема, роли БД, сид (миграция 0003) — без него прогоны падают
 curl -s 127.0.0.1:1234/v1/models
@@ -314,19 +326,21 @@ uv run --env-file .env python -c "import psycopg,os; print(psycopg.connect(os.en
 ```bash
 make sync-graph                                             # снапшот → Neo4j
 uv run pytest src/tests/integration/test_join_graph.py -q   # верификация feat-007
-make index-knowledge                                        # корпус знаний: кураторский + шум (S26)
+make index-knowledge                                        # корпус знаний: кураторский + шум
 uv run --env-file .env python -m apps.plan_joins_demo "клиенты, пришедшие из рекламы"
 uv run pytest src/tests/unit/test_plan_joins.py -q          # верификация feat-009 (фича)
-make bench-retrieval                                        # hit@5 dense vs гибрид (S26, layer-3)
+make bench-retrieval                                        # hit@5 dense vs гибрид (живой прогон)
 uv run pytest src/tests/integration/test_hybrid_memory.py -q  # верификация feat-021 (фича)
 ```
+
 ## Ручная проверка: вопросы с эталонами по живой БД
 
 Эталонные числа посчитаны прямым SQL по сиду миграции 0003 (пересверены
 2026-12-12 — совпали); прогон — CLI `uv run python -m apps.cli "<вопрос>"
 --user u_logist` (без `--user` identity — cli-dev: прав на таблицы нет,
 документы в контекст не попадут). ✅live — проверено живым прогоном
-2026-12-12.
+2026-12-12; дословные выводы (SQL, ходы агента, ответы) — в
+[логе прогонов](run-log.md).
 
 Сид: 20 клиентов (по 5 на страну RU/KZ/DE/BY), 6 кампаний, 30 товаров,
 400 заказов (paid 133 / shipped 134 / cancelled 133, **33 без кампании**),
@@ -334,10 +348,10 @@ uv run pytest src/tests/integration/test_hybrid_memory.py -q  # верифика
 
 | # | Вопрос (CLI) | Ожидаемый ответ | Что демонстрирует |
 |---|---|---|---|
-| 1 | «Какая суммарная выручка по всем заказам?» | **259 898,00** ✅live | канон глоссария пинит определение: `SUM(total) WHERE status IN ('paid','shipped')` — без него модель колебалась (paid-only 112 786, брутто 415 327) |
+| 1 | «Какая суммарная выручка по всем заказам?» | **259 898,00** ✅live | определение выручки из глоссария попадает в контекст, и модель считает по нему: `SUM(total) WHERE status IN ('paid','shipped')` — без него модель колебалась (paid-only 112 786, брутто 415 327) |
 | 2 | «Сколько заказов не привязано ни к одной рекламной кампании?» | **33** ✅live | NULL-ловушка: `campaign_id IS NULL` |
-| 3 | «Какая выручка по каждой рекламной кампании?» | Back to School 91 427, Partner Week 67 447, Black November 55 685, Spring Sale 38 910 (Σ 253 469; ещё 2 кампании — cancelled, по канону выручки NULL) ✅live; фоллоуап «…а вне кампаний?» — **6 429** | few-shot LEFT JOIN: INNER JOIN молча теряет 33 заказа вне кампаний (253 469 + 6 429 = 259 898) |
+| 3 | «Какая выручка по каждой рекламной кампании?» | Back to School 91 427, Partner Week 67 447, Black November 55 685, Spring Sale 38 910 (Σ 253 469; ещё 2 кампании — cancelled, по канону выручки NULL) ✅live; отдельным вопросом «Какая выручка вне рекламных кампаний?» — **6 429** | few-shot LEFT JOIN: INNER JOIN молча теряет 33 заказа вне кампаний (253 469 + 6 429 = 259 898) |
 | 4 | «Клиенты из Германии, пришедшие из рекламных кампаний» | **5** ✅live | цепочка customers ↔ orders ↔ campaigns; модель сама отметила дедупликацию JOIN-строк |
-| 5 | «Клиенты, пришедшие из рекламы» | **20** ✅live | флагманский вопрос ДЗ-04 в CLI-контуре (см. «Пример запроса/ответа») |
+| 5 | «Клиенты, пришедшие из рекламы» | **10** ✅live | флагманский вопрос ДЗ-04 в CLI-контуре (см. «Пример запроса/ответа»): «из рекламы» = креатив в `campaigns.channel = 'ads'`, any-touch; 8 — first-touch по `usage_notes` (допущение `plan_joins`) |
 
 
