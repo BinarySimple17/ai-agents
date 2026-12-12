@@ -200,14 +200,18 @@ SoT каталог `agent_data_sources` (новая таблица попада�
 
 Замер hit@5 — `make bench-retrieval` (layer-3, 14 фиксированных русских
 вопросов с известными целями, top_k=8; живой корпус 324 документа =
-24 кураторских + 300 шумовых):
+24 кураторских + 300 шумовых). Фрагмент вывода — 4 строки из 14, «…» по месту
+пропущенных (порядок — как в датасете бенча):
 
 ```text
 Бенч retrieval: hit@5 на 14 вопросах (top_k=8, пользователь u_logist, корпус = кураторский + шумовой)
 вопрос                                                dense  гибрид
 Что такое выручка и как её правильно считать?             1       1
+…
 Как правильно фильтровать клиентов из России?             3       3
+…
 Как устроена таблица заказов на уровне БД?                4       4
+…
 Как связаны заказы и клиенты?                             2       2
 …
 Итог hit@5: dense 14/14, гибрид 14/14
@@ -255,32 +259,36 @@ from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.domain.entities import RunContext
 
 c, user = build_container(), "u_logist"          # пользователь миграции 0003
-with psycopg.connect(c.settings.agent_planner_dsn, row_factory=dict_row) as conn:
-    rows = conn.execute(
-        "SELECT p.table_name FROM agent_permissions p "
-        "JOIN agent_user_roles r ON r.role = p.role WHERE r.user_id = %s", (user,)
-    ).fetchall()
-allowed = frozenset(r["table_name"] for r in rows)
-ctx = RunContext(trace_id="demo-path-semantics", user_id=user)
-for path in c.graph_store.find_join_paths("customers", "campaigns", ctx=ctx,
-                                          allowed_tables=allowed, k=3):
-    print("Путь:", " -> ".join(path.tables), f"(weight={path.total_weight})")
-    for s in c.graph_store.path_semantics([e.rel_id for e in path.edges], ctx=ctx):
-        print(f"  ребро {s.rel_id}: join_type={s.join_type}, meaning={s.meaning!r}")
-        print(f"    intent_tags={s.intent_tags}")
-        print(f"    usage_notes: {s.usage_notes}")
-c.graph_store.close()
+try:
+    with psycopg.connect(c.settings.agent_planner_dsn, row_factory=dict_row) as conn:
+        rows = conn.execute(
+            "SELECT p.table_name FROM agent_permissions p "
+            "JOIN agent_user_roles r ON r.role = p.role WHERE r.user_id = %s", (user,)
+        ).fetchall()
+    allowed = frozenset(r["table_name"] for r in rows)
+    ctx = RunContext(trace_id="demo-path-semantics", user_id=user)
+    for path in c.graph_store.find_join_paths("customers", "campaigns", ctx=ctx,
+                                              allowed_tables=allowed, k=3):
+        print("Путь:", " -> ".join(path.tables), f"(weight={path.total_weight})")
+        for s in c.graph_store.path_semantics([e.rel_id for e in path.edges], ctx=ctx):
+            print(f"  ребро {s.rel_id}: join_type={s.join_type}, meaning={s.meaning!r}")
+            print(f"    intent_tags={s.intent_tags}")
+            print(f"    usage_notes: {s.usage_notes}")
+finally:
+    c.graph_store.close()
 PY
 ```
 
 ## Ручная проверка: вопросы с эталонами по живой БД
 
 Эталонные числа посчитаны прямым SQL по сиду миграции 0003 (2026-11-21;
-пересверены по свежему сиду 2026-12-12 — совпадают);
-вопросы прогонялись через `make dev Q="…"` (локальный шлюз, qwen3.8-9b).
-Пометка ✅live — проверено живым прогоном; строки 3 и 6 перепроверены
-2026-12-12 (259 898,00 и 33 — совпали); остальные — эталон для повторного
-прогона.
+пересверены по свежему сиду 2026-12-12 — совпадают); вопросы прогонялись
+через CLI `uv run python -m apps.cli "<вопрос>"` (локальный шлюз, qwen3.8-9b;
+`Settings` сам читает `.env`); `--user u_logist` — сидированные права
+(миграция 0003), без флага identity — cli-dev (глоссарий-документы в контекст
+не попадут). Пометка ✅live — проверено живым прогоном; строки 3 и 6
+перепроверены 2026-12-12 (259 898,00 и 33 — совпали); остальные — эталон для
+повторного прогона.
 
 Эталонные данные сида: 20 клиентов (по 5 на страну RU/KZ/DE/BY), 6 кампаний,
 30 товаров (категории books 7 / electronics 7 / home 8 / sports 8, цены
@@ -288,14 +296,14 @@ PY
 кампании**; даты 2026-09-01…11-14), 1000 позиций (1–4 на заказ), 12
 сотрудников и 7 премий (2026-Q4, 5 500–8 500) → не премированы 5.
 
-| # | Вопрос (`make dev Q="…"`) | Ожидаемый ответ | Что демонстрирует |
+| # | Вопрос (CLI) | Ожидаемый ответ | Что демонстрирует |
 |---|---|---|---|
 | 1 | «Сколько всего заказов в базе?» | 400 | базовый тул-луп |
 | 2 | «Сколько всего позиций в заказах?» | 1000 | базовый тул-луп |
 | 3 | «Какая суммарная выручка по всем заказам?» (`--user u_logist`) | **259 898,00** ✅live | выручка — канон глоссария (решение владельца 2026-11-21): `SUM(total) WHERE status IN ('paid','shipped')`; до закрепления модель колебалась — paid-only **112 786** (теряет отгруженные) и брутто **415 327** (считает cancelled) — глоссарий существует ровно чтобы пинить такие определения |
 | 4 | «Сколько клиентов из России?» | **5** ✅live | ловушка кодов: `country='RU'`, не 'Russia' (тот давал бы 0) |
 | 5 | «Сколько заказов в статусе отменено?» | 133 | ловушка статусов: 'cancelled' (не 'completed') |
-| 6 | «Сколько заказов не привязано ни к одной рекламной кампании?» | **33** ✅live | NULL-ловушка: `campaign_id IS NULL` |
+| 6 | «Сколько заказов не привязано ни к одной рекламной кампании?» (`--user u_logist`) | **33** ✅live | NULL-ловушка: `campaign_id IS NULL` |
 | 7 | «Какая выручка по каждой рекламной кампании?» (`--user u_logist`) | 4 кампании: Back to School 91 427, Partner Week 67 447, Black November 55 685, Spring Sale 38 910 (Σ 253 469) ✅live; cancelled-кампании — «—»/NULL, не исчезают (few-shot LEFT JOIN); фоллоуап «…а вне кампаний?» — **6 429** | INNER JOIN молча теряет 33 заказа вне кампаний: 253 469 + 6 429 = 259 898; статус в сиде коррелирует с кампанией (демо-ловушка) — cancelled-кампании показывают NULL по канону выручки |
 | 8 | «Какие сотрудники не были премированы?» | **5** (Employee 8–12) ✅live | анти-джойн `LEFT JOIN … IS NULL`; примечание стадии: тул-контур исполняет SQL без ACL-валидации (validate_sql — V4/S11), RLS на employees — tripwire (`app.user_id` выставлен), поэтому видны зарплаты; после S11 вопрос под u_logist даст честный отказ |
 | 9 | «Сколько различных клиентов делали заказы?» | 20 | сущности, не строки соединения (COUNT(DISTINCT)) |
