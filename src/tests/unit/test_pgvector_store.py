@@ -25,10 +25,13 @@ from text_to_sql_agent.application.ports.vector_store import (
 )
 from text_to_sql_agent.domain.entities import RunContext
 from text_to_sql_agent.infrastructure.memory.pgvector_store import (
+    DENSE_ONLY_ALPHA,
     MAX_LEG_DEPTH,
     RRF_ALPHA_DENSE,
     RRF_K,
+    RRF_QUOTA_ANCHOR,
     PgVectorStore,
+    _apply_rescue_quota,
     _rrf_merge,
     _to_pgvector,
 )
@@ -40,9 +43,10 @@ _QUERY = "выручка по заказам"
 _CTX = RunContext(trace_id="t-1", user_id="u_analyst")
 
 # Маркеры SQL ног на двойнике соединения: dense-нога содержит оператор cosine,
-# FTS-нога — plainto_tsquery (запрос текста без вектора)
+# FTS-нога — OR-сборку tsquery из лексем запроса (отчёт retrieval-fusion §3:
+# plainto-AND делает все слова вопроса обязательными и на живом корпусе пуст)
 _DENSE_MARKER = "embedding <=>"
-_FTS_MARKER = "plainto_tsquery"
+_FTS_MARKER = "to_tsquery('russian'"
 
 
 class _FakeCursor:
@@ -169,9 +173,11 @@ def test_search_filters_by_rights_join_in_sql_of_both_legs(fake_conn: _FakeConn)
         assert "unnest(" in sql  # инвариант по всем таблицам (ревью C1; FTS — k.квалификация)
         assert "= '{}'" in sql  # общие документы проходят всегда
         assert _CTX.user_id not in sql  # user_id — bind-параметр, не литерал SQL
-        assert params[1] == _CTX.user_id
+        # FTS-нога передаёт текст запроса дважды (гейт + fallback) — user сдвинут
+        user_index = 2 if _FTS_MARKER in sql else 1
+        assert params[user_index] == _CTX.user_id
     assert any(_DENSE_MARKER in sql for sql, _ in legs), "dense-нога: cosine"
-    assert any(_FTS_MARKER in sql for sql, _ in legs), "FTS-нога: plainto_tsquery"
+    assert any(_FTS_MARKER in sql for sql, _ in legs), "FTS-нога: identity-gated to_tsquery"
 
 
 def test_search_ranks_by_weighted_rrf(fake_conn: _FakeConn) -> None:
@@ -245,6 +251,123 @@ def test_rrf_merge_tie_break_is_deterministic() -> None:
 def test_rrf_alpha_dense_validated() -> None:
     with pytest.raises(ValueError, match="rrf_alpha_dense"):
         PgVectorStore(_DSN, rrf_alpha_dense=1.5)
+
+
+def test_fts_leg_builds_or_tsquery(fake_conn: _FakeConn) -> None:
+    """FTS-нога собирает tsquery как OR по лексемам запроса, не plainto-AND.
+
+    Регресс на возврат к plainto_tsquery: он требует ВСЕ слова вопроса в
+    документе («Что такое unit_price?» → 'так' & 'e' & 'custom' & 'order') и на
+    живом корпусе даёт 0 строк для 10 из 14 вопросов бенча (отчёт
+    docs/retrieval-fusion-investigation.md, §3). Проверяется и форма запроса:
+    лексемы через ' | ' из того же to_tsvector, что и content_tsv.
+    """
+    store = PgVectorStore(_DSN)
+    store.search(_QUERY, _VEC, ctx=_CTX, top_k=5)
+    fts_sql, fts_params = next(
+        (sql, params) for sql, params in fake_conn.executed if _FTS_MARKER in sql
+    )
+    # Гейт по идентификатору: OR латинских лексем в ОБЯЗАТЕЛЬНОЙ части, OR всех
+    # лексем — в ранжирующей; чисто русский вопрос падает в plainto-AND (fallback
+    # COALESCE). Удаление гейта (OR для всех) ломает '&' и FILTER-условие; лексема
+    # идентификатора начинается с латинской буквы — числовой токен («2024») гейт
+    # не включает (иначе «выручка за 2024» уходила бы в OR-ветку).
+    assert "FILTER (WHERE lexeme ~ '^[a-z][a-z0-9-]*$')" in fts_sql
+    assert "' | '" in fts_sql and ") & (" in fts_sql
+    assert "COALESCE(" in fts_sql
+    assert "plainto_tsquery('russian', %s))" in fts_sql  # только fallback
+    assert fts_params[0] == fts_params[1] == _QUERY
+
+
+def test_rescue_keeps_anchor_positions() -> None:
+    """Квота не трогает позиции 1–6: hit@5 канонного замера не может упасть."""
+    merged = [_doc(f"dense:{i}") for i in range(10)]
+    fts = [_doc("fts-only-a", table="campaigns"), _doc("fts-only-b", table="campaigns")]
+    final = _apply_rescue_quota(merged, dense_docs=merged[:8], fts_docs=fts, top_k=8)
+    assert [d.source_ref for d in final[:RRF_QUOTA_ANCHOR]] == [
+        f"dense:{i}" for i in range(RRF_QUOTA_ANCHOR)
+    ]
+    assert len(final) == 8
+
+
+def test_rescue_skips_dense_docs_and_duplicates() -> None:
+    """Резерв — только FTS-only документы; документ из якоря не дублируется."""
+    merged = [_doc(f"dense:{i}") for i in range(8)]
+    fts = [merged[7], _doc("fts-only", table="customers")]
+    final = _apply_rescue_quota(merged, dense_docs=merged, fts_docs=fts, top_k=8)
+    refs = [d.source_ref for d in final]
+    assert refs.count("fts-only") == 1
+    assert len(refs) == len(set(refs)) == 8
+
+
+def test_rescue_never_takes_noise() -> None:
+    """Шум — измерительная инфраструктура: rescue-слот отдаётся только знанию."""
+    merged = [_doc(f"dense:{i}") for i in range(8)]
+    fts = [
+        _doc("noise:0001", table="orders", kind="noise"),
+        _doc("ddl:orders", table="orders"),
+    ]
+    final = _apply_rescue_quota(merged, dense_docs=merged, fts_docs=fts, top_k=8)
+    refs = [d.source_ref for d in final]
+    assert "noise:0001" not in refs
+    assert refs[RRF_QUOTA_ANCHOR] == "ddl:orders"
+
+
+def test_rescue_empty_fts_only_degrades_to_plain_rrf() -> None:
+    """Нет FTS-only кандидатов — выдача равна RRF top_k (деградация без квоты)."""
+    merged = [_doc(f"dense:{i}") for i in range(10)]
+    final = _apply_rescue_quota(merged, dense_docs=merged, fts_docs=[], top_k=8)
+    assert [d.source_ref for d in final] == [f"dense:{i}" for i in range(8)]
+
+
+def test_rescue_anchor_capped_by_top_k() -> None:
+    """top_k ≤ якоря — rescue-слотов нет, выдача равна RRF top_k."""
+    merged = [_doc(f"dense:{i}") for i in range(10)]
+    fts = [_doc("fts-only", table="campaigns")]
+    final = _apply_rescue_quota(merged, dense_docs=[], fts_docs=fts, top_k=5)
+    assert [d.source_ref for d in final] == [f"dense:{i}" for i in range(5)]
+
+
+def test_rescue_is_gated_by_identifier_query(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rescue включается только для вопроса с идентификатором.
+
+    На чисто русском вопросе FTS-нога — fallback plainto-AND (прежний контекст
+    dense-ведомого контура, ответы CLI ДЗ-04 не меняются); для запроса с
+    латинским токеном квота промотирует FTS-only документ в хвост top_k.
+    """
+    dense_rows = [_row(i, ref=f"ddl:orders:{i}") for i in range(8)]
+    fts_rows = [_row(9, table="campaigns", ref="ddl:campaigns:9")]  # FTS-only
+
+    def _search(query: str) -> list[str]:
+        conn = _FakeConn(rows_by_marker={_DENSE_MARKER: dense_rows, _FTS_MARKER: fts_rows})
+        monkeypatch.setattr(pgvector_module.psycopg, "connect", _connect_to(conn))
+        store = PgVectorStore(_DSN)
+        return [d.source_ref for d in store.search(query, _VEC, ctx=_CTX, top_k=8)]
+
+    assert "ddl:campaigns:9" not in _search("выручка по заказам")
+    assert "ddl:campaigns:9" in _search("unit_price")
+
+
+def test_rescue_disabled_in_dense_only_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """α=1.0 — измерительный dense-only: квота не подмешивает FTS-only документ.
+
+    Иначе bench_retrieval (α=1.0) получал бы завышенный dense-базлайн за счёт
+    rescue: вес слабой ноги 0, а её документ всё равно попадал бы в top-8.
+    """
+    dense_rows = [_row(i, ref=f"ddl:orders:{i}") for i in range(8)]
+    fts_rows = [_row(9, table="campaigns", ref="ddl:campaigns:9")]  # FTS-only
+    conn = _FakeConn(rows_by_marker={_DENSE_MARKER: dense_rows, _FTS_MARKER: fts_rows})
+    monkeypatch.setattr(pgvector_module.psycopg, "connect", _connect_to(conn))
+    store = PgVectorStore(_DSN, rrf_alpha_dense=DENSE_ONLY_ALPHA)
+    refs = [d.source_ref for d in store.search("unit_price", _VEC, ctx=_CTX, top_k=8)]
+    assert "ddl:campaigns:9" not in refs
+
+
+def test_rescue_only_from_fts_leg() -> None:
+    """Резерв не добирается из хвоста merged — только из FTS-ноги (ACL уже в SQL)."""
+    merged = [_doc(f"dense:{i}") for i in range(6)]
+    final = _apply_rescue_quota(merged, dense_docs=merged, fts_docs=[], top_k=8)
+    assert len(final) == 6
 
 
 def test_search_uses_search_dsn_channel(fake_conn: _FakeConn) -> None:
@@ -452,14 +575,15 @@ def test_upsert_wrong_dim_rejected() -> None:
 
 def test_search_normalizes_query_text_for_fts_leg(monkeypatch: pytest.MonkeyPatch) -> None:
     # I4b ревью S26: normalize_text(query) на FTS-ноге обязателен (D-026 доп. 1(2) —
-    # акут U+0301 режет термы plainto_tsquery пополам); регресс на удаление вызова
+    # акут U+0301 режет термы to_tsvector пополам); регресс на удаление вызова
     conn = _FakeConn(rows_by_marker={_DENSE_MARKER: [_row(0)], _FTS_MARKER: [_row(0)]})
     monkeypatch.setattr(pgvector_module.psycopg, "connect", _connect_to(conn))
     store = PgVectorStore(_DSN)
     store.search("Объём вы́ручки", _VEC, ctx=_CTX, top_k=5)
     fts_sql, fts_params = next(item for item in conn.executed if _FTS_MARKER in item[0])
-    assert "plainto_tsquery" in fts_sql
-    assert fts_params[0] == "Объем выручки"  # акут снят, ё→е; регистр не тронут
+    assert "to_tsquery('russian'" in fts_sql
+    # акут снят, ё→е; регистр не тронут — на обоих параметрах (гейт + fallback)
+    assert fts_params[0] == fts_params[1] == "Объем выручки"
 
 
 def test_search_filters_by_model_version_when_expected(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -476,7 +600,8 @@ def test_search_filters_by_model_version_when_expected(monkeypatch: pytest.Monke
     store.search(_QUERY, _VEC, ctx=_CTX, top_k=5)
     for sql, params in _executed_legs_of(conn):
         assert "model_version = %s" in sql
-        assert params[2] == "text-embedding-bge-m3"
+        model_index = 3 if _FTS_MARKER in sql else 2
+        assert params[model_index] == "text-embedding-bge-m3"
 
 
 def test_search_without_expected_model_version_has_no_filter(fake_conn: _FakeConn) -> None:
@@ -485,4 +610,5 @@ def test_search_without_expected_model_version_has_no_filter(fake_conn: _FakeCon
     store.search(_QUERY, _VEC, ctx=_CTX, top_k=5)
     for sql, params in _executed_legs_of(fake_conn):
         assert "model_version = %s" not in sql
-        assert params[1] == _CTX.user_id  # параметры — только вектор/пользователь
+        user_index = 2 if _FTS_MARKER in sql else 1
+        assert params[user_index] == _CTX.user_id

@@ -224,12 +224,21 @@ agent_ro не может INSERT).
 
 Поиск — гибрид двух ног внутри адаптера `PgVectorStore` (feat-021, канон
 D-026): (A) dense — pgvector cosine, HNSW; (B) FTS — generated-колонка
-`content_tsv = to_tsvector('russian', content)` + GIN (миграция 0010),
-ловит латинские идентификаторы точным термом — слабое место dense.
-Слияние — взвешенный RRF:
+`content_tsv = to_tsvector('russian', content)` + GIN (миграция 0010).
+Идентификаторы режутся на лексемы (`e_customers_orders` → `e`, `custom`,
+`order`), поэтому нога включается гейтом: есть латинский токен — документ
+обязан совпасть хотя бы с одним идентификатором, ранжирование — OR всех
+лексем; нет латинского токена — прежний plainto-AND (русский вопрос остаётся
+dense-ведомым). Слияние — взвешенный RRF:
 `score = 0.9/(60+rank_dense) + 0.1/(60+rank_fts)`; α_dense=0.9 — якорь
 канона (невзвешенный RRF проигрывает чистому dense: BEIR ArguAna nDCG@10
 0.560 vs 0.642); каждая нога берёт ≤ 50 строк, срез top_k — после слияния.
+При α=0.9 документ FTS-only сам в top-8 не входит (`0.1/61 < 0.9/68`),
+поэтому хвост (позиции 7–8) отдаётся rescue-квоте: до двух кураторских
+документов FTS-ноги вне dense-ноги, только для вопроса с идентификатором;
+якорь RRF (1–6) не сдвигается. На core-14 это не меняет ни одной позиции,
+на identifier-вопросах возвращает потерянный dense документ (пример:
+`rel:e_orders_items`, dense-ранг 62 → позиция 8).
 
 Фильтр прав — в обеих ногах до слияния (NFR-4 ACL-leak = 0): джойн с
 настройками прав живёт в SQL каждой ноги по всем `referenced_tables`.
@@ -311,38 +320,6 @@ uv run pytest src/tests/unit/test_plan_joins.py -q          # верификац
 make bench-retrieval                                        # hit@5 dense vs гибрид (S26, layer-3)
 uv run pytest src/tests/integration/test_hybrid_memory.py -q  # верификация feat-021 (фича)
 ```
-
-Вывод `path_semantics` (блок «Связи между объектами») снимается тем же
-контейнером — путь по снапшоту + семантика рёбер из реестра PG:
-
-```bash
-uv run --env-file .env python - <<'PY'
-import psycopg
-from psycopg.rows import dict_row
-from text_to_sql_agent.composition.container import build_container
-from text_to_sql_agent.domain.entities import RunContext
-
-c, user = build_container(), "u_logist"          # пользователь миграции 0003
-try:
-    with psycopg.connect(c.settings.agent_planner_dsn, row_factory=dict_row) as conn:
-        rows = conn.execute(
-            "SELECT p.table_name FROM agent_permissions p "
-            "JOIN agent_user_roles r ON r.role = p.role WHERE r.user_id = %s", (user,)
-        ).fetchall()
-    allowed = frozenset(r["table_name"] for r in rows)
-    ctx = RunContext(trace_id="demo-path-semantics", user_id=user)
-    for path in c.graph_store.find_join_paths("customers", "campaigns", ctx=ctx,
-                                              allowed_tables=allowed, k=3):
-        print("Путь:", " -> ".join(path.tables), f"(weight={path.total_weight})")
-        for s in c.graph_store.path_semantics([e.rel_id for e in path.edges], ctx=ctx):
-            print(f"  ребро {s.rel_id}: join_type={s.join_type}, meaning={s.meaning!r}")
-            print(f"    intent_tags={s.intent_tags}")
-            print(f"    usage_notes: {s.usage_notes}")
-finally:
-    c.graph_store.close()
-PY
-```
-
 ## Ручная проверка: вопросы с эталонами по живой БД
 
 Эталонные числа посчитаны прямым SQL по сиду миграции 0003 (пересверены

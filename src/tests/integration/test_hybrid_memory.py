@@ -21,7 +21,12 @@ from apps.cli import format_retrieval_block
 from text_to_sql_agent.application.ports.vector_store import DocKind, KnowledgeDocument
 from text_to_sql_agent.config.settings import load_settings
 from text_to_sql_agent.domain.entities import RunContext
-from text_to_sql_agent.infrastructure.memory.pgvector_store import PgVectorStore
+from text_to_sql_agent.infrastructure.memory.pgvector_store import (
+    _FTS_TSQUERY_SQL,
+    MAX_LEG_DEPTH,
+    RRF_QUOTA_ANCHOR,
+    PgVectorStore,
+)
 
 _REF_PREFIX = "it-hybrid:"
 _DIM = 1024
@@ -127,9 +132,18 @@ def _seed_docs() -> tuple[list[KnowledgeDocument], list[list[float]]]:
     return list(docs), list(vectors)
 
 
+# Все неймспейсы интеграционных тестов памяти: прерванный прогон не должен
+# оставлять строки в живом корпусе (находка рецензии F10: утечка it-hybrid-fts
+# пережила прогон и попала в замер корпуса 324 → 325)
+_TEST_NAMESPACES = ("it-hybrid", "it-hybrid-fts", "it-hybrid-norm", "it-hybrid-or")
+
+
 def _cleanup(dsn: str) -> None:
     with psycopg.connect(dsn) as conn:
-        conn.execute("DELETE FROM agent_knowledge WHERE source_ref LIKE %s", (f"{_REF_PREFIX}%",))
+        conn.execute(
+            "DELETE FROM agent_knowledge WHERE split_part(source_ref, ':', 1) = ANY(%s)",
+            (list(_TEST_NAMESPACES),),
+        )
 
 
 @pytest.fixture()
@@ -165,6 +179,9 @@ def test_fts_leg_filters_rights_exact_text_match(store, seeded) -> None:
     # Позитивный контроль: u_hr с правами на bonuses видит тот же текстовый матч
     hr_docs = store.search("премии bonuses amount", V_BONUSES, ctx=CTX_HR, top_k=5)
     assert f"{_REF_PREFIX}glossary-premii" in _refs(hr_docs)
+    # rescue-квота не обходит ACL: top_k=8 (якорь 6 + резерв 2) — та же граница
+    analyst_top8 = store.search("премии bonuses amount", V_ORDERS, ctx=CTX_ANALYST, top_k=8)
+    assert "bonuses" not in {t for d in analyst_top8 for t in d.referenced_tables}
 
 
 def test_noise_ranks_but_never_enters_prompt(store, seeded) -> None:
@@ -325,6 +342,90 @@ def test_pure_fts_leg_works_and_filters_rights(store, seeded) -> None:
                 "DELETE FROM agent_knowledge WHERE source_ref = %s",
                 (f"{_REF_PREFIX}glossary-fts-only",),
             )
+
+
+def test_identifier_question_with_filler_words_reaches_doc(store) -> None:
+    """OR-семантика FTS + rescue-квота: вопрос с «мусорными» словами находит
+    документ по идентификатору, хотя plainto-AND вернул бы 0 строк.
+
+    Вектор документов антипараллелен запросу — dense их не вытащит; FTS-only
+    документ попадает в выдачу только резервом квоты (позиция > якоря 1–6).
+    Русскоязычный документ без идентификатора в выдачу не попадает: гейт OR
+    требует латинскую лексему (на отклонённом OR-all он всплыл бы — регресс).
+    Собственный неймспейс: replace-upsert не подрезает сид фикстуры.
+    """
+    settings = load_settings()
+    service_dsn = settings.postgres_dsn.get_secret_value()
+    with psycopg.connect(service_dsn) as conn:
+        corpus_size = conn.execute("SELECT count(*) FROM agent_knowledge").fetchone()[0]
+    if corpus_size <= MAX_LEG_DEPTH:
+        pytest.skip(
+            "корпус не больше глубины dense-ноги — тестовый документ попадёт в dense "
+            "top-50; выполните make index-knowledge"
+        )
+    ref = "it-hybrid-or:glossary-identifier"
+    russian_ref = "it-hybrid-or:glossary-russian-only"
+    # Вектор антипараллелен запросу (cosine −1): гарантированно вне dense top-50,
+    # поэтому в выдачу документ может попасть только rescue-квотой
+    far_vector = [-1.0 if j == 0 else 0.0 for j in range(_DIM)]
+    doc = KnowledgeDocument(
+        doc_kind=DocKind.GLOSSARY,
+        table_name="orders",
+        referenced_tables=["orders"],
+        content="[термин: or-тест] zzprobe_identifier unit_price price",
+        model_version=_MODEL,
+        source_ref=ref,
+    )
+    russian_only = KnowledgeDocument(
+        doc_kind=DocKind.GLOSSARY,
+        table_name="orders",
+        referenced_tables=["orders"],
+        content="[термин: or-тест] чем отличается",
+        model_version=_MODEL,
+        source_ref=russian_ref,
+    )
+    try:
+        assert store.upsert([doc, russian_only], [far_vector, far_vector]) == 2
+        docs = store.search(
+            "Чем zzprobe_identifier отличается от price?",
+            V_ORDERS,
+            ctx=CTX_ANALYST,
+            top_k=8,
+        )
+        refs = [d.source_ref for d in docs]
+        assert ref in refs, "OR-tsquery обязан найти документ по идентификатору"
+        assert refs.index(ref) + 1 > RRF_QUOTA_ANCHOR, "вне dense-ноги — только rescue"
+        assert russian_ref not in refs, "без латинской лексемы OR-гейт не срабатывает"
+    finally:
+        _cleanup(service_dsn)
+
+
+def test_numeric_token_does_not_enable_or_gate(store) -> None:
+    """Гейт OR — только латинская лексема: «выручка за 2024» падает в plainto-AND.
+
+    Числовой токен — не имя таблицы/колонки; иначе OR-ветка включалась бы на
+    русских вопросах с числами (латентный регресс ответов CLI). Тест исполняет
+    ту же константу tsquery, что и production-нога, — поведением, не строкой.
+    """
+    settings = load_settings()
+    with psycopg.connect(settings.postgres_dsn.get_secret_value()) as conn:
+        numeric_q = "выручка за 2024"
+        gated_numeric = conn.execute(
+            f"SELECT ({_FTS_TSQUERY_SQL})::text", (numeric_q, numeric_q)
+        ).fetchone()[0]
+        fallback_numeric = conn.execute(
+            "SELECT plainto_tsquery('russian', %s)::text", (numeric_q,)
+        ).fetchone()[0]
+        identifier_q = "Что такое unit_price?"
+        gated_identifier = conn.execute(
+            f"SELECT ({_FTS_TSQUERY_SQL})::text", (identifier_q, identifier_q)
+        ).fetchone()[0]
+        fallback_identifier = conn.execute(
+            "SELECT plainto_tsquery('russian', %s)::text", (identifier_q,)
+        ).fetchone()[0]
+    assert gated_numeric == fallback_numeric, "число не включает идентификаторный OR"
+    assert gated_identifier != fallback_identifier, "латинский токен включает гейт"
+    assert " & " in gated_identifier and " | " in gated_identifier
 
 
 def test_live_corpus_noise_participates_and_never_in_prompt(store) -> None:

@@ -249,9 +249,11 @@ erDiagram
   реальными, в промпт не попадает; `table_name NULL`, `referenced_tables` — по
   упоминаниям, ruling N2 ARCH-GATE S26 — guard прав универсален); автонаполнение
   кураторских знаний запрещено. Поиск — гибрид dense+FTS (D-026, S26/BL-007):
-  dense — HNSW по cosine; ключевая нога — `content_tsv tsvector GENERATED ALWAYS AS
+  dense — HNSW по cosine, основной ранжировщик; нога идентификаторов и rescue —
+  `content_tsv tsvector GENERATED ALWAYS AS
   (to_tsvector('russian', content)) STORED` + GIN (миграция 0010; конфиг литералом —
-  immutable; нормализация U+0301/ё→е — хелпером ДО записи); слияние — взвешенный RRF
+  immutable; нормализация U+0301/ё→е — хелпером ДО записи); identifier-gated OR +
+  rescue-квота хвоста (D-026 доп. 3); слияние — взвешенный RRF
   α_dense=0.9 в адаптере, кап глубины ноги; фильтр `model_version` (смена эмбеддера —
   BL-009 M3). **Фильтр прав — джойн в SQL ОБЕИХ ног по ВСЕМ таблицам документа ДО
   слияния** (`referenced_tables`, миграции 006+007 — инвариант ревью S06 Critical-1:

@@ -144,7 +144,22 @@ _TSQUERY_SIGNAL = (
 # Порог частоты «редкой» лексемы: df ≤ 25 отсекает «таблиц» (269) и «заказ» (27),
 # оставляя доменные термины и идентификаторы; чувствительность — свип ниже
 SIGNAL_DF_MAX = 25
-_SEMANTICS = ("and", "or", "latin", "signal")
+# Identifier-gated OR (кандидат F): документ обязан совпасть хотя бы с одним
+# латинским токеном запроса (то, ради чего нога добавлялась), а ранжирование
+# идёт по OR всех лексем — русские слова вопроса дают буст релевантным
+# кураторским документам, но не притягивают шум на чисто русских вопросах
+# (нет идентификатора — прежний plainto-AND). ДОЛЖЕН совпадать с
+# _FTS_LEG_SQL_TEMPLATE в pgvector_store.py — иначе замер «gated» перестанет
+# воспроизводить production-гейт; при правке SQL там синхронизировать здесь.
+_TSQUERY_GATED = (
+    "COALESCE((SELECT to_tsquery('russian',"
+    " '(' || string_agg(DISTINCT quote_literal(lexeme), ' | ')"
+    " FILTER (WHERE lexeme ~ '^[a-z][a-z0-9-]*$')"
+    " || ') & (' || string_agg(DISTINCT quote_literal(lexeme), ' | ') || ')')"
+    " FROM unnest(to_tsvector('russian', %s)) AS lexeme),"
+    " plainto_tsquery('russian', %s))"
+)
+_SEMANTICS = ("and", "or", "latin", "signal", "gated")
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,6 +226,7 @@ def fts_leg(
         "or": _TSQUERY_OR,
         "latin": _TSQUERY_LATIN,
         "signal": _TSQUERY_SIGNAL,
+        "gated": _TSQUERY_GATED,
     }[semantics]
     sql = _FTS_SQL.format(tsquery=tsquery, rights=_rights_sql("k"), depth=depth)
     normalized = normalize_text(probe.question)
@@ -219,6 +235,7 @@ def fts_leg(
         "or": (normalized,),
         "latin": (normalized, normalized),
         "signal": (normalized, SIGNAL_DF_MAX, normalized),
+        "gated": (normalized, normalized),
     }[semantics]
     params = (*prefix, USER_ID, model_version)
     raw = conn.execute(sql, params).fetchall()
@@ -377,6 +394,7 @@ def main() -> int:
         ("or", "OR — все термы"),
         ("latin", "identifier-aware OR — латинские термы"),
         ("signal", "signal OR — латинские + редкие русские (df≤25)"),
+        ("gated", "identifier-gated OR — латинский терм обязателен"),
     ):
         _print_metrics(
             f"core-14 — FTS {label}",
@@ -492,8 +510,8 @@ def _acl_probe(conn, probes: dict[str, Probe], model_version: str, embed) -> dic
 def _print_ranks(dataset, probes: dict[str, Probe]) -> None:
     print("\nСырые ранги цели (dense глубина 500; FTS три семантики; гибрид α=0.9)")
     print(
-        f"{'вопрос':<52} {'dense':>7} {'AND':>6} {'OR':>6} {'LAT':>6} {'SIG':>6} "
-        f"{'hAND':>6} {'hOR':>6} {'hLAT':>6} {'hSIG':>6}"
+        f"{'вопрос':<52} {'dense':>7} {'AND':>6} {'OR':>6} {'LAT':>6} {'SIG':>6} {'GAT':>6} "
+        f"{'hAND':>6} {'hOR':>6} {'hLAT':>6} {'hSIG':>6} {'hGAT':>6}"
     )
     for question, targets in dataset:
         probe = probes[question]
@@ -504,18 +522,22 @@ def _print_ranks(dataset, probes: dict[str, Probe]) -> None:
         hybrid_and = [ref for ref, _ in rrf(dense[:LEG_DEPTH], fts_and[:LEG_DEPTH])]
         hybrid_or = [ref for ref, _ in rrf(dense[:LEG_DEPTH], fts_or[:LEG_DEPTH])]
         fts_signal = probe.refs("fts", "signal")
+        fts_gated = probe.refs("fts", "gated")
         hybrid_latin = [ref for ref, _ in rrf(dense[:LEG_DEPTH], fts_latin[:LEG_DEPTH])]
         hybrid_signal = [ref for ref, _ in rrf(dense[:LEG_DEPTH], fts_signal[:LEG_DEPTH])]
+        hybrid_gated = [ref for ref, _ in rrf(dense[:LEG_DEPTH], fts_gated[:LEG_DEPTH])]
         values = [
             _rank_of(dense, targets),
             _rank_of(fts_and, targets),
             _rank_of(fts_or, targets),
             _rank_of(fts_latin, targets),
             _rank_of(fts_signal, targets),
+            _rank_of(fts_gated, targets),
             _rank_of(hybrid_and, targets),
             _rank_of(hybrid_or, targets),
             _rank_of(hybrid_latin, targets),
             _rank_of(hybrid_signal, targets),
+            _rank_of(hybrid_gated, targets),
         ]
         print(
             f"{question:<52} "
