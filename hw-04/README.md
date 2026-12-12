@@ -4,9 +4,10 @@
 написан сессиями S07 (feat-007 — графовая половина памяти, «Связи между
 объектами»), S09 (feat-009 — гибридный поиск, «Гибридный поиск» и
 «Пример запроса/ответа») и S26 (feat-021 — гибрид dense+FTS,
-«Гибридная векторная память» — итоговая сборка). Полные исторические
-спецификации прошлых ДЗ — `.docs/` (вне гита, READ ONLY); полная
-спецификация ДЗ-04 появится там же к сдаче.
+«Гибридная векторная память» — итоговая сборка); приёмка к сдаче —
+S99102 (2026-12-12: пересъёмка живых выводов, сверка с кодом после S26).
+Формат сдачи ДЗ-04 — «код + пример запроса/ответа» (`.docs/hw-list.md`,
+HW4); полная историческая спецификация — `.docs/` (вне гита, READ ONLY).
 
 ## Связи между объектами
 
@@ -24,10 +25,10 @@
 make infra-up && make infra-migrate && make sync-graph   # снапшот реестра → Neo4j
 ```
 
-Вывод синка (2026-11-21, живой прогон):
+Вывод синка (2026-12-12, живой прогон):
 
 ```text
-Граф синхронизирован: 7 вершин, 5 рёбер, graph_version=13
+Граф синхронизирован: 7 вершин, 5 рёбер, graph_version=9
 ```
 
 (7 вершин — все бизнес-таблицы демо-схемы, 5 активных рёбер реестра +
@@ -43,7 +44,7 @@ make infra-up && make infra-migrate && make sync-graph   # снапшот рее
 существует в мире агента).
 
 Семантика рёбер пути для демо-пары ДЗ-04 «клиенты, пришедшие из рекламы» —
-вывод `path_semantics` (2026-11-21, живой прогон, пользователь u_logist):
+вывод `path_semantics` (2026-12-12, живой прогон, пользователь u_logist):
 
 ```text
 Путь: customers -> orders -> campaigns (weight=2.2)
@@ -104,7 +105,7 @@ hw-01 §2.1 «LLM наполняет, код решает»: выдуманны�
 
 ## Пример запроса/ответа
 
-Демо-вопрос вехи (layer-3 живой прогон, 2026-11-21):
+Демо-вопрос вехи (layer-3 живой прогон, 2026-12-12):
 
 ```bash
 make sync-graph && make index-knowledge
@@ -115,8 +116,8 @@ uv run --env-file .env python -m apps.plan_joins_demo "клиенты, приш�
 
 ```text
 Вопрос: «клиенты, пришедшие из рекламы» (пользователь u_logist)
-Retrieval: кандидаты-таблицы ['campaigns', 'orders', 'customers', 'order_items', 'products']; рёбра с релевантностью: e_campaigns_orders, e_customers_orders
-Исход: PLAN (graph_version=41)
+Retrieval: кандидаты-таблицы ['campaigns', 'orders', 'customers']; рёбра с релевантностью: e_campaigns_orders
+Исход: PLAN (graph_version=9)
 Путь: campaigns ↔ orders ↔ customers
   джойн 1: campaigns(campaign_id) = orders(campaign_id) [e_campaigns_orders, inner]
   джойн 2: orders(customer_id) = customers(customer_id) [e_customers_orders, inner]
@@ -124,6 +125,17 @@ Retrieval: кандидаты-таблицы ['campaigns', 'orders', 'customers'
   - «пришли из рекламы» = first-touch: первый заказ клиента из ads-кампании; any-touch завышает цифру; campaign_id надёжен с 2026-03; NULL campaign_id — заказы вне кампаний, INNER JOIN их молча теряет (ADR-006 §4.7)
   - customers.created_at — критерий «новый клиент» (по created_at)
 ```
+
+Кандидат-таблицы даёт retrieval-нога (после S26 — на живом корпусе с шумовым
+корпусом-дистрактором): `customers` приходит из few-shot-документов, ребро
+`e_campaigns_orders` — из RELATIONSHIP-дока; ребро `e_customers_orders` в top-8
+не попадает (шумовой корпус занимает слоты), но путь через него даёт
+**графовая** нога — ровно поэтому память гибридная: retrieval по смыслу
+подтверждает ребро и приносит допущение, граф достраивает недостающие хопы по
+снапшоту реестра. Ранжирование пути — моделью (qwen, cheap; ADR-007); при
+`LLM_REASONING_EFFORT=none` (режим стриминга ДЗ-03) 9B-модель ошибочно
+предпочитает короткий путь `campaigns ↔ orders` — демо гонять без
+reasoning-канала не стоит.
 
 То, чего нет у готовых Text-to-SQL: план несёт **допущение атрибуции**
 (first-touch из `usage_notes` ребра реестра) — оно войдёт в ответ
@@ -224,7 +236,6 @@ baseline (по решению владельца, D-026), здесь не пот
 
 ```bash
 make sync-graph                                             # снапшот → Neo4j
-uv run --env-file .env python -c "..."                      # find_join_paths + path_semantics
 uv run pytest src/tests/integration/test_join_graph.py -q   # верификация feat-007
 make index-knowledge                                        # корпус знаний: кураторский + шум (S26)
 uv run --env-file .env python -m apps.plan_joins_demo "клиенты, пришедшие из рекламы"
@@ -233,15 +244,43 @@ make bench-retrieval                                        # hit@5 dense vs г�
 uv run pytest src/tests/integration/test_hybrid_memory.py -q  # верификация feat-021 (фича)
 ```
 
-Вывод `path_semantics` снимается скриптом из раздела выше (контекст
-RunContext + карта прав демо-пользователя u_logist — миграция 0003).
+Вывод `path_semantics` (блок «Связи между объектами») снимается тем же
+контейнером — путь по снапшоту + семантика рёбер из реестра PG:
+
+```bash
+uv run --env-file .env python - <<'PY'
+import psycopg
+from psycopg.rows import dict_row
+from text_to_sql_agent.composition.container import build_container
+from text_to_sql_agent.domain.entities import RunContext
+
+c, user = build_container(), "u_logist"          # пользователь миграции 0003
+with psycopg.connect(c.settings.agent_planner_dsn, row_factory=dict_row) as conn:
+    rows = conn.execute(
+        "SELECT p.table_name FROM agent_permissions p "
+        "JOIN agent_user_roles r ON r.role = p.role WHERE r.user_id = %s", (user,)
+    ).fetchall()
+allowed = frozenset(r["table_name"] for r in rows)
+ctx = RunContext(trace_id="demo-path-semantics", user_id=user)
+for path in c.graph_store.find_join_paths("customers", "campaigns", ctx=ctx,
+                                          allowed_tables=allowed, k=3):
+    print("Путь:", " -> ".join(path.tables), f"(weight={path.total_weight})")
+    for s in c.graph_store.path_semantics([e.rel_id for e in path.edges], ctx=ctx):
+        print(f"  ребро {s.rel_id}: join_type={s.join_type}, meaning={s.meaning!r}")
+        print(f"    intent_tags={s.intent_tags}")
+        print(f"    usage_notes: {s.usage_notes}")
+c.graph_store.close()
+PY
+```
 
 ## Ручная проверка: вопросы с эталонами по живой БД
 
-Эталонные числа посчитаны прямым SQL по сиду миграции 0003 (2026-11-21);
+Эталонные числа посчитаны прямым SQL по сиду миграции 0003 (2026-11-21;
+пересверены по свежему сиду 2026-12-12 — совпадают);
 вопросы прогонялись через `make dev Q="…"` (локальный шлюз, qwen3.8-9b).
-Пометка ✅live — проверено живым прогоном в этой сессии; остальные —
-эталон для повторного прогона.
+Пометка ✅live — проверено живым прогоном; строки 3 и 6 перепроверены
+2026-12-12 (259 898,00 и 33 — совпали); остальные — эталон для повторного
+прогона.
 
 Эталонные данные сида: 20 клиентов (по 5 на страну RU/KZ/DE/BY), 6 кампаний,
 30 товаров (категории books 7 / electronics 7 / home 8 / sports 8, цены
