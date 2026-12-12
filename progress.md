@@ -7,9 +7,9 @@
 ## Current State
 
 **Last Updated:** 2026-12-12
-**Session ID:** … → S07 → S09 → **S26 (feat-021 гибридная память → passing …)** → **S99102 (ДЗ-04 к сдаче: окружение v3 восстановлено — БД пересоздана под head 0010, .env co-located; живые выводы пересняты: sync-graph gv=9, план customers↔orders↔campaigns с first-touch, bench 14/14 = 14/14; артефакт hw-04 сверен с кодом после S26; фичи не менялись)**
-**Active Feature:** — (веха V3 закрыта: feat-007+feat-009+feat-021 passing; S99102 — сессия без фичи)
-**Last commit:** ветка `milestone/v3` (S99102: hw-04/README.md — приёмка к сдаче)
+**Session ID:** … → S07 → S09 → S26 → **S99102 (ДЗ-04 к сдаче ✅: окружение v3 восстановлено — БД пересоздана под head 0010, .env co-located; живые выводы пересняты: sync-graph gv=9, план customers↔orders↔campaigns с first-touch, bench 14/14 = 14/14, CLI 33 / 259 898,00; артефакт hw-04 сверен с кодом после S26; 372 passed; фичи не менялись; ревью «Ready to merge: Yes» 6aa5f64..8d82b80)**
+**Active Feature:** — (веха V3 закрыта: feat-007+feat-009+feat-021 passing; S99102 — сессия без фичи, закрыта)
+**Last commit:** ветка `milestone/v3` (S99102: hw-04/README.md — приёмка к сдаче, ревью-фиксы 8d82b80)
 
 ## Status
 
@@ -57,7 +57,7 @@
 
 ### What's In Progress
 
-- S99102 (ДЗ-04 к сдаче): артефакт `hw-04/README.md` доведён, живые доказательства пересняты; идёт финальный контур — код-ревью, отчёт, закрытие сессии
+- (ничего — S99102 закрыта 2026-12-12; артефакт ДЗ-04 готов к отправке владельцем)
 
 ### Next Steps
 
