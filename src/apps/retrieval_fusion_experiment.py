@@ -15,6 +15,12 @@ top-50» на живом корпусе и сравнение кандидато
     uv run --env-file .env python -m apps.retrieval_fusion_experiment
     uv run --env-file .env python -m apps.retrieval_fusion_experiment --out PATH
 
+Метрики: hit@5 — первая цель в позициях 1–5; MRR@8 — по ПЕРВОЙ релевантной цели
+(1/ранг в top-8), не усреднение по целям; nDCG@8 — бинарная релевантность по
+всем целям, IDCG по min(|цели|, 8). На core-14 first-target и per-target MRR
+совпадают (у единственного двухцелевого вопроса вторая цель вне top-8); на
+полном identifier-наборе расходятся — отчёт §4 фиксирует это явно.
+
 Сырые данные прогона (ранги и выдачи по вопросам) пишутся JSON-ом в --out.
 """
 
@@ -260,6 +266,13 @@ def _first_rank(refs: Sequence[str], targets: Sequence[str]) -> int | None:
 
 
 def _metrics(refs_by_question: dict[str, list[str]], dataset) -> dict[str, float]:
+    """hit@5, MRR@8 и nDCG@8 по набору вопросов.
+
+    MRR@8 — по первой релевантной цели (`_first_rank`), не усреднение по целям:
+    у вопроса с двумя целями вторая не влияет на MRR. nDCG@8 — бинарная
+    релевантность по всем целям, IDCG — по min(|цели|, 8). Определения зафиксированы
+    в §4 отчёта: на core-14 они совпадают, на полном identifier-наборе — нет.
+    """
     n = len(dataset)
     hits = sum(1 for q, t in dataset if any(ref in t for ref in refs_by_question[q][:HIT_K]))
     mrr = (
