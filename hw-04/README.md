@@ -323,6 +323,34 @@ baseline (по решению владельца, D-026), здесь не пот
 
 ## Как воспроизвести
 
+### Шаг 0 — поднять стек
+
+Предпосылки: Python 3.13 + [uv](https://docs.astral.sh/uv/), Docker Desktop,
+локальный LLM-шлюз LM Studio (D-020) с загруженными моделями `qwen3.8-9b` и
+`text-embedding-bge-m3` (порт `127.0.0.1:1234` — в адресе именно `127.0.0.1`,
+а не `localhost`: IPv6-ловушка Windows).
+
+```bash
+git switch milestone/v3
+cp .env.example .env        # шаблон; для LM Studio дефолты рабочие (ключ sk-local)
+make infra-up               # docker compose: postgres(pgvector) :5432, neo4j :7687, valkey :6379
+make infra-migrate          # схема БД до head — alembic upgrade head
+curl -s 127.0.0.1:1234/v1/models   # шлюз отвечает и видит все три модели
+```
+
+`make infra-migrate` создаёт схему, роли БД (`agent_ro`, `agent_planner`,
+`agent_trace`, `registry_writer`) и сид бизнес-данных (миграция 0003) — без
+неё retrieval- и граф-шаги падают на пустой базе. Тесты без Docker не падают,
+а скипаются с причиной (`make check` зелёный и без инфры), но живой прогон
+ДЗ-04 требует и БД, и Neo4j, и шлюз. Проверка, что стек поднят на нужном head:
+
+```bash
+uv run --env-file .env python -c "import psycopg,os; print(psycopg.connect(os.environ['POSTGRES_DSN']).execute('select version_num from alembic_version').fetchone())"
+# ожидается ('s26_0010_hybrid_memory_fts',)
+```
+
+### Шаг 1 — прогоны
+
 ```bash
 make sync-graph                                             # снапшот → Neo4j
 uv run pytest src/tests/integration/test_join_graph.py -q   # верификация feat-007
