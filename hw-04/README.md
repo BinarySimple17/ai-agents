@@ -144,7 +144,7 @@ reasoning-канала не стоит.
 снапшота (Ловушка-3: сверка версий снапшота графовой ноги и плана).
 
 Инварианты, проверенные тестами ([test_plan_joins.py](../src/tests/unit/test_plan_joins.py)
-— 26 unit на фейках портов, [test_plan_joins_db.py](../src/tests/integration/test_plan_joins_db.py)
+— 42 unit на фейках портов, [test_plan_joins_db.py](../src/tests/integration/test_plan_joins_db.py)
 — 4 integration по грантам заявок):
 
 - JoinPlan ≤ 4 таблиц по rel_id, связность, тип/направление/ключи джойна —
@@ -218,7 +218,7 @@ Baseline зафиксирован в [model-card §1](../docs/model-card.md) —
 сравниваются будущие апгрейды; реранкер — кандидат только при недостаточном
 baseline (по решению владельца, D-026), здесь не потребовался. Инварианты,
 проверенные тестами ([test_hybrid_memory.py](../src/tests/integration/test_hybrid_memory.py)
-— 6 integration; формула RRF и replace-семантика — unit
+— 7 integration; формула RRF и replace-семантика — unit
 [test_pgvector_store.py](../src/tests/unit/test_pgvector_store.py),
 генератор шума — [test_noise_corpus.py](../src/tests/unit/test_noise_corpus.py)):
 
