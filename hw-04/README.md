@@ -231,9 +231,7 @@ ddl:customers, ddl:order_items, ddl:orders, ddl:products]`; порядок `sour
 считала по `o.campaign_id IS NOT NULL` — 20: заказ в любой кампании. Канон
 `usage_notes` для «пришли из рекламы» — first-touch (8): это допущение применяет
 `plan_joins` (раздел выше), CLI-контур через него не проходит; раскрытие
-допущения в ответе заложено за interpret_result. Текст после
-провалившегося `run_sql` при нуле успешных запросов CLI больше не выдаёт за
-ответ — помечает «не подтверждён данными» (см. [лог прогонов](run-log.md)).
+допущения в ответе заложено за interpret_result.
 
 Инварианты ([test_plan_joins.py](../src/tests/unit/test_plan_joins.py) —
 42 unit, [test_plan_joins_db.py](../src/tests/integration/test_plan_joins_db.py)
