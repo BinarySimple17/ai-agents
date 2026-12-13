@@ -264,14 +264,47 @@ Retrieval: кандидаты-таблицы ['customers', 'orders', 'campaigns'
   - «пришли из рекламы» = first-touch: первый заказ клиента из ads-кампании; any-touch завышает цифру; campaign_id надёжен с 2026-03; NULL campaign_id — заказы вне кампаний, INNER JOIN их молча теряет (ADR-006 §4.7)
 ```
 
-Поиск подтвердил вопросом одно ребро — `e_campaigns_orders`; ребро
-`e_customers_orders` в глобальном top-8 отсутствует (49-е место в dense-ноге),
-его добавил граф по кандидату-таблице `customers`. CLI-контур получает это
-ребро иначе — из `relationship`-роли (2-е место), вместе с полной схемой
-таблиц. Разные входы, один путь. Ранжирование путей — моделью: при
-`LLM_REASONING_EFFORT=none` 9B-модель ошибочно предпочитает короткий путь
-`orders ↔ campaigns`, поэтому для демо reasoning-канал оставляют включённым
-(см. «Шаг 0»).
+Что нашёл поиск по этому вопросу (снято скриптом из [лога прогонов](run-log.md),
+раздел 5.1; `score` — взвешенный RRF, в ролях — среди документов своего вида;
+`dense` — место документа в dense-ноге по всему корпусу, `—` — найден только
+FTS-ногой; `cos` — косинусная близость вопроса к документу).
+
+Глобальный поиск top-8 — вход `plan_joins`; шум ранжируется вместе со знаниями:
+
+```text
+  1. glossary:справочник стран          glossary      score 0.01475  dense   1  cos 0.4746
+  2. few_shot:выручка-по-кампаниям      few_shot      score 0.01452  dense   2  cos 0.4651
+  3. noise:0138                         noise         score 0.01429  dense   3  cos 0.4397
+  4. noise:0002                         noise         score 0.01406  dense   4  cos 0.4374
+  5. noise:0054                         noise         score 0.01385  dense   5  cos 0.4304
+  6. few_shot:заказы-из-РФ              few_shot      score 0.01364  dense   6  cos 0.4151
+  7. rel:e_campaigns_orders             relationship  score 0.01343  dense   7  cos 0.4004
+  8. noise:0169                         noise         score 0.01324  dense   8  cos 0.3969
+```
+
+Поиск по ролям — из него собирается контекст CLI, шума нет:
+
+```text
+[glossary] top-2:
+  1. glossary:справочник стран          glossary      score 0.01475  dense   1  cos 0.4746
+  2. glossary:клиент из РФ              glossary      score 0.01452  dense  11  cos 0.3942
+[relationship] top-3:
+  1. rel:e_campaigns_orders             relationship  score 0.01475  dense   7  cos 0.4004
+  2. rel:e_customers_orders             relationship  score 0.01452  dense  49  cos 0.3407
+  3. rel:e_products_items               relationship  score 0.01429  dense   —  cos 0.2956
+[few_shot] top-2:
+  1. few_shot:выручка-по-кампаниям      few_shot      score 0.01475  dense   2  cos 0.4651
+  2. few_shot:заказы-из-РФ              few_shot      score 0.01452  dense   6  cos 0.4151
+```
+
+Поиск подтвердил вопросом одно ребро — `e_campaigns_orders` (7-я строка
+глобального top-8); ребро `e_customers_orders` в глобальном top-8 отсутствует
+(49-е место в dense-ноге), его добавил граф по кандидату-таблице `customers`.
+CLI-контур получает это ребро иначе — из `relationship`-роли (2-е место),
+вместе с полной схемой таблиц. Разные входы, один путь. Ранжирование путей —
+моделью: при `LLM_REASONING_EFFORT=none` 9B-модель ошибочно предпочитает
+короткий путь `orders ↔ campaigns`, поэтому для демо reasoning-канал
+оставляют включённым (см. «Шаг 0»).
 
 «Допущения» — дословные заметки рёбер пути из реестра. К этому вопросу они не
 относятся: вопрос про выручку заказов в кампаниях, а не про атрибуцию «пришли
@@ -326,12 +359,13 @@ ORDER BY revenue DESC;
 `cancelled`. Три прогона подряд дали тот же SQL и тот же ответ.
 
 Ответ опирается на документы контекста — в системном промпте кодов и канона
-нет. Код страны `'KZ'` — из `glossary:справочник стран`: литералов
-«Казахстан»/«Kazakhstan» в `customers.country` нет, фильтр по ним вернул бы
-0 строк. Канон выручки (`paid` и `shipped`) — из примера
-`few_shot:выручка-по-кампаниям`: только `paid` дал бы пустую сумму (заказов
-`paid` в кампаниях у этих клиентов нет), брутто по всем статусам — 35 243,00.
-Цепочка `customers ↔ orders ↔ campaigns` — из карточек связей и DDL.
+нет. Код страны `'KZ'` — из `glossary:справочник стран` (первый документ
+роли `glossary`): литералов «Казахстан»/«Kazakhstan» в `customers.country` нет,
+фильтр по ним вернул бы 0 строк. Канон выручки (`paid` и `shipped`) — из
+примера `few_shot:выручка-по-кампаниям` (первый в роли `few_shot`): только
+`paid` дал бы пустую сумму (заказов `paid` в кампаниях у этих клиентов нет),
+брутто по всем статусам — 35 243,00. Цепочка `customers ↔ orders ↔ campaigns`
+— из карточек связей и DDL.
 
 Событие `agent.retrieve` в трейсе того же прогона: `docs=12`, `ddl=[ddl:campaigns,
 ddl:customers, ddl:order_items, ddl:orders, ddl:products]`; порядок `source_refs`
