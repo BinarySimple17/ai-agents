@@ -24,7 +24,6 @@ from text_to_sql_agent.domain.entities import RunContext
 from text_to_sql_agent.infrastructure.memory.pgvector_store import (
     _FTS_TSQUERY_SQL,
     MAX_LEG_DEPTH,
-    RRF_QUOTA_ANCHOR,
     PgVectorStore,
 )
 
@@ -184,9 +183,11 @@ def test_fts_leg_filters_rights_exact_text_match(store, seeded) -> None:
     assert f"{_REF_PREFIX}noise-002" not in _refs(analyst_docs)  # шум тоже отфильтрован
     assert "bonuses" not in {t for d in analyst_docs for t in d.referenced_tables}
     # Позитивный контроль: u_hr с правами на bonuses видит тот же текстовый матч
-    hr_docs = store.search("премии bonuses amount", V_BONUSES, ctx=CTX_HR, top_k=5)
+    # (top_k=50: при α=0.5 FTS-нога поднимает и шумовые документы — проверяем
+    # доступность, а не позицию; ранжирование меряется bench/экспериментом)
+    hr_docs = store.search("премии bonuses amount", V_BONUSES, ctx=CTX_HR, top_k=50)
     assert f"{_REF_PREFIX}glossary-premii" in _refs(hr_docs)
-    # rescue-квота не обходит ACL: top_k=8 (якорь 6 + резерв 2) — та же граница
+    # ACL держится и на полном top_k: FTS-нога не обходит границу прав
     analyst_top8 = store.search("премии bonuses amount", V_ORDERS, ctx=CTX_ANALYST, top_k=8)
     assert "bonuses" not in {t for d in analyst_top8 for t in d.referenced_tables}
 
@@ -379,11 +380,11 @@ def test_pure_fts_leg_works_and_filters_rights(store, seeded) -> None:
 
 
 def test_identifier_question_with_filler_words_reaches_doc(store) -> None:
-    """OR-семантика FTS + rescue-квота: вопрос с «мусорными» словами находит
-    документ по идентификатору, хотя plainto-AND вернул бы 0 строк.
+    """OR-семантика FTS: вопрос с «мусорными» словами находит документ по
+    идентификатору, хотя plainto-AND вернул бы 0 строк.
 
-    Вектор документов антипараллелен запросу — dense их не вытащит; FTS-only
-    документ попадает в выдачу только резервом квоты (позиция > якоря 1–6).
+    Вектор документов антипараллелен запросу — dense их не вытащит; документ
+    попадает в выдачу весом FTS-ноги (α=0.5, без rescue-квоты).
     Русскоязычный документ без идентификатора в выдачу не попадает: гейт OR
     требует латинскую лексему (на отклонённом OR-all он всплыл бы — регресс).
     Собственный неймспейс: replace-upsert не подрезает сид фикстуры.
@@ -400,7 +401,7 @@ def test_identifier_question_with_filler_words_reaches_doc(store) -> None:
     ref = "it-hybrid-or:glossary-identifier"
     russian_ref = "it-hybrid-or:glossary-russian-only"
     # Вектор антипараллелен запросу (cosine −1): гарантированно вне dense top-50,
-    # поэтому в выдачу документ может попасть только rescue-квотой
+    # поэтому в выдачу документ попадает только весом FTS-ноги
     far_vector = [-1.0 if j == 0 else 0.0 for j in range(_DIM)]
     doc = KnowledgeDocument(
         doc_kind=DocKind.GLOSSARY,
@@ -428,7 +429,6 @@ def test_identifier_question_with_filler_words_reaches_doc(store) -> None:
         )
         refs = [d.source_ref for d in docs]
         assert ref in refs, "OR-tsquery обязан найти документ по идентификатору"
-        assert refs.index(ref) + 1 > RRF_QUOTA_ANCHOR, "вне dense-ноги — только rescue"
         assert russian_ref not in refs, "без латинской лексемы OR-гейт не срабатывает"
     finally:
         _cleanup(service_dsn)

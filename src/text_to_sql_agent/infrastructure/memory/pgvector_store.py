@@ -23,12 +23,16 @@ plainto-AND: OR для него приносил шум в позиции 2–5 
 
     score = α_dense/(RRF_K + rank_dense) + (1−α_dense)/(RRF_K + rank_fts)
 
-α_dense = 0.9 — число-якорь D-026 доп. 1(1): невзвешенный RRF измеримо
-проигрывает чистому dense (BEIR ArguAna nDCG@10 0.560 vs 0.642 — слабая нога
-диктует порядок), их α*=0.90 дал гибрид ≥ dense; 0.9 — старт без тюнинга,
-перекалибровка по hit@5-базлайну (bench_retrieval). Каждая нога берёт
-LIMIT MAX_LEG_DEPTH, срез top_k — ПОСЛЕ слияния (ruling N3 ARCH-GATE S26:
-RRF-ранги считаются по глубине ноги, короткие ноги ломают ранжирование).
+α_dense = 0.5: при α=0.9 документ, найденный только FTS-ногой, не может войти
+в top-8 ни при каком k (0.1/(k+1) < 0.9/(k+8)) — нога была мертва без
+rescue-квоты. Замер свипа α (0.4–1.0) на 30 вопросах с идентификаторами:
+α=0.5 даёт 16/16 hit@5, MRR@8 0.797, nDCG@8 0.840 (α=0.9 + квота: 14/16,
+0.614, 0.669); core-14 не меняется (14/14, MRR 0.827, nDCG 0.853). Порог
+входа FTS-only документа в top-8 — α < (RRF_K+8)/(2·RRF_K+9) ≈ 0.527, поэтому
+0.5 — минимальный вес, при котором сильная FTS-нога работает сама.
+Каждая нога берёт LIMIT MAX_LEG_DEPTH, срез top_k — ПОСЛЕ слияния (ruling N3
+ARCH-GATE S26: RRF-ранги считаются по глубине ноги, короткие ноги ломают
+ранжирование).
 
 Фильтр прав — deny-by-default (ADR-005 «граница знаний = граница прав», NFR-4
 ACL-leak = 0): **джойн в самом SQL ОБЕИХ ног ДО слияния** (D-026/Ловушки-2:
@@ -56,7 +60,6 @@ S26): upsert всех переданных + транзакционное уда
 не сырой psycopg.Error.
 """
 
-import re
 from collections.abc import Collection
 
 import psycopg
@@ -76,35 +79,22 @@ from text_to_sql_agent.domain.entities import RunContext
 from text_to_sql_agent.infrastructure.memory.errors import shorten_error_message
 from text_to_sql_agent.infrastructure.memory.text_normalizer import normalize_text
 
-# --- Числа-якоря взвешенного RRF (D-026 доп. 1(1); Ловушки-6: именованные, не в SQL) ---
-# α_dense: вес dense-ноги. 0.9 — старт без тюнинга: невзвешенный RRF (0.5) проигрывает
-# чистому dense (BEIR: ArguAna 0.560 vs 0.642, FiQA 0.338 vs 0.423 — документ слабой
-# ноги на ранге 1 получает 1/61 и бьёт dense-ранг 2); α*=0.90 дал гибрид ≥ dense на
-# обоих корпусах родственного проекта. Перекалибровка — по hit@5-базлайну bench_retrieval.
-RRF_ALPHA_DENSE = 0.9
+# --- Числа-якоря взвешенного RRF (Ловушки-6: именованные, не в SQL) ---
+# α_dense: вес dense-ноги. 0.5 — по замеру свипа на 30 вопросах (core-14 +
+# identifier-16): при 0.9 FTS-only документ не входит в top-8 ни при каком k, и
+# нога жила только rescue-квотой; при 0.5 сильная FTS-нога работает сама, а
+# identifier-16 даёт 16/16, MRR@8 0.797, nDCG@8 0.840 (α=0.9 + квота: 14/16,
+# 0.614, 0.669). Порог входа FTS-only в top-8 — α < (RRF_K+8)/(2·RRF_K+9) ≈ 0.527.
+RRF_ALPHA_DENSE = 0.5
 # α=1.0 — измерительный dense-only режим (bench_retrieval): FTS-нога не должна
-# влиять на выдачу, поэтому rescue-квота при нём выключена — иначе dense-базлайн
-# завышается квотой и сравнение «dense vs гибрид» теряет смысл.
+# влиять на выдачу, иначе dense-базлайн завышается и сравнение теряет смысл.
 DENSE_ONLY_ALPHA = 1.0
 # RRF_K: каноническая константа Reciprocal Rank Fusion (Cormack et al., 2009).
 RRF_K = 60
 # Глубина ноги: сколько строк берёт каждая нога до слияния. На ~350 документах не
 # срабатывает (корпус меньше), страхует рост: длинный запрос одним термом без капа
-# затаскивает тысячи документов в ранжирование (D-026 доп. 1(1)); ≥ top_k (8, S24).
+# затаскивает тысячи документов в ранжирование; ≥ top_k (8, S24).
 MAX_LEG_DEPTH = 50
-# Rescue-квота (D-026, ревизия по отчёту retrieval-fusion-investigation): при
-# α=0.9 и k=60 FTS-only-документ не может войти в top-8 НИ ПРИ КАКОМ k
-# (лучший 0.1/(k+1) < худший нужный α/(k+8)); нога без квоты — мёртвый груз.
-# Квота отдаёт хвост выдачи (позиции 7–8) документам FTS-ноги вне dense-ноги,
-# не трогая позиции 1–6 (инвариант hit@5 core-14 сохраняется by construction).
-RRF_QUOTA_ANCHOR = 6
-RRF_RESCUE_QUOTA = 2
-# Тот же признак идентификатора, что у гейта в SQL FTS-ноги: латинский токен.
-# От него зависит, включать ли rescue: на чисто русском вопросе нога работает в
-# fallback plainto-AND, и резерв из неё менял бы контекст dense-ведомого контура
-# (ответы CLI ДЗ-04, отчёт §11.1) — квота включается только для вопроса с
-# идентификатором, ради которых нога и добавлена.
-_IDENTIFIER_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 
 # Права — по всем таблицам документа (NFR-4, ревью S06 Critical-1): NOT EXISTS
 # (... NOT EXISTS ...) = «нет ни одной таблицы без прав». Внутренний EXISTS — джойн
@@ -291,72 +281,6 @@ def _rrf_merge(
     return merged
 
 
-def _apply_rescue_quota(
-    merged: list[KnowledgeDocument],
-    *,
-    dense_docs: list[KnowledgeDocument],
-    fts_docs: list[KnowledgeDocument],
-    top_k: int,
-    quota: int = RRF_RESCUE_QUOTA,
-) -> list[KnowledgeDocument]:
-    """Rescue-квота: хвост выдачи может быть отдан документам, найденным только FTS.
-
-    При α=0.9 вес слабой ноги не поднимает её документ в top-8 ни при каком k
-    (0.1/(k+1) < 0.9/(k+8)); квота — единственный способ дать FTS-ноге влиять
-    на выдачу, сохранив якорь α (D-026 доп. 1(1)). Якорь RRF[:6] не трогается —
-    hit@5 канонного замера не может ухудшиться. Шум (doc_kind='noise') в
-    резерв не берётся: дистрактор — измерительная инфраструктура, не знание
-    (фильтруется и при сборке промпта, и в plan_joins); слот, отданный шуму,
-    сгорел бы впустую.
-
-    Замещение адресное (S99103 F25): rescue-документ занимает место конкретного
-    хвостового документа, а не сдвигает весь хвост, — и только если тот — шум,
-    найден одной dense-ногой или его FTS-ранг хуже ранга кандидата. Документ,
-    который FTS-нога ценит выше (и не шум), квота не трогает: на «Как связаны
-    orders и order_items?» она выталкивала `rel:e_orders_items` (найдена обеими
-    ногами, FTS rank 1) ради `ddl:order_items` (только FTS, rank 2) —
-    `plan_joins` терял карточку связи и отвечал clarify вместо плана.
-    """
-    anchor_size = min(RRF_QUOTA_ANCHOR, top_k)
-    if top_k <= anchor_size:
-        return merged[:top_k]
-    fts_rank = {doc.source_ref: rank for rank, doc in enumerate(fts_docs, start=1)}
-    dense_refs = {doc.source_ref for doc in dense_docs}
-    anchor_refs = {doc.source_ref for doc in merged[:anchor_size]}
-    tail = list(merged[anchor_size:top_k])
-    tail_refs = {doc.source_ref for doc in tail}
-    rescued = [
-        doc
-        for doc in fts_docs
-        if doc.source_ref not in dense_refs
-        and doc.source_ref not in anchor_refs
-        and doc.source_ref not in tail_refs
-        and doc.doc_kind is not DocKind.NOISE
-    ][:quota]
-    free = list(range(len(tail)))
-    for candidate in rescued:
-        # Итерация по копии: `free.remove` внутри цикла не должен сдвигать курсор.
-        for slot in tuple(free):
-            victim = tail[slot]
-            victim_rank = fts_rank.get(victim.source_ref)
-            # Шум — дистрактор, не знание: его слот отдаётся всегда. Dense-only
-            # жертва в FTS-ноге отсутствует — сравнить ранги не с чем. Остальное
-            # (обе ноги, включая FTS-only) — только если кандидат в FTS выше.
-            if (
-                victim.doc_kind is DocKind.NOISE
-                or victim_rank is None
-                or fts_rank[candidate.source_ref] < victim_rank
-            ):
-                tail[slot] = candidate
-                free.remove(slot)
-                break
-        else:
-            # Кандидаты идут в порядке FTS-ранга: следующий не сильнее этого,
-            # значит и он не вытеснит ни одного оставшегося хвостового документа.
-            break
-    return [*merged[:anchor_size], *tail]
-
-
 def _to_pgvector(vector: list[float]) -> str:
     """Вектор → литерал pgvector '[0.1,-0.2]'; repr(float) сохраняет точность."""
     return "[" + ",".join(repr(float(x)) for x in vector) + "]"
@@ -476,17 +400,7 @@ class PgVectorStore:
         dense_docs = [_doc_from_row(row) for row in dense_rows]
         fts_docs = [_doc_from_row(row) for row in fts_rows]
         merged = _rrf_merge(dense_docs, fts_docs, alpha_dense=self._rrf_alpha_dense)
-        # α=1.0 — измерительный dense-only режим: квота выключена, иначе
-        # FTS-only документ попал бы в top-8 вопреки весу 0 у слабой ноги.
-        quota = (
-            RRF_RESCUE_QUOTA
-            if self._rrf_alpha_dense < DENSE_ONLY_ALPHA
-            and _IDENTIFIER_TOKEN_RE.search(normalized_query)
-            else 0
-        )
-        return _apply_rescue_quota(
-            merged, dense_docs=dense_docs, fts_docs=fts_docs, top_k=top_k, quota=quota
-        )
+        return merged[:top_k]
 
     def get_by_kind(self, doc_kind: DocKind, *, ctx: RunContext) -> list[KnowledgeDocument]:
         """Все доступные документы вида, детерминированно (по source_ref).

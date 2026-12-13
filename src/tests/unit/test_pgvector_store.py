@@ -8,9 +8,9 @@
 транзакцией), нормализация контента при записи (D-026 доп. 1(2)), фильтр
 model_version (BL-009 M3), типизированная ошибка хранилища и разделение
 DSN-каналов (search → planner, upsert → write; ruling W1). Формула взвешенного
-RRF — на чистой функции _rrf_merge (якорь BEIR D-026: dense-ранг-1 бьёт
-FTS-only-ранг-1). Поведение фильтра на живых данных — integration
-test_vector_memory.py / test_hybrid_memory.py.
+RRF — на чистой функции _rrf_merge (α=0.5: обе ноги влияют на порядок,
+FTS-ранг-1 входит в top-8 без rescue-квоты). Поведение фильтра на живых
+данных — integration test_vector_memory.py / test_hybrid_memory.py.
 """
 
 import psycopg
@@ -29,9 +29,7 @@ from text_to_sql_agent.infrastructure.memory.pgvector_store import (
     MAX_LEG_DEPTH,
     RRF_ALPHA_DENSE,
     RRF_K,
-    RRF_QUOTA_ANCHOR,
     PgVectorStore,
-    _apply_rescue_quota,
     _rrf_merge,
     _to_pgvector,
 )
@@ -216,15 +214,17 @@ def test_search_top_k_slices_after_merge(monkeypatch: pytest.MonkeyPatch) -> Non
         assert f"LIMIT {MAX_LEG_DEPTH}" in leg_sql
 
 
-def test_rrf_merge_dense_rank_one_beats_fts_only_rank_one() -> None:
-    # Якорь BEIR из D-026 доп. 1(1): при α=0.9 документ dense-ранга-1 бьёт
-    # FTS-only-ранг-1 (невзвешенный RRF дал бы им одинаковый 1/61)
+def test_rrf_merge_weight_shifts_with_alpha() -> None:
+    # Вес решает, кто выше: при α=0.9 dense-ранг-1 бьёт FTS-only-ранг-1, при
+    # α=0.5 у них равный score (ничья разрешается source_ref). Канонное 0.5
+    # выбрано замером — FTS-нога должна влиять, но не диктовать порядок.
     dense = [_doc("dense-a"), _doc("dense-b")]
     fts = [_doc("fts-only")]
-    merged = _rrf_merge(dense, fts, alpha_dense=RRF_ALPHA_DENSE)
-    assert [d.source_ref for d in merged] == ["dense-a", "dense-b", "fts-only"]
-    assert merged[0].score == pytest.approx(RRF_ALPHA_DENSE / (RRF_K + 1))
-    assert merged[2].score == pytest.approx((1 - RRF_ALPHA_DENSE) / (RRF_K + 1))
+    dense_heavy = _rrf_merge(dense, fts, alpha_dense=0.9)
+    assert [d.source_ref for d in dense_heavy] == ["dense-a", "dense-b", "fts-only"]
+    balanced = _rrf_merge(dense, fts, alpha_dense=0.5)
+    scores = {d.source_ref: d.score for d in balanced}
+    assert scores["dense-a"] == pytest.approx(scores["fts-only"])
 
 
 def test_rrf_merge_both_legs_doc_wins_over_dense_rank_one() -> None:
@@ -279,167 +279,44 @@ def test_fts_leg_builds_or_tsquery(fake_conn: _FakeConn) -> None:
     assert fts_params[0] == fts_params[1] == _QUERY
 
 
-def test_rescue_keeps_anchor_positions() -> None:
-    """Квота не трогает позиции 1–6: hit@5 канонного замера не может упасть."""
-    merged = [_doc(f"dense:{i}") for i in range(10)]
-    fts = [_doc("fts-only-a", table="campaigns"), _doc("fts-only-b", table="campaigns")]
-    final = _apply_rescue_quota(merged, dense_docs=merged[:8], fts_docs=fts, top_k=8)
-    assert [d.source_ref for d in final[:RRF_QUOTA_ANCHOR]] == [
-        f"dense:{i}" for i in range(RRF_QUOTA_ANCHOR)
-    ]
-    assert len(final) == 8
+def test_fts_only_top_rank_enters_top_k_without_quota() -> None:
+    """При канонном α=0.5 сильный FTS-only документ входит в top-8 сам.
 
-
-def test_rescue_skips_dense_docs_and_duplicates() -> None:
-    """Резерв — только FTS-only документы; документ из якоря не дублируется."""
-    merged = [_doc(f"dense:{i}") for i in range(8)]
-    fts = [merged[7], _doc("fts-only", table="customers")]
-    final = _apply_rescue_quota(merged, dense_docs=merged, fts_docs=fts, top_k=8)
-    refs = [d.source_ref for d in final]
-    assert refs.count("fts-only") == 1
-    assert len(refs) == len(set(refs)) == 8
-
-
-def test_rescue_never_takes_noise() -> None:
-    """Шум — измерительная инфраструктура: rescue-слот отдаётся только знанию."""
-    merged = [_doc(f"dense:{i}") for i in range(8)]
-    fts = [
-        _doc("noise:0001", table="orders", kind="noise"),
-        _doc("ddl:orders", table="orders"),
-    ]
-    final = _apply_rescue_quota(merged, dense_docs=merged, fts_docs=fts, top_k=8)
-    refs = [d.source_ref for d in final]
-    assert "noise:0001" not in refs
-    assert refs[RRF_QUOTA_ANCHOR] == "ddl:orders"
-
-
-def test_rescue_keeps_document_fts_ranks_higher() -> None:
-    """Квота не вытесняет документ, который FTS-нога ценит выше кандидата.
-
-    Регресс S99103 F25: на «Как связаны orders и order_items?» rescue-документ
-    ddl:order_items (FTS rank 2) вставлялся в начало хвоста, а последним
-    выталкивался rel:e_orders_items (найдена обеими ногами, FTS rank 1) —
-    plan_joins получал одного кандидата-таблицу и отвечал clarify вместо
-    плана. На до-фиксовом коде карточки в выдаче нет.
+    Это замена rescue-квоты: при α=0.9 FTS-only-ранг-1 не мог обойти dense-ранг-8
+    (0.1/61 < 0.9/68) ни при каком k; при α=0.5 веса ног равны, и документ,
+    который FTS-нога поставила первой, обходит хвост dense.
     """
-    rel = _doc("rel:e_orders_items", table="orders", kind="relationship")
-    noise = _doc("noise:tail", table="orders", kind="noise")
-    merged = [_doc(f"dense:{i}") for i in range(6)] + [noise, rel]
-    fts = [rel, _doc("ddl:order_items", table="order_items"), noise]
-    final = _apply_rescue_quota(merged, dense_docs=[*merged[:6], noise, rel], fts_docs=fts, top_k=8)
-    refs = [d.source_ref for d in final]
-    assert "rel:e_orders_items" in refs
-    assert refs[-1] == "rel:e_orders_items"
-    assert refs[RRF_QUOTA_ANCHOR] == "ddl:order_items"  # замена слабого по FTS хвоста
+    dense = [_doc(f"dense:{i}") for i in range(1, 9)]
+    fts = [_doc("ddl:orders")]
+    merged = _rrf_merge(dense, fts, alpha_dense=RRF_ALPHA_DENSE)
+    assert "ddl:orders" in [doc.source_ref for doc in merged[:8]]
 
 
-def test_rescue_declined_when_all_tail_is_fts_stronger() -> None:
-    """Нет места, где кандидат сильнее по FTS, — квота не срабатывает вовсе."""
-    merged = [_doc(f"dense:{i}") for i in range(6)] + [
-        _doc("rel:a", table="orders", kind="relationship"),
-        _doc("rel:b", table="campaigns", kind="relationship"),
-    ]
-    fts = [merged[6], merged[7], _doc("ddl:orders", table="orders")]
-    final = _apply_rescue_quota(merged, dense_docs=merged, fts_docs=fts, top_k=8)
-    assert [d.source_ref for d in final] == [d.source_ref for d in merged]
+def test_both_legs_document_gets_boost() -> None:
+    """Документ обеих ног получает вес обеих: dense-ранг-8 + FTS-ранг-1 бьёт dense-ранг-1."""
+    dense = [_doc(f"dense:{i}") for i in range(1, 9)]
+    boost = _doc("rel:e_orders_items", table="orders", kind="relationship")
+    fts = [boost, _doc("noise:0001", table="orders", kind="noise")]
+    merged = _rrf_merge([*dense, boost], fts, alpha_dense=RRF_ALPHA_DENSE)
+    assert merged[0].source_ref == "rel:e_orders_items"
 
 
-def test_rescue_protects_fts_only_victim_with_better_rank() -> None:
-    """FTS-only жертва защищена так же, как документ обеих ног (ревью Important-1).
-
-    Кандидат — следующий FTS-only документ, его ранг всегда хуже ранга уже
-    лежащего в хвосте FTS-документа; без сравнения рангов квота заменила бы
-    лучший FTS-документ худшим (сценарий достижим при top_k > MAX_LEG_DEPTH).
-    """
-    merged = [_doc(f"dense:{i}") for i in range(6)] + [
-        _doc("fts:1", table="campaigns"),
-        _doc("fts:2", table="campaigns"),
-    ]
-    fts = [merged[6], merged[7], _doc("fts:3", table="customers")]
-    final = _apply_rescue_quota(merged, dense_docs=merged[:6], fts_docs=fts, top_k=8)
-    assert [d.source_ref for d in final] == [d.source_ref for d in merged[:8]]
+def test_dense_only_alpha_ignores_fts_leg() -> None:
+    """α=1.0 — измерительный dense-only режим: FTS-нога в выдачу не попадает."""
+    dense = [_doc(f"dense:{i}") for i in range(1, 9)]
+    fts = [_doc("ddl:orders")]
+    merged = _rrf_merge(dense, fts, alpha_dense=DENSE_ONLY_ALPHA)
+    assert "ddl:orders" not in [doc.source_ref for doc in merged[:8]]
 
 
-def test_rescue_replaces_noise_found_by_both_legs() -> None:
-    """Шум обеих ног с высоким FTS-рангом всё равно уступает слот знанию.
-
-    Иначе слот сгорает впустую: кандидат слабее по FTS, сравнение рангов
-    отклоняет замену, хотя вытесняется дистрактор, а не знание.
-    """
-    noise = _doc("noise:tail", table="orders", kind="noise")
-    rel = _doc("rel:a", table="orders", kind="relationship")
-    merged = [_doc(f"dense:{i}") for i in range(6)] + [noise, rel]
-    fts = [noise, rel, _doc("ddl:orders", table="orders")]
-    final = _apply_rescue_quota(merged, dense_docs=[*merged[:6], noise, rel], fts_docs=fts, top_k=8)
-    refs = [d.source_ref for d in final]
-    assert "noise:tail" not in refs
-    assert refs[RRF_QUOTA_ANCHOR] == "ddl:orders"
-    assert refs[-1] == "rel:a"
-
-
-def test_rescue_does_not_extend_short_output() -> None:
-    """merged короче top_k — квота не удлиняет выдачу за счёт FTS-ноги."""
-    merged = [_doc("dense:0"), _doc("dense:1"), _doc("fts-only", table="campaigns")]
-    fts = [merged[2]]
-    final = _apply_rescue_quota(merged, dense_docs=merged[:2], fts_docs=fts, top_k=8)
-    assert [d.source_ref for d in final] == [d.source_ref for d in merged]
-
-
-def test_rescue_empty_fts_only_degrades_to_plain_rrf() -> None:
-    """Нет FTS-only кандидатов — выдача равна RRF top_k (деградация без квоты)."""
-    merged = [_doc(f"dense:{i}") for i in range(10)]
-    final = _apply_rescue_quota(merged, dense_docs=merged, fts_docs=[], top_k=8)
-    assert [d.source_ref for d in final] == [f"dense:{i}" for i in range(8)]
-
-
-def test_rescue_anchor_capped_by_top_k() -> None:
-    """top_k ≤ якоря — rescue-слотов нет, выдача равна RRF top_k."""
-    merged = [_doc(f"dense:{i}") for i in range(10)]
-    fts = [_doc("fts-only", table="campaigns")]
-    final = _apply_rescue_quota(merged, dense_docs=[], fts_docs=fts, top_k=5)
-    assert [d.source_ref for d in final] == [f"dense:{i}" for i in range(5)]
-
-
-def test_rescue_is_gated_by_identifier_query(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Rescue включается только для вопроса с идентификатором.
-
-    На чисто русском вопросе FTS-нога — fallback plainto-AND (прежний контекст
-    dense-ведомого контура, ответы CLI ДЗ-04 не меняются); для запроса с
-    латинским токеном квота промотирует FTS-only документ в хвост top_k.
-    """
-    dense_rows = [_row(i, ref=f"ddl:orders:{i}") for i in range(8)]
-    fts_rows = [_row(9, table="campaigns", ref="ddl:campaigns:9")]  # FTS-only
-
-    def _search(query: str) -> list[str]:
-        conn = _FakeConn(rows_by_marker={_DENSE_MARKER: dense_rows, _FTS_MARKER: fts_rows})
-        monkeypatch.setattr(pgvector_module.psycopg, "connect", _connect_to(conn))
-        store = PgVectorStore(_DSN)
-        return [d.source_ref for d in store.search(query, _VEC, ctx=_CTX, top_k=8)]
-
-    assert "ddl:campaigns:9" not in _search("выручка по заказам")
-    assert "ddl:campaigns:9" in _search("unit_price")
-
-
-def test_rescue_disabled_in_dense_only_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    """α=1.0 — измерительный dense-only: квота не подмешивает FTS-only документ.
-
-    Иначе bench_retrieval (α=1.0) получал бы завышенный dense-базлайн за счёт
-    rescue: вес слабой ноги 0, а её документ всё равно попадал бы в top-8.
-    """
-    dense_rows = [_row(i, ref=f"ddl:orders:{i}") for i in range(8)]
-    fts_rows = [_row(9, table="campaigns", ref="ddl:campaigns:9")]  # FTS-only
-    conn = _FakeConn(rows_by_marker={_DENSE_MARKER: dense_rows, _FTS_MARKER: fts_rows})
-    monkeypatch.setattr(pgvector_module.psycopg, "connect", _connect_to(conn))
-    store = PgVectorStore(_DSN, rrf_alpha_dense=DENSE_ONLY_ALPHA)
-    refs = [d.source_ref for d in store.search("unit_price", _VEC, ctx=_CTX, top_k=8)]
-    assert "ddl:campaigns:9" not in refs
-
-
-def test_rescue_only_from_fts_leg() -> None:
-    """Резерв не добирается из хвоста merged — только из FTS-ноги (ACL уже в SQL)."""
-    merged = [_doc(f"dense:{i}") for i in range(6)]
-    final = _apply_rescue_quota(merged, dense_docs=merged, fts_docs=[], top_k=8)
-    assert len(final) == 6
+def test_weak_fts_rank_stays_out_of_top_k() -> None:
+    """Вес работает по рангу: сильный FTS-док входит, слабый — нет."""
+    dense = [_doc(f"dense:{i}") for i in range(1, 9)]
+    fts = [_doc(f"fts:{i}") for i in range(1, 21)]
+    merged = _rrf_merge(dense, fts, alpha_dense=RRF_ALPHA_DENSE)
+    top = [doc.source_ref for doc in merged[:8]]
+    assert "fts:1" in top  # ранг 1: 0.5/61 > dense-ранг-8 0.5/68
+    assert "fts:20" not in top  # ранг 20: 0.5/80 < dense-ранг-8
 
 
 def test_search_uses_search_dsn_channel(fake_conn: _FakeConn) -> None:

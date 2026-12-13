@@ -186,7 +186,8 @@ def test_denied_table_never_surfaces_even_with_exact_match(store, seeded) -> Non
     assert f"{_REF_PREFIX}ddl-bonuses" not in _refs(analyst_docs)
     assert "bonuses" not in {t for d in analyst_docs for t in d.referenced_tables}
     # Позитивный контроль: u_hr с правами на bonuses видит тот же документ
-    hr_docs = store.search("премии bonuses", V_BONUSES, ctx=CTX_HR, top_k=5)
+    # (top_k=50: α=0.5 поднимает и шум FTS-ногой — проверяем доступность, не позицию)
+    hr_docs = store.search("премии bonuses", V_BONUSES, ctx=CTX_HR, top_k=50)
     assert f"{_REF_PREFIX}ddl-bonuses" in _refs(hr_docs)
 
 
