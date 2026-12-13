@@ -54,6 +54,7 @@ import json
 import sys
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from text_to_sql_agent.application.ports.llm_provider import (
@@ -65,6 +66,7 @@ from text_to_sql_agent.application.ports.llm_provider import (
     ToolCall,
     ToolSpec,
 )
+from text_to_sql_agent.application.ports.reranker import Reranker, RerankError
 from text_to_sql_agent.application.ports.sql_executor import QueryResult, SQLExecutionError
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_AGENT_ANSWER,
@@ -141,26 +143,34 @@ RETRIEVAL_UNAVAILABLE_NOTE = (
     "не хватает таблиц или колонок, честно скажи об этом.\n"
 )
 
-# --- Схемное замыкание контекста (S99103 F14) ---
-# Находка F14: у флагманского вопроса («Клиенты из Германии, пришедшие из
-# рекламных кампаний») в топ-8 нет ddl:campaigns, хотя документы, на которых
-# строится ответ (rel:e_campaigns_orders, few-shot «выручка по кампаниям»,
-# глоссарий «заказ вне кампании»), ссылаются на campaigns. Модель не видела,
-# что канал кампании — колонка campaigns.channel, написала ca.type = 'ads',
-# получила ошибку БД и вместо исправления выдумала числа. DDL таблиц, которые
-# упоминают найденные документы, тянем отдельным точным запросом: имя таблицы —
-# единственное, что известно до ответа, а FTS-нога (S26) ищет именно по
-# идентификаторам. Права не обходятся — поиск идёт тем же портом с тем же ctx
-# (ACL-фильтр в SQL поиска, NFR-4).
-# Запрос точного поиска = заголовок DDL-документа (knowledge_sources) вместе с
-# меткой вида. Голый заголовок «[таблица: orders]» шумовой корпус перебивает
-# (замер S99103: ddl:orders вне топ-10 из 300 шумовых), а слово «DDL» из
-# заголовка ставит якорь на 1-е место для всех разрешённых таблиц
-DDL_LOOKUP_QUERY_TEMPLATE = "[таблица: {table}] DDL"
-SCHEMA_CLOSURE_TOP_K = 5  # якорь-DDL плюс соседи выдачи — для проверки вида/таблицы
-# Потолок доп. round-trip'ов (эмбеддинг-батч + поиск на таблицу): вопрос агента
-# редко требует больше трёх таблиц (JoinPlan ≤ 4, но одна из них — корень)
-SCHEMA_CLOSURE_MAX_TABLES = 3
+# --- Ролевая сборка контекста (S99104) ---
+# Раньше retrieval был одной семантической лотереей: DDL, глоссарий, связи и
+# примеры конкурировали в top-8 с шумовым корпусом. Разбор флагманского вопроса
+# («клиенты, пришедшие из рекламы») показал смешение «релевантность знания» и
+# «полнота схемы»: ребро e_customers_orders стояло 13-м, DDL кампаний не
+# влезал, модель гадала колонку. Роли разделены: глоссарий/связи/примеры —
+# отдельные kind-поиски, DDL — детерминированный kind-fetch по правам.
+# Числа 2/3/2 — замер S99104: вопрос редко требует больше двух терминов и
+# трёх связей; демо-контекст 3859 символов из бюджета 7000 (резка не срабатывает).
+GLOSSARY_TOP_K = 2
+RELATIONSHIP_TOP_K = 3
+FEW_SHOT_TOP_K = 2
+# Порядок поиска ролей: знания вопроса → примеры. DDL вставляется между ними
+# (вопрос-специфичные знания → схема → примеры): кап режет хвост, примеры
+# первыми уходят, схема должна остаться целой.
+_ROLE_RETRIEVAL = (
+    (DocKind.GLOSSARY, GLOSSARY_TOP_K),
+    (DocKind.RELATIONSHIP, RELATIONSHIP_TOP_K),
+    (DocKind.FEW_SHOT, FEW_SHOT_TOP_K),
+)
+# DDL-потеря (пустая выборка, сбой kind-fetch, срез бюджетом) — деградация, не
+# падение: знания вопроса остаются, но модели честно сказано, что схемы нет
+# (иначе повторяется F14: ошибка БД → выдуманные числа).
+RETRIEVAL_NO_DDL_NOTE = (
+    "\nСхема таблиц в контексте отсутствует (нет доступных DDL-документов) — "
+    "не выдумывай таблицы и колонки: если без схемы не ответить, честно скажи, "
+    "каких знаний не хватает.\n"
+)
 
 # Текст после отказа БД при нуле успешных запросов не подтверждён данными:
 # остаётся видимым (стрим не отзывает напечатанное), но помечается предупреждением
@@ -530,47 +540,97 @@ def _stream_outcome(
     return text + (("\n" + message) if text else message)
 
 
-def _tables_missing_ddl(docs: list[KnowledgeDocument]) -> list[str]:
-    """Таблицы, упомянутые найденными документами, но лишённые DDL в выдаче.
+@dataclass(frozen=True)
+class RoleContext:
+    """Результат ролевой сборки: документы в порядке блока + статус потерь."""
 
-    Шум исключён: дистрактор объявляет таблицы, которые упоминает (ruling N2 S26),
-    но знанием не является — его ссылки не повод тянуть схему. Порядок — порядок
-    упоминания в ранжированной выдаче: первая таблица вопроса важнее последней.
+    docs: list[KnowledgeDocument]
+    ddl_docs: list[KnowledgeDocument]
+    rerank_failed: bool = False
+    ddl_error: str | None = None
+
+
+def collect_role_context(
+    question: str,
+    *,
+    llm: LLMProvider,
+    vector_store: VectorStore,
+    reranker: Reranker | None,
+    ctx: RunContext,
+) -> RoleContext:
+    """Один эмбеддинг → три kind-поиска → один вызов реранкера → kind-fetch DDL.
+
+    Роли: glossary/relationship/few_shot с малыми top_k; DDL — get_by_kind
+    (ACL+model_version в SQL, без эмбеддинга). Реранкер получает объединённых
+    кандидатов трёх ролей и `top_k=None` (ruling ARCH-GATE S99104: один вызов,
+    без DDL — схема полна или деградирует). Порядок блока — знания вопроса →
+    схема → примеры; дедуп по source_ref сохраняет первого (роль старше).
+
+    Сбой поиска роли — исключение (контекст недоступен целиком); сбой/пустота
+    DDL — `ddl_error`/пустой список (знания остаются, caller пишет деградацию).
     """
-    covered = {doc.table_name for doc in docs if doc.doc_kind is DocKind.DDL}
-    missing: list[str] = []
+    [query_vector] = llm.embed([question])
+    role_hits: list[KnowledgeDocument] = []
+    for kind, top_k in _ROLE_RETRIEVAL:
+        role_hits.extend(
+            vector_store.search(question, query_vector, ctx=ctx, top_k=top_k, doc_kinds=[kind])
+        )
+    rerank_failed = False
+    reranked = role_hits
+    if reranker is not None:
+        try:
+            reranked = reranker.rerank(question, role_hits, top_k=None)
+        except RerankError:
+            # Fail-open: сбой реранка не теряет найденное — исходный порядок поиска
+            rerank_failed = True
+    knowledge_kinds = {DocKind.GLOSSARY, DocKind.RELATIONSHIP}
+    knowledge = [doc for doc in reranked if doc.doc_kind in knowledge_kinds]
+    examples = [doc for doc in reranked if doc.doc_kind is DocKind.FEW_SHOT]
+    ddl_docs: list[KnowledgeDocument] = []
+    ddl_error: str | None = None
+    try:
+        ddl_docs = vector_store.get_by_kind(DocKind.DDL, ctx=ctx)
+    except (VectorStoreError, RuntimeError, ValueError) as exc:
+        ddl_error = str(exc)
+    docs = _dedup_by_source_ref([*knowledge, *ddl_docs, *examples])
+    return RoleContext(
+        docs=docs,
+        ddl_docs=ddl_docs,
+        rerank_failed=rerank_failed,
+        ddl_error=ddl_error,
+    )
+
+
+def _dedup_by_source_ref(docs: list[KnowledgeDocument]) -> list[KnowledgeDocument]:
+    """Дедуп по source_ref с сохранением первого вхождения (порядок ролей)."""
+    seen: set[str] = set()
+    unique: list[KnowledgeDocument] = []
+    for doc in docs:
+        if doc.source_ref in seen:
+            continue
+        seen.add(doc.source_ref)
+        unique.append(doc)
+    return unique
+
+
+def _fitting_docs(
+    docs: list[KnowledgeDocument], *, max_chars: int = RETRIEVAL_CONTEXT_MAX_CHARS
+) -> list[KnowledgeDocument]:
+    """Документы, влезающие в бюджет целиком (резка по границе документа).
+
+    Общий расчёт с `format_retrieval_block`: run_agent_flow сверяет по нему
+    потерю DDL и пишет деградацию (схема либо полна, либо помечена).
+    """
+    fitting: list[KnowledgeDocument] = []
+    total = len(RETRIEVAL_BLOCK_HEADER)
     for doc in docs:
         if doc.doc_kind is DocKind.NOISE:
-            continue
-        for table in doc.referenced_tables:
-            if table not in covered and table not in missing:
-                missing.append(table)
-    return missing[:SCHEMA_CLOSURE_MAX_TABLES]
-
-
-def _ddl_closure_docs(
-    tables: list[str], *, llm: LLMProvider, vector_store: VectorStore, ctx: RunContext
-) -> list[KnowledgeDocument]:
-    """DDL-документы упомянутых таблиц — точным поиском по имени таблицы.
-
-    Принимается только документ нужного вида и таблицы: соседи по выдаче (связи,
-    few-shot) уже в контексте, дублировать их незачем. Права — тот же порт с тем
-    же ctx, фильтр ACL живёт в SQL поиска (ADR-005, NFR-4), обхода нет.
-    """
-    if not tables:
-        return []
-    queries = [DDL_LOOKUP_QUERY_TEMPLATE.format(table=table) for table in tables]
-    vectors = llm.embed(queries)
-    found: list[KnowledgeDocument] = []
-    for table, query, vector in zip(tables, queries, vectors, strict=True):
-        hits = vector_store.search(query, vector, ctx=ctx, top_k=SCHEMA_CLOSURE_TOP_K)
-        ddl = next(
-            (hit for hit in hits if hit.doc_kind is DocKind.DDL and hit.table_name == table),
-            None,
-        )
-        if ddl is not None:
-            found.append(ddl)
-    return found
+            continue  # дистрактор ранжируется вместе с реальными, в промпт не попадает
+        if total + len(RETRIEVAL_SEPARATOR) + len(doc.content) > max_chars:
+            break  # бюджет ≈2К токенов исчерпан — остальные документы не влезают целиком
+        fitting.append(doc)
+        total += len(doc.content) + len(RETRIEVAL_SEPARATOR)
+    return fitting
 
 
 def format_retrieval_block(
@@ -584,15 +644,7 @@ def format_retrieval_block(
     корпус (doc_kind='noise', D-026) участвует в ранжировании, но знанием не
     является — фильтр при сборке контекста (отдельный слой от поиска, S26).
     """
-    chunks: list[str] = []
-    total = len(RETRIEVAL_BLOCK_HEADER)
-    for doc in docs:
-        if doc.doc_kind is DocKind.NOISE:
-            continue  # дистрактор ранжируется вместе с реальными, в промпт не попадает
-        if total + len(RETRIEVAL_SEPARATOR) + len(doc.content) > max_chars:
-            break  # бюджет ≈2К токенов исчерпан — остальные документы не влезают целиком
-        chunks.append(doc.content)
-        total += len(doc.content) + len(RETRIEVAL_SEPARATOR)
+    chunks = [doc.content for doc in _fitting_docs(docs, max_chars=max_chars)]
     if not chunks:
         return RETRIEVAL_EMPTY_BLOCK
     return "\n" + RETRIEVAL_BLOCK_HEADER + "\n" + RETRIEVAL_SEPARATOR.join(chunks)
@@ -632,38 +684,43 @@ def run_agent_flow(
     llm: LLMProvider,
     tool: RunSqlTool,
     vector_store: VectorStore,
+    reranker: Reranker | None = None,
     ctx: RunContext,
-    top_k: int = RETRIEVAL_TOP_K,
     max_tool_calls: int = MAX_TOOL_CALLS,
     tracer: Tracer | None = None,
     printer: Callable[[str], None] | None = None,
 ) -> str:
     """Объединённый контур ДЗ-03 (feat-020, директива владельца — вариант B).
 
-    Вопрос → retrieval-блок в системный промпт тул-контура → цикл ходов на
-    `complete_stream`: дельты текста → printer по мере генерации; StreamFinal.
-    tool_calls непуст → исполнение RunSqlTool (тот же канал agent_ro, LIMIT/
-    timeout/RLS — паритет ДЗ-02) → observation в историю → следующий ход;
-    текстовый финал — ответ (S19-семантика `_stream_outcome`). Блок контекста
-    замыкается по схеме: DDL таблиц, упомянутых найденными документами, но не
-    попавших в топ-k, подтягиваются точным поиском (S99103 F14); сбой замыкания —
-    деградация контекста, не прогона.
+    Вопрос → ролевой retrieval-блок в системный промпт тул-контура → цикл
+    ходов на `complete_stream`: дельты текста → printer по мере генерации;
+    StreamFinal.tool_calls непуст → исполнение RunSqlTool (тот же канал
+    agent_ro, LIMIT/timeout/RLS — паритет ДЗ-02) → observation в историю →
+    следующий ход; текстовый финал — ответ (S19-семантика `_stream_outcome`).
+    Контекст собирается ролями (S99104): глоссарий/связи/примеры — kind-поиски,
+    DDL — детерминированный kind-fetch по правам; реранкер (заглушка) получает
+    кандидатов трёх ролей. Потеря DDL (пусто/сбой/срез бюджетом) — деградация
+    контекста, не прогона.
 
-    Недоступность retrieval — деградация контекста, не прогона: схема и
-    справочники в промпте (S13), факты аген добывает тулом; если недоступен сам
-    шлюз — упадёт первый ход цикла и даст деградацию по правилу 8. Ретраи пустых
-    ответов — только ДО первой напечатанной дельты (Ловушки-1). Текст после
-    отказа БД при нуле успешных запросов — не ответ, а деградация с пометкой
-    (F14). Возвращает текст ИСХОДА: деградационные сообщения входят; печатная
-    преамбула тул-ходов — нет (она уже отдана printer'у по мере генерации; M1
-    ревью S25). printer=None — buffered-семантика для тестов.
+    Недоступность retrieval — деградация контекста, не прогона: факты агент
+    добывает тулом; если недоступен сам шлюз — упадёт первый ход цикла и даст
+    деградацию по правилу 8. Ретраи пустых ответов — только ДО первой
+    напечатанной дельты (Ловушки-1). Текст после отказа БД при нуле успешных
+    запросов — не ответ, а деградация с пометкой (F14). Возвращает текст
+    ИСХОДА: деградационные сообщения входят; печатная преамбула тул-ходов —
+    нет (она уже отдана printer'у по мере генерации; M1 ревью S25).
+    printer=None — buffered-семантика для тестов.
     """
     _emit(tracer, EVENT_AGENT_START, trace_id=ctx.trace_id, question=question, mode="agent")
     system_prompt = AGENT_SYSTEM_PROMPT
     try:
-        query_vector = llm.embed([question])[0]
-        # Сигнатура гибрида S26: текст вопроса — FTS-ноге, вектор — dense-ноге
-        docs = vector_store.search(question, query_vector, ctx=ctx, top_k=top_k)
+        role_context = collect_role_context(
+            question,
+            llm=llm,
+            vector_store=vector_store,
+            reranker=reranker,
+            ctx=ctx,
+        )
     except (LLMProviderError, VectorStoreError, RuntimeError, ValueError) as exc:
         _emit(
             tracer,
@@ -674,32 +731,53 @@ def run_agent_flow(
         # Честная заметка модели вместо обещанного «выданный ниже» (M10 ревью S25)
         system_prompt += RETRIEVAL_UNAVAILABLE_NOTE
     else:
-        closure: list[KnowledgeDocument] = []
-        try:
-            closure = _ddl_closure_docs(
-                _tables_missing_ddl(docs), llm=llm, vector_store=vector_store, ctx=ctx
-            )
-        except (LLMProviderError, VectorStoreError, RuntimeError, ValueError) as exc:
-            # Замыкание схемы — улучшение контекста, не условие прогона: без него
-            # контур отвечает как раньше, но факт потери фиксируется (F14)
+        if role_context.rerank_failed:
+            # Fail-open: порядок поиска сохранён, но факт сбоя виден (canon-check S99104)
             _emit(
                 tracer,
                 EVENT_AGENT_DEGRADE,
                 trace_id=ctx.trace_id,
-                reason=f"схемное замыкание недоступно — контекст без DDL: {exc}",
+                reason="реранкер недоступен — сохранён порядок поиска",
             )
-        # Замыкание — В НАЧАЛО блока: схема нужна модели раньше примеров, а
-        # format_retrieval_block режет хвост по капу — в конце DDL мог не влезть
-        docs = [*closure, *docs]
+        if role_context.ddl_error is not None:
+            _emit(
+                tracer,
+                EVENT_AGENT_DEGRADE,
+                trace_id=ctx.trace_id,
+                reason=f"схема без DDL: kind-fetch недоступен — {role_context.ddl_error}",
+            )
+            system_prompt += RETRIEVAL_NO_DDL_NOTE
+        elif not role_context.ddl_docs:
+            # Пустая выборка DDL = у пользователя нет прав/индекса: модель не должна
+            # гадать схему (F14: ошибка БД → выдуманные числа)
+            _emit(
+                tracer,
+                EVENT_AGENT_DEGRADE,
+                trace_id=ctx.trace_id,
+                reason="схема без DDL: доступных DDL-документов нет",
+            )
+            system_prompt += RETRIEVAL_NO_DDL_NOTE
+        # Схема либо полна, либо помечена: срез DDL бюджетом — тоже деградация
+        fitted_refs = {doc.source_ref for doc in _fitting_docs(role_context.docs)}
+        dropped_ddl = [
+            doc.source_ref for doc in role_context.ddl_docs if doc.source_ref not in fitted_refs
+        ]
+        if dropped_ddl:
+            _emit(
+                tracer,
+                EVENT_AGENT_DEGRADE,
+                trace_id=ctx.trace_id,
+                reason=f"DDL не влез в бюджет контекста: {dropped_ddl}",
+            )
         _emit(
             tracer,
             EVENT_AGENT_RETRIEVE,
             trace_id=ctx.trace_id,
-            docs=len(docs),
-            source_refs=[doc.source_ref for doc in docs],
-            closure=[doc.source_ref for doc in closure],
+            docs=len(role_context.docs),
+            source_refs=[doc.source_ref for doc in role_context.docs],
+            ddl=[doc.source_ref for doc in role_context.ddl_docs],
         )
-        system_prompt += format_retrieval_block(docs)
+        system_prompt += format_retrieval_block(role_context.docs)
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": question},
@@ -899,6 +977,7 @@ def main(argv: list[str] | None = None) -> int:
             llm=container.llm,
             tool=container.run_sql_tool,
             vector_store=container.vector_store,
+            reranker=container.reranker,
             ctx=ctx,
             tracer=container.tracer,
             printer=_print_stdout,

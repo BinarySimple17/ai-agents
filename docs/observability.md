@@ -134,13 +134,13 @@ best-effort — сбой приёмника не рвёт запрос). Сбо�
 | Событие | Payload | Этап |
 |---|---|---|
 | `agent.start` | question, trace_id, mode (agent / tool_loop) | вопрос принят |
-| `agent.retrieve` | docs, source_refs, closure | объединённый контур ДЗ-03 (feat-020): контекст знаний собран (после фильтра прав); `closure` — DDL-документы, подтянутые схемным замыканием (F14), при их отсутствии — пустой список; недоступность retrieval — не здесь, а `agent.degrade` («контур продолжит без контекста») |
+| `agent.retrieve` | docs, source_refs, ddl | объединённый контур ДЗ-03 (feat-020); S99104: контекст собран ролями — глоссарий/связи/примеры (kind-поиски) + DDL kind-fetch по правам; `docs`/`source_refs` — весь блок, `ddl` — source_ref всех доступных DDL (пусто только при деградации, см. `agent.degrade`); недоступность retrieval — не здесь, а `agent.degrade` («контур продолжит без контекста») |
 | `agent.round` | call | вызов модели (порядковый номер) |
 | `agent.tool_call` | name, sql | модель позвала тул |
 | `agent.observation` | ok; columns, rows_preview (≤5 строк), row_count, truncated — либо error_class, error | результат тулa / отказ |
 | `agent.empty_retry` | left | пустой/битый ответ — повтор |
 | `agent.cap_exhausted` | rounds | кап ходов — финальный вызов без тулов |
-| `agent.degrade` | reason | деградация исхода (S00 правило 8) или контекста — для retrieval non-terminal (прогон продолжается без блока знаний) |
+| `agent.degrade` | reason | деградация исхода (S00 правило 8) или контекста — для retrieval non-terminal (прогон продолжается без блока знаний); S99104: потеря схемы («схема без DDL», «kind-fetch недоступен», «DDL не влез в бюджет») и fail-open реранкера («реранкер недоступен — сохранён порядок поиска») — non-terminal, прогон продолжается |
 | `agent.answer` | source: text / final_no_tools / agent_stream | финальный ответ |
 
 S25 (feat-020): mode `agent` — объединённый контур (retrieval + тул run_sql +

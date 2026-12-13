@@ -27,9 +27,9 @@ Intent-Based роутингом «узел → навык → модель» (ch
 | `src/apps/` (cli, index_knowledge, sync_graph, streamlit_app) | точки входа: CLI-прогон, индексация знаний, синк графа и Streamlit-демо RBAC (живой выбор пользователя) | Python, argparse / streamlit |
 | `src/text_to_sql_agent/orchestration/` | LangGraph state machine: граф и условные переходы — только рёбра | langgraph |
 | `.../application/services/` | по одному классу на узел (clarify, plan_joins, generate_sql, …) | чистая логика + порты |
-| `.../application/ports/` | Protocol-интерфейсы: LLMProvider (complete с tools/usage, complete_stream — S19, embed), VectorStore, SchemaGraphStore, SQLExecutor, SemanticCache, AuthProvider, Tracer, BudgetGuard | typing.Protocol |
+| `.../application/ports/` | Protocol-интерфейсы: LLMProvider (complete с tools/usage, complete_stream — S19, embed), VectorStore, Reranker (S99104), SchemaGraphStore, SQLExecutor, SemanticCache, AuthProvider, Tracer, BudgetGuard | typing.Protocol |
 | `.../domain/` | сущности (AgentState, JoinPlan), value objects, ошибки — без внешних зависимостей | Python + pydantic |
-| `.../infrastructure/` | адаптеры портов: openai_provider, pgvector_store, neo4j_graph_store, postgres_executor, valkey_cache, guardrails (sqlglot-валидатор), jsonl_tracer | psycopg, openai SDK, neo4j, redis-py, sqlglot |
+| `.../infrastructure/` | адаптеры портов: openai_provider, pgvector_store, rerank/noop (S99104), neo4j_graph_store, postgres_executor, valkey_cache, guardrails (sqlglot-валидатор), jsonl_tracer | psycopg, openai SDK, neo4j, redis-py, sqlglot |
 | `.../config/` | pydantic-settings: единственная точка чтения env | pydantic-settings |
 | `.../composition/` | единственное место сборки зависимостей (container) | — |
 | `src/migrations/` | инициализация и эволюция схемы БД — только миграции Alembic (`make infra-migrate`) | alembic + sqlalchemy |
@@ -52,6 +52,18 @@ Intent-Based роутингом «узел → навык → модель» (ch
 4. **Лимиты задаёт код** (ADR-002/004/007): политика ретраев M1 — ≤ 3 попыток на узел (попытка 2 — та же модель + текст ошибки, попытка 3 — уровень вверх при достатке бюджета, D-016); `recursion_limit` на граф; глобальные капы ≤ 8 вызовов / ≤ 90 s / ≤ 2 ₽ с резервом 0,6 ₽ (`budget_stop`: «неполное не выдаётся за полное» — incomplete-флаг); T2 — async/matview/approximate/отказ, не декомпозиция.
 5. **Связи не выдумываются** (ADR-006): джойны только по активным рёбрам реестра (граф — производный снапшот с `graph_version`; хранилище заменяемо за `find_join_paths()` — D-015; reconciliation-тест), тип/направление — из ребра.
 6. **Кэш не отравляется и не обходит гейт** (ADR-009, S7): ключ `rights_hash + graph_version + assumptions`, кэшируется SQL, не результат; на hit — валидация + ACL + `EXPLAIN`; lookup — после `clarify`, `put` — оркестратор по факту успеха.
+
+## Retrieval-контекст (S99104)
+
+Сборка контекста CLI — ролевая: отдельные kind-поиски глоссария/связей/примеров
+(`doc_kinds` в обеих ногах гибрида до слияния), детерминированный kind-fetch DDL
+по правам (ACL и `model_version` в SQL, без эмбеддинга, порядок `source_ref`),
+один вызов реранкера на объединённых кандидатах ролей (заглушка `NoopReranker`,
+fail-open; DDL в реранкер не передаётся — схема либо полна, либо деградирует).
+Потеря DDL (пусто/сбой/срез бюджетом) — `agent.degrade` + заметка модели.
+Шумовой корпус участвует только в глобальном ранжировании (`bench-retrieval`,
+`plan_joins`), в контекст не попадает; `plan_joins` продолжает получать
+глобальный ранжированный поиск — ролевой контекст его сигналом не является.
 
 ## Decision Records
 

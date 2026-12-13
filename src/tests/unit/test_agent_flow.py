@@ -25,9 +25,11 @@ from apps.cli import (
     AGENT_SYSTEM_PROMPT,
     DEGRADED_ANSWER,
     EMPTY_RESPONSE_RETRIES,
+    GLOSSARY_TOP_K,
     LLM_DEGRADED_TEMPLATE,
     MAX_TOOL_CALLS,
-    RETRIEVAL_TOP_K,
+    RETRIEVAL_CONTEXT_MAX_CHARS,
+    RETRIEVAL_NO_DDL_NOTE,
     RETRIEVAL_UNAVAILABLE_NOTE,
     UNCONFIRMED_ANSWER_NOTE,
     run_agent_flow,
@@ -56,6 +58,7 @@ from text_to_sql_agent.application.ports.vector_store import (
 from text_to_sql_agent.application.services.run_sql_tool import TOOL_NAME
 from text_to_sql_agent.infrastructure.llm.openai_provider import OpenAIProvider
 from text_to_sql_agent.infrastructure.observability.console_tracer import ConsoleTracer
+from text_to_sql_agent.infrastructure.rerank.noop import NoopReranker
 
 _QUERY_VECTOR = [0.1] * 1024
 
@@ -91,10 +94,12 @@ class FakeAgentLLM:
 
 
 class FakeStore:
-    """Двойник VectorStore: выдаёт документы или ошибку, запоминает вызовы поиска.
+    """Двойник VectorStore: роли по видам, kind-fetch DDL, ошибки, учёт вызовов.
 
-    lookup_docs — ответы на точные запросы схемного замыкания (F14): поиск по
-    имени таблицы возвращает якорь-DDL вместе с соседями выдачи.
+    `lookup_docs` сохранён для старых сценариев точного поиска; ролевая сборка
+    (S99104) ходит тремя `search(doc_kinds=...)` и одним `get_by_kind(DDL)`.
+    DDL по умолчанию есть (реальный пользователь с правами видит схему) —
+    сценарий «схемы нет» передаёт `ddl_docs=[]`.
     """
 
     def __init__(
@@ -103,22 +108,54 @@ class FakeStore:
         error: Exception | None = None,
         *,
         lookup_docs: dict[str, list[Any]] | None = None,
+        ddl_docs: list[Any] | None = None,
+        ddl_error: Exception | None = None,
     ) -> None:
         self._docs = docs or []
         self._error = error
         self._lookup_docs = lookup_docs or {}
+        self._ddl_error = ddl_error
+        if ddl_docs is not None:
+            self._ddl_docs = ddl_docs
+        else:
+            found_ddl = [doc for doc in self._docs if doc.doc_kind is DocKind.DDL]
+            self._ddl_docs = found_ddl or [_doc("[таблица: orders] DDL", "ddl:orders")]
         self.calls: list[dict[str, Any]] = []
+        self.kind_fetch_calls: list[DocKind] = []
 
     def search(
-        self, query: str, query_embedding: list[float], *, ctx: Any, top_k: int
+        self,
+        query: str,
+        query_embedding: list[float],
+        *,
+        ctx: Any,
+        top_k: int,
+        doc_kinds: Any = None,
     ) -> list[Any]:
-        # Сигнатура гибрида S26: текст запроса (FTS-нога) + вектор (dense)
-        self.calls.append({"ctx": ctx, "top_k": top_k, "vector": query_embedding, "query": query})
+        # Сигнатура гибрида S26 + kind-фильтр ролей S99104
+        self.calls.append(
+            {
+                "ctx": ctx,
+                "top_k": top_k,
+                "vector": query_embedding,
+                "query": query,
+                "doc_kinds": doc_kinds,
+            }
+        )
         if self._error is not None:
             raise self._error
         if query in self._lookup_docs:
             return self._lookup_docs[query]
-        return self._docs
+        docs = self._docs
+        if doc_kinds is not None:
+            docs = [doc for doc in docs if doc.doc_kind in set(doc_kinds)]
+        return docs[:top_k]
+
+    def get_by_kind(self, doc_kind: DocKind, *, ctx: Any) -> list[Any]:
+        self.kind_fetch_calls.append(doc_kind)
+        if self._ddl_error is not None:
+            raise self._ddl_error
+        return [doc for doc in self._ddl_docs if doc.doc_kind is doc_kind]
 
 
 class FakeTool:
@@ -208,10 +245,18 @@ def test_agent_flow_happy_path_streams_answer_with_real_number() -> None:
     )
     assert answer == "Ответ: 5 клиентов"
     assert printed == ["Ответ: 5 клиентов", "\n"]  # дельты по мере генерации + \n
-    # Retrieval: вопрос → эмбеддер, вектор + ctx + top_k → поиск с фильтром прав
+    # Retrieval (S99104): три ролевых kind-поиска + один kind-fetch DDL; первый
+    # поиск — глоссарий, вектор и ctx прогона, фильтр вида в порту
     assert store.calls[0]["ctx"] == UNIT_CTX
-    assert store.calls[0]["top_k"] == RETRIEVAL_TOP_K
+    assert store.calls[0]["top_k"] == GLOSSARY_TOP_K
+    assert store.calls[0]["doc_kinds"] == [DocKind.GLOSSARY]
     assert store.calls[0]["vector"] == _QUERY_VECTOR
+    assert {call["doc_kinds"][0] for call in store.calls} == {
+        DocKind.GLOSSARY,
+        DocKind.RELATIONSHIP,
+        DocKind.FEW_SHOT,
+    }
+    assert store.kind_fetch_calls == [DocKind.DDL]
     # Тул исполнен с ctx прогона; история второго хода — ТОЧНАЯ OpenAI-
     # последовательность (I2 ревью S25: any()-ассерты пропускали бы перепутанный
     # порядок сообщений, битый tool_call_id и потерю observation)
@@ -613,11 +658,10 @@ def test_agent_flow_cap_exhausted_final_after_failed_sql_not_accepted() -> None:
     assert not any(e.event == "agent.answer" for e in tracer.events)
 
 
-def test_agent_flow_pulls_ddl_of_tables_referenced_by_retrieved_docs() -> None:
-    # S99103 F14: найденные документы (связь, few-shot, глоссарий) ссылаются на
-    # campaigns, но ddl:campaigns не попал в топ-8 — модель гадала колонку канала.
-    # Контекст закрывается точным поиском по имени таблицы (FTS-нога, S26);
-    # поиск идёт тем же ctx — ACL-фильтр остаётся в SQL (NFR-4)
+def test_agent_flow_role_context_includes_all_ddl_without_extra_lookup() -> None:
+    # F14 заменён kind-fetch (S99104): DDL — детерминированная выборка по правам,
+    # а не точный поиск по имени таблицы. Ребро и DDL сосуществуют в контексте,
+    # лишних round-trip'ов на «[таблица: …] DDL» больше нет.
     rel = _context_doc(
         DocKind.RELATIONSHIP,
         "[связь: campaigns → orders] join_type=inner",
@@ -633,9 +677,7 @@ def test_agent_flow_pulls_ddl_of_tables_referenced_by_retrieved_docs() -> None:
         "ddl:campaigns",
         table="campaigns",
     )
-    store = FakeStore(
-        [rel, ddl_orders], lookup_docs={"[таблица: campaigns] DDL": [rel, ddl_campaigns]}
-    )
+    store = FakeStore([rel, ddl_orders, ddl_campaigns])
     llm = FakeAgentLLM([_tool_turn(), _text_turn("8 клиентов")])
     tracer = RecordingTracer()
     answer = run_agent_flow(
@@ -648,107 +690,142 @@ def test_agent_flow_pulls_ddl_of_tables_referenced_by_retrieved_docs() -> None:
     )
     assert answer == "8 клиентов"
     system = llm.calls[0]["messages"][0]["content"]
-    assert "[таблица: campaigns] DDL" in system  # DDL подтянут в промпт
-    assert system.count("[таблица: orders] DDL") == 1  # уже был — второй раз не тянем
-    # Замыкание — В НАЧАЛЕ блока: format_retrieval_block режет хвост по капу,
-    # схема не должна оказаться срезанной (M1 ревью)
-    assert system.index("[таблица: campaigns] DDL") < system.index("[связь: campaigns")
-    # Точный поиск: по имени таблицы, тем же ctx и с небольшим top_k
-    assert store.calls[1]["query"] == "[таблица: campaigns] DDL"
-    assert store.calls[1]["ctx"] == UNIT_CTX
-    assert store.calls[1]["top_k"] == 5
+    assert "[таблица: campaigns] DDL" in system  # схема полна по правам
+    assert system.count("[таблица: orders] DDL") == 1  # дедуп: один раз
+    # Три ролевых поиска + один kind-fetch DDL; точных запросов нет
+    assert len(store.calls) == 3
+    assert all(not call["query"].startswith("[таблица:") for call in store.calls)
+    assert store.kind_fetch_calls == [DocKind.DDL]
     retrieve = next(e for e in tracer.events if e.event == "agent.retrieve")
-    assert retrieve.payload["closure"] == ["ddl:campaigns"]
-    assert retrieve.payload["docs"] == 3  # 2 найденных + 1 подтянутый DDL
+    assert retrieve.payload["ddl"] == ["ddl:orders", "ddl:campaigns"]
+    assert retrieve.payload["docs"] == 3  # связь + 2 DDL
+    # Схема — после знаний вопроса, до примеров (порядок ролей)
+    assert system.index("[связь: campaigns") < system.index("[таблица: campaigns] DDL")
 
 
-def test_agent_flow_noise_references_do_not_pull_ddl() -> None:
-    # Шум объявляет таблицы, которые упоминает (ruling N2 S26), но знанием не
-    # является: его ссылки — не повод тянуть схему (лишний round-trip и слот)
+def test_agent_flow_noise_never_participates_in_role_context() -> None:
+    # Шум объявляет таблицы, которые упоминает (ruling N2 S26), но ролевые
+    # kind-поиски его не видят: в контекст попадают только роли + DDL по правам
     noise = _context_doc(
         DocKind.NOISE, "[шум: отчёт] bonuses, salary", "noise:0001", referenced=["bonuses"]
     )
     store = FakeStore([noise])
+    llm = FakeAgentLLM([_text_turn("Ответ")])
     tracer = RecordingTracer()
     answer = run_agent_flow(
         "вопрос",
-        llm=FakeAgentLLM([_text_turn("Ответ")]),
+        llm=llm,
         tool=FakeTool(),
         vector_store=store,
         ctx=UNIT_CTX,
         tracer=tracer,
     )
     assert answer == "Ответ"
-    assert len(store.calls) == 1  # только основной поиск, замыкания нет
-    assert next(e for e in tracer.events if e.event == "agent.retrieve").payload["closure"] == []
+    assert "шум: отчёт" not in llm.calls[0]["messages"][0]["content"]
+    assert len(store.calls) == 3  # только ролевые поиски, шум отфильтрован
+    retrieve = next(e for e in tracer.events if e.event == "agent.retrieve")
+    assert retrieve.payload["source_refs"] == ["ddl:orders"]  # дефолтная схема фейка
+    assert retrieve.payload["ddl"] == ["ddl:orders"]
 
 
-def test_agent_flow_closure_failure_degrades_context_not_run() -> None:
-    # Замыкание схемы — улучшение контекста: сбой точного поиска не роняет
-    # прогон, контур отвечает как раньше, факт фиксируется деградацией
+def test_agent_flow_ddl_fetch_failure_degrades_but_keeps_knowledge() -> None:
+    # Сбой kind-fetch DDL — деградация контекста, не прогона: знания вопроса
+    # остаются, но модели честно сказано, что схемы нет (сценарий F14 не повторяется)
     rel = _context_doc(
         DocKind.RELATIONSHIP,
         "[связь: campaigns → orders] join_type=inner",
         "rel:e_campaigns_orders",
         referenced=["campaigns"],
     )
-
-    # Первый поиск обязан пройти: FakeStore с ошибкой не различает запросы,
-    # поэтому сбой замыкания моделируем через отказ на повторном вызове
-    class ClosureFailingStore(FakeStore):
-        def search(self, query, query_embedding, *, ctx, top_k):  # type: ignore[no-untyped-def]
-            self.calls.append(
-                {"ctx": ctx, "top_k": top_k, "vector": query_embedding, "query": query}
-            )
-            if self.calls[-1]["query"].startswith("[таблица:"):
-                raise VectorStoreError("память недоступна")
-            return self._docs
-
+    store = FakeStore([rel], ddl_error=VectorStoreError("память недоступна"))
+    llm = FakeAgentLLM([_text_turn("Ответ")])
     tracer = RecordingTracer()
     answer = run_agent_flow(
         "вопрос",
-        llm=FakeAgentLLM([_text_turn("Ответ")]),
+        llm=llm,
         tool=FakeTool(),
-        vector_store=ClosureFailingStore([rel]),
+        vector_store=store,
         ctx=UNIT_CTX,
         tracer=tracer,
     )
     assert answer == "Ответ"
+    system = llm.calls[0]["messages"][0]["content"]
+    assert "[связь: campaigns" in system  # знания не потеряны
+    assert RETRIEVAL_NO_DDL_NOTE in system
     degrade = next(e for e in tracer.events if e.event == "agent.degrade")
-    assert "схемное замыкание недоступно" in degrade.payload["reason"]
-    assert next(e for e in tracer.events if e.event == "agent.retrieve").payload["closure"] == []
+    assert "kind-fetch недоступен" in degrade.payload["reason"]
+    assert next(e for e in tracer.events if e.event == "agent.retrieve").payload["ddl"] == []
 
 
-def test_agent_flow_closure_embed_failure_degrades_context_not_run() -> None:
-    # Сбой эмбеддера на шаге замыкания — тоже деградация контекста: первый
-    # embed (вопрос) прошёл, второй (запросы DDL) упал — прогон продолжается
-    rel = _context_doc(
-        DocKind.RELATIONSHIP,
-        "[связь: campaigns → orders] join_type=inner",
-        "rel:e_campaigns_orders",
-        referenced=["campaigns"],
-    )
-
-    class ClosureEmbedFails(FakeAgentLLM):
-        def embed(self, texts):  # type: ignore[no-untyped-def]
-            if not hasattr(self, "_embedded_once"):
-                self._embedded_once = True
-                return super().embed(texts)
-            raise LLMProviderError("эмбеддер недоступен")
-
+def test_agent_flow_empty_ddl_degrades_without_ddl_note() -> None:
+    # Пустая выборка DDL (нет прав/индекса) — тот же исход: деградация + заметка,
+    # контур отвечает (deny-by-default не превращается в выдуманную схему)
+    store = FakeStore([], ddl_docs=[])
+    llm = FakeAgentLLM([_text_turn("Ответ")])
     tracer = RecordingTracer()
     answer = run_agent_flow(
         "вопрос",
-        llm=ClosureEmbedFails([_text_turn("Ответ")]),
+        llm=llm,
         tool=FakeTool(),
-        vector_store=FakeStore([rel]),
+        vector_store=store,
         ctx=UNIT_CTX,
         tracer=tracer,
     )
     assert answer == "Ответ"
+    assert RETRIEVAL_NO_DDL_NOTE in llm.calls[0]["messages"][0]["content"]
     degrade = next(e for e in tracer.events if e.event == "agent.degrade")
-    assert "схемное замыкание недоступно" in degrade.payload["reason"]
-    assert next(e for e in tracer.events if e.event == "agent.retrieve").payload["closure"] == []
+    assert "доступных DDL-документов нет" in degrade.payload["reason"]
+
+
+def test_agent_flow_role_search_failure_degrades_whole_context() -> None:
+    # Сбой ролевого поиска — весь контекст недоступен (прежняя семантика M10):
+    # честная заметка, прогон продолжается, agent.retrieve не эмитится
+    store = FakeStore(error=VectorStoreError("память недоступна"))
+    llm = FakeAgentLLM([_text_turn("Ответ")])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "вопрос",
+        llm=llm,
+        tool=FakeTool(),
+        vector_store=store,
+        ctx=UNIT_CTX,
+        tracer=tracer,
+    )
+    assert answer == "Ответ"
+    assert RETRIEVAL_UNAVAILABLE_NOTE in llm.calls[0]["messages"][0]["content"]
+    degrade = next(e for e in tracer.events if e.event == "agent.degrade")
+    assert "retrieval недоступен" in degrade.payload["reason"]
+    assert not any(e.event == "agent.retrieve" for e in tracer.events)
+
+
+def test_agent_flow_ddl_budget_cut_degrades_schema() -> None:
+    # Схема либо полна, либо помечена: DDL, выброшенный капом, — деградация,
+    # а не молчаливая неполнота (canon-check S99104)
+    glossary = _context_doc(
+        DocKind.GLOSSARY, "[термин: выручка] короткое определение", "glossary:vyruchka"
+    )
+    huge_ddl = _context_doc(
+        DocKind.DDL,
+        "[таблица: orders] DDL: " + "D" * RETRIEVAL_CONTEXT_MAX_CHARS,
+        "ddl:orders",
+        table="orders",
+    )
+    store = FakeStore([glossary, huge_ddl], ddl_docs=[huge_ddl])
+    llm = FakeAgentLLM([_text_turn("Ответ")])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "вопрос",
+        llm=llm,
+        tool=FakeTool(),
+        vector_store=store,
+        ctx=UNIT_CTX,
+        tracer=tracer,
+    )
+    assert answer == "Ответ"
+    assert "[таблица: orders] DDL" not in llm.calls[0]["messages"][0]["content"]
+    assert any(
+        e.event == "agent.degrade" and "DDL не влез" in e.payload["reason"] for e in tracer.events
+    )
 
 
 def test_agent_flow_unknown_tool_name_not_dispatched_silently() -> None:
@@ -867,6 +944,7 @@ def _agent_container(tracer: Any, scripts: list[list[Any]] | None = None) -> Sim
         llm=llm,
         run_sql_tool=FakeTool(),
         vector_store=FakeStore(),
+        reranker=NoopReranker(),  # S99104: контейнер всегда несёт реранкер
         tracer=tracer,
         # S07: графовый драйвер в контейнере — CLI закрывает его в finally
         graph_store=SimpleNamespace(close=lambda: None),
