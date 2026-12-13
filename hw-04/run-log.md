@@ -341,7 +341,9 @@ ORDER BY revenue DESC;
 
 ## 4. Сверка эталонов прямым SQL
 
-Чтение под read-only-ролью `agent_ro` (схемные данные — в read-only-транзакции).
+Чтение под read-only-ролью `agent_ro`; схемные данные (реестр связей, корпус знаний,
+число строк всех таблиц) — роли планировщика и владельца, тоже в read-only-транзакции
+с `statement_timeout` 30s.
 
 **head БД**
 
@@ -362,6 +364,138 @@ select doc_kind, count(*) as n from agent_knowledge group by 1 order by 1
 - doc_kind=glossary · n=7
 - doc_kind=noise · n=300
 - doc_kind=relationship · n=5
+
+**сид: клиенты по странам (роль agent_ro)**
+
+```sql
+select country, count(*) as n from customers group by 1 order by 1 limit 1000
+```
+
+- country=BY · n=5
+- country=DE · n=5
+- country=KZ · n=5
+- country=RU · n=5
+
+**сид: кампании по каналам**
+
+```sql
+select channel, count(*) as n from campaigns group by 1 order by 1 limit 1000
+```
+
+- channel=ads · n=3
+- channel=email · n=2
+- channel=partner · n=1
+
+**сид: строки по таблицам (владелец, read-only-транзакция)**
+
+```sql
+select 'customers' as table_name, count(*) as n from customers union all select 'campaigns' as table_name, count(*) as n from campaigns union all select 'products' as table_name, count(*) as n from products union all select 'orders' as table_name, count(*) as n from orders union all select 'order_items' as table_name, count(*) as n from order_items union all select 'employees' as table_name, count(*) as n from employees union all select 'bonuses' as table_name, count(*) as n from bonuses order by 1 limit 1000
+```
+
+- table_name=bonuses · n=7
+- table_name=campaigns · n=6
+- table_name=customers · n=20
+- table_name=employees · n=12
+- table_name=order_items · n=1000
+- table_name=orders · n=400
+- table_name=products · n=30
+
+**реестр связей: активные рёбра**
+
+```sql
+select edge_id, left_table, left_columns, right_table, right_columns, join_type, cardinality, fanout_guard, weight, meaning, intent_tags, usage_notes from agent_relationships_active order by edge_id limit 1000
+```
+
+- edge_id=e_campaigns_orders · campaigns.['campaign_id'] = orders.['campaign_id'] · join_type=inner · cardinality=n:1 · fanout_guard=False · weight=1.2 · meaning=заказ атрибутирован кампании · intent_tags=['attribution', 'ads']
+- edge_id=e_customers_orders · customers.['customer_id'] = orders.['customer_id'] · join_type=inner · cardinality=1:n · fanout_guard=False · weight=1.0 · meaning=клиент разместил заказ · intent_tags=['buyer', 'client']
+- edge_id=e_employees_bonuses · employees.['employee_id'] = bonuses.['employee_id'] · join_type=left · cardinality=1:n · fanout_guard=False · weight=1.0 · meaning=сотрудник получил премию (или нет) · intent_tags=['bonus', 'hr']
+- edge_id=e_orders_items · orders.['order_id'] = order_items.['order_id'] · join_type=inner · cardinality=1:n · fanout_guard=True · weight=0.9 · meaning=заказ раскрывается в позиции · intent_tags=['items', 'basket']
+- edge_id=e_products_items · products.['product_id'] = order_items.['product_id'] · join_type=inner · cardinality=1:n · fanout_guard=True · weight=0.8 · meaning=товар продаётся в позициях заказов · intent_tags=['sku', 'product']
+- usage_notes e_campaigns_orders: «пришли из рекламы» = first-touch: первый заказ клиента из ads-кампании; any-touch завышает цифру; campaign_id надёжен с 2026-03; NULL campaign_id — заказы вне кампаний, INNER JOIN их молча теряет (ADR-006 §4.7)
+- usage_notes e_customers_orders: customers.created_at — критерий «новый клиент» (по created_at)
+- usage_notes e_employees_bonuses: LEFT JOIN … IS NULL — «не был премирован»; bonuses не у всех сотрудников
+- usage_notes e_orders_items: агрегация поверх ребра только с предагрегацией в CTE (fanout_guard, ADR-004)
+- usage_notes e_products_items: агрегация поверх ребра — предагрегация (fanout_guard)
+
+**кураторские документы: вид, источник, таблицы**
+
+```sql
+select doc_kind, source_ref, table_name, referenced_tables from agent_knowledge where doc_kind <> 'noise' order by doc_kind, source_ref limit 1000
+```
+
+- ddl · ddl:bonuses · table_name=bonuses · referenced_tables=['bonuses']
+- ddl · ddl:campaigns · table_name=campaigns · referenced_tables=['campaigns']
+- ddl · ddl:customers · table_name=customers · referenced_tables=['customers']
+- ddl · ddl:employees · table_name=employees · referenced_tables=['employees']
+- ddl · ddl:order_items · table_name=order_items · referenced_tables=['order_items']
+- ddl · ddl:orders · table_name=orders · referenced_tables=['orders']
+- ddl · ddl:products · table_name=products · referenced_tables=['products']
+- few_shot · few_shot:всего-заказов · table_name=orders · referenced_tables=['orders']
+- few_shot · few_shot:выручка-по-кампаниям · table_name=orders · referenced_tables=['campaigns', 'orders']
+- few_shot · few_shot:заказы-из-РФ · table_name=orders · referenced_tables=['customers', 'orders']
+- few_shot · few_shot:не-премированы · table_name=employees · referenced_tables=['bonuses', 'employees']
+- few_shot · few_shot:топ-клиентов · table_name=customers · referenced_tables=['customers', 'orders']
+- glossary · glossary:выручка · table_name=orders · referenced_tables=['order_items', 'orders', 'products']
+- glossary · glossary:заказ вне кампании · table_name=orders · referenced_tables=['campaigns', 'orders']
+- glossary · glossary:клиент из РФ · table_name=customers · referenced_tables=['customers']
+- glossary · glossary:позиция заказа · table_name=order_items · referenced_tables=['order_items', 'products']
+- glossary · glossary:премирован · table_name=bonuses · referenced_tables=['bonuses', 'employees']
+- glossary · glossary:справочник статусов заказа · table_name=orders · referenced_tables=['orders']
+- glossary · glossary:справочник стран · table_name=customers · referenced_tables=['customers']
+- relationship · rel:e_campaigns_orders · table_name=campaigns · referenced_tables=['campaigns', 'orders']
+- relationship · rel:e_customers_orders · table_name=customers · referenced_tables=['customers', 'orders']
+- relationship · rel:e_employees_bonuses · table_name=employees · referenced_tables=['bonuses', 'employees']
+- relationship · rel:e_orders_items · table_name=orders · referenced_tables=['order_items', 'orders']
+- relationship · rel:e_products_items · table_name=products · referenced_tables=['order_items', 'products']
+
+**карточки целиком**
+
+```sql
+select source_ref, doc_kind, table_name, referenced_tables, length(content) as chars, content from agent_knowledge where source_ref in ('glossary:справочник стран', 'rel:e_customers_orders', 'few_shot:выручка-по-кампаниям', 'ddl:orders') order by source_ref limit 1000
+```
+
+- source_ref=ddl:orders · doc_kind=ddl · table_name=orders · referenced_tables=['orders'] · chars=406
+- source_ref=few_shot:выручка-по-кампаниям · doc_kind=few_shot · table_name=orders · referenced_tables=['campaigns', 'orders'] · chars=569
+- source_ref=glossary:справочник стран · doc_kind=glossary · table_name=customers · referenced_tables=['customers'] · chars=407
+- source_ref=rel:e_customers_orders · doc_kind=relationship · table_name=customers · referenced_tables=['customers', 'orders'] · chars=234
+- content ddl:orders:
+    [таблица: orders] DDL демо-схемы (PostgreSQL):
+    CREATE TABLE orders (
+        order_id    integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+        customer_id integer NOT NULL,
+        campaign_id integer,
+        -- NULL = вне кампаний (ловушка INNER JOIN, ADR-006)
+        order_date  date NOT NULL,
+        status      text NOT NULL CHECK (status IN ('paid', 'shipped', 'cancelled')),
+        total       numeric(12, 2) NOT NULL
+    );
+- content few_shot:выручка-по-кампаниям:
+    ## [few-shot: выручка-по-кампаниям] — таблицы orders, campaigns
+
+    Вопрос: Какая выручка по каждой рекламной кампании?
+    SQL: SELECT ca.name AS campaign,
+                SUM(CASE WHEN o.status IN ('paid', 'shipped') THEN o.total END) AS revenue
+         FROM campaigns ca
+         LEFT JOIN orders o ON o.campaign_id = ca.campaign_id
+         GROUP BY ca.name
+         ORDER BY revenue DESC;
+    Комментарий: выручка — по глоссарию «выручка» (paid + shipped, НЕ брутто по
+    всем статусам); LEFT JOIN, чтобы кампании без выручки не терялись —
+    cancelled-кампании покажут NULL, а не исчезнут из отчета.
+- content glossary:справочник стран:
+    ## [термин: справочник стран] — таблица customers
+
+    Страны клиентов в демо-данных — кодами в `customers.country`: `'RU'`
+    (Россия), `'KZ'` (Казахстан), `'DE'` (Германия), `'BY'` (Беларусь).
+    Литералы «Россия»/«Russia»/«Казахстан» в данных не встречаются — фильтр
+    по ним честно возвращает 0 строк. Если фильтр по стране вернул 0 строк —
+    проверьте фактические значения (`SELECT DISTINCT country FROM customers`).
+- content rel:e_customers_orders:
+    [связь: customers → orders] join_type=inner, cardinality=1:n
+    Смысл: клиент разместил заказ
+    Теги: buyer, client
+    Джойн: customers(customer_id) = orders(customer_id)
+    Заметки: customers.created_at — критерий «новый клиент» (по created_at)
 
 **сид: заказы по статусам и без кампании**
 
@@ -457,6 +591,112 @@ where c.country = 'DE'
 клиентов нет), брутто по всем статусам — 35 243,00. Ещё 33 заказа клиентов
 Казахстана вне кампаний (6 429,00) в ответ не входят. У клиентов из Германии
 заказов в ads-кампаниях нет, поэтому «любой канал» даёт 5, а «ads» — 0.
+
+### 4.1. Скрипт съёмки набора данных
+
+Блоки от «сид: клиенты по странам» до «карточки целиком» сняты одним скриптом
+(read-only); остальные блоки раздела — точечные запросы той же роли и в той же
+read-only-транзакции:
+
+```bash
+uv run --env-file .env python -X utf8 - <<'PY'
+"""Съёмка набора данных ДЗ-04 прямым SQL (read-only): сид, рёбра реестра, корпус знаний, карточка.
+
+Печатает блоки в формате раздела 4 run-log: заголовок, SQL, строки «колонка=значение».
+Запуск из корня репозитория:
+  uv run --env-file .env python -X utf8 - < dataset_capture.py
+"""
+import psycopg
+from psycopg.rows import dict_row
+
+from text_to_sql_agent.composition.container import build_container
+
+LIMIT = "limit 1000"
+TABLES = ("customers", "campaigns", "products", "orders", "order_items", "employees", "bonuses")
+CARDS = ("glossary:справочник стран", "rel:e_customers_orders", "few_shot:выручка-по-кампаниям", "ddl:orders")
+container = build_container()
+settings = container.settings
+
+
+def connect(dsn):
+    conn = psycopg.connect(dsn, row_factory=dict_row, connect_timeout=10)
+    conn.execute("SET default_transaction_read_only = on")
+    conn.execute("SET statement_timeout = '30s'")
+    return conn
+
+
+def block(conn, title, sql, render, tail=None):
+    rows = conn.execute(sql).fetchall()
+    print(f"**{title}**\n\n```sql\n{sql}\n```\n")
+    for row in rows:
+        print(f"- {render(row)}")
+    if tail:
+        tail(rows)
+    print()
+
+
+try:
+    with connect(settings.agent_ro_dsn.get_secret_value()) as ro, connect(
+        settings.postgres_dsn.get_secret_value()
+    ) as owner, connect(settings.agent_planner_dsn) as planner:
+        role = ro.execute("select current_user as u").fetchone()["u"]
+        block(
+            ro,
+            f"сид: клиенты по странам (роль {role})",
+            f"select country, count(*) as n from customers group by 1 order by 1 {LIMIT}",
+            lambda r: f"country={r['country']} · n={r['n']}",
+        )
+        block(
+            ro,
+            "сид: кампании по каналам",
+            f"select channel, count(*) as n from campaigns group by 1 order by 1 {LIMIT}",
+            lambda r: f"channel={r['channel']} · n={r['n']}",
+        )
+        counts = " union all ".join(f"select '{t}' as table_name, count(*) as n from {t}" for t in TABLES)
+        block(
+            owner,
+            "сид: строки по таблицам (владелец, read-only-транзакция)",
+            f"{counts} order by 1 {LIMIT}",
+            lambda r: f"table_name={r['table_name']} · n={r['n']}",
+        )
+        block(
+            planner,
+            "реестр связей: активные рёбра",
+            "select edge_id, left_table, left_columns, right_table, right_columns, join_type, cardinality, "
+            f"fanout_guard, weight, meaning, intent_tags, usage_notes from agent_relationships_active order by edge_id {LIMIT}",
+            lambda r: (
+                f"edge_id={r['edge_id']} · {r['left_table']}.{r['left_columns']} = {r['right_table']}.{r['right_columns']} · "
+                f"join_type={r['join_type']} · cardinality={r['cardinality']} · fanout_guard={r['fanout_guard']} · "
+                f"weight={r['weight']} · meaning={r['meaning']} · intent_tags={r['intent_tags']}"
+            ),
+            lambda rows: [print(f"- usage_notes {r['edge_id']}: {r['usage_notes']}") for r in rows],
+        )
+        block(
+            planner,
+            "кураторские документы: вид, источник, таблицы",
+            "select doc_kind, source_ref, table_name, referenced_tables from agent_knowledge "
+            f"where doc_kind <> 'noise' order by doc_kind, source_ref {LIMIT}",
+            lambda r: f"{r['doc_kind']} · {r['source_ref']} · table_name={r['table_name']} · referenced_tables={r['referenced_tables']}",
+        )
+        refs = ", ".join(f"'{c}'" for c in CARDS)
+        block(
+            planner,
+            "карточки целиком",
+            "select source_ref, doc_kind, table_name, referenced_tables, length(content) as chars, content "
+            f"from agent_knowledge where source_ref in ({refs}) order by source_ref {LIMIT}",
+            lambda r: (
+                f"source_ref={r['source_ref']} · doc_kind={r['doc_kind']} · table_name={r['table_name']} · "
+                f"referenced_tables={r['referenced_tables']} · chars={r['chars']}"
+            ),
+            lambda rows: [
+                (print(f"- content {r['source_ref']}:"), [print(f"    {line}") for line in r["content"].split("\n")])
+                for r in rows
+            ],
+        )
+finally:
+    container.graph_store.close()
+PY
+```
 
 ## 5. Поиск: `make bench-retrieval` и эффект FTS-ноги
 
