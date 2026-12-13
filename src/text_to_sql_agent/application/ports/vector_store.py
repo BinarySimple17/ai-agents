@@ -28,6 +28,7 @@ source_ref переиндексируемых неймспейсов (префи
 DTO стыка — pydantic и живут здесь (прецедент: `sql_executor.py`).
 """
 
+from collections.abc import Collection
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
@@ -106,6 +107,17 @@ class VectorStore(Protocol):
     Диапазон выдачи: каждая нога отдаёт не больше MAX_LEG_DEPTH строк, поэтому
     top_k > 2×MAX_LEG_DEPTH молча недостижим (выдача короче запрошенного);
     канонные вызовы top_k ≤ 8 (S24) при глубине ноги 50 (m17 ревью S26).
+
+    `doc_kinds` (S99104) — фильтр видов в ОБЕИХ ногах до слияния: `None` —
+    текущее поведение (весь корпус), пустая коллекция — ValueError (fail-open
+    фильтра правд не бывает; канон deny-by-default). Нужен ролевой сборке
+    контекста: глоссарий/связи/примеры не должны конкурировать с шумом и DDL.
+
+    `get_by_kind` (S99104) — детерминированная выборка ВСЕХ доступных
+    документов вида (DDL-схема для контекста): ACL и model_version — в SQL,
+    сортировка по source_ref, без эмбеддинга и без score (это не ранжирование;
+    полнота важнее порядка). Права — тот же фильтр по referenced_tables, что у
+    search: прямой доступ к `ddl:<table>` без него был бы обходом NFR-4.
     """
 
     def upsert(self, documents: list[KnowledgeDocument], embeddings: list[list[float]]) -> int: ...
@@ -117,4 +129,12 @@ class VectorStore(Protocol):
         *,
         ctx: RunContext,
         top_k: int,
+        doc_kinds: Collection[DocKind] | None = None,
+    ) -> list[KnowledgeDocument]: ...
+
+    def get_by_kind(
+        self,
+        doc_kind: DocKind,
+        *,
+        ctx: RunContext,
     ) -> list[KnowledgeDocument]: ...

@@ -9,9 +9,11 @@ build_container строит реальные компоненты, но ни о
 import pytest
 from pydantic import SecretStr
 
+from text_to_sql_agent.application.ports.reranker import Reranker
 from text_to_sql_agent.application.ports.vector_store import DocKind, KnowledgeDocument
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.config.settings import Settings
+from text_to_sql_agent.infrastructure.rerank.noop import NoopReranker
 
 _DOC = KnowledgeDocument(doc_kind=DocKind.DDL, content="x", model_version="m", source_ref="s")
 _VEC = [0.01] * 1024
@@ -79,3 +81,11 @@ def test_build_container_respects_rrf_alpha_dense(tmp_path) -> None:
     # ТОЛЬКО через build_container — сборка адаптера вне composition запрещена
     container = build_container(_settings(tmp_path), rrf_alpha_dense=1.0)
     assert container.vector_store._rrf_alpha_dense == 1.0  # noqa: SLF001 — инвариант сборки
+
+
+def test_build_container_wires_noop_reranker(tmp_path) -> None:
+    # S99104: заглушка реранкера собирается в composition, поведение — no-op;
+    # порт реализован структурно (runtime_checkable)
+    container = build_container(_settings(tmp_path))
+    assert isinstance(container.reranker, NoopReranker)
+    assert isinstance(container.reranker, Reranker)

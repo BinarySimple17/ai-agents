@@ -57,6 +57,7 @@ S26): upsert всех переданных + транзакционное уда
 """
 
 import re
+from collections.abc import Collection
 
 import psycopg
 from psycopg.rows import dict_row
@@ -129,12 +130,19 @@ _RIGHTS_FILTER_SQL = """(
 # шаблона ноги (до ORDER BY/LIMIT), не доклейкой
 _MODEL_FILTER_SQL = "\n    AND model_version = %s"
 
+# Фильтр вида документа (S99104): ролевые запросы (глоссарий/связи/примеры)
+# отдают только свой вид — шум и DDL не участвуют в семантической лотерее
+# ролей. В ОБЕИХ ногах ДО слияния: фильтр после RRF пропустил бы чужие виды в
+# ранги и сдвинул бы порядок. Пустой фильтр — ValueError (см. `_kind_values`),
+# `None` — без фильтра (глобальный поиск plan_joins и bench).
+_KIND_FILTER_SQL = "\n    AND doc_kind = ANY(%s)"
+
 # Нога A — dense (pgvector cosine); LIMIT MAX_LEG_DEPTH — ранги RRF по глубине ноги
 _DENSE_LEG_SQL_TEMPLATE = """
 SELECT id, doc_kind, table_name, referenced_tables, content, model_version, source_ref,
        1 - (embedding <=> %s::vector) AS leg_score
 FROM agent_knowledge
-WHERE {rights}{model}
+WHERE {rights}{model}{kinds}
 ORDER BY embedding <=> %s::vector, id
 LIMIT {depth}
 """
@@ -169,9 +177,21 @@ SELECT k.id, k.doc_kind, k.table_name, k.referenced_tables, k.content, k.model_v
        k.source_ref, ts_rank(k.content_tsv, q.tsq) AS leg_score
 FROM agent_knowledge k, q
 WHERE k.content_tsv @@ q.tsq
-  AND {rights}{model}
+  AND {rights}{model}{kinds}
 ORDER BY leg_score DESC, k.id
 LIMIT {depth}
+"""
+
+# Kind-fetch (S99104): детерминированная выборка ВСЕХ доступных документов вида
+# (DDL-схема контекста) — без эмбеддинга и score, порядок по source_ref.
+# ACL и model_version — в SQL, не пост-фильтр: `ddl:<table>` без предиката прав
+# был бы обходом NFR-4 (та же граница прав, что у search).
+_KIND_FETCH_SQL_TEMPLATE = """
+SELECT id, doc_kind, table_name, referenced_tables, content, model_version, source_ref
+FROM agent_knowledge
+WHERE doc_kind = %s
+  AND {rights}{model}
+ORDER BY source_ref
 """
 
 # Замена устаревших source_ref (BL-009 M3, ruling N1): только неймспейсы
@@ -200,22 +220,48 @@ SET doc_kind = EXCLUDED.doc_kind,
 """
 
 
-def _dense_leg_sql(*, model_filter: bool) -> str:
+def _dense_leg_sql(*, model_filter: bool, kind_filter: bool) -> str:
     return _DENSE_LEG_SQL_TEMPLATE.format(
         rights=_RIGHTS_FILTER_SQL,
         model=_MODEL_FILTER_SQL if model_filter else "",
+        kinds=_KIND_FILTER_SQL if kind_filter else "",
         depth=MAX_LEG_DEPTH,
     )
 
 
-def _fts_leg_sql(*, model_filter: bool) -> str:
+def _fts_leg_sql(*, model_filter: bool, kind_filter: bool) -> str:
     # Права-фрагмент квалифицируется алиасом k (запрос FTS-ноги алиасит
     # agent_knowledge): resolve без двусмысленностей с agent_permissions.table_name
     rights = _RIGHTS_FILTER_SQL.replace("referenced_tables", "k.referenced_tables")
     model = _MODEL_FILTER_SQL.replace("model_version", "k.model_version") if model_filter else ""
+    kinds = _KIND_FILTER_SQL.replace("doc_kind", "k.doc_kind") if kind_filter else ""
     return _FTS_LEG_SQL_TEMPLATE.format(
-        tsquery=_FTS_TSQUERY_SQL, rights=rights, model=model, depth=MAX_LEG_DEPTH
+        tsquery=_FTS_TSQUERY_SQL, rights=rights, model=model, kinds=kinds, depth=MAX_LEG_DEPTH
     )
+
+
+def _kind_fetch_sql(*, model_filter: bool) -> str:
+    """SQL kind-fetch: вид + ACL + (опц.) model_version + детерминированный порядок."""
+    return _KIND_FETCH_SQL_TEMPLATE.format(
+        rights=_RIGHTS_FILTER_SQL,
+        model=_MODEL_FILTER_SQL if model_filter else "",
+    )
+
+
+def _kind_values(doc_kinds: Collection[DocKind] | None) -> list[str] | None:
+    """Фильтр видов → значения для SQL; `None` — без фильтра.
+
+    Пустая коллекция — ValueError, а не «без фильтра»: забытый фильтр не должен
+    молча расширять выдачу до всего корпуса (fail-closed, прецедент top_k/query).
+    """
+    if doc_kinds is None:
+        return None
+    values = list(doc_kinds)
+    if not values:
+        raise ValueError("doc_kinds пуст — пустой фильтр видов бессмысленен; None = без фильтра")
+    if any(not isinstance(kind, DocKind) for kind in values):
+        raise ValueError(f"doc_kinds принимает DocKind, получено {values!r}")
+    return [kind.value for kind in values]
 
 
 def _rrf_merge(
@@ -303,6 +349,8 @@ def _check_dim(vector: list[float], *, what: str) -> None:
 
 
 def _doc_from_row(row: dict) -> KnowledgeDocument:
+    # score есть только у поисковых ног (leg_score); kind-fetch — не ранжирование
+    score = row.get("leg_score")
     return KnowledgeDocument(
         doc_kind=row["doc_kind"],
         table_name=row["table_name"],
@@ -310,7 +358,7 @@ def _doc_from_row(row: dict) -> KnowledgeDocument:
         content=row["content"],
         model_version=row["model_version"],
         source_ref=row["source_ref"],
-        score=float(row["leg_score"]),
+        score=float(score) if score is not None else None,
     )
 
 
@@ -343,6 +391,7 @@ class PgVectorStore:
         *,
         ctx: RunContext,
         top_k: int,
+        doc_kinds: Collection[DocKind] | None = None,
     ) -> list[KnowledgeDocument]:
         _check_dim(query_embedding, what="вектор запроса")
         if top_k <= 0:
@@ -352,10 +401,14 @@ class PgVectorStore:
                 "query пуст — гибридному поиску нужен текст запроса FTS-ноги "
                 "(сигнатура S26: search(query, query_embedding, *, ctx, top_k))"
             )
+        kind_values = _kind_values(doc_kinds)
         normalized_query = normalize_text(query)
         vector_literal = _to_pgvector(query_embedding)
         model_filter = self._expected_model_version is not None
         model_param = [self._expected_model_version] if model_filter else []
+        # doc_kinds — ОДИН bind-параметр-массив (`= ANY(%s)`), не набор скаляров:
+        # вставляем списком, чтобы `*kind_param` не развернул значения по местам
+        kind_param = [kind_values] if kind_values is not None else []
         try:
             with psycopg.connect(
                 self._search_dsn,
@@ -365,18 +418,34 @@ class PgVectorStore:
                 conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT_S}s'")
                 # Обе ноги — одна транзакция одного соединения: окно рассогласования
                 # между ногами минимально (READ COMMITTED: снапшот на statement)
-                dense_params = [vector_literal, ctx.user_id, *model_param, vector_literal]
+                # Порядок bind-параметров = порядок плейсхолдеров шаблона:
+                # rights.user_id → model_version → doc_kinds (S99104).
+                dense_params = [
+                    vector_literal,
+                    ctx.user_id,
+                    *model_param,
+                    *kind_param,
+                    vector_literal,
+                ]
                 # Без prepare=True: соединение одноразовое, Parse не переиспользуется;
                 # SQL — статические шаблоны, multi-command стеки невозможны (в отличие
                 # от postgres_executor, где prepare — защита C1)
                 dense_rows = conn.execute(
-                    _dense_leg_sql(model_filter=model_filter), dense_params
+                    _dense_leg_sql(model_filter=model_filter, kind_filter=kind_values is not None),
+                    dense_params,
                 ).fetchall()
                 # Текст запроса — дважды: гейт-ветка (латинские + все лексемы) и
                 # fallback plainto-AND для чисто русских вопросов
-                fts_params = [normalized_query, normalized_query, ctx.user_id, *model_param]
+                fts_params = [
+                    normalized_query,
+                    normalized_query,
+                    ctx.user_id,
+                    *model_param,
+                    *kind_param,
+                ]
                 fts_rows = conn.execute(
-                    _fts_leg_sql(model_filter=model_filter), fts_params
+                    _fts_leg_sql(model_filter=model_filter, kind_filter=kind_values is not None),
+                    fts_params,
                 ).fetchall()
         except psycopg.Error as exc:
             raise VectorStoreError(
@@ -396,6 +465,34 @@ class PgVectorStore:
         return _apply_rescue_quota(
             merged, dense_docs=dense_docs, fts_docs=fts_docs, top_k=top_k, quota=quota
         )
+
+    def get_by_kind(self, doc_kind: DocKind, *, ctx: RunContext) -> list[KnowledgeDocument]:
+        """Все доступные документы вида, детерминированно (по source_ref).
+
+        DDL-схема ролевой сборки (S99104): без эмбеддинга и score, ACL и
+        model_version — в SQL (общие фрагменты с search), не пост-фильтром:
+        `ddl:<table>` для недоступной таблицы не существует в мире агента
+        (NFR-4 ACL-leak = 0). Полнота важнее порядка — LIMIT нет (DDL-доков
+        единицы; statement_timeout страхует).
+        """
+        if not isinstance(doc_kind, DocKind):
+            raise ValueError(f"doc_kind должен быть DocKind, получено {doc_kind!r}")
+        model_filter = self._expected_model_version is not None
+        model_param = [self._expected_model_version] if model_filter else []
+        params = [doc_kind.value, ctx.user_id, *model_param]
+        try:
+            with psycopg.connect(
+                self._search_dsn,
+                row_factory=dict_row,
+                connect_timeout=CONNECT_TIMEOUT_S,
+            ) as conn:
+                conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT_S}s'")
+                rows = conn.execute(_kind_fetch_sql(model_filter=model_filter), params).fetchall()
+        except psycopg.Error as exc:
+            raise VectorStoreError(
+                f"векторная память недоступна: {shorten_error_message(str(exc))}"
+            ) from exc
+        return [_doc_from_row(row) for row in rows]
 
     def upsert(self, documents: list[KnowledgeDocument], embeddings: list[list[float]]) -> int:
         if len(documents) != len(embeddings):

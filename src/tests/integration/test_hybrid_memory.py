@@ -97,12 +97,19 @@ def _seed_docs() -> tuple[list[KnowledgeDocument], list[list[float]]]:
             "few-shot-kampanii",
             V_CAMPAIGNS,
         ),
-        # знание HR-таблиц (u_analyst недоступно)
+        # знание HR-таблиц (u_analyst недоступно) — glossary + DDL для kind-fetch
         _doc(
             DocKind.GLOSSARY,
             ["bonuses"],
             "[термин: премии-test] премии сотрудников bonuses.amount",
             "glossary-premii",
+            V_BONUSES,
+        ),
+        _doc(
+            DocKind.DDL,
+            ["bonuses"],
+            "[таблица: bonuses] DDL: bonuses(bonus_id, employee_id, amount)",
+            "ddl-bonuses",
             V_BONUSES,
         ),
         # дистракторы: ДЕЛЯТ признак с целью (та же таблица/лексика), doc_kind noise
@@ -182,6 +189,33 @@ def test_fts_leg_filters_rights_exact_text_match(store, seeded) -> None:
     # rescue-квота не обходит ACL: top_k=8 (якорь 6 + резерв 2) — та же граница
     analyst_top8 = store.search("премии bonuses amount", V_ORDERS, ctx=CTX_ANALYST, top_k=8)
     assert "bonuses" not in {t for d in analyst_top8 for t in d.referenced_tables}
+
+
+def test_search_kind_filter_excludes_other_kinds_and_noise(store, seeded) -> None:
+    """S99104: ролевой фильтр вида — в обеих ногах; шум и чужие виды не попадают."""
+    docs = store.search(
+        "выручка по заказам", V_ORDERS, ctx=CTX_ANALYST, top_k=8, doc_kinds=[DocKind.GLOSSARY]
+    )
+    assert docs, "глоссарий по вопросу должен найтись"
+    assert {d.doc_kind for d in docs} == {DocKind.GLOSSARY}
+    assert all(d.doc_kind is not DocKind.NOISE for d in docs)
+
+
+def test_get_by_kind_applies_acl_and_returns_all_ddl(store, seeded) -> None:
+    """(a) Kind-fetch DDL (S99104): все доступные DDL, ACL в SQL; u_analyst не
+    видит ddl:bonuses (HR), u_hr не видит ddl:orders — deny-by-default."""
+    analyst_ddl = store.get_by_kind(DocKind.DDL, ctx=CTX_ANALYST)
+    analyst_refs = _refs(analyst_ddl)
+    assert f"{_REF_PREFIX}ddl-orders" in analyst_refs
+    assert f"{_REF_PREFIX}ddl-bonuses" not in analyst_refs
+    assert all(d.score is None for d in analyst_ddl)  # не ранжирование
+    # Детерминированный порядок по source_ref (полнота, не топ-k)
+    assert [d.source_ref for d in analyst_ddl] == sorted(analyst_refs)
+
+    hr_ddl = store.get_by_kind(DocKind.DDL, ctx=CTX_HR)
+    hr_refs = _refs(hr_ddl)
+    assert f"{_REF_PREFIX}ddl-bonuses" in hr_refs
+    assert f"{_REF_PREFIX}ddl-orders" not in hr_refs  # u_hr без прав на orders
 
 
 def test_noise_ranks_but_never_enters_prompt(store, seeded) -> None:

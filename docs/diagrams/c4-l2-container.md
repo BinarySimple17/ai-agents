@@ -93,9 +93,10 @@ graph TB
   пет-проект», не микросервисы.
 - **Слои и порты** (code-architecture-draft): `domain` (сущности AgentState, JoinPlan,
   JoinEdge, QueryPlan, QueryStep, ResultCompact) → `application` (сервисы узлов +
-  порты `LLMProvider`, `VectorStore`, `SchemaGraphStore`, `SQLExecutor`,
+  порты `LLMProvider`, `VectorStore`, `Reranker`, `SchemaGraphStore`, `SQLExecutor`,
   `SemanticCache`, `AuthProvider`, `Tracer`, `BudgetGuard`) → `infrastructure`
-  (адаптеры: routerai-провайдер, pgvector, neo4j, sqlglot, Valkey, DevToken/OIDC) →
+  (адаптеры: routerai-провайдер, pgvector, rerank-noop (S99104), neo4j, sqlglot,
+  Valkey, DevToken/OIDC) →
   `orchestration` (только рёбра графа LangGraph) → `composition` (DI-сборка).
   Правила импортов проверяются `import-linter`.
 - **Роутер моделей — свойство провайдера:** `LLMProvider.complete(role, ...)` с тремя

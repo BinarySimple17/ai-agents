@@ -612,3 +612,109 @@ def test_search_without_expected_model_version_has_no_filter(fake_conn: _FakeCon
         assert "model_version = %s" not in sql
         user_index = 2 if _FTS_MARKER in sql else 1
         assert params[user_index] == _CTX.user_id
+
+
+# --- S99104: kind-фильтр в обеих ногах + детерминированный get_by_kind ---
+def test_search_kind_filter_applied_to_both_legs_before_merge(fake_conn: _FakeConn) -> None:
+    # Ролевые запросы (S99104): вид — в SQL ОБЕИХ ног до RRF; иначе чужие виды
+    # получат ранги и сдвинут порядок роли. Значения — .value, bind-параметром.
+    store = PgVectorStore(_DSN)
+    store.search(
+        _QUERY,
+        _VEC,
+        ctx=_CTX,
+        top_k=5,
+        doc_kinds=[DocKind.GLOSSARY, DocKind.RELATIONSHIP],
+    )
+    legs = _executed_legs_of(fake_conn)
+    assert len(legs) == 2
+    expected_kinds = ["glossary", "relationship"]
+    dense_sql, dense_params = next(item for item in legs if _DENSE_MARKER in item[0])
+    fts_sql, fts_params = next(item for item in legs if _FTS_MARKER in item[0])
+    assert "doc_kind = ANY(%s)" in dense_sql
+    assert dense_params == [_to_pgvector(_VEC), _CTX.user_id, expected_kinds, _to_pgvector(_VEC)]
+    assert "k.doc_kind = ANY(%s)" in fts_sql
+    assert fts_params == [_QUERY, _QUERY, _CTX.user_id, expected_kinds]
+
+
+def test_search_without_kind_filter_has_no_kind_sql(fake_conn: _FakeConn) -> None:
+    # None = текущее поведение (глобальный поиск plan_joins/bench)
+    store = PgVectorStore(_DSN)
+    store.search(_QUERY, _VEC, ctx=_CTX, top_k=5)
+    for sql, _params in _executed_legs_of(fake_conn):
+        assert "doc_kind = ANY(%s)" not in sql
+
+
+def test_search_empty_doc_kinds_rejected(fake_conn: _FakeConn) -> None:
+    # Fail-closed (ruling ARCH-GATE): пустой фильтр не должен молча вернуть весь корпус
+    store = PgVectorStore(_DSN)
+    with pytest.raises(ValueError, match="doc_kinds пуст"):
+        store.search(_QUERY, _VEC, ctx=_CTX, top_k=5, doc_kinds=[])
+    assert _executed_legs_of(fake_conn) == []  # до БД не дошли
+
+
+def test_search_rejects_non_doc_kind_filter(fake_conn: _FakeConn) -> None:
+    store = PgVectorStore(_DSN)
+    with pytest.raises(ValueError, match="DocKind"):
+        store.search(_QUERY, _VEC, ctx=_CTX, top_k=5, doc_kinds=["glossary"])
+
+
+def _kind_row(i: int = 0, table: str = "orders", ref: str = "ddl:orders") -> dict:
+    row = _row(i, table=table, kind="ddl", ref=ref)
+    row.pop("leg_score")  # kind-fetch не ранжирование — score нет
+    return row
+
+
+def test_get_by_kind_applies_acl_and_model_filter_in_sql(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Kind-fetch DDL (S99104): ACL и model_version — в SQL (общие фрагменты с
+    # search), порядок детерминирован; иначе `ddl:<table>` без прав = обход NFR-4
+    conn = _FakeConn(rows=[_kind_row()])
+    monkeypatch.setattr(pgvector_module.psycopg, "connect", _connect_to(conn))
+    store = PgVectorStore(_DSN, expected_model_version="text-embedding-bge-m3")
+    docs = store.get_by_kind(DocKind.DDL, ctx=_CTX)
+    assert [d.source_ref for d in docs] == ["ddl:orders"]
+    assert docs[0].score is None  # не ранжирование
+    sql, params = next(item for item in conn.executed if "FROM agent_knowledge" in item[0])
+    assert "doc_kind = %s" in sql
+    assert "referenced_tables" in sql  # ACL — в SQL, не пост-фильтр
+    assert "model_version = %s" in sql
+    assert "ORDER BY source_ref" in sql
+    assert params == ["ddl", _CTX.user_id, "text-embedding-bge-m3"]
+    assert conn.dsn == _DSN  # канал agent_planner
+
+
+def test_get_by_kind_without_expected_model_version_has_no_model_filter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = _FakeConn(rows=[_kind_row()])
+    monkeypatch.setattr(pgvector_module.psycopg, "connect", _connect_to(conn))
+    store = PgVectorStore(_DSN)  # синтетический корпус тестов
+    store.get_by_kind(DocKind.DDL, ctx=_CTX)
+    sql, params = next(item for item in conn.executed if "FROM agent_knowledge" in item[0])
+    assert "model_version = %s" not in sql
+    assert params == ["ddl", _CTX.user_id]
+
+
+def test_get_by_kind_rejects_non_doc_kind() -> None:
+    store = PgVectorStore(_DSN)
+    with pytest.raises(ValueError, match="doc_kind должен быть DocKind"):
+        store.get_by_kind("ddl", ctx=_CTX)  # type: ignore[arg-type]
+
+
+def test_get_by_kind_storage_failure_wraps(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FailingConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+        def execute(self, *args: object, **kwargs: object) -> None:
+            raise psycopg.OperationalError("connection refused")
+
+    monkeypatch.setattr(pgvector_module.psycopg, "connect", lambda dsn, **kw: FailingConn())
+    store = PgVectorStore(_DSN)
+    with pytest.raises(VectorStoreError, match="векторная память недоступна"):
+        store.get_by_kind(DocKind.DDL, ctx=_CTX)

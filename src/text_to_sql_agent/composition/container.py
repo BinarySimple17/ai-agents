@@ -8,6 +8,7 @@
 from dataclasses import dataclass
 
 from text_to_sql_agent.application.ports.llm_provider import LLMProvider
+from text_to_sql_agent.application.ports.reranker import Reranker
 from text_to_sql_agent.application.ports.tracer import Tracer
 from text_to_sql_agent.application.services.plan_joins_service import PlanJoinsService
 from text_to_sql_agent.application.services.run_sql_tool import RunSqlTool
@@ -20,6 +21,7 @@ from text_to_sql_agent.infrastructure.observability.console_tracer import Consol
 from text_to_sql_agent.infrastructure.observability.jsonl_tracer import JsonlTracer
 from text_to_sql_agent.infrastructure.persistence.edge_proposal_store import PgEdgeProposalStore
 from text_to_sql_agent.infrastructure.persistence.postgres_executor import PostgresExecutor
+from text_to_sql_agent.infrastructure.rerank.noop import NoopReranker
 
 
 @dataclass(slots=True)
@@ -32,6 +34,9 @@ class Container:
     executor: PostgresExecutor
     run_sql_tool: RunSqlTool
     vector_store: PgVectorStore
+    # Reranker (S99104): заглушка NoopReranker — порядок поиска сохраняется;
+    # реальный адаптер включается заменой реализации в этой сборке
+    reranker: Reranker
     graph_store: Neo4jGraphStore
     edge_proposal_store: PgEdgeProposalStore
     plan_joins_service: PlanJoinsService
@@ -80,6 +85,9 @@ def build_container(
         expected_model_version=settings.embedding_model,
         **vector_store_kwargs,
     )
+    # Реранкер (S99104): заглушка сохраняет порядок; реальный адаптер — отдельное
+    # решение владельца (внешний вызов только через LLM-шлюз, бюджет ADR-007)
+    reranker: Reranker = NoopReranker()
     # Графовая память (S07): Neo4j — только топология, реестр/семантика — PG.
     # Чтение реестра — agent_planner (BL-003 п.3: GRANT SELECT на вьюху active
     # из миграции 0002; registry_writer без SELECT не трогается, роль синка
@@ -111,6 +119,7 @@ def build_container(
         executor=executor,
         run_sql_tool=run_sql_tool,
         vector_store=vector_store,
+        reranker=reranker,
         graph_store=graph_store,
         edge_proposal_store=edge_proposal_store,
         plan_joins_service=plan_joins_service,
