@@ -909,6 +909,12 @@ PY
 
 ### 5.2. Эффект rescue-квоты: адаптер против чистого RRF
 
+При весе 0.9/0.1 документ, найденный только FTS-ногой, сам в top-8 не
+попадает (`0.1/61 < 0.9/68`), поэтому хвост выдачи (позиции 7–8) может отдать
+rescue-квота: до двух документов FTS-ноги, которых нет в dense-ноге,
+с `doc_kind != 'noise'`, и только для вопроса с латинским идентификатором.
+Позиции 1–6 при этом не меняются.
+
 Боевой адаптер (α_dense=0.9; квота включается, когда в вопросе есть латинский
 идентификатор) против того же слияния без квоты — 30 вопросов: core-14 бенча
 и 16 с идентификаторами.
@@ -1093,6 +1099,162 @@ e_customers_orders?» это глоссарий «клиент из РФ» и «
 работает и внутри ролей (раздел 5, пример «Как связаны orders и
 order_items?»), поэтому контекст гарантирует присутствие нужного документа,
 а не отсутствие лишних.
+
+### 5.3. Устройство поиска и замер ролевого контекста
+
+Детали, сокращённые в README раздела «Гибридная векторная память» до абзаца
+с доказательством; порядок абзацев — как в прежнем разделе.
+
+Поиск — гибрид двух ног внутри адаптера `PgVectorStore`: (A) dense — pgvector
+cosine по HNSW; (B) FTS — PostgreSQL `ts_rank` по generated-колонке
+`content_tsv = to_tsvector('russian', content)` с GIN-индексом (миграция 0010).
+Идентификаторы режутся на лексемы (`e_customers_orders` → `e`, `custom`,
+`order`). Если в вопросе есть латинский токен, FTS-нога отбирает документы,
+совпавшие хотя бы с одной латинской лексемой и хотя бы с одной лексемой
+вопроса, и ранжирует их по `ts_rank`; без латинского токена работает
+`plainto_tsquery` (AND всех слов), и русский вопрос остаётся dense-ведомым.
+
+Обе ноги берут не больше 50 строк. Их ранги складываются взвешенным RRF:
+
+    score = 0.9/(60 + rank_dense) + 0.1/(60 + rank_fts)
+
+Ранги 1-based: `rank_dense` и `rank_fts` — позиции документа в своей ноге;
+документ, найденный только одной ногой, получает вклад только от неё.
+`top_k` отрезается после слияния. Вес dense — 0.9 против 0.1 у FTS, поэтому
+порядок задаёт dense, а FTS лишь сдвигает документы, найденные обеими ногами.
+
+Карточка ребра несёт в индексируемом тексте `intent_tags` («attribution, ads»)
+и колонки джойна (`campaigns(campaign_id) = orders(campaign_id)`), а не только
+`meaning` и `usage_notes`: идентификаторы попадают и в dense-вектор, и в
+FTS-леммы, поэтому вопросы про атрибуцию находят карточку надёжнее.
+
+Фильтр прав — в обеих ногах до слияния (NFR-4 ACL-leak = 0): джойн с
+настройками прав живёт в SQL каждой ноги по всем `referenced_tables`.
+Нормализация (ё→е, снятие акута U+0301 — акут режет термы пополам) —
+один хелпер на upsert и запрос. `upsert` — replace-семантика коллекции:
+устаревшие `source_ref` удаляются той же транзакцией; смена эмбеддера —
+фильтр по `model_version` (смешения векторных пространств нет); список
+бизнес-таблиц — каталог `agent_data_sources` (SoT: новая таблица попадает
+в DDL-доки без правки кода).
+
+Без шума замер тривиален (цель — один из двух десятков документов), поэтому
+корпус дополнен 300 шумовыми документами (`doc_kind='noise'`,
+stdlib-генератор с фиксированным сидом): каждый дистрактор собран вокруг
+одной-двух бизнес-таблиц и их доменной лексики, поэтому похож на настоящее
+знание. Шум ранжируется вместе с реальными документами, но не попадает в
+промпт и не даёт кандидатов plan_joins.
+
+Глобальный top-8 с шумом — измерительная метрика ранжирования и вход
+`plan_joins`; контекст CLI из него не собирается. Роли разделены: глоссарий,
+связи и примеры ищутся отдельными kind-поисками с малыми `top_k`, DDL
+выбирается детерминированно по правам. На замере 30 вопросов (core-14 +
+identifier-16) цель присутствует в ролевом контексте 30/30, шумовых документов
+0, блок занимает 3612–4565 символов из 7000. Реранкер подключён заглушкой
+(`NoopReranker`): порт и проводка есть, внешних вызовов нет — реальный адаптер
+включается заменой реализации в composition, когда появится необходимость.
+
+**Метрики (top_k=8, с шумом).** core-14 — MRR@8 0.827, nDCG@8 0.853;
+identifier-16 — MRR 0.559 / nDCG 0.599 в dense и 0.606 / 0.649 в гибриде.
+Baseline зафиксирован в [model-card §1](../docs/model-card.md); реранкер —
+кандидат только при недостаточном baseline, не потребовался.
+
+**Инварианты тестов** ([test_hybrid_memory.py](../src/tests/integration/test_hybrid_memory.py)
+— 9 integration; unit — [test_pgvector_store.py](../src/tests/unit/test_pgvector_store.py),
+[test_noise_corpus.py](../src/tests/unit/test_noise_corpus.py)):
+
+- ACL-leak = 0: точный текстовый матч по недоступной таблице не
+  возвращается ни одной ногой;
+- дистракторы в выдаче поиска допустимы, в retrieval-блоке промпта — никогда;
+- ролевой kind-поиск шум не возвращает (фильтр вида — в обеих ногах до
+  слияния), а `get_by_kind(ddl)` не обходит ACL: `u_logist` получает 5 таблиц,
+  `u_hr` — 2 HR-таблицы;
+- гибрид ≥ dense; вопрос с «ё»/акутом находит документ без них.
+
+**Замер ролевого контекста** — 30 вопросов (core-14 бенча и 16 с
+идентификаторами): есть ли цель в контексте CLI, сколько шумовых документов,
+какой размер блока.
+
+```bash
+uv run --env-file .env python -X utf8 - <<'PY'
+"""Замер ролевого контекста CLI на 30 вопросах (core-14 бенча + 16 с идентификаторами):
+присутствие цели, число шумовых документов, размер блока. Запуск:
+  uv run --env-file .env python -X utf8 - < role_context_bench.py
+"""
+import psycopg
+from psycopg.rows import dict_row
+
+import apps.retrieval_fusion_experiment as experiment
+from apps.bench_retrieval import _DATASET
+from apps.cli import RETRIEVAL_CONTEXT_MAX_CHARS, collect_role_context, format_retrieval_block
+from text_to_sql_agent.composition.container import build_container
+from text_to_sql_agent.application.ports.vector_store import DocKind
+from text_to_sql_agent.domain.entities import RunContext
+
+dataset = [*_DATASET, *experiment.ADVERSARIAL_CANDIDATES]
+container = build_container()
+ctx = RunContext(trace_id="role-context-bench", user_id="u_logist")
+try:
+    with psycopg.connect(container.settings.agent_planner_dsn, row_factory=dict_row) as conn:
+        conn.execute("SET default_transaction_read_only = on")
+        conn.execute("SET statement_timeout = '30s'")
+        allowed = frozenset(r["table_name"] for r in conn.execute(
+            "SELECT p.table_name FROM agent_permissions p JOIN agent_user_roles r ON r.role = p.role "
+            "WHERE r.user_id = %s", (ctx.user_id,)).fetchall())
+    found, noise, sizes = 0, 0, []
+    print(f"{'вопрос':<52} {'цель':>5} {'док.':>5} {'шум':>4} {'симв.':>6}")
+    for question, targets in dataset:
+        rc = collect_role_context(
+            question, llm=container.llm, vector_store=container.vector_store, reranker=container.reranker, ctx=ctx
+        )
+        hit = any(doc.source_ref in targets for doc in rc.docs)
+        n_noise = sum(doc.doc_kind is DocKind.NOISE for doc in rc.docs)
+        size = len(format_retrieval_block(rc.docs))
+        found += hit
+        noise += n_noise
+        sizes.append(size)
+        print(f"{question:<52} {'да' if hit else 'НЕТ':>5} {len(rc.docs):>5} {n_noise:>4} {size:>6}")
+    print(f"\nИтог: вопросов {len(dataset)}, цель в контексте {found}/{len(dataset)}, "
+          f"шумовых документов {noise}, блок {min(sizes)}–{max(sizes)} символов из {RETRIEVAL_CONTEXT_MAX_CHARS}")
+finally:
+    container.graph_store.close()
+PY
+```
+
+```text
+вопрос                                                цель  док.  шум  симв.
+Что такое выручка и как её правильно считать?           да    12    0   4447
+Теряются ли заказы, не попавшие ни в одну кампанию?     да    12    0   3985
+Как правильно фильтровать клиентов из России?           да    12    0   4028
+Какие значения страны встречаются в данных клиентов?    да    12    0   4028
+Какие бывают статусы у заказов?                         да    12    0   3752
+Из чего состоит позиция заказа?                         да    12    0   3872
+Сколько всего заказов в базе?                           да    12    0   3711
+Сколько заказов у клиентов из РФ?                       да    12    0   3777
+Покажи выручку по рекламным кампаниям                   да    12    0   4547
+Кто самые активные клиенты по числу заказов?            да    12    0   4263
+Как устроена таблица заказов на уровне БД?              да    12    0   3612
+Какая структура у таблицы клиентов?                     да    12    0   3888
+Как связаны заказы и клиенты?                           да    12    0   4263
+Как товары попадают в заказы?                           да    12    0   4012
+Что такое e_customers_orders?                           да    12    0   3752
+Чем unit_price отличается от price?                     да    12    0   4265
+Какие статусы бывают: paid, shipped, cancelled?         да    12    0   4510
+Что означает канал ads?                                 да    12    0   4122
+Где хранится started_at?                                да    12    0   3963
+Как считается first-touch?                              да    12    0   4281
+Что такое таблица products?                             да    12    0   4358
+Как связаны orders и order_items?                       да    12    0   3923
+Что такое e_products_items?                             да    12    0   4123
+Что означает fanout_guard?                              да    12    0   4565
+Что такое cardinality n:1?                              да    12    0   3878
+Почему NULL campaign_id теряется при INNER JOIN?        да    12    0   4140
+Где хранится customer_id?                               да    12    0   4028
+Что означает status = cancelled?                        да    12    0   4310
+Как посчитать выручку по campaigns?                     да    12    0   4296
+Что такое total в orders?                               да    12    0   4081
+
+Итог: вопросов 30, цель в контексте 30/30, шумовых документов 0, блок 3612–4565 символов из 7000
+```
 
 ## 6. Граф: синк и семантика рёбер пути
 
