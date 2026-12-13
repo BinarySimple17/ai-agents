@@ -10,12 +10,12 @@
 - [x] **связи между объектами.** Реестр `agent_relationships` в PostgreSQL,
   Neo4j — снапшот топологии, пути строит `find_join_paths` (раздел «Связи
   между объектами»). Доказательство: `make sync-graph` — 7 вершин, 5 рёбер,
-  `graph_version=87`; путь демо-вопроса — два ребра (`e_campaigns_orders`,
-  `e_customers_orders`).
+  `graph_version=91`; путь демо-вопроса — два ребра (`e_customers_orders`,
+  `e_campaigns_orders`).
 - [x] **результат ответа.** Разделы «Пример запроса/ответа» и «Ручная
   проверка»; дословные логи прогонов — [run-log.md](run-log.md). Доказательство:
-  `plan_joins_demo` — `PLAN (graph_version=87)`, путь, два допущения; ответ CLI
-  на тот же вопрос — 10 (ads-канал; см. «Пример запроса/ответа»); эталонные
+  `plan_joins_demo` — `PLAN (graph_version=91)`, путь, два допущения; ответ CLI
+  на тот же вопрос — 13 940,00 (см. «Пример запроса/ответа»); эталонные
   ответы CLI (выручка 259 898,00, 33 заказа без кампании) сверены прямым SQL.
 
 ## Гибридный поиск: как всё устроено
@@ -83,24 +83,25 @@ docs/few_shot.md (5 примеров)                ─┤    referenced_tables
   дубля смысла нет — правка реестра не расходится с графом (reconciliation-тест)
 ```
 
-**Разбор примера: «клиенты, пришедшие из рекламы»** (пользователь `u_logist`)
+**Разбор примера: «Какая выручка у клиентов из Казахстана в рекламных кампаниях?»** (пользователь `u_logist`)
 
 | Шаг | Что приходит | Что происходит | Что уходит дальше |
 |---|---|---|---|
 | 1 | вопрос + `user_id=u_logist` | нормализация текста, один эмбеддинг; права: 5 таблиц | `q_vector(1024)` + `allowed_tables` |
 | 2 | вектор + текст + права | kind-поиски ролей: `glossary` top-2, `relationship` top-3, `few_shot` top-2; в каждой роли dense+FTS слиты RRF, права — в обеих ногах | 7 роль-документов, среди них `rel:e_campaigns_orders` и `rel:e_customers_orders` |
 | 3 | права | `get_by_kind(ddl)` — все доступные DDL, ACL и `model_version` в SQL, без эмбеддинга | `ddl:campaigns`, `ddl:customers`, `ddl:order_items`, `ddl:orders`, `ddl:products` |
-| 4 | 7 + 5 документов | дедуп по `source_ref`, порядок «знания → схема → примеры», кап ≈2К токенов | контекст 12 документов / 4244 символа → системный промпт |
-| 5 | тот же вопрос в прогоне `plan_joins_demo` (отдельный контур) | глобальный поиск top-8 **с шумом** — метрика ранжирования и вход `plan_joins` | `candidate_tables=[campaigns, orders, customers]`, `hit_edge_ids=[e_campaigns_orders]` |
-| 6 | кандидаты | граф перебирает пары и строит пути; семантика — из реестра по `rel_id` | 3 пути: `campaigns↔orders` (1.2, hit), `campaigns↔orders↔customers` (2.2, hit), `orders↔customers` (1.0) |
-| 7 | пути + семантика | pre-rank кодом (hit → без temporal → короче → вес), выбор моделью через тул `rank_paths` | победитель: `campaigns↔orders↔customers` |
-| 8 | победитель | валидатор `JoinPlan`: ≤4 таблиц, `rel_id` ⊆ снапшот, связность, ACL колонок | `PLAN (graph_version=87)` + 2 допущения из `usage_notes` |
+| 4 | 7 + 5 документов | дедуп по `source_ref`, порядок «знания → схема → примеры», кап ≈2К токенов | контекст 12 документов / 4212 символа → системный промпт |
+| 5 | тот же вопрос в прогоне `plan_joins_demo` (отдельный контур) | глобальный поиск top-8 **с шумом** — метрика ранжирования и вход `plan_joins` | `candidate_tables=[customers, orders, campaigns]`, `hit_edge_ids=[e_campaigns_orders]` |
+| 6 | кандидаты | граф перебирает пары и строит пути; семантика — из реестра по `rel_id` | 3 пути: `customers↔orders` (1.0), `customers↔orders↔campaigns` (2.2, hit), `orders↔campaigns` (1.2, hit) |
+| 7 | пути + семантика | pre-rank кодом (hit → без temporal → короче → вес), выбор моделью через тул `rank_paths` | победитель: `customers↔orders↔campaigns` |
+| 8 | победитель | валидатор `JoinPlan`: ≤4 таблиц, `rel_id` ⊆ снапшот, связность, ACL колонок | `PLAN (graph_version=91)` + 2 допущения из `usage_notes` |
 
 Ролевая сборка отдаёт `e_customers_orders` вторым в `relationship`-роли, поэтому
-CLI видит обе связи пути. В глобальном top-8 ребра нет: карточка стоит 9-й
-(cos 0.4800 против 0.4811 у 8-го слота) — шум ближе по вектору. `plan_joins`
-работает от глобального top-8 и достраивает второй хоп по кандидату-таблице
-`customers` — оба контура приходят к одному пути.
+CLI видит обе связи пути. В глобальном top-8 ребра нет: карточка 49-я в
+dense-ноге (cos 0.3407) — шум ближе по вектору. `plan_joins` работает от
+глобального top-8 и достраивает переход до `customers` по кандидату-таблице
+(`customers` попал в кандидаты через справочник стран и пример «заказы из
+РФ») — оба контура приходят к одному пути.
 
 ## Связи между объектами
 
@@ -118,7 +119,7 @@ make infra-up && make infra-migrate && make sync-graph   # снапшот рее
 Вывод синка (живой прогон):
 
 ```text
-Граф синхронизирован: 7 вершин, 5 рёбер, graph_version=87
+Граф синхронизирован: 7 вершин, 5 рёбер, graph_version=91
 ```
 
 (7 вершин — все бизнес-таблицы демо-схемы; повторный запуск идемпотентен.
@@ -133,12 +134,14 @@ deny-by-default — путь через недоступную таблицу н
 
 Семантика рёбер пути (`meaning`, `intent_tags`, `usage_notes`) в граф не
 дублируется — читается из реестра по `rel_id` (`path_semantics`). Вывод для
-демо-вопроса «клиенты, пришедшие из рекламы» — в [логе прогонов](run-log.md)
-(пользователь u_logist).
+пути демо-вопроса `customers → orders → campaigns` — в [логе
+прогонов](run-log.md) (пользователь u_logist).
 
-Допущение first-touch живёт в `usage_notes` ребра (миграция 008): технически
-верный INNER JOIN по `campaign_id` молча считает any-touch и завышает цифру —
-ловушка «FK есть, смысл другой» (ADR-006 §1).
+Заметка first-touch живёт в `usage_notes` ребра `e_campaigns_orders`
+(миграция 008): технически верный INNER JOIN по `campaign_id` молча считает
+any-touch и завышает цифру — ловушка «FK есть, смысл другой» (ADR-006 §1).
+Заметка привязана к ребру, поэтому `plan_joins` печатает её для любого пути
+через него — так она попала в «Допущения» демо-примера ниже.
 
 Инварианты ([test_join_graph.py](../src/tests/integration/test_join_graph.py) —
 12 integration, [test_join_paths_ranking.py](../src/tests/unit/test_join_paths_ranking.py),
@@ -171,67 +174,96 @@ deny-by-default — путь через недоступную таблицу н
 
 ```bash
 make sync-graph && make index-knowledge
-uv run --env-file .env python -m apps.plan_joins_demo "клиенты, пришедшие из рекламы"
+uv run --env-file .env python -m apps.plan_joins_demo "Какая выручка у клиентов из Казахстана в рекламных кампаниях?"
 ```
 
 Вывод (пользователь u_logist — logistics_viewer, миграция 0003):
 
 ```text
-Вопрос: «клиенты, пришедшие из рекламы» (пользователь u_logist)
-Retrieval: кандидаты-таблицы ['campaigns', 'orders', 'customers']; рёбра с релевантностью: e_campaigns_orders
-Исход: PLAN (graph_version=87)
-Путь: campaigns ↔ orders ↔ customers
-  джойн 1: campaigns(campaign_id) = orders(campaign_id) [e_campaigns_orders, inner]
-  джойн 2: orders(customer_id) = customers(customer_id) [e_customers_orders, inner]
+Вопрос: «Какая выручка у клиентов из Казахстана в рекламных кампаниях?» (пользователь u_logist)
+Retrieval: кандидаты-таблицы ['customers', 'orders', 'campaigns']; рёбра с релевантностью: e_campaigns_orders
+Исход: PLAN (graph_version=91)
+Путь: customers ↔ orders ↔ campaigns
+  джойн 1: customers(customer_id) = orders(customer_id) [e_customers_orders, inner]
+  джойн 2: orders(campaign_id) = campaigns(campaign_id) [e_campaigns_orders, inner]
 Допущения (usage_notes рёбер):
-  - «пришли из рекламы» = first-touch: первый заказ клиента из ads-кампании; any-touch завышает цифру; campaign_id надёжен с 2026-03; NULL campaign_id — заказы вне кампаний, INNER JOIN их молча теряет (ADR-006 §4.7)
   - customers.created_at — критерий «новый клиент» (по created_at)
+  - «пришли из рекламы» = first-touch: первый заказ клиента из ads-кампании; any-touch завышает цифру; campaign_id надёжен с 2026-03; NULL campaign_id — заказы вне кампаний, INNER JOIN их молча теряет (ADR-006 §4.7)
 ```
 
-`plan_joins` работает от глобального ранжирования: в его top-8 ребра
-`e_customers_orders` нет (9-е место), второй хоп достраивает граф по
-кандидату-таблице `customers`. CLI-контур получает это ребро иначе — из
-`relationship`-роли (2-е место), вместе с полной схемой таблиц. Разные входы,
-один путь. Ранжирование путей — моделью: при `LLM_REASONING_EFFORT=none`
-9B-модель ошибочно предпочитает короткий путь `campaigns ↔ orders`, поэтому для
-демо reasoning-канал оставляют включённым (см. «Шаг 0»).
+Поиск подтвердил вопросом одно ребро — `e_campaigns_orders`; ребро
+`e_customers_orders` в глобальном top-8 отсутствует (49-е место в dense-ноге),
+его добавил граф по кандидату-таблице `customers`. CLI-контур получает это
+ребро иначе — из `relationship`-роли (2-е место), вместе с полной схемой
+таблиц. Разные входы, один путь. Ранжирование путей — моделью: при
+`LLM_REASONING_EFFORT=none` 9B-модель ошибочно предпочитает короткий путь
+`orders ↔ campaigns`, поэтому для демо reasoning-канал оставляют включённым
+(см. «Шаг 0»).
+
+«Допущения» — дословные заметки рёбер пути из реестра. К этому вопросу они не
+относятся: вопрос про выручку заказов в кампаниях, а не про атрибуцию «пришли
+из рекламы» и не про «новых клиентов».
 
 Ответ CLI на тот же вопрос:
 
 ```bash
-uv run python -m apps.cli "клиенты, пришедшие из рекламы" --user u_logist
+uv run python -m apps.cli "Какая выручка у клиентов из Казахстана в рекламных кампаниях?" --user u_logist
 ```
 
 ```text
-▶ Вопрос: клиенты, пришедшие из рекламы
+▶ Вопрос: Какая выручка у клиентов из Казахстана в рекламных кампаниях?
   · agent.retrieve
 ─ Ход 1
-  · qwen3.8-9b · 2101→216 ток · 4.5с · 0.00₽ · первый чанк 348мс
-  → run_sql: SELECT COUNT(DISTINCT o.customer_id) AS clients_from_ads FROM orders o JOIN campaigns ca ON o.campa…
-  ← 1 строк (усечён: нет)
-    │ clients_from_ads │
-    │ 10               │
+  · qwen3.8-9b · 2109→239 ток · 3.6с · 0.00₽ · первый чанк 106мс
+  → run_sql: SELECT ca.name AS campaign, SUM(CASE WHEN o.status IN ('paid', 'shipped') THEN o.total END) AS reve…
+  ← 2 строк (усечён: нет)
+    │ campaign       │ revenue  │
+    │ Autumn Promo   │ None     │
+    │ Black November │ 13940.00 │
 ─ Ход 2
-  · qwen3.8-9b · 2242→167 ток · 3.3с · 0.00₽ · первый чанк 257мс
+  · qwen3.8-9b · 2319→128 ток · 2.2с · 0.00₽ · первый чанк 266мс [ответ из reasoning]
 ✓ ответ (agent_stream)
 ```
 
 ```text
-**Клиентов, пришедших из рекламы: 10**
+В результате запроса получены данные о выручке клиентов из Казахстана (country = 'KZ') по рекламным кампаниям:
+
+| Кампания | Выручка |
+|----------|---------|
+| Autumn Promo | 0 ₽ (NULL) |
+| Black November | 13 940,00 ₽ |
+
+**Итог:** у клиентов из Казахстана выручка есть только по кампании **«Black November»** — **13 940,00 ₽**. Кампания «Autumn Promo» не принесла выручки (либо заказов нет, либо все отменены).
 ```
+
+SQL из трейса — соединяет те же три таблицы, что и план:
+
+```sql
+SELECT ca.name AS campaign, SUM(CASE WHEN o.status IN ('paid', 'shipped') THEN o.total END) AS revenue
+FROM campaigns ca
+LEFT JOIN orders o ON o.campaign_id = ca.campaign_id
+JOIN customers c ON c.customer_id = o.customer_id
+WHERE c.country = 'KZ'
+GROUP BY ca.name
+ORDER BY revenue DESC;
+```
+
+Эталон прямым SQL — **13 940,00**: 34 заказа в кампании Black November, все
+`shipped`; в кампании Autumn Promo у казахстанских клиентов 33 заказа, и все
+`cancelled`. Три прогона подряд дали тот же SQL и тот же ответ.
+
+Ответ опирается на документы контекста — в системном промпте кодов и канона
+нет. Код страны `'KZ'` — из `glossary:справочник стран`: литералов
+«Казахстан»/«Kazakhstan» в `customers.country` нет, фильтр по ним вернул бы
+0 строк. Канон выручки (`paid` и `shipped`) — из примера
+`few_shot:выручка-по-кампаниям`: только `paid` дал бы пустую сумму (заказов
+`paid` в кампаниях у этих клиентов нет), брутто по всем статусам — 35 243,00.
+Цепочка `customers ↔ orders ↔ campaigns` — из карточек связей и DDL.
 
 Событие `agent.retrieve` в трейсе того же прогона: `docs=12`, `ddl=[ddl:campaigns,
 ddl:customers, ddl:order_items, ddl:orders, ddl:products]`; порядок `source_refs`
-— «знания → схема → примеры» (глоссарии, три связи, DDL, примеры), шумовых нет.
-
-Ожидаемый результат — 10: клиенты с заказом в кампании канала `ads` (any-touch).
-Ответ стабилен потому, что схема приходит целиком: `get_by_kind(ddl)` отдаёт все
-таблицы по правам (5), включая `campaigns`, — это детерминированная выборка, и
-колонка `campaigns.channel` всегда в контексте. Без неё модель
-считала по `o.campaign_id IS NOT NULL` — 20: заказ в любой кампании. Канон
-`usage_notes` для «пришли из рекламы» — first-touch (8): это допущение применяет
-`plan_joins` (раздел выше), CLI-контур через него не проходит; раскрытие
-допущения в ответе заложено за interpret_result.
+— «знания → схема → примеры» (два глоссария, три связи, DDL, два примера),
+шумовых нет.
 
 Инварианты ([test_plan_joins.py](../src/tests/unit/test_plan_joins.py) —
 42 unit, [test_plan_joins_db.py](../src/tests/integration/test_plan_joins_db.py)
@@ -372,7 +404,7 @@ uv run --env-file .env python -c "import psycopg,os; print(psycopg.connect(os.en
 make sync-graph                                             # снапшот → Neo4j
 uv run pytest src/tests/integration/test_join_graph.py -q   # верификация графа связей
 make index-knowledge                                        # корпус знаний: кураторский + шум
-uv run --env-file .env python -m apps.plan_joins_demo "клиенты, пришедшие из рекламы"
+uv run --env-file .env python -m apps.plan_joins_demo "Какая выручка у клиентов из Казахстана в рекламных кампаниях?"
 uv run pytest src/tests/unit/test_plan_joins.py -q          # верификация плана джойнов
 make bench-retrieval                                        # hit@5 dense vs гибрид (живой прогон)
 uv run pytest src/tests/integration/test_hybrid_memory.py -q  # верификация гибридной памяти
@@ -396,6 +428,6 @@ cli-dev: прав на таблицы нет, документы в контек
 | 2 | «Сколько заказов не привязано ни к одной рекламной кампании?» | **33** ✅live | NULL-ловушка: `campaign_id IS NULL` |
 | 3 | «Какая выручка по каждой рекламной кампании?» | Back to School 91 427, Partner Week 67 447, Black November 55 685, Spring Sale 38 910 (Σ 253 469; ещё 2 кампании — cancelled, по канону выручки NULL) ✅live; отдельным вопросом «Какая выручка вне рекламных кампаний?» — **6 429** | few-shot LEFT JOIN: INNER JOIN молча теряет 33 заказа вне кампаний (253 469 + 6 429 = 259 898) |
 | 4 | «Клиенты из Германии, у которых есть заказ в рекламной кампании (любой канал)» | **5** ✅live | цепочка customers ↔ orders ↔ campaigns; формулировка снимает двусмысленность «из рекламы» — у клиентов из Германии нет заказов в ads-кампаниях (0), но есть в кампаниях других каналов |
-| 5 | «Клиенты, пришедшие из рекламы» | **10** ✅live | флагманский вопрос ДЗ-04 в CLI-контуре (см. «Пример запроса/ответа»): «из рекламы» = креатив в `campaigns.channel = 'ads'`, any-touch; 8 — first-touch по `usage_notes` (допущение `plan_joins`) |
+| 5 | «Какая выручка у клиентов из Казахстана в рекламных кампаниях?» | Black November **13 940,00**; Autumn Promo — без выручки (33 заказа, все cancelled) ✅live | демо-вопрос ДЗ-04 в CLI-контуре (см. «Пример запроса/ответа»): цепочка customers ↔ orders ↔ campaigns, код страны — из глоссария, канон выручки — из примера |
 
 
