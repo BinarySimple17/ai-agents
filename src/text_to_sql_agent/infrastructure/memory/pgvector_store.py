@@ -299,7 +299,7 @@ def _apply_rescue_quota(
     top_k: int,
     quota: int = RRF_RESCUE_QUOTA,
 ) -> list[KnowledgeDocument]:
-    """Rescue-квота: хвост выдачи отдаётся документам, найденным только FTS.
+    """Rescue-квота: хвост выдачи может быть отдан документам, найденным только FTS.
 
     При α=0.9 вес слабой ноги не поднимает её документ в top-8 ни при каком k
     (0.1/(k+1) < 0.9/(k+8)); квота — единственный способ дать FTS-ноге влиять
@@ -308,31 +308,53 @@ def _apply_rescue_quota(
     резерв не берётся: дистрактор — измерительная инфраструктура, не знание
     (фильтруется и при сборке промпта, и в plan_joins); слот, отданный шуму,
     сгорел бы впустую.
+
+    Замещение адресное (S99103 F25): rescue-документ занимает место конкретного
+    хвостового документа, а не сдвигает весь хвост, — и только если тот — шум,
+    найден одной dense-ногой или его FTS-ранг хуже ранга кандидата. Документ,
+    который FTS-нога ценит выше (и не шум), квота не трогает: на «Как связаны
+    orders и order_items?» она выталкивала `rel:e_orders_items` (найдена обеими
+    ногами, FTS rank 1) ради `ddl:order_items` (только FTS, rank 2) —
+    `plan_joins` терял карточку связи и отвечал clarify вместо плана.
     """
     anchor_size = min(RRF_QUOTA_ANCHOR, top_k)
-    anchor = merged[:anchor_size]
-    slots = min(quota, top_k - anchor_size)
-    if slots <= 0:
+    if top_k <= anchor_size:
         return merged[:top_k]
+    fts_rank = {doc.source_ref: rank for rank, doc in enumerate(fts_docs, start=1)}
     dense_refs = {doc.source_ref for doc in dense_docs}
-    anchor_refs = {doc.source_ref for doc in anchor}
+    anchor_refs = {doc.source_ref for doc in merged[:anchor_size]}
+    tail = list(merged[anchor_size:top_k])
+    tail_refs = {doc.source_ref for doc in tail}
     rescued = [
         doc
         for doc in fts_docs
         if doc.source_ref not in dense_refs
         and doc.source_ref not in anchor_refs
+        and doc.source_ref not in tail_refs
         and doc.doc_kind is not DocKind.NOISE
-    ][:slots]
-    kept = [*anchor, *rescued]
-    kept_refs = {doc.source_ref for doc in kept}
-    for doc in merged[anchor_size:]:
-        if len(kept) >= top_k:
+    ][:quota]
+    free = list(range(len(tail)))
+    for candidate in rescued:
+        # Итерация по копии: `free.remove` внутри цикла не должен сдвигать курсор.
+        for slot in tuple(free):
+            victim = tail[slot]
+            victim_rank = fts_rank.get(victim.source_ref)
+            # Шум — дистрактор, не знание: его слот отдаётся всегда. Dense-only
+            # жертва в FTS-ноге отсутствует — сравнить ранги не с чем. Остальное
+            # (обе ноги, включая FTS-only) — только если кандидат в FTS выше.
+            if (
+                victim.doc_kind is DocKind.NOISE
+                or victim_rank is None
+                or fts_rank[candidate.source_ref] < victim_rank
+            ):
+                tail[slot] = candidate
+                free.remove(slot)
+                break
+        else:
+            # Кандидаты идут в порядке FTS-ранга: следующий не сильнее этого,
+            # значит и он не вытеснит ни одного оставшегося хвостового документа.
             break
-        if doc.source_ref in kept_refs:
-            continue
-        kept.append(doc)
-        kept_refs.add(doc.source_ref)
-    return kept
+    return [*merged[:anchor_size], *tail]
 
 
 def _to_pgvector(vector: list[float]) -> str:

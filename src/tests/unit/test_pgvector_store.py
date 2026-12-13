@@ -313,6 +313,78 @@ def test_rescue_never_takes_noise() -> None:
     assert refs[RRF_QUOTA_ANCHOR] == "ddl:orders"
 
 
+def test_rescue_keeps_document_fts_ranks_higher() -> None:
+    """Квота не вытесняет документ, который FTS-нога ценит выше кандидата.
+
+    Регресс S99103 F25: на «Как связаны orders и order_items?» rescue-документ
+    ddl:order_items (FTS rank 2) вставлялся в начало хвоста, а последним
+    выталкивался rel:e_orders_items (найдена обеими ногами, FTS rank 1) —
+    plan_joins получал одного кандидата-таблицу и отвечал clarify вместо
+    плана. На до-фиксовом коде карточки в выдаче нет.
+    """
+    rel = _doc("rel:e_orders_items", table="orders", kind="relationship")
+    noise = _doc("noise:tail", table="orders", kind="noise")
+    merged = [_doc(f"dense:{i}") for i in range(6)] + [noise, rel]
+    fts = [rel, _doc("ddl:order_items", table="order_items"), noise]
+    final = _apply_rescue_quota(merged, dense_docs=[*merged[:6], noise, rel], fts_docs=fts, top_k=8)
+    refs = [d.source_ref for d in final]
+    assert "rel:e_orders_items" in refs
+    assert refs[-1] == "rel:e_orders_items"
+    assert refs[RRF_QUOTA_ANCHOR] == "ddl:order_items"  # замена слабого по FTS хвоста
+
+
+def test_rescue_declined_when_all_tail_is_fts_stronger() -> None:
+    """Нет места, где кандидат сильнее по FTS, — квота не срабатывает вовсе."""
+    merged = [_doc(f"dense:{i}") for i in range(6)] + [
+        _doc("rel:a", table="orders", kind="relationship"),
+        _doc("rel:b", table="campaigns", kind="relationship"),
+    ]
+    fts = [merged[6], merged[7], _doc("ddl:orders", table="orders")]
+    final = _apply_rescue_quota(merged, dense_docs=merged, fts_docs=fts, top_k=8)
+    assert [d.source_ref for d in final] == [d.source_ref for d in merged]
+
+
+def test_rescue_protects_fts_only_victim_with_better_rank() -> None:
+    """FTS-only жертва защищена так же, как документ обеих ног (ревью Important-1).
+
+    Кандидат — следующий FTS-only документ, его ранг всегда хуже ранга уже
+    лежащего в хвосте FTS-документа; без сравнения рангов квота заменила бы
+    лучший FTS-документ худшим (сценарий достижим при top_k > MAX_LEG_DEPTH).
+    """
+    merged = [_doc(f"dense:{i}") for i in range(6)] + [
+        _doc("fts:1", table="campaigns"),
+        _doc("fts:2", table="campaigns"),
+    ]
+    fts = [merged[6], merged[7], _doc("fts:3", table="customers")]
+    final = _apply_rescue_quota(merged, dense_docs=merged[:6], fts_docs=fts, top_k=8)
+    assert [d.source_ref for d in final] == [d.source_ref for d in merged[:8]]
+
+
+def test_rescue_replaces_noise_found_by_both_legs() -> None:
+    """Шум обеих ног с высоким FTS-рангом всё равно уступает слот знанию.
+
+    Иначе слот сгорает впустую: кандидат слабее по FTS, сравнение рангов
+    отклоняет замену, хотя вытесняется дистрактор, а не знание.
+    """
+    noise = _doc("noise:tail", table="orders", kind="noise")
+    rel = _doc("rel:a", table="orders", kind="relationship")
+    merged = [_doc(f"dense:{i}") for i in range(6)] + [noise, rel]
+    fts = [noise, rel, _doc("ddl:orders", table="orders")]
+    final = _apply_rescue_quota(merged, dense_docs=[*merged[:6], noise, rel], fts_docs=fts, top_k=8)
+    refs = [d.source_ref for d in final]
+    assert "noise:tail" not in refs
+    assert refs[RRF_QUOTA_ANCHOR] == "ddl:orders"
+    assert refs[-1] == "rel:a"
+
+
+def test_rescue_does_not_extend_short_output() -> None:
+    """merged короче top_k — квота не удлиняет выдачу за счёт FTS-ноги."""
+    merged = [_doc("dense:0"), _doc("dense:1"), _doc("fts-only", table="campaigns")]
+    fts = [merged[2]]
+    final = _apply_rescue_quota(merged, dense_docs=merged[:2], fts_docs=fts, top_k=8)
+    assert [d.source_ref for d in final] == [d.source_ref for d in merged]
+
+
 def test_rescue_empty_fts_only_degrades_to_plain_rrf() -> None:
     """Нет FTS-only кандидатов — выдача равна RRF top_k (деградация без квоты)."""
     merged = [_doc(f"dense:{i}") for i in range(10)]
