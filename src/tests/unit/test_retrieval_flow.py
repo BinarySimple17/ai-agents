@@ -361,6 +361,18 @@ def test_collect_role_context_rerank_failure_is_fail_open() -> None:
     assert [doc.source_ref for doc in role_context.docs[:2]] == ["glossary:0", "glossary:1"]
 
 
+def test_collect_role_context_rerank_untyped_failure_is_fail_open() -> None:
+    # Defense-in-depth: даже нетипизированный сбой адаптера (баг/сеть) не
+    # обнуляет контекст — реранк best-effort, исходный порядок остаётся
+    store = _RoleFakeStore(_role_corpus())
+    reranker = _FakeReranker(error=RuntimeError("adapter bug"))
+    role_context = collect_role_context(
+        "вопрос", llm=_RoleFakeLLM(), vector_store=store, reranker=reranker, ctx=_CTX
+    )
+    assert role_context.rerank_failed is True
+    assert role_context.docs  # знания не потеряны
+
+
 def test_collect_role_context_ddl_failure_keeps_knowledge() -> None:
     # Сбой kind-fetch DDL не отменяет знания вопроса: ddl_error заполнен, caller
     # пишет деградацию; поиск ролей уже прошёл

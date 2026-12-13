@@ -66,7 +66,7 @@ from text_to_sql_agent.application.ports.llm_provider import (
     ToolCall,
     ToolSpec,
 )
-from text_to_sql_agent.application.ports.reranker import Reranker, RerankError
+from text_to_sql_agent.application.ports.reranker import Reranker
 from text_to_sql_agent.application.ports.sql_executor import QueryResult, SQLExecutionError
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_AGENT_ANSWER,
@@ -107,15 +107,17 @@ DEFAULT_ROLE = "mid"  # роль генерирующего узла по мат
 MALFORMED_TOOL_CALL_TAG = "<tool_call>"
 
 # --- Контур ДЗ-03: retrieval (S06, hw-plan §3) ---
-# Топ-8 документов в контекст поиска. «Ранжирование топ-5» в каноне (ADR-003/006,
-# FR-2) — про пути графа в plan_joins, НЕ про retrieval: прежний комментарий
-# мицитировал ADR. Находка S24 #1(а): при k=5 на корпусе из 21 документа вопросы
-# о 3-табличной цепочке (customers+orders+campaigns) теряли DDL-звенья — для
-# «...из Кзахстана... всего» ddl:orders оказался 7-м, и модель честно ответила
-# «таблицы нет» (deny-by-default отработал на неполном контексте). Структура
-# такого вопроса требует DDL всех таблиц цепочки + ребро + few-shot + глоссарий
-# — 7–8 документов. Блок по-прежнему ограничен капом RETRIEVAL_CONTEXT_MAX_CHARS
-# (≈2К токенов, резка по границе документа), поэтому рост k не раздувает контекст.
+# Глобальный top-k поиска (S24: 8) — измерительная константа bench_retrieval;
+# ролевой контекст CLI (S99104) использует малые top_k ролей (2/3/2) и полный
+# kind-fetch DDL, поэтому размер блока им не задаётся. «Ранжирование топ-5» в
+# каноне (ADR-003/006, FR-2) — про пути графа в plan_joins, НЕ про retrieval:
+# прежний комментарий мицитировал ADR. Находка S24 #1(а): при k=5 на корпусе из
+# 21 документа вопросы о 3-табличной цепочке (customers+orders+campaigns)
+# теряли DDL-звенья — для «...из Кзахстана... всего» ddl:orders оказался 7-м,
+# и модель честно ответила «таблицы нет» (deny-by-default отработал на неполном
+# контексте). Ролевая сборка решает это полнотой DDL, а не ростом top-k; блок
+# ограничен капом RETRIEVAL_CONTEXT_MAX_CHARS (≈2К токенов, резка по границе
+# документа).
 RETRIEVAL_TOP_K = 8
 # Бюджет retrieval-блока ≈2К токенов (hw-plan §3): кап по символам — 3.5 симв/токен
 # по токенизатору bge-m3; для генеративной модели это верхняя оценка (кириллица
@@ -580,8 +582,9 @@ def collect_role_context(
     if reranker is not None:
         try:
             reranked = reranker.rerank(question, role_hits, top_k=None)
-        except RerankError:
-            # Fail-open: сбой реранка не теряет найденное — исходный порядок поиска
+        except Exception:  # реранк best-effort: его сбой не теряет найденное
+            # Fail-open: контракт адаптера — RerankError, но и любой иной сбой
+            # (баг/сетевой слой) не должен обнулять весь контекст
             rerank_failed = True
     knowledge_kinds = {DocKind.GLOSSARY, DocKind.RELATIONSHIP}
     knowledge = [doc for doc in reranked if doc.doc_kind in knowledge_kinds]

@@ -96,10 +96,9 @@ class FakeAgentLLM:
 class FakeStore:
     """Двойник VectorStore: роли по видам, kind-fetch DDL, ошибки, учёт вызовов.
 
-    `lookup_docs` сохранён для старых сценариев точного поиска; ролевая сборка
-    (S99104) ходит тремя `search(doc_kinds=...)` и одним `get_by_kind(DDL)`.
-    DDL по умолчанию есть (реальный пользователь с правами видит схему) —
-    сценарий «схемы нет» передаёт `ddl_docs=[]`.
+    Ролевая сборка (S99104) ходит тремя `search(doc_kinds=...)` и одним
+    `get_by_kind(DDL)`. DDL по умолчанию есть (реальный пользователь с правами
+    видит схему) — сценарий «схемы нет» передаёт `ddl_docs=[]`.
     """
 
     def __init__(
@@ -107,13 +106,11 @@ class FakeStore:
         docs: list[Any] | None = None,
         error: Exception | None = None,
         *,
-        lookup_docs: dict[str, list[Any]] | None = None,
         ddl_docs: list[Any] | None = None,
         ddl_error: Exception | None = None,
     ) -> None:
         self._docs = docs or []
         self._error = error
-        self._lookup_docs = lookup_docs or {}
         self._ddl_error = ddl_error
         if ddl_docs is not None:
             self._ddl_docs = ddl_docs
@@ -144,8 +141,6 @@ class FakeStore:
         )
         if self._error is not None:
             raise self._error
-        if query in self._lookup_docs:
-            return self._lookup_docs[query]
         docs = self._docs
         if doc_kinds is not None:
             docs = [doc for doc in docs if doc.doc_kind in set(doc_kinds)]
