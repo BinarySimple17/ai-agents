@@ -90,19 +90,20 @@ make bench-retrieval
 ```text
 Вопрос: Какие статусы бывают: paid, shipped, cancelled?
   ddl:orders: в dense-ноге 10-й, в гибриде 4-й
-  гибрид top-8: glossary:справочник статусов заказа, glossary:выручка,
+  гибрид top-8: glossary:выручка, glossary:справочник статусов заказа,
     few_shot:выручка-по-кампаниям, ddl:orders, glossary:заказ вне кампании,
     rel:e_customers_orders, noise:0172, noise:0262
 
 Вопрос: Как связаны orders и order_items?
-  rel:e_orders_items: в dense-ноге 9-й, в гибриде 8-й
-  гибрид top-8: noise:0023, noise:0047, noise:0084, noise:0216, noise:0296,
-    noise:0132, ddl:order_items, rel:e_orders_items
-  без rescue-квоты (чистый RRF): … noise:0132, noise:0177, rel:e_orders_items
+  rel:e_orders_items: в dense-ноге 9-й, в гибриде 3-й
+  гибрид top-8: noise:0023, noise:0047, rel:e_orders_items, noise:0084,
+    noise:0216, noise:0132, noise:0296, glossary:позиция заказа
 ```
 
-Во втором примере `ddl:order_items` найден только FTS-ногой и занимает 7-е место
-по rescue-квоте — вытесняется шум `noise:0177`, карточка связи остаётся 8-й.
+Во втором примере карточка связи поднимается с 9-го места в dense на 3-е:
+FTS-нога ценит её выше, и при равных весах ног (`score = 0.5/(60+rank_dense) +
+0.5/(60+rank_fts)`) она обгоняет шум. Отдельной «квоты» для FTS-ноги нет —
+вклад даёт сам RRF.
 
 ## 4. План демо-вопроса: граф и JoinPlan
 
