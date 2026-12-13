@@ -17,6 +17,7 @@ from pydantic import SecretStr
 
 from text_to_sql_agent.application.ports.vector_store import DocKind, KnowledgeDocument
 from text_to_sql_agent.infrastructure.memory.knowledge_sources import (
+    _relationship_doc,
     check_declared_references,
     ddl_documents,
     markdown_documents,
@@ -161,3 +162,62 @@ def test_guard_accepts_full_declaration(tmp_path: Path) -> None:
         path, doc_kind=DocKind.GLOSSARY, model_version="m", business_tables=_TABLES
     )
     check_declared_references(docs, business_tables=_TABLES)  # не падает
+
+
+# --- V6 (S99104): карточка ребра несёт теги и колонки джойна ---
+_EDGE_ROW = {
+    "edge_id": "e_customers_orders",
+    "left_table": "customers",
+    "right_table": "orders",
+    "join_type": "inner",
+    "cardinality": "1:N",
+    "meaning": "клиент и его заказы",
+    "usage_notes": "first-touch по created_at",
+    "intent_tags": ["buyer", "client"],
+    "left_columns": ["customer_id"],
+    "right_columns": ["customer_id"],
+}
+
+
+def test_relationship_doc_enriches_with_tags_and_join_columns() -> None:
+    # V6: поля реестра intent_tags/left_columns/right_columns раньше не
+    # индексировались — dense видел только meaning и проигрывал шуму на
+    # вопросах про атрибуцию («клиенты, пришедшие из рекламы»)
+    doc = _relationship_doc(_EDGE_ROW, model_version="m")
+    assert doc.doc_kind is DocKind.RELATIONSHIP
+    assert doc.source_ref == "rel:e_customers_orders"
+    assert doc.referenced_tables == ["customers", "orders"]
+    assert "Смысл: клиент и его заказы" in doc.content
+    assert "Теги: buyer, client" in doc.content
+    assert "Джойн: customers(customer_id) = orders(customer_id)" in doc.content
+    assert "Заметки: first-touch по created_at" in doc.content
+    # Строка «Джойн: A(col) = B(col)» не выводит имена таблиц за объявленные
+    check_declared_references([doc], business_tables=_TABLES)
+
+
+def test_relationship_doc_omits_empty_tags_and_join_columns() -> None:
+    # Пустые поля строку не добавляют: карточка без тегов/колонок и заметок —
+    # только шапка и смысл, шумовые «Теги:»/«Джойн:» в эмбеддинг не идут
+    row = {
+        **_EDGE_ROW,
+        "usage_notes": None,
+        "intent_tags": [],
+        "left_columns": [],
+        "right_columns": [],
+    }
+    doc = _relationship_doc(row, model_version="m")
+    assert "Теги:" not in doc.content
+    assert "Джойн:" not in doc.content
+    assert "Заметки:" not in doc.content
+
+
+@pytest.mark.parametrize(
+    "left_columns,right_columns",
+    [([], ["customer_id"]), (["customer_id"], [])],
+)
+def test_relationship_doc_join_line_requires_both_sides(
+    left_columns: list[str], right_columns: list[str]
+) -> None:
+    # Односторонний список колонок неполон: «Джойн: customers() = …» — мусор
+    row = {**_EDGE_ROW, "left_columns": left_columns, "right_columns": right_columns}
+    assert "Джойн:" not in _relationship_doc(row, model_version="m").content
