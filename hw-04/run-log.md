@@ -129,6 +129,10 @@ uv run python -m apps.cli "Какая выручка по каждой рекл�
 **Итого выручка по всем кампаниям: 253 469,00 ₽.**
 ```
 
+Пометка к дословному ответу: «нет заказов» — формулировка модели. У кампаний
+Autumn Promo и Winter Warmup заказы есть (67 и 66), все `cancelled` — по канону
+выручки это NULL (раздел 4, «заказы по кампаниям и статусам»).
+
 ### 1.4. «Какая выручка вне рекламных кампаний?»
 
 ```bash
@@ -527,6 +531,19 @@ select ca.name, ca.channel, sum(o.total) filter (where o.status in ('paid','ship
 - name=Partner Week · channel=partner · revenue=67447.00
 - name=Spring Sale · channel=ads · revenue=38910.00
 - name=Winter Warmup · channel=email · revenue=None
+
+**заказы по кампаниям и статусам**
+
+```sql
+select ca.name as campaign, o.status as status, count(*) as n from campaigns ca join orders o on o.campaign_id = ca.campaign_id group by 1, 2 order by 1, 2 limit 1000
+```
+
+- campaign=Autumn Promo · status=cancelled · n=67
+- campaign=Back to School · status=shipped · n=67
+- campaign=Black November · status=shipped · n=67
+- campaign=Partner Week · status=paid · n=67
+- campaign=Spring Sale · status=paid · n=33
+- campaign=Winter Warmup · status=cancelled · n=66
 
 **выручка вне кампаний**
 

@@ -25,6 +25,7 @@
 | [BL-99013](BL-99013-retrieval-per-kind-budget.md) | Разделение выдачи retrieval по типам знаний: per-kind квоты/фильтр `doc_kind` вместо общего top_k (одна таблица — плюс, а не минус; ждёт метрик BL-012) | открыт | S99103 (идея куратора) | P3 |
 | [BL-99014](BL-99014-retrieval-rescue-scale.md) | Rescue-квота на масштабе: curated-фильтр на метке `noise` (oracle), coverage-ranking/ts_rank_cd, adversarial-набор из `query_trace` (FR-11), `edge_id` вне `content_tsv` | открыт | S99103 (ревизия D-026, F10–F11) | P3 |
 | [BL-99015](BL-99015-cli-guard-review-followups.md) | Хвосты ревью гварда неподтверждённого ответа: префикс заголовка DDL в порт, общие строки-причины degrade, тест `--plain`-кап, reasoning-fallback может выдать устаревшую мысль за ответ | открыт | S99103 (code-reviewer, F14/F15) | P3 |
+| [BL-99016](BL-99016-hw04-demo-question-stale-refs.md) | Устаревшие упоминания старого демо-вопроса ДЗ-04 в коде: docstring `plan_joins_demo`, константа `DEMO_QUESTION` эксперимента | открыт | S99103 (F20 — замена демо-вопроса) | P3 |
 
 При создании записи — добавить строку в реестр; при закрытии — обновить статус в реестре (файл уедет в archive/, строка остаётся как история).
 
