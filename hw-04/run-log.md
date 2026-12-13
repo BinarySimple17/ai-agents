@@ -21,6 +21,10 @@ CLI; SQL взят из трейса, эталон сверен прямым SQL 
 | 3а | «Какая выручка вне рекламных кампаний?» | `SELECT COUNT(DISTINCT o.order_id) AS orders_count, SUM(CASE WHEN o.status IN ('paid', 'shipped') THEN o.total END) AS revenue FROM orders o WHERE o.campaign_id IS NULL;` | 33 заказа, 6 429,00 | 33 заказа, 6 429,00 |
 | 4 | «Клиенты из Германии, у которых есть заказ в рекламной кампании (любой канал)» | `SELECT COUNT(DISTINCT c.customer_id) AS clients_count FROM customers c JOIN orders o ON o.customer_id = c.customer_id WHERE c.country = 'DE' AND o.campaign_id IS NOT NULL;` | 5 | 5 |
 
+Транскрипты 1.1–1.5 сняты до S99105 — в них нет строки `· план:` из
+`agent.plan`. Контрольный прогон тем же кодом после проводки графа — раздел 7.1:
+числа те же, строка плана появилась.
+
 ### 1.1. «Какая суммарная выручка по всем заказам?»
 
 ```bash
@@ -757,7 +761,7 @@ PY
   7. noise:0172
   8. noise:0262
 Вопрос: Как связаны orders и order_items?
-  цель: rel:e_orders_items | dense-нога (топ-50): 9-е место | гибрид (топ-8): нет в топ-8
+  цель: rel:e_orders_items | dense-нога (топ-50): 9-е место | гибрид (топ-8): 8-я позиция
   1. noise:0023
   2. noise:0047
   3. noise:0084
@@ -765,14 +769,17 @@ PY
   5. noise:0296
   6. noise:0132
   7. ddl:order_items
-  8. noise:0177
+  8. rel:e_orders_items
 ```
 
 Второй пример показывает rescue-квоту в действии: `ddl:order_items` найден
-только FTS-ногой и попал в top-8 по квоте (позиция 7), а карточку
-`rel:e_orders_items` (9-ю в dense-ноге) квота вытеснила — в чистом RRF без
-квоты она была бы восьмой. Контекст CLI от этого не страдает:
-`relationship`-роль отдаёт эту связь первой. Роли и состав контекста для
+только FTS-ногой и занял позицию 7, вытеснив шум `noise:0177` (в чистом RRF —
+7-й). Карточка связи `rel:e_orders_items` (dense 9-я) остаётся восьмой: квота её
+не трогает — документ найден обеими ногами, и FTS-нога ценит его выше кандидата
+(D-026 доп. 5). Это глобальный поиск, его вход — `plan_joins`; в контексте CLI
+DDL приходит отдельным детерминированным запросом (раздел 5.3), а роли с квотой
+не соревнуются. Контекст CLI от этого не страдает: `relationship`-роль отдаёт
+эту связь первой. Роли и состав контекста для
 этого вопроса (скрипт из раздела 5.1):
 
 ```text
@@ -1331,3 +1338,84 @@ PY
     intent_tags=['attribution', 'ads']
     usage_notes: «пришли из рекламы» = first-touch: первый заказ клиента из ads-кампании; any-touch завышает цифру; campaign_id надёжен с 2026-03; NULL campaign_id — заказы вне кампаний, INNER JOIN их молча теряет (ADR-006 §4.7)
 ```
+
+## 7. CLI получает JoinPlan из графа (S99105)
+
+До S99105 ответ CLI собирался только retrieval-контуром: модель видела карточки
+рёбер `rel:*` (pgvector), но не путь, построенный Neo4j. После проводки
+`run_agent_flow` вызывает `PlanJoinsService.plan` до генерации SQL и вставляет
+блок `JOIN PLAN` в системный промпт; событие `agent.plan` фиксирует путь и
+`graph_version`. План — мягкое ограничение: жёсткая проверка SQL плану
+(`build_skeleton`/`validate_sql`) — V4/S10 (D-032).
+
+```bash
+uv run --env-file .env python -m apps.cli "Какая выручка у клиентов из Казахстана в рекламных кампаниях?" --user u_logist
+```
+
+Stderr (фрагмент):
+
+```text
+▶ Вопрос: Какая выручка у клиентов из Казахстана в рекламных кампаниях?
+  · план: plan · graph_version=109 · таблицы=customers, orders, campaigns
+  · agent.retrieve
+─ Ход 1
+  · qwen3.8-9b · 2229→256 ток · 5.1с · 0.00₽ · первый чанк 962мс
+  → run_sql: SELECT ca.name AS campaign, SUM(CASE WHEN o.status IN ('paid', 'shipped') THEN o.total END) AS reve…
+```
+
+Событие `agent.plan` из трейса:
+
+```json
+{"event": "agent.plan", "payload": {"outcome": "plan", "graph_version": 109, "tables": ["customers", "orders", "campaigns"], "edges": [{"rel_id": "e_customers_orders", "from": "customers", "to": "orders", "join_type": "inner"}, {"rel_id": "e_campaigns_orders", "from": "orders", "to": "campaigns", "join_type": "inner"}], "candidate_tables": ["customers", "orders", "campaigns"], "hit_edge_ids": ["e_campaigns_orders"]}}
+```
+
+SQL из трейса (`agent.tool_call`) — ровно этот путь и эти рёбра:
+
+```sql
+SELECT ca.name AS campaign,
+       SUM(CASE WHEN o.status IN ('paid', 'shipped') THEN o.total END) AS revenue
+FROM customers c
+JOIN orders o ON o.customer_id = c.customer_id
+JOIN campaigns ca ON ca.campaign_id = o.campaign_id
+WHERE c.country = 'KZ'
+GROUP BY ca.name
+ORDER BY revenue DESC;
+```
+
+Три прогона подряд: `agent.plan` = `plan` (`graph_version=109`), SQL одинаковый,
+ответ 13 940,00. При недоступном Neo4j/плане — `agent.degrade`, ответ идёт
+прежним retrieval-путём (проверено юнит-тестом `test_agent_flow_plan_service_error_falls_back`).
+
+### 7.1. Контрольный прогон эталонов после S99105
+
+Те же вопросы ручной проверки, снятые текущим кодом (транскрипты 1.1–1.5 — до
+проводки графа, поэтому без строки плана). `graph_version` здесь 111: счётчик
+поднимают и интеграционные тесты, поэтому в разделах 2 и 7 он другой — важна
+форма события, а не число.
+
+```text
+▶ Вопрос: Какая суммарная выручка по всем заказам?
+  · qwen3.8-9b · 1359→180 ток · 2.9с · 0.00₽
+  · план: plan · graph_version=111 · таблицы=orders, order_items
+  · agent.retrieve
+─ Ход 1
+  · qwen3.8-9b · 2229→256 ток · 4.1с · 0.00₽ · первый чанк 208мс
+  → run_sql: SELECT SUM(CASE WHEN o.status IN ('paid', 'shipped') THEN o.total END) AS revenue FROM orders o;
+  ← 1 строк (усечён: нет)
+    │ revenue   │
+    │ 259898.00 │
+```
+
+| # | Вопрос | `agent.plan`: таблицы | Ответ | Эталон |
+|---|---|---|---|---|
+| 1 | суммарная выручка | `orders, order_items` | 259 898,00 | 259 898,00 |
+| 2 | заказы вне кампаний | `orders, campaigns` | 33 | 33 |
+| 3 | выручка по кампаниям | `orders, campaigns` | 6 строк, Σ 253 469,00 | Σ 253 469,00 |
+| 3а | выручка вне кампаний | `orders, order_items` | 6 429,00 | 6 429,00 |
+| 4 | клиенты Германии с заказом в кампании | `customers, orders, campaigns` | 5 | 5 |
+| 5 | демо-вопрос ДЗ-04 | `customers, orders, campaigns` | 13 940,00 | 13 940,00 |
+
+Все шесть прогонов напечатали строку `· план:` — граф участвует в каждом ответе.
+Числа не изменились. Строка 4 нестабильна по вызову тула (модель 2 из 3 раз
+отвечает SQL-блоком без `run_sql`); на прогоне с вызовом результат — 5, как и
+до S99105.
