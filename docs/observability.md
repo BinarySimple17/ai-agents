@@ -135,6 +135,7 @@ best-effort — сбой приёмника не рвёт запрос). Сбо�
 |---|---|---|
 | `agent.start` | question, trace_id, mode (agent / tool_loop) | вопрос принят |
 | `agent.retrieve` | docs, source_refs, ddl | объединённый контур ДЗ-03 (feat-020); S99104: контекст собран ролями — глоссарий/связи/примеры (kind-поиски) + DDL kind-fetch по правам; `docs`/`source_refs` — весь блок, `ddl` — source_ref всех доступных DDL (пусто только при деградации, см. `agent.degrade`); недоступность retrieval — не здесь, а `agent.degrade` («контур продолжит без контекста») |
+| `agent.plan` | outcome, graph_version, tables, edges, candidate_tables, hit_edge_ids | S99105: план джойнов из графа передан в системный промпт CLI (блок JOIN PLAN) при `outcome=plan`; `graph_version` — пин снапшота; `CLARIFY` — штатный исход «джойн не нужен» (только это событие); `NO_PATH`/`FAIL`/сбой плана — видимый fallback (`agent.degrade`) на retrieval-контур |
 | `agent.round` | call | вызов модели (порядковый номер) |
 | `agent.tool_call` | name, sql | модель позвала тул |
 | `agent.observation` | ok; columns, rows_preview (≤5 строк), row_count, truncated — либо error_class, error | результат тулa / отказ |

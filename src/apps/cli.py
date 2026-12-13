@@ -9,7 +9,9 @@
 поиск по векторной памяти с фильтром прав (deny-by-default в SQL — ADR-005) +
 retrieval-блок в системный промпт (≈2К токенов, кап по границе документа);
 identity — `--user` (ruling W2 ARCH-GATE S06: дефолт cli-dev, для retrieval —
-сидированные u_logist/u_hr/u_analyst). Цикл ходов — на `LLMProvider.complete_stream`
+сидированные u_logist/u_hr/u_analyst). С S99105 до retrieval строится `JoinPlan`
+(граф) и при PLAN добавляется блок `JOIN PLAN` — мягкая подсказка, жёсткая
+проверка SQL — V4/S10 (D-032). Цикл ходов — на `LLMProvider.complete_stream`
 (S25: дельты текста → stdout по мере генерации; StreamFinal.tool_calls непуст →
 исполнение RunSqlTool (тот же канал agent_ro, капы S13) → observation в историю →
 следующий ход; текстовый финал — ответ). Проба шлюза (S24): qwen3.8-9b стримит
@@ -53,10 +55,11 @@ import argparse
 import json
 import sys
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from apps._permissions import PermissionReadError, read_permissions
 from text_to_sql_agent.application.ports.llm_provider import (
     NO_TEXT_FALLBACK_REASONS,
     LLMProvider,
@@ -74,6 +77,7 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_AGENT_DEGRADE,
     EVENT_AGENT_EMPTY_RETRY,
     EVENT_AGENT_OBSERVATION,
+    EVENT_AGENT_PLAN,
     EVENT_AGENT_RETRIEVE,
     EVENT_AGENT_ROUND,
     EVENT_AGENT_START,
@@ -87,6 +91,10 @@ from text_to_sql_agent.application.ports.vector_store import (
     VectorStore,
     VectorStoreError,
 )
+from text_to_sql_agent.application.services.plan_joins_service import (
+    PlanJoinsService,
+    PlanOutcome,
+)
 from text_to_sql_agent.application.services.run_sql_tool import (
     OBSERVATION_MAX_ROWS,
     SQL_ARGUMENT,
@@ -95,6 +103,7 @@ from text_to_sql_agent.application.services.run_sql_tool import (
 )
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.domain.entities import RunContext, Trace
+from text_to_sql_agent.domain.join_plan import JoinPlan
 
 MAX_TOOL_CALLS = 3  # зеркалирует per-node предохранитель ≤3 (S00 стык 1, политика M1)
 EMPTY_RESPONSE_RETRIES = 2  # пустой/битый ответ ходы капа не расходуют: ≤3 попыток = M1
@@ -653,6 +662,29 @@ def format_retrieval_block(
     return "\n" + RETRIEVAL_BLOCK_HEADER + "\n" + RETRIEVAL_SEPARATOR.join(chunks)
 
 
+PLAN_BLOCK_HEADER = "\nJOIN PLAN (из графа) — используй эти таблицы и соединения:"
+PLAN_BLOCK_RULES = (
+    "\nПравила: соединяй таблицы только по этим рёбрам; не добавляй другие JOIN "
+    "и не меняй ключи. Если вопрос решается одной таблицей — джойн не нужен."
+)
+
+
+def format_join_plan_block(plan: JoinPlan) -> str:
+    """Промпт-блок плана джойнов: таблицы/рёбра/ключи из графа (S99105).
+
+    Строится кодом из `JoinPlan`; `usage_notes`/допущения не подаются как
+    инструкции, `graph_version` — только в trace. Это мягкое ограничение:
+    жёсткая проверка SQL плану (skeleton/validate) — V4/S10 (D-032).
+    """
+    lines = [PLAN_BLOCK_HEADER, f"Таблицы: {', '.join(plan.tables)}", "Соединения:"]
+    for edge in plan.edges:
+        left = f"{edge.from_table}({', '.join(edge.from_columns)})"
+        right = f"{edge.to_table}({', '.join(edge.to_columns)})"
+        lines.append(f"  {left} {edge.join_operator} {right}  [{edge.rel_id}, {edge.join_type}]")
+    lines.append(PLAN_BLOCK_RULES)
+    return "\n".join(lines) + "\n"
+
+
 def _consume_stream(
     llm: LLMProvider,
     messages: list[dict[str, Any]],
@@ -692,6 +724,8 @@ def run_agent_flow(
     max_tool_calls: int = MAX_TOOL_CALLS,
     tracer: Tracer | None = None,
     printer: Callable[[str], None] | None = None,
+    plan_joins_service: PlanJoinsService | None = None,
+    permissions: Mapping[str, Sequence[str]] | None = None,
 ) -> str:
     """Объединённый контур ДЗ-03 (feat-020, директива владельца — вариант B).
 
@@ -713,9 +747,70 @@ def run_agent_flow(
     ИСХОДА: деградационные сообщения входят; печатная преамбула тул-ходов —
     нет (она уже отдана printer'у по мере генерации; M1 ревью S25).
     printer=None — buffered-семантика для тестов.
+
+    S99105: если передан `plan_joins_service` и права, до retrieval строится
+    `JoinPlan`; при PLAN в системный промпт добавляется блок JOIN PLAN (таблицы,
+    рёбра, ключи), а событие `agent.plan` фиксирует graph_version. План —
+    мягкое ограничение: жёсткая проверка SQL — V4/S10 (D-032). Сбой плана,
+    NO_PATH и FAIL — деградация; CLARIFY — штатный исход «джойн не нужен»
+    (виден в `agent.plan`, деградацией не помечается).
     """
     _emit(tracer, EVENT_AGENT_START, trace_id=ctx.trace_id, question=question, mode="agent")
     system_prompt = AGENT_SYSTEM_PROMPT
+    plan_block = ""
+    if plan_joins_service is not None and permissions:
+        try:
+            plan_result = plan_joins_service.plan(question, ctx=ctx, permissions=permissions)
+        except Exception as exc:  # план вспомогательный: сбой Neo4j/прав не роняет ответ
+            _emit(
+                tracer,
+                EVENT_AGENT_DEGRADE,
+                trace_id=ctx.trace_id,
+                reason=(
+                    "plan_joins недоступен — контур продолжит без плана: "
+                    f"{type(exc).__name__}: {exc}"
+                ),
+            )
+        else:
+            _emit(
+                tracer,
+                EVENT_AGENT_PLAN,
+                trace_id=ctx.trace_id,
+                outcome=plan_result.outcome.value,
+                graph_version=plan_result.graph_version,
+                tables=plan_result.plan.tables if plan_result.plan else [],
+                edges=[
+                    {
+                        "rel_id": edge.rel_id,
+                        "from": edge.from_table,
+                        "to": edge.to_table,
+                        "join_type": edge.join_type,
+                    }
+                    for edge in plan_result.plan.edges
+                ]
+                if plan_result.plan
+                else [],
+                candidate_tables=plan_result.candidate_tables,
+                hit_edge_ids=plan_result.hit_edge_ids,
+            )
+            if plan_result.outcome is PlanOutcome.PLAN and plan_result.plan is not None:
+                plan_block = format_join_plan_block(plan_result.plan)
+            elif plan_result.outcome in (PlanOutcome.NO_PATH, PlanOutcome.FAIL):
+                # CLARIFY — штатный исход «джойн не нужен»: виден в agent.plan выше
+                detail = plan_result.error or plan_result.outcome.value
+                _emit(
+                    tracer,
+                    EVENT_AGENT_DEGRADE,
+                    trace_id=ctx.trace_id,
+                    reason=f"план джойнов не построен: {detail}",
+                )
+    elif plan_joins_service is not None:
+        _emit(
+            tracer,
+            EVENT_AGENT_DEGRADE,
+            trace_id=ctx.trace_id,
+            reason="план джойнов не строится: права пользователя не заданы",
+        )
     try:
         role_context = collect_role_context(
             question,
@@ -781,6 +876,8 @@ def run_agent_flow(
             ddl=[doc.source_ref for doc in role_context.ddl_docs],
         )
         system_prompt += format_retrieval_block(role_context.docs)
+    if plan_block:
+        system_prompt += plan_block
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": question},
@@ -963,6 +1060,17 @@ def main(argv: list[str] | None = None) -> int:
     container = build_container(console_trace=not args.quiet)
     try:
         ctx = RunContext(trace_id=uuid.uuid4().hex, user_id=args.user)
+        permissions: dict[str, list[str]] = {}
+        if not args.plain and container.plan_joins_service is not None:
+            try:
+                permissions = read_permissions(container.settings.agent_planner_dsn, args.user)
+            except PermissionReadError as exc:
+                _emit(
+                    container.tracer,
+                    EVENT_AGENT_DEGRADE,
+                    trace_id=ctx.trace_id,
+                    reason=f"права не прочитаны — план джойнов пропущен: {exc}",
+                )
         if args.plain:
             answer = run_tool_loop(
                 question,
@@ -984,11 +1092,13 @@ def main(argv: list[str] | None = None) -> int:
             ctx=ctx,
             tracer=container.tracer,
             printer=_print_stdout,
+            plan_joins_service=container.plan_joins_service,
+            permissions=permissions,
         )
         return 0
     finally:
         # Графовый драйвер создаётся при сборке контейнера (bolt, пул сокетов) —
-        # CLI пока не использует пути (plan_joins — S09/V4), закрываем аккуратно
+        # CLI использует PlanJoinsService (S99105); графовый драйвер закрываем аккуратно
         container.graph_store.close()
 
 

@@ -21,6 +21,7 @@ import openai
 import pytest
 
 from apps import cli as cli_module
+from apps._permissions import PermissionReadError
 from apps.cli import (
     AGENT_SYSTEM_PROMPT,
     DEGRADED_ANSWER,
@@ -50,12 +51,18 @@ from text_to_sql_agent.application.ports.sql_executor import (
     SQLExecutionError,
     SQLFailureClass,
 )
+from text_to_sql_agent.application.ports.tracer import EVENT_AGENT_DEGRADE, EVENT_AGENT_PLAN
 from text_to_sql_agent.application.ports.vector_store import (
     DocKind,
     KnowledgeDocument,
     VectorStoreError,
 )
+from text_to_sql_agent.application.services.plan_joins_service import (
+    PlanJoinsResult,
+    PlanOutcome,
+)
 from text_to_sql_agent.application.services.run_sql_tool import TOOL_NAME
+from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
 from text_to_sql_agent.infrastructure.llm.openai_provider import OpenAIProvider
 from text_to_sql_agent.infrastructure.observability.console_tracer import ConsoleTracer
 from text_to_sql_agent.infrastructure.rerank.noop import NoopReranker
@@ -195,6 +202,33 @@ def _text_turn(text: str = "5 клиентов") -> list[Any]:
     return [StreamChunk(text_delta=text), StreamFinal(model="fake", finish_reason="stop")]
 
 
+def _join_plan() -> JoinPlan:
+    """План демо-вопроса: customers ↔ orders ↔ campaigns (S99105)."""
+    return JoinPlan(
+        tables=["customers", "orders", "campaigns"],
+        edges=[
+            JoinPlanEdge(
+                rel_id="e_customers_orders",
+                from_table="customers",
+                to_table="orders",
+                from_columns=("customer_id",),
+                to_columns=("customer_id",),
+                join_type="inner",
+            ),
+            JoinPlanEdge(
+                rel_id="e_campaigns_orders",
+                from_table="orders",
+                to_table="campaigns",
+                from_columns=("campaign_id",),
+                to_columns=("campaign_id",),
+                join_type="inner",
+            ),
+        ],
+        graph_version=91,
+        assumptions=["LEFT JOIN по e_campaigns_orders сохраняет заказы без кампании"],
+    )
+
+
 def _context_doc(
     kind: DocKind,
     content: str,
@@ -213,6 +247,28 @@ def _context_doc(
         model_version="test-embedder",
         source_ref=ref,
     )
+
+
+class FakePlanService:
+    """Двойник PlanJoinsService: план/вердикт/ошибка, вызовы с правами."""
+
+    def __init__(
+        self,
+        result: PlanJoinsResult | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self._result = result
+        self._error = error
+        self.calls: list[dict[str, Any]] = []
+
+    def plan(
+        self, question: str, *, ctx: Any, permissions: dict[str, list[str]]
+    ) -> PlanJoinsResult:
+        self.calls.append({"question": question, "ctx": ctx, "permissions": permissions})
+        if self._error is not None:
+            raise self._error
+        assert self._result is not None
+        return self._result
 
 
 class FlakyTool(FakeTool):
@@ -932,8 +988,127 @@ def test_agent_flow_http_break_degrades_valid_outcome() -> None:
     assert printed[0] == "часть " and printed[-1] == "\n"
 
 
+def test_agent_flow_injects_join_plan_into_prompt() -> None:
+    """S99105: JoinPlan из графа попадает в системный промпт и trace."""
+    plan_service = FakePlanService(
+        PlanJoinsResult(
+            outcome=PlanOutcome.PLAN,
+            plan=_join_plan(),
+            graph_version=91,
+            candidate_tables=["customers", "orders", "campaigns"],
+            hit_edge_ids=["e_campaigns_orders"],
+        )
+    )
+    llm = FakeAgentLLM([_tool_turn("SELECT count(*) FROM customers"), _text_turn("Ответ: 5")])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "Какая выручка у клиентов из Казахстана в рекламных кампаниях?",
+        llm=llm,
+        tool=FakeTool(),
+        vector_store=FakeStore(),
+        ctx=UNIT_CTX,
+        tracer=tracer,
+        plan_joins_service=plan_service,
+        permissions={"customers": ["*"], "orders": ["*"], "campaigns": ["*"]},
+    )
+    assert answer == "Ответ: 5"
+    system_prompt = llm.calls[0]["messages"][0]["content"]
+    assert "JOIN PLAN" in system_prompt
+    assert "customers(customer_id) = orders(customer_id)" in system_prompt
+    assert "orders(campaign_id) = campaigns(campaign_id)" in system_prompt
+    assert "e_campaigns_orders" in system_prompt
+    # usage_notes/assumptions в промпт не подаются как инструкции (правило сессии)
+    assert "сохраняет заказы без кампании" not in system_prompt
+    assert plan_service.calls[0]["permissions"] == {
+        "customers": ["*"],
+        "orders": ["*"],
+        "campaigns": ["*"],
+    }
+    assert EVENT_AGENT_PLAN in tracer.names()
+    plan_event = next(trace for trace in tracer.events if trace.event == EVENT_AGENT_PLAN)
+    assert plan_event.payload["outcome"] == "plan"
+    assert plan_event.payload["graph_version"] == 91
+    assert plan_event.payload["tables"] == ["customers", "orders", "campaigns"]
+    assert [edge["rel_id"] for edge in plan_event.payload["edges"]] == [
+        "e_customers_orders",
+        "e_campaigns_orders",
+    ]
+
+
+def test_agent_flow_plan_clarify_is_not_degradation() -> None:
+    """CLARIFY — штатный «джойн не нужен»: виден в agent.plan, деградации нет."""
+    plan_service = FakePlanService(
+        PlanJoinsResult(outcome=PlanOutcome.CLARIFY, clarifying_question="уточните")
+    )
+    llm = FakeAgentLLM([_text_turn("Ответ 42")])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "Сколько заказов?",
+        llm=llm,
+        tool=FakeTool(),
+        vector_store=FakeStore(),
+        ctx=UNIT_CTX,
+        tracer=tracer,
+        plan_joins_service=plan_service,
+        permissions={"orders": ["*"]},
+    )
+    assert answer == "Ответ 42"
+    assert "JOIN PLAN" not in llm.calls[0]["messages"][0]["content"]
+    assert EVENT_AGENT_PLAN in tracer.names()
+    plan_event = next(trace for trace in tracer.events if trace.event == EVENT_AGENT_PLAN)
+    assert plan_event.payload["outcome"] == "clarify"
+    assert EVENT_AGENT_DEGRADE not in tracer.names()
+
+
+def test_agent_flow_plan_no_path_falls_back_with_degrade() -> None:
+    """NO_PATH/FAIL: план не в промпте, прогон продолжается retrieval-путём."""
+    plan_service = FakePlanService(PlanJoinsResult(outcome=PlanOutcome.NO_PATH))
+    llm = FakeAgentLLM([_text_turn("Ответ 42")])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "Сколько заказов?",
+        llm=llm,
+        tool=FakeTool(),
+        vector_store=FakeStore(),
+        ctx=UNIT_CTX,
+        tracer=tracer,
+        plan_joins_service=plan_service,
+        permissions={"orders": ["*"]},
+    )
+    assert answer == "Ответ 42"
+    assert "JOIN PLAN" not in llm.calls[0]["messages"][0]["content"]
+    assert EVENT_AGENT_PLAN in tracer.names()
+    assert "agent.degrade" in tracer.names()
+
+
+def test_agent_flow_plan_service_error_falls_back() -> None:
+    """Сбой Neo4j/плана — деградация, а не падение ответа."""
+    plan_service = FakePlanService(error=RuntimeError("neo4j down"))
+    llm = FakeAgentLLM([_text_turn("Ответ 42")])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "Сколько заказов?",
+        llm=llm,
+        tool=FakeTool(),
+        vector_store=FakeStore(),
+        ctx=UNIT_CTX,
+        tracer=tracer,
+        plan_joins_service=plan_service,
+        permissions={"orders": ["*"]},
+    )
+    assert answer == "Ответ 42"
+    assert "agent.degrade" in tracer.names()
+    assert EVENT_AGENT_PLAN not in tracer.names()
+
+
 # --- wiring main → флоу: --plain и дефолт, чистота stdout (D-022) ---
-def _agent_container(tracer: Any, scripts: list[list[Any]] | None = None) -> SimpleNamespace:
+def _agent_container(
+    tracer: Any,
+    scripts: list[list[Any]] | None = None,
+    *,
+    plan_joins_service: Any = None,
+    planner_dsn: str = "postgresql://planner",
+) -> SimpleNamespace:
     llm = FakeAgentLLM(scripts or [_text_turn("Ответ 42")])
     return SimpleNamespace(
         llm=llm,
@@ -941,6 +1116,9 @@ def _agent_container(tracer: Any, scripts: list[list[Any]] | None = None) -> Sim
         vector_store=FakeStore(),
         reranker=NoopReranker(),  # S99104: контейнер всегда несёт реранкер
         tracer=tracer,
+        # S99105: по умолчанию тестовый контейнер без plan_joins — CLI не читает права
+        plan_joins_service=plan_joins_service,
+        settings=SimpleNamespace(agent_planner_dsn=planner_dsn),
         # S07: графовый драйвер в контейнере — CLI закрывает его в finally
         graph_store=SimpleNamespace(close=lambda: None),
     )
@@ -996,3 +1174,68 @@ def test_main_plain_runs_tool_loop_buffered(monkeypatch: pytest.MonkeyPatch, cap
     assert captured.out == "Ответ 5\n"  # буферный путь: print(answer)
     assert len(plain_calls) == 1 and agent_calls == []  # дефолтный флоу не вызывался
     assert plain_calls[0]["tool"] is container.run_sql_tool
+
+
+def test_main_passes_plan_service_and_permissions(monkeypatch: pytest.MonkeyPatch) -> None:
+    # S99105 I3: main читает права и доносит сервис плана + права до run_agent_flow
+    plan_service = FakePlanService(
+        PlanJoinsResult(outcome=PlanOutcome.PLAN, plan=_join_plan(), graph_version=91)
+    )
+    container = _agent_container(
+        RecordingTracer(), plan_joins_service=plan_service, planner_dsn="postgresql://planner"
+    )
+    read_calls: list[tuple[str, str]] = []
+
+    def fake_read(dsn: str, user: str) -> dict[str, list[str]]:
+        read_calls.append((dsn, user))
+        return {"orders": ["*"]}
+
+    agent_calls: list[dict] = []
+    monkeypatch.setattr(cli_module, "read_permissions", fake_read)
+    monkeypatch.setattr(
+        cli_module, "run_agent_flow", lambda *args, **kw: agent_calls.append(kw) or "Ответ 42"
+    )
+    monkeypatch.setattr(cli_module, "build_container", lambda **kw: container)
+    assert cli_module.main(["--quiet", "--user", "u_logist", "Сколько заказов?"]) == 0
+    assert read_calls == [("postgresql://planner", "u_logist")]
+    assert agent_calls[0]["plan_joins_service"] is plan_service
+    assert agent_calls[0]["permissions"] == {"orders": ["*"]}
+
+
+def test_main_without_permissions_flows_with_empty_rights(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    # Сбой чтения прав: план пропускается, прогон продолжается без прав (видимый degrade)
+    container = _agent_container(RecordingTracer(), plan_joins_service=FakePlanService())
+    tracer = container.tracer
+
+    def broken_read(dsn: str, user: str) -> dict[str, list[str]]:
+        raise PermissionReadError("нет подключения")
+
+    agent_calls: list[dict] = []
+    monkeypatch.setattr(cli_module, "read_permissions", broken_read)
+    monkeypatch.setattr(cli_module, "build_container", lambda **kw: container)
+    monkeypatch.setattr(
+        cli_module, "run_agent_flow", lambda *args, **kw: agent_calls.append(kw) or "Ответ 42"
+    )
+    assert cli_module.main(["--quiet", "--user", "cli-dev", "Сколько заказов?"]) == 0
+    assert agent_calls[0]["permissions"] == {}
+    assert EVENT_AGENT_DEGRADE in tracer.names()
+    capsys.readouterr()
+
+
+def test_main_plain_does_not_read_permissions(monkeypatch: pytest.MonkeyPatch) -> None:
+    # --plain — прежний контур ДЗ-02: права и план не нужны, read_permissions не зовётся
+    container = _agent_container(RecordingTracer(), plan_joins_service=FakePlanService())
+
+    def fail_read(dsn: str, user: str) -> dict[str, list[str]]:
+        raise AssertionError("--plain не должен читать права")
+
+    plain_calls: list[dict] = []
+    monkeypatch.setattr(cli_module, "read_permissions", fail_read)
+    monkeypatch.setattr(
+        cli_module, "run_tool_loop", lambda *args, **kw: plain_calls.append(kw) or "Ответ 5"
+    )
+    monkeypatch.setattr(cli_module, "build_container", lambda **kw: container)
+    assert cli_module.main(["--plain", "--quiet", "Сколько заказов?"]) == 0
+    assert len(plain_calls) == 1
