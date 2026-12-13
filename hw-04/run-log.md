@@ -458,8 +458,6 @@ where c.country = 'DE'
 Казахстана вне кампаний (6 429,00) в ответ не входят. У клиентов из Германии
 заказов в ads-кампаниях нет, поэтому «любой канал» даёт 5, а «ads» — 0.
 
-
-
 ## 5. Поиск: `make bench-retrieval` и эффект FTS-ноги
 
 Замер hit@5 на 14 вопросах, dense против гибрида (только эмбеддер, без LLM):
@@ -511,19 +509,47 @@ where c.country = 'DE'
   6. noise:0132
   7. ddl:order_items
   8. noise:0177
-
 ```
 
-На текущем корпусе rescue-квота слотов не добавляет: все FTS-only кандидаты —
-либо шум (исключён), либо уже в dense top-50. «Как связаны orders и
-order_items?» — граница α=0.9: карточка в dense 9-я, но в гибридный top-8 не
-входит — документ, найденный только FTS-ногой, при весе 0.1 выше не
-поднимается. Для контекста это не проблема: `relationship`-роль отдаёт
-`rel:e_orders_items` первой.
+Второй пример показывает rescue-квоту в действии: `ddl:order_items` найден
+только FTS-ногой и попал в top-8 по квоте (позиция 7), а карточку
+`rel:e_orders_items` (9-ю в dense-ноге) квота вытеснила — в чистом RRF без
+квоты она была бы восьмой. Контекст CLI от этого не страдает:
+`relationship`-роль отдаёт эту связь первой. Роли и состав контекста для
+этого вопроса (скрипт из раздела 5.1):
+
+```text
+== Kind-поиски ролей контекста CLI ==
+[glossary] top-2:
+  1. glossary:позиция заказа            glossary      score 0.01639  dense  10  cos 0.6177
+  2. glossary:выручка                   glossary      score 0.01613  dense   —  cos 0.5002
+[relationship] top-3:
+  1. rel:e_orders_items                 relationship  score 0.01639  dense   9  cos 0.6182
+  2. rel:e_products_items               relationship  score 0.01613  dense  27  cos 0.6034
+  3. rel:e_customers_orders             relationship  score 0.01585  dense   —  cos 0.5104
+[few_shot] top-2:
+  1. few_shot:всего-заказов             few_shot      score 0.01639  dense   —  cos 0.5030
+  2. few_shot:топ-клиентов              few_shot      score 0.01608  dense   —  cos 0.4859
+== Контекст CLI: документов 12 (DDL 5), символов 3923 из 7000 ==
+  [glossary    ] glossary:позиция заказа
+  [glossary    ] glossary:выручка
+  [relationship] rel:e_orders_items
+  [relationship] rel:e_products_items
+  [relationship] rel:e_customers_orders
+  [ddl         ] ddl:campaigns
+  [ddl         ] ddl:customers
+  [ddl         ] ddl:order_items
+  [ddl         ] ddl:orders
+  [ddl         ] ddl:products
+  [few_shot    ] few_shot:всего-заказов
+  [few_shot    ] few_shot:топ-клиентов
+```
+
+Внутри ролей квота работает так же: в роли `few_shot` оба примера найдены
+только FTS-ногой (`dense —`), и связи заказов с позициями они не описывают.
 
 Текущие метрики (top_k=8, с шумом): core-14 — MRR@8 0.827, nDCG@8 0.853;
 identifier-16 — MRR 0.559 / nDCG 0.599 в dense и 0.606 / 0.649 в гибриде.
-
 
 ### 5.1. Сырой вывод поиска: скрипт съёмки
 
@@ -640,6 +666,194 @@ PY
   [few_shot    ] few_shot:выручка-по-кампаниям
   [few_shot    ] few_shot:заказы-из-РФ
 ```
+
+### 5.2. Эффект rescue-квоты: адаптер против чистого RRF
+
+Боевой адаптер (α_dense=0.9; квота включается, когда в вопросе есть латинский
+идентификатор) против того же слияния без квоты — 30 вопросов: core-14 бенча
+и 16 с идентификаторами.
+
+```bash
+uv run --env-file .env python -X utf8 - <<'PY'
+"""Эффект rescue-квоты на 30 вопросах (core-14 бенча + 16 с идентификаторами).
+
+Сравнивает top-8 боевого адаптера (α_dense=0.9; квота включается, когда в вопросе
+есть латинский идентификатор) с чистым RRF того же адаптера — квота подменена
+no-op на время второго вызова. Read-only, нужен только эмбеддер локального шлюза.
+Запуск из корня репозитория:
+  uv run --env-file .env python -X utf8 - < quota_bench.py
+"""
+import apps.retrieval_fusion_experiment as experiment
+from apps.bench_retrieval import _DATASET, RETRIEVAL_TOP_K
+from text_to_sql_agent.composition.container import build_container
+from text_to_sql_agent.domain.entities import RunContext
+from text_to_sql_agent.infrastructure.memory import pgvector_store
+
+TOP_K = RETRIEVAL_TOP_K  # вход plan_joins: глобальный поиск top-8
+DEPTH = pgvector_store.MAX_LEG_DEPTH  # глубина ноги: до неё видно, куда ушла цель
+ANCHOR = pgvector_store.RRF_QUOTA_ANCHOR  # позиции, которые квота не трогает
+dataset = [*_DATASET, *experiment.ADVERSARIAL_CANDIDATES]
+container = build_container()  # гибрид: канонное α_dense=0.9
+container_dense = build_container(rrf_alpha_dense=1.0)  # dense-нога отдельно: её ранги
+store = container.vector_store
+ctx = RunContext(trace_id="quota-bench", user_id="u_logist")
+real_quota = pgvector_store._apply_rescue_quota
+
+
+def no_quota(merged, *, top_k, **_):
+    return merged[:top_k]
+
+
+def short(ref):
+    return ref.replace("glossary:", "gls:").replace("few_shot:", "fs:")
+
+
+gated_n = differs_n = noise_swaps = curated_out = head_same_n = 0
+try:
+    for question, targets in dataset:
+        [vector] = container.llm.embed([question])
+        docs = store.search(question, vector, ctx=ctx, top_k=TOP_K)
+        pgvector_store._apply_rescue_quota = no_quota
+        try:
+            pure_docs = store.search(question, vector, ctx=ctx, top_k=DEPTH)
+        finally:
+            pgvector_store._apply_rescue_quota = real_quota
+        with_quota = [d.source_ref for d in docs]
+        pure = [d.source_ref for d in pure_docs]
+        dense_rank = {
+            d.source_ref: rank
+            for rank, d in enumerate(container_dense.vector_store.search(question, vector, ctx=ctx, top_k=DEPTH), 1)
+        }
+        kinds = {d.source_ref: d.doc_kind.value for d in (*docs, *pure_docs)}
+        gated = bool(pgvector_store._IDENTIFIER_TOKEN_RE.search(pgvector_store.normalize_text(question)))
+        gated_n += gated
+        head_same_n += with_quota[:ANCHOR] == pure[:ANCHOR]
+        if with_quota == pure[:TOP_K]:
+            continue
+        differs_n += 1
+        added = [r for r in with_quota if r not in pure[:TOP_K]]
+        dropped = [r for r in pure[:TOP_K] if r not in with_quota]
+        noise_swaps += any(kinds[r] == "noise" for r in dropped) and any(kinds[r] != "noise" for r in added)
+        curated_out += any(kinds[r] != "noise" for r in dropped)
+        print(f"Вопрос: {question}")
+        print(f"  латинский идентификатор в вопросе: {'да' if gated else 'нет'}")
+        print("  чистый RRF: " + " ".join(f"{i}:{short(r)}" for i, r in enumerate(pure[:TOP_K], 1)))
+        print("  с квотой:   " + " ".join(f"{i}:{short(r)}" for i, r in enumerate(with_quota, 1)))
+        for ref in added:
+            leg = f"dense {dense_rank[ref]}" if ref in dense_rank else "только FTS-нога"
+            print(f"  + добавлен квотой: {short(ref)} ({kinds[ref]}, {leg})")
+        for ref in dropped:
+            target = " · цель вопроса" if ref in targets else ""
+            print(f"  − вытеснен из top-8: {short(ref)} ({kinds[ref]}; в чистом RRF {pure.index(ref) + 1}-й){target}")
+        print()
+finally:
+    container.graph_store.close()
+    container_dense.graph_store.close()
+
+print(
+    f"Итог: вопросов {len(dataset)}; с латинским идентификатором {gated_n}; "
+    f"top-8 отличается от чистого RRF у {differs_n}; позиции 1–{ANCHOR} не меняются у {head_same_n}; "
+    f"шум заменён кураторским документом у {noise_swaps}; "
+    f"кураторский документ вытеснен из top-8 у {curated_out}"
+)
+PY
+```
+
+```text
+Вопрос: Что такое e_customers_orders?
+  латинский идентификатор в вопросе: да
+  чистый RRF: 1:rel:e_customers_orders 2:gls:позиция заказа 3:noise:0185 4:noise:0003 5:fs:топ-клиентов 6:noise:0093 7:noise:0095 8:noise:0201
+  с квотой:   1:rel:e_customers_orders 2:gls:позиция заказа 3:noise:0185 4:noise:0003 5:fs:топ-клиентов 6:noise:0093 7:gls:клиент из РФ 8:gls:справочник стран
+  + добавлен квотой: gls:клиент из РФ (glossary, только FTS-нога)
+  + добавлен квотой: gls:справочник стран (glossary, только FTS-нога)
+  − вытеснен из top-8: noise:0095 (noise; в чистом RRF 7-й)
+  − вытеснен из top-8: noise:0201 (noise; в чистом RRF 8-й)
+
+Вопрос: Чем unit_price отличается от price?
+  латинский идентификатор в вопросе: да
+  чистый RRF: 1:gls:позиция заказа 2:gls:выручка 3:noise:0171 4:noise:0071 5:noise:0191 6:noise:0135 7:noise:0003 8:noise:0087
+  с квотой:   1:gls:позиция заказа 2:gls:выручка 3:noise:0171 4:noise:0071 5:noise:0191 6:noise:0135 7:ddl:products 8:noise:0003
+  + добавлен квотой: ddl:products (ddl, только FTS-нога)
+  − вытеснен из top-8: noise:0087 (noise; в чистом RRF 8-й)
+
+Вопрос: Как связаны orders и order_items?
+  латинский идентификатор в вопросе: да
+  чистый RRF: 1:noise:0023 2:noise:0047 3:noise:0084 4:noise:0216 5:noise:0296 6:noise:0132 7:noise:0177 8:rel:e_orders_items
+  с квотой:   1:noise:0023 2:noise:0047 3:noise:0084 4:noise:0216 5:noise:0296 6:noise:0132 7:ddl:order_items 8:noise:0177
+  + добавлен квотой: ddl:order_items (ddl, только FTS-нога)
+  − вытеснен из top-8: rel:e_orders_items (relationship; в чистом RRF 8-й) · цель вопроса
+
+Вопрос: Что такое cardinality n:1?
+  латинский идентификатор в вопросе: да
+  чистый RRF: 1:rel:e_products_items 2:rel:e_campaigns_orders 3:rel:e_orders_items 4:rel:e_customers_orders 5:noise:0140 6:gls:заказ вне кампании 7:noise:0156 8:noise:0132
+  с квотой:   1:rel:e_products_items 2:rel:e_campaigns_orders 3:rel:e_orders_items 4:rel:e_customers_orders 5:noise:0140 6:gls:заказ вне кампании 7:fs:топ-клиентов 8:noise:0156
+  + добавлен квотой: fs:топ-клиентов (few_shot, только FTS-нога)
+  − вытеснен из top-8: noise:0132 (noise; в чистом RRF 8-й)
+
+Вопрос: Почему NULL campaign_id теряется при INNER JOIN?
+  латинский идентификатор в вопросе: да
+  чистый RRF: 1:gls:заказ вне кампании 2:rel:e_campaigns_orders 3:ddl:campaigns 4:ddl:orders 5:noise:0019 6:noise:0199 7:noise:0068 8:noise:0200
+  с квотой:   1:gls:заказ вне кампании 2:rel:e_campaigns_orders 3:ddl:campaigns 4:ddl:orders 5:noise:0019 6:noise:0199 7:fs:топ-клиентов 8:fs:заказы-из-РФ
+  + добавлен квотой: fs:топ-клиентов (few_shot, только FTS-нога)
+  + добавлен квотой: fs:заказы-из-РФ (few_shot, только FTS-нога)
+  − вытеснен из top-8: noise:0068 (noise; в чистом RRF 7-й)
+  − вытеснен из top-8: noise:0200 (noise; в чистом RRF 8-й)
+
+Вопрос: Где хранится customer_id?
+  латинский идентификатор в вопросе: да
+  чистый RRF: 1:gls:клиент из РФ 2:rel:e_customers_orders 3:gls:справочник стран 4:ddl:customers 5:noise:0097 6:noise:0052 7:noise:0158 8:noise:0022
+  с квотой:   1:gls:клиент из РФ 2:rel:e_customers_orders 3:gls:справочник стран 4:ddl:customers 5:noise:0097 6:noise:0052 7:ddl:orders 8:ddl:campaigns
+  + добавлен квотой: ddl:orders (ddl, только FTS-нога)
+  + добавлен квотой: ddl:campaigns (ddl, только FTS-нога)
+  − вытеснен из top-8: noise:0158 (noise; в чистом RRF 7-й)
+  − вытеснен из top-8: noise:0022 (noise; в чистом RRF 8-й)
+
+Вопрос: Как посчитать выручку по campaigns?
+  латинский идентификатор в вопросе: да
+  чистый RRF: 1:fs:выручка-по-кампаниям 2:noise:0002 3:noise:0138 4:rel:e_campaigns_orders 5:noise:0114 6:noise:0054 7:noise:0110 8:noise:0222
+  с квотой:   1:fs:выручка-по-кампаниям 2:noise:0002 3:noise:0138 4:rel:e_campaigns_orders 5:noise:0114 6:noise:0054 7:ddl:orders 8:noise:0110
+  + добавлен квотой: ddl:orders (ddl, только FTS-нога)
+  − вытеснен из top-8: noise:0222 (noise; в чистом RRF 8-й)
+
+Вопрос: Что такое total в orders?
+  латинский идентификатор в вопросе: да
+  чистый RRF: 1:fs:всего-заказов 2:gls:выручка 3:gls:позиция заказа 4:rel:e_orders_items 5:ddl:orders 6:rel:e_products_items 7:gls:справочник статусов заказа 8:noise:0066
+  с квотой:   1:fs:всего-заказов 2:gls:выручка 3:gls:позиция заказа 4:rel:e_orders_items 5:ddl:orders 6:rel:e_products_items 7:fs:выручка-по-кампаниям 8:gls:справочник статусов заказа
+  + добавлен квотой: fs:выручка-по-кампаниям (few_shot, только FTS-нога)
+  − вытеснен из top-8: noise:0066 (noise; в чистом RRF 8-й)
+
+Итог: вопросов 30; с латинским идентификатором 16; top-8 отличается от чистого RRF у 8; позиции 1–6 не меняются у 30; шум заменён кураторским документом у 7; кураторский документ вытеснен из top-8 у 1
+```
+
+Следствие для `plan_joins`: узел работает от глобального top-8 и не берёт
+шум кандидатами. Для «Как связаны orders и order_items?» после квоты в top-8
+остаётся один нешумовой документ — `ddl:order_items`; карточка связи, которая
+принесла бы вторую таблицу, вытеснена:
+
+```bash
+uv run --env-file .env python -m apps.plan_joins_demo "Как связаны orders и order_items?"
+```
+
+```text
+Вопрос: «Как связаны orders и order_items?» (пользователь u_logist)
+Retrieval: кандидаты-таблицы ['order_items']; рёбра с релевантностью: —
+Исход: clarify
+Уточняющий вопрос: Уточните, о каких сущностях речь: в базе знаний не нашлось релевантных таблиц для вопроса «Как связаны orders и order_items?»
+```
+
+Два прогона подряд дали тот же результат. Для CLI-контура такая потеря не
+критична (см. выше: `relationship`-роль отдаёт связь первой), для контура
+`plan_joins` — известное ограничение адаптера; кандидаты на правку —
+в бэклоге проекта (BL-99014). Код в этой сессии не менялся.
+
+Попавший в квоту документ не всегда относится к вопросу: для «Что такое
+e_customers_orders?» это глоссарий «клиент из РФ» и «справочник стран», для
+«Что такое cardinality n:1?» — пример «топ-клиентов». Для `plan_joins` такой
+документ может добавить лишнюю таблицу в кандидаты; в контексте CLI квота
+работает и внутри ролей (раздел 5, пример «Как связаны orders и
+order_items?»), поэтому контекст гарантирует присутствие нужного документа,
+а не отсутствие лишних.
+
 ## 6. Граф: синк и семантика рёбер пути
 
 ```bash
