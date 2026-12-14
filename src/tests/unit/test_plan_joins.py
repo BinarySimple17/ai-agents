@@ -186,11 +186,6 @@ class StaticVectorStore:
             raise self._documents
         return self._documents[:top_k]
 
-    def get_by_kind(self, doc_kind: DocKind, *, ctx: RunContext) -> list[KnowledgeDocument]:
-        if isinstance(self._documents, Exception):
-            raise self._documents
-        return [doc for doc in self._documents if doc.doc_kind is doc_kind]
-
 
 class ScriptedGraphStore:
     """Fake SchemaGraphStore: пути по парам + семантика по rel_id (или сбои).
@@ -551,8 +546,6 @@ def test_llm_ranking_selects_winner() -> None:
     assert [call[0] for call in llm.complete_calls] == ["cheap"]  # попытка 1 — матрица ADR-007
     _, messages, tools = llm.complete_calls[0]
     assert tools is not None and tools[0]["function"]["name"] == "rank_paths"  # ADR-008: тул
-    assert "DDL customers" in messages[1]["content"]  # S99041: DDL отдельным get_by_kind
-    assert "DDL orders" in messages[1]["content"]
     payload = json.loads(messages[1]["content"].split("Кандидаты путей (JSON):\n", 1)[1])
     assert (
         payload[0]["index"] == 0 and payload[0]["tables"] == path_a.tables

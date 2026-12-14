@@ -75,10 +75,6 @@ from text_to_sql_agent.domain.join_plan import (
 
 # top_k retrieval: баланс полноты/шума (решение S24 #1а — top_k 8 поверх шумного корпуса)
 _RETRIEVAL_TOP_K = 8
-# DDL-схема в промпте ранжирования (S99041): как в HW-04, полный DDL доступных
-# таблиц приходит из get_by_kind, чтобы модель не спрашивала, где хранится колонка;
-# 2400 символов покрывают 5 таблиц демо-схемы (~1567).
-_SCHEMA_CONTEXT_MAX_CHARS = 2400
 # Кап кандидатов-таблиц: пары ≤ 15, бюджет вызовов графа ограничен (caller-side
 # кап до стороннего лимита энумерации путей — BL-011 открыт, P3, не закрывает его)
 _MAX_CANDIDATE_TABLES = 6
@@ -138,15 +134,13 @@ _RANK_TOOL_SPEC: dict[str, Any] = {
 }
 
 _RANKING_SYSTEM_PROMPT = (
-    "Ты — планировщик SQL-джойнов в аналитическом агенте. Тебе дают вопрос пользователя, "
-    "схему доступных таблиц (DDL) и кандидатов путей: каждый путь — цепочка активных рёбер "
-    "реестра связей с бизнес-семантикой (meaning — что связь значит, usage_notes — ловушки, "
-    "intent_tags — intent ребра). Вызови тул rank_paths ровно один раз: ranking — индексы "
-    "кандидатов в порядке убывания релевантности вопросу (учитывай meaning/intent_tags/"
-    "usage_notes и то, какие сущности упомянуты в вопросе). Опирайся на DDL: не спрашивай, "
-    "где хранится колонка или значение, если оно есть в схеме. Если кандидаты равнозначны "
-    "для вопроса — поставь ambiguous=true и предложи один уточняющий вопрос. Не выдумывай "
-    "пути и джойны."
+    "Ты — планировщик SQL-джойнов в аналитическом агенте. Тебе дают вопрос пользователя "
+    "и кандидатов путей: каждый путь — цепочка активных рёбер реестра связей с бизнес-"
+    "семантикой (meaning — что связь значит, usage_notes — ловушки, intent_tags — intent "
+    "ребра). Вызови тул rank_paths ровно один раз: ranking — индексы кандидатов в порядке "
+    "убывания релевантности вопросу (учитывай meaning/intent_tags/usage_notes и то, какие "
+    "сущности упомянуты в вопросе). Если кандидаты равнозначны для вопроса — поставь "
+    "ambiguous=true и предложи один уточняющий вопрос. Не выдумывай пути и джойны."
 )
 
 # Честный отказ/уточнение — шаблоны кода, не выдумка модели (Task 3: исчерпание →
@@ -159,19 +153,6 @@ _CLARIFY_TIE_QUESTION = (
     "Для вопроса есть несколько равнозначных путей соединения ({chains}) — уточните, "
     "какая связь между сущностями вам нужна."
 )
-
-
-def _schema_context(ddl_docs: Sequence[KnowledgeDocument]) -> str:
-    """Полный DDL доступных таблиц для промпта ранжирования (S99041, как HW-04)."""
-    parts: list[str] = []
-    total = 0
-    for doc in ddl_docs:
-        snippet = f"[{doc.doc_kind}] {doc.content}"
-        if total + len(snippet) > _SCHEMA_CONTEXT_MAX_CHARS:
-            break
-        parts.append(snippet)
-        total += len(snippet)
-    return "\n---\n".join(parts)
 
 
 class PlanOutcome(StrEnum):
@@ -272,9 +253,6 @@ class PlanJoinsService:
             documents = self._vector_store.search(
                 question, query_embedding, ctx=ctx, top_k=_RETRIEVAL_TOP_K
             )
-            # S99041: DDL отдельным детерминированным запросом (как в HW-04) —
-            # модель ранжирования должна видеть колонки, а не спрашивать о них
-            ddl_docs = self._vector_store.get_by_kind(DocKind.DDL, ctx=ctx)
         except (LLMProviderError, VectorStoreError) as exc:
             return self._fail(f"retrieval недоступен: {exc}")
 
@@ -382,11 +360,7 @@ class PlanJoinsService:
         llm_calls = 0
         if len(candidates) > 1:
             verdict, ranking, llm_calls = self._rank_by_llm(
-                question,
-                candidates,
-                sem_by_rel,
-                schema_context=_schema_context(ddl_docs),
-                max_llm_calls=max_llm_calls,
+                question, candidates, sem_by_rel, max_llm_calls=max_llm_calls
             )
             if verdict is not None:  # FAIL — честный исход без плана (llm_calls внутри)
                 return verdict
@@ -503,7 +477,6 @@ class PlanJoinsService:
         candidates: list[JoinPath],
         sem_by_rel: dict[str, EdgeSemantics],
         *,
-        schema_context: str = "",
         max_llm_calls: int = MAX_ATTEMPTS,
     ) -> tuple[PlanJoinsResult | None, PathRanking | None, int]:
         """Ранжирование моделью с ретраями M1 (Task 3).
@@ -538,9 +511,7 @@ class PlanJoinsService:
                         calls,
                     )
                 role = ROLE_UP[role]
-            messages = self._ranking_messages(
-                question, payload, schema_context, error_text, last_output
-            )
+            messages = self._ranking_messages(question, payload, error_text, last_output)
             try:
                 response = self._llm.complete(role, messages, tools=[_RANK_TOOL_SPEC])
             except LLMProviderError as exc:
@@ -606,7 +577,6 @@ class PlanJoinsService:
     def _ranking_messages(
         question: str,
         payload: list[dict[str, Any]],
-        schema_context: str,
         error_text: str | None,
         last_output: str | None,
     ) -> list[dict[str, str]]:
@@ -617,7 +587,6 @@ class PlanJoinsService:
                 "role": "user",
                 "content": (
                     f"Вопрос: {question}\n\n"
-                    f"Схема таблиц (DDL):\n{schema_context or '(схема недоступна)'}\n\n"
                     f"Кандидаты путей (JSON):\n{json.dumps(payload, ensure_ascii=False, indent=2)}"
                 ),
             },
