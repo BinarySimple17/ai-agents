@@ -539,6 +539,9 @@ class TestGenerateSqlService:
         assert len(llm.calls) == 1
         assert result.outcome == GenerateSqlOutcome.FAIL
         assert result.llm_calls == 1
+        # D-046: срез лимита визита называет фактическое число и причину
+        assert "1 из 3" in (result.error or "")
+        assert "остаток глобального капа" in (result.error or "")
 
     def test_max_llm_calls_is_calls_not_attempt_number(self) -> None:
         # D-043: лимит вызовов ≠ номер попытки; FSM-ретрай-визит (start=2)

@@ -55,6 +55,8 @@ from text_to_sql_agent.application.services.m1_policy import (
     ESCALATION_RESERVE_ROUBLES,
     MAX_ATTEMPTS,
     ROLE_UP,
+    clamp_visit_limit,
+    visit_limit_note,
 )
 from text_to_sql_agent.application.services.role_context import RoleContext, collect_role_context
 from text_to_sql_agent.domain.entities import Assumption, RunContext
@@ -498,7 +500,7 @@ class GenerateSqlService:
         calls = 0
         escalated = False
         # Потолок вызовов визита: не больше M1 и не больше остатка капа (D-043).
-        call_limit = max(1, min(MAX_ATTEMPTS, max_llm_calls))
+        call_limit = clamp_visit_limit(max_llm_calls)
         first_visit = max(start_attempt, 1) == 1
         if first_visit:
             attempt_numbers = range(1, MAX_ATTEMPTS + 1)
@@ -575,7 +577,9 @@ class GenerateSqlService:
         # на FSM-ретрай-визите узел ведёт ребро эскалации (ruling R3/BL-016);
         # на первом визите узел видит on_fsm_retry=False → degrade как раньше
         return self._fail(
-            f"наполнение скелета не удалось (M1): последняя ошибка: {error_text}",
+            f"наполнение скелета не удалось: исчерпан лимит вызовов визита "
+            f"(M1, {call_limit} из {MAX_ATTEMPTS}{visit_limit_note(call_limit)}): "
+            f"последняя ошибка: {error_text}",
             kind=GenerateFailKind.GENERATION,
             llm_calls=calls,
             clarifying_question=_FAIL_CLARIFY_QUESTION,

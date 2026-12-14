@@ -44,3 +44,21 @@ def attempts_within_cap(llm_cap: int | None, used_calls: int) -> int:
     одна попытка сохраняется (не нулевой лимит).
     """
     return MAX_ATTEMPTS if llm_cap is None else max(1, llm_cap - used_calls)
+
+
+def clamp_visit_limit(max_llm_calls: int) -> int:
+    """Лимит вызовов визита в границах M1: не меньше 1, не больше ``MAX_ATTEMPTS``.
+
+    Общий кламп пяти сервисов (D-046): значение приходит уже остатком капа, но
+    прямой вызов сервиса в тестах/код-контуре не должен обойти M1-потолок.
+    """
+    return max(1, min(MAX_ATTEMPTS, max_llm_calls))
+
+
+def visit_limit_note(call_limit: int) -> str:
+    """Причина среза лимита визита для честного текста исчерпания M1 (D-046).
+
+    Пусто при штатном M1-лимите: «3 из 3» — модель не справилась; меньше —
+    визит вошёл на исходе глобального капа, это и должно быть названо в трейсе.
+    """
+    return "" if call_limit == MAX_ATTEMPTS else " — остаток глобального капа, D-046"

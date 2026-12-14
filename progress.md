@@ -9,7 +9,7 @@
 **Last Updated:** 2026-12-14
 **Session ID:** … → S31 ✅ → S32 ✅ → S33 (Task 4 поглощён S99039) → … → S39 ✅ → S99039 ✅ (закрыта 2026-12-14: доводки ДЗ-05 по внешнему ревью — D-042 терминал уточнений после 2 раундов, D-043 кап 10 + адаптивный лимит вызовов визита, D-044 rewritten_question → plan_joins; 6 живых прогонов, make check 1058 passed) → **S99040 ✅ (закрыта 2026-12-14: BL-99055/D-046 — остаток капа во всех пяти многопопыточных узлах, инвариант «факт ≤ кап»; make check 1064 passed)**
 **Active Feature:** — (сессия без фич; states не меняются)
-**Last commit:** ветка `harness/v3-port-v4` — 18e6e72 (fix FSM), 05918db (канон D-042–D-044), 1329b59 (артефакты hw-05) + коммит закрытия; далее по плану — оставшиеся задачи S33 (A3/A4/A5/A7), S34–S36
+**Last commit:** ветка `harness/v3-port-v4` — 21e3a99 (беклоги с 99, D-045), **6869a15 (S99040: BL-99055/D-046 — остаток капа во всех многопопыточных узлах)** + коммит закрытия; далее по плану — оставшиеся задачи S33 (A3/A4/A5/A7), S34–S36
 
 ## Status
 
@@ -136,7 +136,7 @@
 
 <!-- Доказательства: каждая галочка — команда и её вывод, а не «вроде работает». -->
 
-- [x] **S99040:** `make check` → ruff OK, lint-imports 10 kept/0 broken, **1064 passed** (unit: 5 узлов × инвариант «факт = кап», wiring пяти фабрик; +6 к baseline), self-tests 29; `bash scripts/archive.sh` → BL-99055 в `backlog/archive/`; `grep -rn "только входной гвард|эти два узла" docs/ hw-05/ src/` → пусто.
+- [x] **S99040:** `make check` → ruff OK, lint-imports 10 kept/0 broken, **1064 passed** (unit: 5 узлов × инвариант «факт = кап», wiring пяти фабрик; +6 к baseline), self-tests 29; `bash scripts/archive.sh` → BL-99055 в `backlog/archive/`; `grep -rniE "только входн(ой|ым) гвард|эти два узла" docs/ hw-05/ src/` → пусто (форма «только входным гвардом» ловится).
 - [x] Audit harness: `bash scripts/audit-harness.sh .` → CRITICAL 7/7, Total 66/73
 - [x] Validate harness: `node scripts/validate-harness.mjs .` → Overall: 100/100
 - [x] Аудит реализуемости план-сессий (FIX-004): python-скрипт по feature_list.json + sessions.md — до правок: «S13 (V1) зависит от S12 (V6)», «S09 (V3) зависит от S08 (V4)» — блокировки порядка ДЗ; после правок: «features: 19 | ацикличность: OK | deps из более поздней вехи: OK | таблица сессий vs deps фич: OK»

@@ -60,6 +60,8 @@ from text_to_sql_agent.application.services.m1_policy import (
     ESCALATION_RESERVE_ROUBLES,
     MAX_ATTEMPTS,
     ROLE_UP,
+    clamp_visit_limit,
+    visit_limit_note,
 )
 from text_to_sql_agent.domain.entities import RunContext
 from text_to_sql_agent.domain.join_plan import (
@@ -491,7 +493,7 @@ class PlanJoinsService:
         last_output: str | None = None
         role: Role = _RANKING_ROLE_START
         calls = 0
-        call_limit = max(1, min(MAX_ATTEMPTS, max_llm_calls))
+        call_limit = clamp_visit_limit(max_llm_calls)
         for attempt in range(1, call_limit + 1):
             if attempt == ESCALATION_ATTEMPT:
                 if (
@@ -526,11 +528,10 @@ class PlanJoinsService:
             return None, ranking, calls
         # Срез остатком капа называем явно (D-046): «N из 3» — факт лимита визита,
         # а не «модель не справилась»
-        limit_note = "" if call_limit == MAX_ATTEMPTS else " — остаток глобального капа, D-046"
         return (
             self._fail(
                 f"ранжирование не удалось: исчерпан лимит вызовов визита "
-                f"(M1, {call_limit} из {MAX_ATTEMPTS}{limit_note}): "
+                f"(M1, {call_limit} из {MAX_ATTEMPTS}{visit_limit_note(call_limit)}): "
                 f"последняя ошибка: {error_text}",
                 llm_calls=calls,
             ),

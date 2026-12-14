@@ -33,7 +33,11 @@ from text_to_sql_agent.application.ports.llm_provider import (
     LLMResponse,
     Role,
 )
-from text_to_sql_agent.application.services.m1_policy import MAX_ATTEMPTS
+from text_to_sql_agent.application.services.m1_policy import (
+    MAX_ATTEMPTS,
+    clamp_visit_limit,
+    visit_limit_note,
+)
 
 # --- Тул structured output (ADR-008 слой 2) ---
 
@@ -194,7 +198,7 @@ class InterpretService:
         """
         calls = 0
         error_text: str | None = None
-        call_limit = max(1, min(MAX_ATTEMPTS, max_llm_calls))
+        call_limit = clamp_visit_limit(max_llm_calls)
         for _attempt in range(1, call_limit + 1):
             try:
                 response = self._llm.complete(
@@ -241,7 +245,11 @@ class InterpretService:
             )
         return InterpretResult(
             outcome=InterpretOutcome.INCOMPLETE,
-            error=f"объяснение не удалось (M1): последняя ошибка: {error_text}",
+            error=(
+                "объяснение не удалось: исчерпан лимит вызовов визита "
+                f"(M1, {call_limit} из {MAX_ATTEMPTS}{visit_limit_note(call_limit)}): "
+                f"последняя ошибка: {error_text}"
+            ),
             llm_calls=calls,
         )
 

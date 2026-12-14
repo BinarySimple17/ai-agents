@@ -41,6 +41,8 @@ from text_to_sql_agent.application.services.m1_policy import (
     ESCALATION_RESERVE_ROUBLES,
     MAX_ATTEMPTS,
     ROLE_UP,
+    clamp_visit_limit,
+    visit_limit_note,
 )
 
 # --- Классы разбора (домен диагностики; имя SQLFailureClass сохраняется) ---
@@ -253,7 +255,7 @@ class DiagnoseService:
         role: Role = _DIAG_ROLE_START
         error_text: str | None = error_message
         calls = 0
-        call_limit = max(1, min(MAX_ATTEMPTS, max_llm_calls))
+        call_limit = clamp_visit_limit(max_llm_calls)
         for attempt in range(1, call_limit + 1):
             if attempt == ESCALATION_ATTEMPT and role != ROLE_UP[role]:
                 if (
@@ -299,11 +301,10 @@ class DiagnoseService:
                 llm_calls=calls,
             )
         # Срез остатком капа называем явно (D-046): «N из 3» — факт лимита визита
-        limit_note = "" if call_limit == MAX_ATTEMPTS else " — остаток глобального капа, D-046"
         return DiagnoseResult(
             error=(
                 "разбор не удался: исчерпан лимит вызовов визита "
-                f"(M1, {call_limit} из {MAX_ATTEMPTS}{limit_note}): "
+                f"(M1, {call_limit} из {MAX_ATTEMPTS}{visit_limit_note(call_limit)}): "
                 f"последняя ошибка: {error_text}"
             ),
             llm_calls=calls,

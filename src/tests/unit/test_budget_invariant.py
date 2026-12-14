@@ -167,7 +167,8 @@ def _clarify_case() -> tuple[Callable[..., Any], Any, dict[str, Any]]:
     state = {
         "question": "Сколько позиций в каждом заказе?",
         "user_id": "u_analyst",
-        "budget_used": {"llm_calls": 1, "rub": 0.0},
+        # Остаток 1 < MAX_ATTEMPTS: тест ловит и потерю llm_cap, и потерю передачи
+        "budget_used": {"llm_calls": CAP - 1, "rub": 0.0},
     }
     return node, service, state
 
@@ -189,7 +190,8 @@ def _diagnose_case() -> tuple[Callable[..., Any], Any, dict[str, Any]]:
     state = {
         "user_id": "u_analyst",
         "error": {"class": "syntax", "message": "битый SQL"},
-        "budget_used": {"llm_calls": 1, "rub": 0.0},
+        # Остаток 1 < MAX_ATTEMPTS (см. _clarify_case) — срез обязан быть виден
+        "budget_used": {"llm_calls": CAP - 1, "rub": 0.0},
     }
     return node, service, state
 
@@ -239,3 +241,6 @@ def test_interpret_service_honors_call_limit() -> None:
     assert llm.calls == 1
     assert result.outcome is InterpretOutcome.INCOMPLETE
     assert result.llm_calls == 1
+    # D-046: срез лимита визита называет фактическое число и причину
+    assert "1 из 3" in (result.error or "")
+    assert "остаток глобального капа" in (result.error or "")
