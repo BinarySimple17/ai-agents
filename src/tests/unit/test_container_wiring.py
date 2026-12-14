@@ -9,9 +9,11 @@ build_container строит реальные компоненты, но ни о
 import pytest
 from pydantic import SecretStr
 
+from text_to_sql_agent.application.ports.reranker import Reranker
 from text_to_sql_agent.application.ports.vector_store import DocKind, KnowledgeDocument
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.config.settings import Settings
+from text_to_sql_agent.infrastructure.rerank.noop import NoopReranker
 
 _DOC = KnowledgeDocument(doc_kind=DocKind.DDL, content="x", model_version="m", source_ref="s")
 _VEC = [0.01] * 1024
@@ -62,3 +64,28 @@ def test_knowledge_writer_container_has_write_dsn(tmp_path) -> None:
         container.vector_store._write_dsn  # noqa: SLF001 — инвариант ruling W1
         == settings.postgres_dsn.get_secret_value()
     )
+
+
+def test_plan_joins_budget_shlew_wired_to_adapter(tmp_path) -> None:
+    # Шов бюджета узла plan_joins (ruling Q7 ARCH-GATE S09): остаток =
+    # кап запроса − резидентный аккумулятор адаптера; на сборке аккумулятор 0
+    container = build_container(_settings(tmp_path))
+    assert type(container.plan_joins_service).__name__ == "PlanJoinsService"
+    assert container.plan_joins_service._budget_remaining_roubles is not None  # noqa: SLF001
+    assert container.plan_joins_service._budget_remaining_roubles() == pytest.approx(2.0)  # noqa: SLF001
+    assert container.edge_proposal_store is not None  # очередь заявок собрана (миграция 0009)
+
+
+def test_build_container_respects_rrf_alpha_dense(tmp_path) -> None:
+    # I3 ревью S26: измерительный контур (bench dense-only α=1.0) собирается
+    # ТОЛЬКО через build_container — сборка адаптера вне composition запрещена
+    container = build_container(_settings(tmp_path), rrf_alpha_dense=1.0)
+    assert container.vector_store._rrf_alpha_dense == 1.0  # noqa: SLF001 — инвариант сборки
+
+
+def test_build_container_wires_noop_reranker(tmp_path) -> None:
+    # S99104: заглушка реранкера собирается в composition, поведение — no-op;
+    # порт реализован структурно (runtime_checkable)
+    container = build_container(_settings(tmp_path))
+    assert isinstance(container.reranker, NoopReranker)
+    assert isinstance(container.reranker, Reranker)

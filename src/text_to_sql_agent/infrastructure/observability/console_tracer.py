@@ -24,6 +24,7 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_AGENT_DEGRADE,
     EVENT_AGENT_EMPTY_RETRY,
     EVENT_AGENT_OBSERVATION,
+    EVENT_AGENT_PLAN,
     EVENT_AGENT_ROUND,
     EVENT_AGENT_START,
     EVENT_AGENT_TOOL_CALL,
@@ -74,6 +75,12 @@ def _render(trace: Trace) -> str:
         return f"  ! пустой ответ — повтор (осталось {payload.get('left', '?')})"
     if event == EVENT_AGENT_CAP_EXHAUSTED:
         return "  … кап ходов — финальный вызов без тулов"
+    if event == EVENT_AGENT_PLAN:
+        tables = ", ".join(payload.get("tables") or [])
+        return (
+            f"  · план: {payload.get('outcome', '?')} · "
+            f"graph_version={payload.get('graph_version', '?')} · таблицы={tables or '—'}"
+        )
     if event == EVENT_AGENT_DEGRADE:
         return f"✗ деградация: {_one_line(payload.get('reason', ''), _MESSAGE_MAX_CHARS)}"
     if event == EVENT_AGENT_ANSWER:

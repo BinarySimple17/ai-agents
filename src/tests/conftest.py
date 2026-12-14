@@ -69,5 +69,5 @@ def neo4j_available() -> bool:
     uri = os.getenv("NEO4J_URI", "bolt://127.0.0.1:7687")
     port = int(uri.rsplit(":", 1)[1]) if ":" in uri else 7687
     if not _reachable("127.0.0.1", port):
-        pytest.skip(f"Neo4j недоступен на {uri} — сервис не входит в compose (feat-007)")
+        pytest.skip(f"Neo4j недоступен на {uri} — поднимите инфраструктуру: make infra-up")
     return True

@@ -8,15 +8,20 @@
 from dataclasses import dataclass
 
 from text_to_sql_agent.application.ports.llm_provider import LLMProvider
+from text_to_sql_agent.application.ports.reranker import Reranker
 from text_to_sql_agent.application.ports.tracer import Tracer
+from text_to_sql_agent.application.services.plan_joins_service import PlanJoinsService
 from text_to_sql_agent.application.services.run_sql_tool import RunSqlTool
 from text_to_sql_agent.config.settings import Settings, load_settings
+from text_to_sql_agent.infrastructure.graph.neo4j_graph_store import Neo4jGraphStore
 from text_to_sql_agent.infrastructure.llm.openai_provider import OpenAIProvider
 from text_to_sql_agent.infrastructure.memory.pgvector_store import PgVectorStore
 from text_to_sql_agent.infrastructure.observability.composite_tracer import TeeTracer
 from text_to_sql_agent.infrastructure.observability.console_tracer import ConsoleTracer
 from text_to_sql_agent.infrastructure.observability.jsonl_tracer import JsonlTracer
+from text_to_sql_agent.infrastructure.persistence.edge_proposal_store import PgEdgeProposalStore
 from text_to_sql_agent.infrastructure.persistence.postgres_executor import PostgresExecutor
+from text_to_sql_agent.infrastructure.rerank.noop import NoopReranker
 
 
 @dataclass(slots=True)
@@ -29,6 +34,12 @@ class Container:
     executor: PostgresExecutor
     run_sql_tool: RunSqlTool
     vector_store: PgVectorStore
+    # Reranker (S99104): заглушка NoopReranker — порядок поиска сохраняется;
+    # реальный адаптер включается заменой реализации в этой сборке
+    reranker: Reranker
+    graph_store: Neo4jGraphStore
+    edge_proposal_store: PgEdgeProposalStore
+    plan_joins_service: PlanJoinsService
 
 
 def build_container(
@@ -36,6 +47,7 @@ def build_container(
     *,
     console_trace: bool = False,
     knowledge_writer: bool = False,
+    rrf_alpha_dense: float | None = None,
 ) -> Container:
     """Дефолтная сборка; `settings=None` → fail-fast чтение окружения.
 
@@ -52,12 +64,53 @@ def build_container(
     # Канал SQL — строго AGENT_RO_DSN (security §2.1); сервисный POSTGRES_DSN — не здесь.
     executor = PostgresExecutor(settings.agent_ro_dsn.get_secret_value())
     run_sql_tool = RunSqlTool(executor)
-    # Векторная память (S06): поиск — agent_planner (c4-l2 v1.8 «пул agent_planner:
+    # Векторная память (S06/S26): поиск — agent_planner (c4-l2 v1.8 «пул agent_planner:
     # retrieval»); write_dsn (сервисный) — только офлайн-индексация
     # make index-knowledge; runtime-роли в память знаний не пишут (ruling W1).
+    # expected_model_version (BL-009 M3): смена эмбеддера до пересборки — строки
+    # чужого векторного пространства не смешиваются с текущим (Task 5 S26).
+    # rrf_alpha_dense — вес dense-ноги RRF: None = канон D-026 (0.9); явное
+    # значение — для измерительных контуров (bench: α=1.0 = pure dense, I3 ревью —
+    # адаптер собирается ТОЛЬКО здесь, не в apps)
+    vector_store_kwargs = (
+        {}
+        if rrf_alpha_dense is None
+        else {
+            "rrf_alpha_dense": rrf_alpha_dense,
+        }
+    )
     vector_store = PgVectorStore(
         settings.agent_planner_dsn,
         write_dsn=settings.postgres_dsn.get_secret_value() if knowledge_writer else None,
+        expected_model_version=settings.embedding_model,
+        **vector_store_kwargs,
+    )
+    # Реранкер (S99104): заглушка сохраняет порядок; реальный адаптер — отдельное
+    # решение владельца (внешний вызов только через LLM-шлюз, бюджет ADR-007)
+    reranker: Reranker = NoopReranker()
+    # Графовая память (S07): Neo4j — только топология, реестр/семантика — PG.
+    # Чтение реестра — agent_planner (BL-003 п.3: GRANT SELECT на вьюху active
+    # из миграции 0002; registry_writer без SELECT не трогается, роль синка
+    # не вводится — наименьшие привилегии, один read-путь с рантаймом).
+    graph_store = Neo4jGraphStore(
+        settings.neo4j_uri,
+        settings.neo4j_user,
+        settings.neo4j_password.get_secret_value(),
+        planner_dsn=settings.agent_planner_dsn,
+    )
+    # Очередь заявок (S09 Task 4): запись — INSERT-only под agent_planner
+    # (миграция 0009, ruling Q1 ARCH-GATE S09); append-only через отсутствие
+    # UPDATE/DELETE/SELECT-грантов.
+    edge_proposal_store = PgEdgeProposalStore(settings.agent_planner_dsn)
+    # Узел plan_joins (S09): retrieval + граф + ранжирование. Шов бюджета
+    # (ruling Q7): остаток = кап запроса − резидентный аккумулятор адаптера;
+    # FSM (V4) заменит на порт BudgetGuard.
+    plan_joins_service = PlanJoinsService(
+        llm=llm,
+        vector_store=vector_store,
+        graph_store=graph_store,
+        edge_proposals=edge_proposal_store,
+        budget_remaining_roubles=lambda: settings.budget_per_request_rub - llm.budget_used_rub,
     )
     return Container(
         settings=settings,
@@ -66,4 +119,8 @@ def build_container(
         executor=executor,
         run_sql_tool=run_sql_tool,
         vector_store=vector_store,
+        reranker=reranker,
+        graph_store=graph_store,
+        edge_proposal_store=edge_proposal_store,
+        plan_joins_service=plan_joins_service,
     )

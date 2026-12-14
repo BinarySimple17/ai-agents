@@ -21,14 +21,18 @@ import openai
 import pytest
 
 from apps import cli as cli_module
+from apps._permissions import PermissionReadError
 from apps.cli import (
     AGENT_SYSTEM_PROMPT,
     DEGRADED_ANSWER,
     EMPTY_RESPONSE_RETRIES,
+    GLOSSARY_TOP_K,
     LLM_DEGRADED_TEMPLATE,
     MAX_TOOL_CALLS,
-    RETRIEVAL_TOP_K,
+    RETRIEVAL_CONTEXT_MAX_CHARS,
+    RETRIEVAL_NO_DDL_NOTE,
     RETRIEVAL_UNAVAILABLE_NOTE,
+    UNCONFIRMED_ANSWER_NOTE,
     run_agent_flow,
 )
 from tests.unit.fakes import UNIT_CTX, RecordingTracer
@@ -47,10 +51,21 @@ from text_to_sql_agent.application.ports.sql_executor import (
     SQLExecutionError,
     SQLFailureClass,
 )
-from text_to_sql_agent.application.ports.vector_store import VectorStoreError
+from text_to_sql_agent.application.ports.tracer import EVENT_AGENT_DEGRADE, EVENT_AGENT_PLAN
+from text_to_sql_agent.application.ports.vector_store import (
+    DocKind,
+    KnowledgeDocument,
+    VectorStoreError,
+)
+from text_to_sql_agent.application.services.plan_joins_service import (
+    PlanJoinsResult,
+    PlanOutcome,
+)
 from text_to_sql_agent.application.services.run_sql_tool import TOOL_NAME
+from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
 from text_to_sql_agent.infrastructure.llm.openai_provider import OpenAIProvider
 from text_to_sql_agent.infrastructure.observability.console_tracer import ConsoleTracer
+from text_to_sql_agent.infrastructure.rerank.noop import NoopReranker
 
 _QUERY_VECTOR = [0.1] * 1024
 
@@ -86,18 +101,63 @@ class FakeAgentLLM:
 
 
 class FakeStore:
-    """Двойник VectorStore: выдаёт документы или ошибку, запоминает вызовы поиска."""
+    """Двойник VectorStore: роли по видам, kind-fetch DDL, ошибки, учёт вызовов.
 
-    def __init__(self, docs: list[Any] | None = None, error: Exception | None = None) -> None:
+    Ролевая сборка (S99104) ходит тремя `search(doc_kinds=...)` и одним
+    `get_by_kind(DDL)`. DDL по умолчанию есть (реальный пользователь с правами
+    видит схему) — сценарий «схемы нет» передаёт `ddl_docs=[]`.
+    """
+
+    def __init__(
+        self,
+        docs: list[Any] | None = None,
+        error: Exception | None = None,
+        *,
+        ddl_docs: list[Any] | None = None,
+        ddl_error: Exception | None = None,
+    ) -> None:
         self._docs = docs or []
         self._error = error
+        self._ddl_error = ddl_error
+        if ddl_docs is not None:
+            self._ddl_docs = ddl_docs
+        else:
+            found_ddl = [doc for doc in self._docs if doc.doc_kind is DocKind.DDL]
+            self._ddl_docs = found_ddl or [_doc("[таблица: orders] DDL", "ddl:orders")]
         self.calls: list[dict[str, Any]] = []
+        self.kind_fetch_calls: list[DocKind] = []
 
-    def search(self, query_embedding: list[float], *, ctx: Any, top_k: int) -> list[Any]:
-        self.calls.append({"ctx": ctx, "top_k": top_k, "vector": query_embedding})
+    def search(
+        self,
+        query: str,
+        query_embedding: list[float],
+        *,
+        ctx: Any,
+        top_k: int,
+        doc_kinds: Any = None,
+    ) -> list[Any]:
+        # Сигнатура гибрида S26 + kind-фильтр ролей S99104
+        self.calls.append(
+            {
+                "ctx": ctx,
+                "top_k": top_k,
+                "vector": query_embedding,
+                "query": query,
+                "doc_kinds": doc_kinds,
+            }
+        )
         if self._error is not None:
             raise self._error
-        return self._docs
+        docs = self._docs
+        if doc_kinds is not None:
+            docs = [doc for doc in docs if doc.doc_kind in set(doc_kinds)]
+        return docs[:top_k]
+
+    def get_by_kind(self, doc_kind: DocKind, *, ctx: Any) -> list[Any]:
+        self.kind_fetch_calls.append(doc_kind)
+        if self._ddl_error is not None:
+            raise self._ddl_error
+        return [doc for doc in self._ddl_docs if doc.doc_kind is doc_kind]
 
 
 class FakeTool:
@@ -142,6 +202,85 @@ def _text_turn(text: str = "5 клиентов") -> list[Any]:
     return [StreamChunk(text_delta=text), StreamFinal(model="fake", finish_reason="stop")]
 
 
+def _join_plan() -> JoinPlan:
+    """План демо-вопроса: customers ↔ orders ↔ campaigns (S99105)."""
+    return JoinPlan(
+        tables=["customers", "orders", "campaigns"],
+        edges=[
+            JoinPlanEdge(
+                rel_id="e_customers_orders",
+                from_table="customers",
+                to_table="orders",
+                from_columns=("customer_id",),
+                to_columns=("customer_id",),
+                join_type="inner",
+            ),
+            JoinPlanEdge(
+                rel_id="e_campaigns_orders",
+                from_table="orders",
+                to_table="campaigns",
+                from_columns=("campaign_id",),
+                to_columns=("campaign_id",),
+                join_type="inner",
+            ),
+        ],
+        graph_version=91,
+        assumptions=["LEFT JOIN по e_campaigns_orders сохраняет заказы без кампании"],
+    )
+
+
+def _context_doc(
+    kind: DocKind,
+    content: str,
+    ref: str,
+    *,
+    table: str | None = None,
+    referenced: list[str] | None = None,
+) -> KnowledgeDocument:
+    """Документ контекста нужного вида (DDL/связь/глоссарий/шум) для сборки блока."""
+    return KnowledgeDocument(
+        doc_kind=kind,
+        table_name=table,
+        # Якорь обязан быть объявлен в referenced_tables (иначе документ «публичный»)
+        referenced_tables=referenced or ([table] if table else []),
+        content=content,
+        model_version="test-embedder",
+        source_ref=ref,
+    )
+
+
+class FakePlanService:
+    """Двойник PlanJoinsService: план/вердикт/ошибка, вызовы с правами."""
+
+    def __init__(
+        self,
+        result: PlanJoinsResult | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self._result = result
+        self._error = error
+        self.calls: list[dict[str, Any]] = []
+
+    def plan(
+        self, question: str, *, ctx: Any, permissions: dict[str, list[str]]
+    ) -> PlanJoinsResult:
+        self.calls.append({"question": question, "ctx": ctx, "permissions": permissions})
+        if self._error is not None:
+            raise self._error
+        assert self._result is not None
+        return self._result
+
+
+class FlakyTool(FakeTool):
+    """Двойник RunSqlTool: первый вызов успешен, последующие — ошибка SQL (F14)."""
+
+    def run(self, arguments: dict[str, Any], *, ctx: Any) -> QueryResult:
+        self.calls.append({"arguments": arguments, "ctx": ctx})
+        if len(self.calls) == 1:
+            return self._result
+        raise SQLExecutionError("column ca.type does not exist", SQLFailureClass.SYNTAX)
+
+
 def test_agent_flow_happy_path_streams_answer_with_real_number() -> None:
     docs = [_doc("[таблица: orders] DDL", "ddl:orders")]
     llm = FakeAgentLLM([_tool_turn(), _text_turn("Ответ: 5 клиентов")])
@@ -157,10 +296,18 @@ def test_agent_flow_happy_path_streams_answer_with_real_number() -> None:
     )
     assert answer == "Ответ: 5 клиентов"
     assert printed == ["Ответ: 5 клиентов", "\n"]  # дельты по мере генерации + \n
-    # Retrieval: вопрос → эмбеддер, вектор + ctx + top_k → поиск с фильтром прав
+    # Retrieval (S99104): три ролевых kind-поиска + один kind-fetch DDL; первый
+    # поиск — глоссарий, вектор и ctx прогона, фильтр вида в порту
     assert store.calls[0]["ctx"] == UNIT_CTX
-    assert store.calls[0]["top_k"] == RETRIEVAL_TOP_K
+    assert store.calls[0]["top_k"] == GLOSSARY_TOP_K
+    assert store.calls[0]["doc_kinds"] == [DocKind.GLOSSARY]
     assert store.calls[0]["vector"] == _QUERY_VECTOR
+    assert {call["doc_kinds"][0] for call in store.calls} == {
+        DocKind.GLOSSARY,
+        DocKind.RELATIONSHIP,
+        DocKind.FEW_SHOT,
+    }
+    assert store.kind_fetch_calls == [DocKind.DDL]
     # Тул исполнен с ctx прогона; история второго хода — ТОЧНАЯ OpenAI-
     # последовательность (I2 ревью S25: any()-ассерты пропускали бы перепутанный
     # порядок сообщений, битый tool_call_id и потерю observation)
@@ -465,7 +612,9 @@ def test_agent_flow_gateway_down_at_first_turn_degrades_valid_outcome() -> None:
 
 def test_agent_flow_observation_error_is_data_not_crash() -> None:
     # Ошибка исполнения SQL — Observation-ошибка в истории (паритет S13), не
-    # traceback: цикл продолжается, модель отвечает после ошибки
+    # traceback: цикл продолжается, модель отвечает после ошибки. Но успешных
+    # запросов нет — текст не ответ из данных (S99103 F14): buffered-исход —
+    # предупреждение вместо текста, agent.answer не эмитится
     tool = FakeTool(
         error=SQLExecutionError("БД отклонила запрос (timeout)", SQLFailureClass.TIMEOUT)
     )
@@ -474,13 +623,260 @@ def test_agent_flow_observation_error_is_data_not_crash() -> None:
     answer = run_agent_flow(
         "вопрос", llm=llm, tool=tool, vector_store=FakeStore(), ctx=UNIT_CTX, tracer=tracer
     )
-    assert answer == "Не удалось получить данные"
+    assert answer == UNCONFIRMED_ANSWER_NOTE
     obs = next(e for e in tracer.events if e.event == "agent.observation")
     assert obs.payload["ok"] is False
     assert obs.payload["error_class"] == "timeout"
+    assert not any(e.event == "agent.answer" for e in tracer.events)
+    degrade = next(e for e in tracer.events if e.event == "agent.degrade")
+    assert "не подтверждён данными" in degrade.payload["reason"]
     second = llm.calls[1]["messages"]
     tool_message = next(m for m in second if m["role"] == "tool")
     assert "ОШИБКА" in tool_message["content"]  # модель видит ошибку как данные
+
+
+def test_agent_flow_fabricated_answer_after_failed_sql_not_accepted() -> None:
+    # Регресс S99103 F14 (флагманский вопрос ДЗ-03): модель написала
+    # несуществующую колонку (ca.type), получила ошибку БД и выдала выдуманные
+    # числа. До правки этот текст уходил как agent.answer («✓ ответ») — теперь
+    # стрим не отзывает напечатанное, но исход помечается деградацией, а числа
+    # сопровождаются предупреждением «не подтверждён данными»
+    tool = FakeTool(
+        error=SQLExecutionError("column ca.type does not exist", SQLFailureClass.SYNTAX)
+    )
+    llm = FakeAgentLLM([_tool_turn(), _text_turn("Итого 12 345 клиентов из 2886 компаний")])
+    printed: list[str] = []
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "Клиенты из Германии, пришедшие из рекламных кампаний",
+        llm=llm,
+        tool=tool,
+        vector_store=FakeStore(),
+        ctx=UNIT_CTX,
+        tracer=tracer,
+        printer=printed.append,
+    )
+    assert answer == "Итого 12 345 клиентов из 2886 компаний\n" + UNCONFIRMED_ANSWER_NOTE
+    # Экран: текст уже напечатан дельтами, предупреждение — следом (стрим не отзывает)
+    assert printed == [
+        "Итого 12 345 клиентов из 2886 компаний",
+        "\n",
+        UNCONFIRMED_ANSWER_NOTE,
+        "\n",
+    ]
+    assert not any(e.event == "agent.answer" for e in tracer.events)  # не ответ
+    degrade = next(e for e in tracer.events if e.event == "agent.degrade")
+    assert "не подтверждён данными" in degrade.payload["reason"]
+
+
+def test_agent_flow_answer_after_successful_query_accepted_despite_later_error() -> None:
+    # Данные в прогоне есть: первый запрос успешен, уточняющий упал — текст
+    # опирается на Observation, это ответ (гвард бьёт только при нуле успешных)
+    llm = FakeAgentLLM(
+        [_tool_turn(), _tool_turn("SELECT channel FROM campaigns"), _text_turn("Ответ: 5 клиентов")]
+    )
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "вопрос",
+        llm=llm,
+        tool=FlakyTool(),
+        vector_store=FakeStore(),
+        ctx=UNIT_CTX,
+        tracer=tracer,
+    )
+    assert answer == "Ответ: 5 клиентов"
+    assert any(e.event == "agent.answer" for e in tracer.events)
+    assert not any(e.event == "agent.degrade" for e in tracer.events)
+
+
+def test_agent_flow_cap_exhausted_final_after_failed_sql_not_accepted() -> None:
+    # Финал после капа получает тот же гвард: текст без данных — деградация
+    tool = FakeTool(
+        error=SQLExecutionError("column ca.type does not exist", SQLFailureClass.SYNTAX)
+    )
+    llm = FakeAgentLLM([_tool_turn(), _text_turn("Выручка: 259 898")])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "вопрос",
+        llm=llm,
+        tool=tool,
+        vector_store=FakeStore(),
+        ctx=UNIT_CTX,
+        max_tool_calls=1,
+        tracer=tracer,
+    )
+    assert answer == UNCONFIRMED_ANSWER_NOTE  # buffered: выдуманный текст не «ответ»
+    assert not any(e.event == "agent.answer" for e in tracer.events)
+
+
+def test_agent_flow_role_context_includes_all_ddl_without_extra_lookup() -> None:
+    # F14 заменён kind-fetch (S99104): DDL — детерминированная выборка по правам,
+    # а не точный поиск по имени таблицы. Ребро и DDL сосуществуют в контексте,
+    # лишних round-trip'ов на «[таблица: …] DDL» больше нет.
+    rel = _context_doc(
+        DocKind.RELATIONSHIP,
+        "[связь: campaigns → orders] join_type=inner",
+        "rel:e_campaigns_orders",
+        referenced=["campaigns", "orders"],
+    )
+    ddl_orders = _context_doc(
+        DocKind.DDL, "[таблица: orders] DDL: ... status, total", "ddl:orders", table="orders"
+    )
+    ddl_campaigns = _context_doc(
+        DocKind.DDL,
+        "[таблица: campaigns] DDL: ... channel, started_at",
+        "ddl:campaigns",
+        table="campaigns",
+    )
+    store = FakeStore([rel, ddl_orders, ddl_campaigns])
+    llm = FakeAgentLLM([_tool_turn(), _text_turn("8 клиентов")])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "Клиенты из Германии, пришедшие из рекламных кампаний",
+        llm=llm,
+        tool=FakeTool(),
+        vector_store=store,
+        ctx=UNIT_CTX,
+        tracer=tracer,
+    )
+    assert answer == "8 клиентов"
+    system = llm.calls[0]["messages"][0]["content"]
+    assert "[таблица: campaigns] DDL" in system  # схема полна по правам
+    assert system.count("[таблица: orders] DDL") == 1  # дедуп: один раз
+    # Три ролевых поиска + один kind-fetch DDL; точных запросов нет
+    assert len(store.calls) == 3
+    assert all(not call["query"].startswith("[таблица:") for call in store.calls)
+    assert store.kind_fetch_calls == [DocKind.DDL]
+    retrieve = next(e for e in tracer.events if e.event == "agent.retrieve")
+    assert retrieve.payload["ddl"] == ["ddl:orders", "ddl:campaigns"]
+    assert retrieve.payload["docs"] == 3  # связь + 2 DDL
+    # Схема — после знаний вопроса, до примеров (порядок ролей)
+    assert system.index("[связь: campaigns") < system.index("[таблица: campaigns] DDL")
+
+
+def test_agent_flow_noise_never_participates_in_role_context() -> None:
+    # Шум объявляет таблицы, которые упоминает (ruling N2 S26), но ролевые
+    # kind-поиски его не видят: в контекст попадают только роли + DDL по правам
+    noise = _context_doc(
+        DocKind.NOISE, "[шум: отчёт] bonuses, salary", "noise:0001", referenced=["bonuses"]
+    )
+    store = FakeStore([noise])
+    llm = FakeAgentLLM([_text_turn("Ответ")])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "вопрос",
+        llm=llm,
+        tool=FakeTool(),
+        vector_store=store,
+        ctx=UNIT_CTX,
+        tracer=tracer,
+    )
+    assert answer == "Ответ"
+    assert "шум: отчёт" not in llm.calls[0]["messages"][0]["content"]
+    assert len(store.calls) == 3  # только ролевые поиски, шум отфильтрован
+    retrieve = next(e for e in tracer.events if e.event == "agent.retrieve")
+    assert retrieve.payload["source_refs"] == ["ddl:orders"]  # дефолтная схема фейка
+    assert retrieve.payload["ddl"] == ["ddl:orders"]
+
+
+def test_agent_flow_ddl_fetch_failure_degrades_but_keeps_knowledge() -> None:
+    # Сбой kind-fetch DDL — деградация контекста, не прогона: знания вопроса
+    # остаются, но модели честно сказано, что схемы нет (сценарий F14 не повторяется)
+    rel = _context_doc(
+        DocKind.RELATIONSHIP,
+        "[связь: campaigns → orders] join_type=inner",
+        "rel:e_campaigns_orders",
+        referenced=["campaigns"],
+    )
+    store = FakeStore([rel], ddl_error=VectorStoreError("память недоступна"))
+    llm = FakeAgentLLM([_text_turn("Ответ")])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "вопрос",
+        llm=llm,
+        tool=FakeTool(),
+        vector_store=store,
+        ctx=UNIT_CTX,
+        tracer=tracer,
+    )
+    assert answer == "Ответ"
+    system = llm.calls[0]["messages"][0]["content"]
+    assert "[связь: campaigns" in system  # знания не потеряны
+    assert RETRIEVAL_NO_DDL_NOTE in system
+    degrade = next(e for e in tracer.events if e.event == "agent.degrade")
+    assert "kind-fetch недоступен" in degrade.payload["reason"]
+    assert next(e for e in tracer.events if e.event == "agent.retrieve").payload["ddl"] == []
+
+
+def test_agent_flow_empty_ddl_degrades_without_ddl_note() -> None:
+    # Пустая выборка DDL (нет прав/индекса) — тот же исход: деградация + заметка,
+    # контур отвечает (deny-by-default не превращается в выдуманную схему)
+    store = FakeStore([], ddl_docs=[])
+    llm = FakeAgentLLM([_text_turn("Ответ")])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "вопрос",
+        llm=llm,
+        tool=FakeTool(),
+        vector_store=store,
+        ctx=UNIT_CTX,
+        tracer=tracer,
+    )
+    assert answer == "Ответ"
+    assert RETRIEVAL_NO_DDL_NOTE in llm.calls[0]["messages"][0]["content"]
+    degrade = next(e for e in tracer.events if e.event == "agent.degrade")
+    assert "доступных DDL-документов нет" in degrade.payload["reason"]
+
+
+def test_agent_flow_role_search_failure_degrades_whole_context() -> None:
+    # Сбой ролевого поиска — весь контекст недоступен (прежняя семантика M10):
+    # честная заметка, прогон продолжается, agent.retrieve не эмитится
+    store = FakeStore(error=VectorStoreError("память недоступна"))
+    llm = FakeAgentLLM([_text_turn("Ответ")])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "вопрос",
+        llm=llm,
+        tool=FakeTool(),
+        vector_store=store,
+        ctx=UNIT_CTX,
+        tracer=tracer,
+    )
+    assert answer == "Ответ"
+    assert RETRIEVAL_UNAVAILABLE_NOTE in llm.calls[0]["messages"][0]["content"]
+    degrade = next(e for e in tracer.events if e.event == "agent.degrade")
+    assert "retrieval недоступен" in degrade.payload["reason"]
+    assert not any(e.event == "agent.retrieve" for e in tracer.events)
+
+
+def test_agent_flow_ddl_budget_cut_degrades_schema() -> None:
+    # Схема либо полна, либо помечена: DDL, выброшенный капом, — деградация,
+    # а не молчаливая неполнота (canon-check S99104)
+    glossary = _context_doc(
+        DocKind.GLOSSARY, "[термин: выручка] короткое определение", "glossary:vyruchka"
+    )
+    huge_ddl = _context_doc(
+        DocKind.DDL,
+        "[таблица: orders] DDL: " + "D" * RETRIEVAL_CONTEXT_MAX_CHARS,
+        "ddl:orders",
+        table="orders",
+    )
+    store = FakeStore([glossary, huge_ddl], ddl_docs=[huge_ddl])
+    llm = FakeAgentLLM([_text_turn("Ответ")])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "вопрос",
+        llm=llm,
+        tool=FakeTool(),
+        vector_store=store,
+        ctx=UNIT_CTX,
+        tracer=tracer,
+    )
+    assert answer == "Ответ"
+    assert "[таблица: orders] DDL" not in llm.calls[0]["messages"][0]["content"]
+    assert any(
+        e.event == "agent.degrade" and "DDL не влез" in e.payload["reason"] for e in tracer.events
+    )
 
 
 def test_agent_flow_unknown_tool_name_not_dispatched_silently() -> None:
@@ -592,11 +988,139 @@ def test_agent_flow_http_break_degrades_valid_outcome() -> None:
     assert printed[0] == "часть " and printed[-1] == "\n"
 
 
+def test_agent_flow_injects_join_plan_into_prompt() -> None:
+    """S99105: JoinPlan из графа попадает в системный промпт и trace."""
+    plan_service = FakePlanService(
+        PlanJoinsResult(
+            outcome=PlanOutcome.PLAN,
+            plan=_join_plan(),
+            graph_version=91,
+            candidate_tables=["customers", "orders", "campaigns"],
+            hit_edge_ids=["e_campaigns_orders"],
+        )
+    )
+    llm = FakeAgentLLM([_tool_turn("SELECT count(*) FROM customers"), _text_turn("Ответ: 5")])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "Какая выручка у клиентов из Казахстана в рекламных кампаниях?",
+        llm=llm,
+        tool=FakeTool(),
+        vector_store=FakeStore(),
+        ctx=UNIT_CTX,
+        tracer=tracer,
+        plan_joins_service=plan_service,
+        permissions={"customers": ["*"], "orders": ["*"], "campaigns": ["*"]},
+    )
+    assert answer == "Ответ: 5"
+    system_prompt = llm.calls[0]["messages"][0]["content"]
+    assert "JOIN PLAN" in system_prompt
+    assert "customers(customer_id) = orders(customer_id)" in system_prompt
+    assert "orders(campaign_id) = campaigns(campaign_id)" in system_prompt
+    assert "e_campaigns_orders" in system_prompt
+    # usage_notes/assumptions в промпт не подаются как инструкции (правило сессии)
+    assert "сохраняет заказы без кампании" not in system_prompt
+    assert plan_service.calls[0]["permissions"] == {
+        "customers": ["*"],
+        "orders": ["*"],
+        "campaigns": ["*"],
+    }
+    assert EVENT_AGENT_PLAN in tracer.names()
+    plan_event = next(trace for trace in tracer.events if trace.event == EVENT_AGENT_PLAN)
+    assert plan_event.payload["outcome"] == "plan"
+    assert plan_event.payload["graph_version"] == 91
+    assert plan_event.payload["tables"] == ["customers", "orders", "campaigns"]
+    assert [edge["rel_id"] for edge in plan_event.payload["edges"]] == [
+        "e_customers_orders",
+        "e_campaigns_orders",
+    ]
+
+
+def test_agent_flow_plan_clarify_is_not_degradation() -> None:
+    """CLARIFY — штатный «джойн не нужен»: виден в agent.plan, деградации нет."""
+    plan_service = FakePlanService(
+        PlanJoinsResult(outcome=PlanOutcome.CLARIFY, clarifying_question="уточните")
+    )
+    llm = FakeAgentLLM([_text_turn("Ответ 42")])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "Сколько заказов?",
+        llm=llm,
+        tool=FakeTool(),
+        vector_store=FakeStore(),
+        ctx=UNIT_CTX,
+        tracer=tracer,
+        plan_joins_service=plan_service,
+        permissions={"orders": ["*"]},
+    )
+    assert answer == "Ответ 42"
+    assert "JOIN PLAN" not in llm.calls[0]["messages"][0]["content"]
+    assert EVENT_AGENT_PLAN in tracer.names()
+    plan_event = next(trace for trace in tracer.events if trace.event == EVENT_AGENT_PLAN)
+    assert plan_event.payload["outcome"] == "clarify"
+    assert EVENT_AGENT_DEGRADE not in tracer.names()
+
+
+def test_agent_flow_plan_no_path_falls_back_with_degrade() -> None:
+    """NO_PATH/FAIL: план не в промпте, прогон продолжается retrieval-путём."""
+    plan_service = FakePlanService(PlanJoinsResult(outcome=PlanOutcome.NO_PATH))
+    llm = FakeAgentLLM([_text_turn("Ответ 42")])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "Сколько заказов?",
+        llm=llm,
+        tool=FakeTool(),
+        vector_store=FakeStore(),
+        ctx=UNIT_CTX,
+        tracer=tracer,
+        plan_joins_service=plan_service,
+        permissions={"orders": ["*"]},
+    )
+    assert answer == "Ответ 42"
+    assert "JOIN PLAN" not in llm.calls[0]["messages"][0]["content"]
+    assert EVENT_AGENT_PLAN in tracer.names()
+    assert "agent.degrade" in tracer.names()
+
+
+def test_agent_flow_plan_service_error_falls_back() -> None:
+    """Сбой Neo4j/плана — деградация, а не падение ответа."""
+    plan_service = FakePlanService(error=RuntimeError("neo4j down"))
+    llm = FakeAgentLLM([_text_turn("Ответ 42")])
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "Сколько заказов?",
+        llm=llm,
+        tool=FakeTool(),
+        vector_store=FakeStore(),
+        ctx=UNIT_CTX,
+        tracer=tracer,
+        plan_joins_service=plan_service,
+        permissions={"orders": ["*"]},
+    )
+    assert answer == "Ответ 42"
+    assert "agent.degrade" in tracer.names()
+    assert EVENT_AGENT_PLAN not in tracer.names()
+
+
 # --- wiring main → флоу: --plain и дефолт, чистота stdout (D-022) ---
-def _agent_container(tracer: Any, scripts: list[list[Any]] | None = None) -> SimpleNamespace:
+def _agent_container(
+    tracer: Any,
+    scripts: list[list[Any]] | None = None,
+    *,
+    plan_joins_service: Any = None,
+    planner_dsn: str = "postgresql://planner",
+) -> SimpleNamespace:
     llm = FakeAgentLLM(scripts or [_text_turn("Ответ 42")])
     return SimpleNamespace(
-        llm=llm, run_sql_tool=FakeTool(), vector_store=FakeStore(), tracer=tracer
+        llm=llm,
+        run_sql_tool=FakeTool(),
+        vector_store=FakeStore(),
+        reranker=NoopReranker(),  # S99104: контейнер всегда несёт реранкер
+        tracer=tracer,
+        # S99105: по умолчанию тестовый контейнер без plan_joins — CLI не читает права
+        plan_joins_service=plan_joins_service,
+        settings=SimpleNamespace(agent_planner_dsn=planner_dsn),
+        # S07: графовый драйвер в контейнере — CLI закрывает его в finally
+        graph_store=SimpleNamespace(close=lambda: None),
     )
 
 
@@ -650,3 +1174,68 @@ def test_main_plain_runs_tool_loop_buffered(monkeypatch: pytest.MonkeyPatch, cap
     assert captured.out == "Ответ 5\n"  # буферный путь: print(answer)
     assert len(plain_calls) == 1 and agent_calls == []  # дефолтный флоу не вызывался
     assert plain_calls[0]["tool"] is container.run_sql_tool
+
+
+def test_main_passes_plan_service_and_permissions(monkeypatch: pytest.MonkeyPatch) -> None:
+    # S99105 I3: main читает права и доносит сервис плана + права до run_agent_flow
+    plan_service = FakePlanService(
+        PlanJoinsResult(outcome=PlanOutcome.PLAN, plan=_join_plan(), graph_version=91)
+    )
+    container = _agent_container(
+        RecordingTracer(), plan_joins_service=plan_service, planner_dsn="postgresql://planner"
+    )
+    read_calls: list[tuple[str, str]] = []
+
+    def fake_read(dsn: str, user: str) -> dict[str, list[str]]:
+        read_calls.append((dsn, user))
+        return {"orders": ["*"]}
+
+    agent_calls: list[dict] = []
+    monkeypatch.setattr(cli_module, "read_permissions", fake_read)
+    monkeypatch.setattr(
+        cli_module, "run_agent_flow", lambda *args, **kw: agent_calls.append(kw) or "Ответ 42"
+    )
+    monkeypatch.setattr(cli_module, "build_container", lambda **kw: container)
+    assert cli_module.main(["--quiet", "--user", "u_logist", "Сколько заказов?"]) == 0
+    assert read_calls == [("postgresql://planner", "u_logist")]
+    assert agent_calls[0]["plan_joins_service"] is plan_service
+    assert agent_calls[0]["permissions"] == {"orders": ["*"]}
+
+
+def test_main_without_permissions_flows_with_empty_rights(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    # Сбой чтения прав: план пропускается, прогон продолжается без прав (видимый degrade)
+    container = _agent_container(RecordingTracer(), plan_joins_service=FakePlanService())
+    tracer = container.tracer
+
+    def broken_read(dsn: str, user: str) -> dict[str, list[str]]:
+        raise PermissionReadError("нет подключения")
+
+    agent_calls: list[dict] = []
+    monkeypatch.setattr(cli_module, "read_permissions", broken_read)
+    monkeypatch.setattr(cli_module, "build_container", lambda **kw: container)
+    monkeypatch.setattr(
+        cli_module, "run_agent_flow", lambda *args, **kw: agent_calls.append(kw) or "Ответ 42"
+    )
+    assert cli_module.main(["--quiet", "--user", "cli-dev", "Сколько заказов?"]) == 0
+    assert agent_calls[0]["permissions"] == {}
+    assert EVENT_AGENT_DEGRADE in tracer.names()
+    capsys.readouterr()
+
+
+def test_main_plain_does_not_read_permissions(monkeypatch: pytest.MonkeyPatch) -> None:
+    # --plain — прежний контур ДЗ-02: права и план не нужны, read_permissions не зовётся
+    container = _agent_container(RecordingTracer(), plan_joins_service=FakePlanService())
+
+    def fail_read(dsn: str, user: str) -> dict[str, list[str]]:
+        raise AssertionError("--plain не должен читать права")
+
+    plain_calls: list[dict] = []
+    monkeypatch.setattr(cli_module, "read_permissions", fail_read)
+    monkeypatch.setattr(
+        cli_module, "run_tool_loop", lambda *args, **kw: plain_calls.append(kw) or "Ответ 5"
+    )
+    monkeypatch.setattr(cli_module, "build_container", lambda **kw: container)
+    assert cli_module.main(["--plain", "--quiet", "Сколько заказов?"]) == 0
+    assert len(plain_calls) == 1

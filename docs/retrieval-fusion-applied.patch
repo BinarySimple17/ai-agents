@@ -1,0 +1,200 @@
+diff --git a/src/text_to_sql_agent/infrastructure/memory/pgvector_store.py b/src/text_to_sql_agent/infrastructure/memory/pgvector_store.py
+index 034ed1b..5d0ef5c 100644
+--- a/src/text_to_sql_agent/infrastructure/memory/pgvector_store.py
++++ b/src/text_to_sql_agent/infrastructure/memory/pgvector_store.py
+@@ -8,11 +8,18 @@ DSN (`write_dsn`; тот же уровень доверия, что миграц
+ собирается без write_dsn, writer — явный флаг).
+ 
+ Поиск — гибрид dense+FTS (канон D-026 с дополнениями, BL-007; S26 Task 3):
+-(A) dense — cosine `<=>` по HNSW-индексу; (B) ключевая нога — PostgreSQL FTS,
+-ts_rank по generated-колонке content_tsv (миграция 0010) с GIN, tsquery по
+-нормализованному тексту запроса (plainto_tsquery('russian', …); латинские
+-имена таблиц/колонок совпадают точным термом — ровно слабое место dense,
+-ради которого нога добавлялась). Слияние — взвешенный RRF:
++(A) dense — cosine `<=>` по HNSW-индексу; (B) нога идентификаторов — PostgreSQL
++FTS, ts_rank по generated-колонке content_tsv (миграция 0010) с GIN. tsquery
++строится по нормализованному тексту запроса: если в нём есть латинский токен
++(имя таблицы/колонки — ровно слабое место dense, ради которого нога
++добавлялась), то `(OR латинских лексем) & (OR всех лексем)` — документ обязан
++совпасть хотя бы с одним идентификатором, а русские слова вопроса дают буст
++релевантным кураторским документам. Чисто русский вопрос остаётся на
++plainto-AND: OR для него приносил шум в позиции 2–5 и менял ответы CLI
++(отчёт docs/retrieval-fusion-investigation.md, §11.1). AND-склейка plainto для
++вопросов с идентификатором непригодна: «Что такое unit_price?» требует в
++документе и «так», и «unit», и «price» — на живом корпусе нога возвращала
++0 строк для 10 из 14 вопросов бенча (§3). Слияние — взвешенный RRF:
+ 
+     score = α_dense/(RRF_K + rank_dense) + (1−α_dense)/(RRF_K + rank_fts)
+ 
+@@ -49,6 +56,8 @@ S26): upsert всех переданных + транзакционное уда
+ не сырой psycopg.Error.
+ """
+ 
++import re
++
+ import psycopg
+ from psycopg.rows import dict_row
+ 
+@@ -58,6 +67,7 @@ from text_to_sql_agent.application.ports.sql_executor import (
+ )
+ from text_to_sql_agent.application.ports.vector_store import (
+     EMBEDDING_DIM,
++    DocKind,
+     KnowledgeDocument,
+     VectorStoreError,
+ )
+@@ -71,12 +81,29 @@ from text_to_sql_agent.infrastructure.memory.text_normalizer import normalize_te
+ # ноги на ранге 1 получает 1/61 и бьёт dense-ранг 2); α*=0.90 дал гибрид ≥ dense на
+ # обоих корпусах родственного проекта. Перекалибровка — по hit@5-базлайну bench_retrieval.
+ RRF_ALPHA_DENSE = 0.9
++# α=1.0 — измерительный dense-only режим (bench_retrieval): FTS-нога не должна
++# влиять на выдачу, поэтому rescue-квота при нём выключена — иначе dense-базлайн
++# завышается квотой и сравнение «dense vs гибрид» теряет смысл.
++DENSE_ONLY_ALPHA = 1.0
+ # RRF_K: каноническая константа Reciprocal Rank Fusion (Cormack et al., 2009).
+ RRF_K = 60
+ # Глубина ноги: сколько строк берёт каждая нога до слияния. На ~350 документах не
+ # срабатывает (корпус меньше), страхует рост: длинный запрос одним термом без капа
+ # затаскивает тысячи документов в ранжирование (D-026 доп. 1(1)); ≥ top_k (8, S24).
+ MAX_LEG_DEPTH = 50
++# Rescue-квота (D-026, ревизия по отчёту retrieval-fusion-investigation): при
++# α=0.9 и k=60 FTS-only-документ не может войти в top-8 НИ ПРИ КАКОМ k
++# (лучший 0.1/(k+1) < худший нужный α/(k+8)); нога без квоты — мёртвый груз.
++# Квота отдаёт хвост выдачи (позиции 7–8) документам FTS-ноги вне dense-ноги,
++# не трогая позиции 1–6 (инвариант hit@5 core-14 сохраняется by construction).
++RRF_QUOTA_ANCHOR = 6
++RRF_RESCUE_QUOTA = 2
++# Тот же признак идентификатора, что у гейта в SQL FTS-ноги: латинский токен.
++# От него зависит, включать ли rescue: на чисто русском вопросе нога работает в
++# fallback plainto-AND, и резерв из неё менял бы контекст dense-ведомого контура
++# (ответы CLI ДЗ-04, отчёт §11.1) — квота включается только для вопроса с
++# идентификатором, ради которых нога и добавлена.
++_IDENTIFIER_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+ 
+ # Права — по всем таблицам документа (NFR-4, ревью S06 Critical-1): NOT EXISTS
+ # (... NOT EXISTS ...) = «нет ни одной таблицы без прав». Внутренний EXISTS — джойн
+@@ -114,9 +141,30 @@ LIMIT {depth}
+ 
+ # Нога B — FTS (ts_rank по content_tsv, миграция 0010): tsquery считается один раз
+ # в CTE (SELECT и WHERE используют один и тот же лексический разбор); текст запроса
+-# нормализуется ДО plainto_tsquery (text_normalizer: U+0301 режет термы пополам)
++# нормализуется ДО to_tsvector (text_normalizer: U+0301 режет термы пополам).
++#
++# Гейт по идентификатору (ревизия D-026 по отчёту retrieval-fusion): OR по лексемам
++# включается, только если в запросе есть ЛАТИНСКИЙ токен — нога добавлена ради
++# имён таблиц/колонок (D-026 Context), а не ради русских слов. Чисто русский
++# вопрос остаётся на plainto-AND — прежнее поведение dense-ведомого контура
++# (русские вопросы бенча dense закрывает сам; OR для них приносил шум и менял
++# ответы CLI, отчёт §11.1). Гейт — в SQL (COALESCE), чтобы не зависеть от того,
++# совпадает ли Python-регекс с разбором to_tsvector. Лексема идентификатора
++# начинается с латинской БУКВЫ: числовой токен («2024») — не имя таблицы/колонки
++# и не должен включать OR (иначе «выручка за 2024» уходил бы в OR-ветку).
++# Вынесено отдельной константой: integration-тест исполняет ЭТОТ ЖЕ tsquery,
++# чтобы числовой гейт проверялся поведением, а не совпадением строки SQL.
++_FTS_TSQUERY_SQL = """COALESCE(
++        (SELECT to_tsquery('russian',
++            '(' || string_agg(DISTINCT quote_literal(lexeme), ' | ')
++                  FILTER (WHERE lexeme ~ '^[a-z][a-z0-9-]*$')
++            || ') & (' || string_agg(DISTINCT quote_literal(lexeme), ' | ') || ')')
++         FROM unnest(to_tsvector('russian', %s)) AS lexeme),
++        plainto_tsquery('russian', %s))"""
+ _FTS_LEG_SQL_TEMPLATE = """
+-WITH q AS (SELECT plainto_tsquery('russian', %s) AS tsq)
++WITH q AS (
++    SELECT {tsquery} AS tsq
++)
+ SELECT k.id, k.doc_kind, k.table_name, k.referenced_tables, k.content, k.model_version,
+        k.source_ref, ts_rank(k.content_tsv, q.tsq) AS leg_score
+ FROM agent_knowledge k, q
+@@ -165,7 +213,9 @@ def _fts_leg_sql(*, model_filter: bool) -> str:
+     # agent_knowledge): resolve без двусмысленностей с agent_permissions.table_name
+     rights = _RIGHTS_FILTER_SQL.replace("referenced_tables", "k.referenced_tables")
+     model = _MODEL_FILTER_SQL.replace("model_version", "k.model_version") if model_filter else ""
+-    return _FTS_LEG_SQL_TEMPLATE.format(rights=rights, model=model, depth=MAX_LEG_DEPTH)
++    return _FTS_LEG_SQL_TEMPLATE.format(
++        tsquery=_FTS_TSQUERY_SQL, rights=rights, model=model, depth=MAX_LEG_DEPTH
++    )
+ 
+ 
+ def _rrf_merge(
+@@ -195,6 +245,50 @@ def _rrf_merge(
+     return merged
+ 
+ 
++def _apply_rescue_quota(
++    merged: list[KnowledgeDocument],
++    *,
++    dense_docs: list[KnowledgeDocument],
++    fts_docs: list[KnowledgeDocument],
++    top_k: int,
++    quota: int = RRF_RESCUE_QUOTA,
++) -> list[KnowledgeDocument]:
++    """Rescue-квота: хвост выдачи отдаётся документам, найденным только FTS.
++
++    При α=0.9 вес слабой ноги не поднимает её документ в top-8 ни при каком k
++    (0.1/(k+1) < 0.9/(k+8)); квота — единственный способ дать FTS-ноге влиять
++    на выдачу, сохранив якорь α (D-026 доп. 1(1)). Якорь RRF[:6] не трогается —
++    hit@5 канонного замера не может ухудшиться. Шум (doc_kind='noise') в
++    резерв не берётся: дистрактор — измерительная инфраструктура, не знание
++    (фильтруется и при сборке промпта, и в plan_joins); слот, отданный шуму,
++    сгорел бы впустую.
++    """
++    anchor_size = min(RRF_QUOTA_ANCHOR, top_k)
++    anchor = merged[:anchor_size]
++    slots = min(quota, top_k - anchor_size)
++    if slots <= 0:
++        return merged[:top_k]
++    dense_refs = {doc.source_ref for doc in dense_docs}
++    anchor_refs = {doc.source_ref for doc in anchor}
++    rescued = [
++        doc
++        for doc in fts_docs
++        if doc.source_ref not in dense_refs
++        and doc.source_ref not in anchor_refs
++        and doc.doc_kind is not DocKind.NOISE
++    ][:slots]
++    kept = [*anchor, *rescued]
++    kept_refs = {doc.source_ref for doc in kept}
++    for doc in merged[anchor_size:]:
++        if len(kept) >= top_k:
++            break
++        if doc.source_ref in kept_refs:
++            continue
++        kept.append(doc)
++        kept_refs.add(doc.source_ref)
++    return kept
++
++
+ def _to_pgvector(vector: list[float]) -> str:
+     """Вектор → литерал pgvector '[0.1,-0.2]'; repr(float) сохраняет точность."""
+     return "[" + ",".join(repr(float(x)) for x in vector) + "]"
+@@ -278,7 +372,9 @@ class PgVectorStore:
+                 dense_rows = conn.execute(
+                     _dense_leg_sql(model_filter=model_filter), dense_params
+                 ).fetchall()
+-                fts_params = [normalized_query, ctx.user_id, *model_param]
++                # Текст запроса — дважды: гейт-ветка (латинские + все лексемы) и
++                # fallback plainto-AND для чисто русских вопросов
++                fts_params = [normalized_query, normalized_query, ctx.user_id, *model_param]
+                 fts_rows = conn.execute(
+                     _fts_leg_sql(model_filter=model_filter), fts_params
+                 ).fetchall()
+@@ -289,7 +385,17 @@ class PgVectorStore:
+         dense_docs = [_doc_from_row(row) for row in dense_rows]
+         fts_docs = [_doc_from_row(row) for row in fts_rows]
+         merged = _rrf_merge(dense_docs, fts_docs, alpha_dense=self._rrf_alpha_dense)
+-        return merged[:top_k]
++        # α=1.0 — измерительный dense-only режим: квота выключена, иначе
++        # FTS-only документ попал бы в top-8 вопреки весу 0 у слабой ноги.
++        quota = (
++            RRF_RESCUE_QUOTA
++            if self._rrf_alpha_dense < DENSE_ONLY_ALPHA
++            and _IDENTIFIER_TOKEN_RE.search(normalized_query)
++            else 0
++        )
++        return _apply_rescue_quota(
++            merged, dense_docs=dense_docs, fts_docs=fts_docs, top_k=top_k, quota=quota
++        )
+ 
+     def upsert(self, documents: list[KnowledgeDocument], embeddings: list[list[float]]) -> int:
+         if len(documents) != len(embeddings):

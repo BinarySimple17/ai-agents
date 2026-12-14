@@ -17,7 +17,7 @@
 ```bash
 cp .env.example .env          # локально ничего; для облака — LLM_BASE_URL + ключ
 ./init.sh                     # установка зависимостей + верификация (make check)
-make infra-up                 # PostgreSQL + Valkey (по требованию)
+make infra-up                 # PostgreSQL + Neo4j (по требованию; Valkey — docker compose up -d valkey)
 make dev Q="Сколько заказов у клиентов из РФ?"
 ```
 
