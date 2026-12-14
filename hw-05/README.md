@@ -1,237 +1,236 @@
-# ДЗ-05. Логика выполнения агента: state machine (LangGraph)
+# ДЗ-05. Логика выполнения агента: FSM на LangGraph
 
-Веха V4. Сборка — сессия S27 (все узловые сессии вехи закрыты: S04 — каркас FSM,
-S05 — resolve_access, S08 — clarify/interrupt, S10 — plan_joins/build_skeleton/
-generate_sql, S11 — validate_sql, S14 — diagnose_error + execute, S15 —
-compact/interpret/degrade/BudgetGuard). Полные исторические спецификации —
-`.docs/` (вне гита, READ ONLY). Базовый цикл hw-plan §5 —
-`clarify → plan_joins → generate_sql → validate_sql → execute_sql (+ interpret_result)` —
-выполняется живым прогоном; декомпозиция (ADR-004, T1/T2) в этот ДЗ не входит.
+**Коротко.** Один вопрос — один управляемый прогон по графу состояний:
 
-## Схема логики
+```bash
+uv run --env-file .env python -m apps.cli "Сколько заказов у клиентов из РФ?" \
+    --fsm --token "$TOKEN_U_LOGIST"
+```
 
-Каноническая FSM — [docs/diagrams/state-agent.md](../docs/diagrams/state-agent.md)
-v1.8 — **сдаётся как есть** (hw-plan §5): 15 узлов
-(`resolve_access, clarify, plan_joins, build_skeleton, plan_query, generate_sql,
-generate_step_sql, validate_sql, check_cost, execute_sql, merge_results,
-compact_result, diagnose_error, interpret_result, degrade`) + 9 терминальных
-исходов (`done, degrade, short_circuit, overflow, fail, rejected, degraded_out,
-budget_stop, clarification`) — все валидные результаты, не ошибки протокола.
-Предохранители — два уровня (оба код, ADR-002): per-node счётчики ≤ 3 (политика
-ретраев M1, D-016) + `recursion_limit` на весь граф; глобальные капы прогона
-≤ 8 LLM-вызовов / ≤ 90 s / ≤ 2 ₽ (BudgetGuard S15 — при срабатывании частичный
-ответ только с `incomplete`-флагом).
+→ маршрут `resolve_access → clarify → plan_joins → build_skeleton → generate_sql
+→ validate_sql → check_cost → execute_sql → compact_result → interpret_result`,
+исход `done`, ответ «У клиентов из РФ оформлено 100 заказов». Ветвления, ретраи и
+деградации на других вопросах — в разделах ниже и в [логе прогонов](run-log.md).
 
-## Код графа
+Что сдаётся:
 
-- [orchestration/graph.py](../src/text_to_sql_agent/orchestration/graph.py) —
-  StateGraph: узлы-функции (bind), условные рёбра-гейты, checkpointer;
-- [orchestration/routing.py](../src/text_to_sql_agent/orchestration/routing.py) —
-  единственный источник флагов `FLAG_*`, гвард капов перед LLM-узлами, политика
-  ретраев M1 на рёбрах (`retry_count`, эскалацию назначает код);
-- [orchestration/runner.py](../src/text_to_sql_agent/orchestration/runner.py) —
-  граница движка: `GraphRecursionError`/`interrupt` → валидные исходы в state.
+- [x] **шаги** — 15 узлов канона hw-01 §2.1, шаг = узел графа; 11 узлов реализованы, 4 — заглушки с заложенными рёбрами ([таблица](#шаги-агента));
+- [x] **переходы** — рёбра в [graph.py](../src/text_to_sql_agent/orchestration/graph.py), решения в [routing.py](../src/text_to_sql_agent/orchestration/routing.py); LLM не возвращает имя следующего узла ([раздел](#переходы-маршрут-решает-код));
+- [x] **ветвления** — валидатор (галлюцинация → retry, вне прав → отказ без retry), clarify-interrupt, probe COUNT, budget_stop ([раздел](#ветвления));
+- [x] **инструмент** — `run_sql` (`RunSqlTool`) под ролью `agent_ro`, LIMIT 1000, timeout 30 s ([раздел](#инструмент-run_sql));
+- [x] **память** — три уровня: знания (pgvector + FTS), связи (Neo4j + реестр в PG), сессия (Valkey-checkpointer) ([раздел](#память));
+- [x] **схема** — упрощённая ниже + полная каноническая [state-agent.md](../docs/diagrams/state-agent.md).
 
-Инвариант hw-01 §2.1 «маршрут — только код»: модель не возвращает имя следующего
-узла — переходы определяют рёбра графа; SQL не строится без JoinPlan и скелета
-(джойны пишет код в build_skeleton), не исполняется без валидации. Узлы — сервисы
-(`application/services/`), сборка — `composition/container.py` (подмена заглушек
-содержательными узлами через `node_overrides`).
+Формат сдачи — код и схема + пример выполнения:
+
+- код — FSM: [graph.py](../src/text_to_sql_agent/orchestration/graph.py) (узлы/рёбра/гейты),
+  [routing.py](../src/text_to_sql_agent/orchestration/routing.py) (все решения рёбер),
+  [runner.py](../src/text_to_sql_agent/orchestration/runner.py) (граница движка);
+  содержимое узлов — [application/services/](../src/text_to_sql_agent/application/services/);
+- схема — [раздел ниже](#схема-логики-упрощённая) и полная [state-agent.md](../docs/diagrams/state-agent.md) v1.8;
+- пример выполнения — [run-log.md](run-log.md): 6 живых прогонов, дословные маршруты,
+  вердикты узлов, SQL и ответы.
+
+## Схема логики (упрощённая)
+
+Основной путь — сверху вниз; ветвления — от `validate_sql`, `clarify` и рёбер-гейтов.
+Полная схема (15 узлов, 9 терминалов, цикл декомпозиции, гейты ретраев) —
+[state-agent.md](../docs/diagrams/state-agent.md).
+
+```mermaid
+stateDiagram-v2
+    [*] --> resolve_access: проверенный токен → user_id + права + graph_version
+
+    resolve_access --> clarify: identity подтверждена
+    resolve_access --> rejected: identity не проверена (fail-closed)
+
+    clarify --> clarify: неоднозначный вопрос → interrupt() (сессия в Valkey, TTL 10 мин)
+    clarify --> plan_joins: допущения зафиксированы
+    clarify --> clarification: вопрос не сформулирован / ответа нет
+
+    plan_joins --> build_skeleton: k путей из графа → JoinPlan (rel_id)
+    plan_joins --> clarify: равные кандидаты пути
+    plan_joins --> degrade: активного пути нет
+
+    build_skeleton --> generate_sql: JOIN-скелет пишет код (ключи, тип) + skeleton_hash
+
+    generate_sql --> validate_sql: модель наполняет скелет (SELECT/WHERE/GROUP/ORDER)
+    generate_sql --> degrade: M1 исчерпан / бюджет
+
+    validate_sql --> check_cost: ok (скелет не изменён)
+    validate_sql --> diagnose_error: галлюцинация: таблицы/колонки нет
+    validate_sql --> degrade: таблица есть, но вне прав — без retry
+
+    diagnose_error --> generate_sql: попытка 2 (та же модель + текст ошибки)
+    diagnose_error --> generate_sql: попытка 3 (+ эскалация уровнем)
+    diagnose_error --> degrade: лимит 3 попыток / бюджет / дедлайн
+
+    check_cost --> execute_sql: (заглушка T2 — всегда пропускает)
+    execute_sql --> compact_result: успех
+    execute_sql --> diagnose_error: SQL-ошибка
+    execute_sql --> compact_result: 0 строк + probe COUNT (код, не узел)
+    compact_result --> interpret_result: компакт ≤ 20 строк + агрегаты
+    interpret_result --> done: текст + SQL + usage_notes рёбер + флаги
+
+    done --> [*]
+    degrade --> done: отказ бизнес-понятиями, схема не раскрыта
+    rejected --> [*]
+    clarification --> [*]
+    budget_stop --> [*]
+```
+
+## Шаги агента
+
+Шаг = узел; узел не знает про LangGraph (ADR-002 §5) и возвращает частичное
+обновление `AgentState`. Порядок обхода пишет обёртка-биндер в `visited_nodes` —
+по нему строится строка «маршрут» в трейсе.
+
+| Узел | Что делает | LLM | Кто решает переход после |
+|---|---|---|---|
+| `resolve_access` | проверяет токен, читает права и `graph_version`, кладёт `allowed_tables` в state | — | `identity_failed` → `rejected`, иначе `clarify` |
+| `clarify` | классифицирует вопрос на однозначность; при неоднозначности формулирует РОВНО ОДИН вопрос и встаёт на `interrupt()` | cheap | есть вопрос → само-ребро (пауза), нет → `clarification`, иначе `plan_joins` |
+| `plan_joins` | retrieval (dense+FTS по правам) → таблицы-кандидаты → `find_join_paths` в графе → ранжирование путей → `JoinPlan` с `rel_id` | mid | план → `build_skeleton`, равные кандидаты → `clarify`, нет пути → `degrade` |
+| `build_skeleton` | **код** собирает JOIN-скелет по плану: ключи, `join_type`, `skeleton_hash` | — | всегда `generate_sql` (T1 → `plan_query`, заглушка) |
+| `generate_sql` | модель наполняет скелет (4 поля), SQL собирает код; M1: попытка 2 — та же модель + ошибка, попытка 3 — сильнее | mid/strong | SQL → `validate_sql`, исчерпан fuse → `degrade` |
+| `validate_sql` | **код**: sqlglot AST + сверка со скелетом (`skeleton_hash`, джойны ⊆ `rel_id`), права, `LIMIT 1000` принудительно | — | ok → `check_cost`, галлюцинация → `diagnose_error`, вне прав → `degrade` |
+| `check_cost` | заглушка порогов T2 (веха V5): пропускает к исполнению | — | `execute_sql` / `budget_stop` (кап по стоимости) |
+| `execute_sql` | **инструмент** `run_sql` под `agent_ro`; 0 строк → проба `COUNT(*)` кодом узла | — | успех → `compact_result`, ошибка → `diagnose_error` |
+| `compact_result` | **код** сжимает выдачу: `row_count`, ≤ 20 строк, агрегаты (без LLM) | — | `interpret_result` |
+| `interpret_result` | формулирует ответ: текст, SQL, `usage_notes` рёбер, допущения, флаги | strong | `done` |
+| `diagnose_error` | классифицирует ошибку: `semantics` / `syntax` / `execute`, решает, оправдан ли retry | cheap | `generate_sql` (retry) или `degrade` |
+| `degrade` | код фиксирует, чего не хватает; модель mid формулирует отказ + доступный вариант; санитайзер режет имена чужих таблиц | mid | `done` |
+| `plan_query` | заглушка декомпозиции T1 (ADR-004): QueryPlan по шагам | — | `generate_step_sql` / `generate_sql` |
+| `generate_step_sql` | заглушка шага декомпозиции | — | `validate_sql` |
+| `merge_results` | заглушка слияния шагов | — | `compact_result` |
+
+Реализованы 11 узлов (`resolve_access`, `clarify`, `plan_joins`, `build_skeleton`,
+`generate_sql`, `validate_sql`, `execute_sql`, `compact_result`, `interpret_result`,
+`diagnose_error`, `degrade`); `plan_query`, `generate_step_sql`, `merge_results`,
+`check_cost` — заглушки, рёбра под них заложены и активируются флагами.
+Заглушки зарегистрированы в [stub_nodes.py](../src/text_to_sql_agent/application/services/stub_nodes.py),
+подмены — только в [container.py](../src/text_to_sql_agent/composition/container.py).
+
+## Переходы: маршрут решает код
+
+Ребро — чистая функция от кодовых полей state: `route_flags`, `retry_count`,
+`budget_used`, `deadline_at`, `error`. Текст модели лежит в содержательных полях
+и физически не может повлиять на выбор ребра — это проверяется юнит-тестом
+(инвариант hw-01 §2.1: «модель наполняет узлы, маршрут задаёт state machine»).
+
+Три уровня предохранителей, все — код:
+
+1. **Попытки на узел ≤ 3** (политика M1, D-016). Инкремент `retry_count` делает
+   не узел, а гейт-узел ребра (`make_retry_gate` в graph.py): счётчик
+   сбрасывается при смене ретрауемого узла, поэтому «три попытки» — про
+   конкретный генератор, а не про прогон.
+2. **Глобальные капы прогона**: ≤ 8 LLM-вызовов, ≤ 90 s, ≤ 2 ₽. Гвард стоит на
+   рёбрах, ведущих в LLM-узел (`make_guarded_route` + `llm_guard`), включая
+   рёбра через гейты ретраев — иначе цикл ретрая вошёл бы в генератор мимо
+   исчерпанных капов. Сработал кап → `budget_stop` с флагом `incomplete`.
+3. **`recursion_limit = 50`** — страховка от комбинаций ветвлений
+   (`GraphRecursionError` раннер переводит в валидный исход, не в исключение).
 
 ## Ветвления
 
-**clarify — уточняющий вопрос (`interrupt()` + checkpointer, S08).** Неоднозначный
-вердикт классификатора или равные кандидаты планера (ребро `plan_joins → clarify`)
-→ РОВНО ОДИН вопрос в `clarify_question` → само-ребро `clarify → clarify` →
-`interrupt()`: сессия сериализуется в Valkey (TTL 10 мин), CLI ждёт ответ со stdin;
-ответ резюмирует ТОТ ЖЕ прогон (тот же `thread_id`, капы персистятся, дедлайн
-перевзводится) и становится допущением `user_answer`. TTL истёк / ответа нет —
-`clarification`-терминал (честный отказ, не исключение).
+| Ветка | Условие | Что происходит | Где в коде / лог |
+|---|---|---|---|
+| **Валидация: галлюцинация** | модель сослалась на несуществующую таблицу/колонку | `diagnose_error` → retry ×2 (попытка 3 — эскалация уровнем); после третьей неудачи — `degrade` | `route_validate_sql`, `route_diagnose_error`; [§3](run-log.md#3-ветвление-валидация--диагноз--ретрай-q3) |
+| **Валидация: вне прав** | таблица существует, но не в `allowed_tables` | `degrade` **без retry**: модель не может «уговорить» валидатор | `FLAG_ACL_DENIED`; [§7](run-log.md#7-права-и-граф-и-цикл-уточнений) |
+| **Clarify-interrupt** | вопрос неоднозначен или кандидаты пути равны | пауза `interrupt()`, checkpointer в Valkey (TTL 600 s), ответ пользователя резюмирует **тот же** прогон и становится допущением | `make_clarify_node`, `ValkeyCheckpointer`; [§6](run-log.md#6-clarify-пауза-и-резюме) |
+| **Probe COUNT** | `execute_sql` вернул 0 строк | код исполняет `COUNT(*)` без фильтров: 0 → «реально пусто» (валидный ответ), > 0 → потерянный джойн → `diagnose_error` | `FLAG_PROBE_LOST_JOIN` (код визита, не узел) |
+| **Budget stop** | кап по вызовам/₽/дедлайну достигнут | терминал `budget_stop`, частичный ответ только с `incomplete` | `llm_guard`; [§10](run-log.md#10-предохранители-и-их-видимость) |
+| **Нет пути в графе** | `find_join_paths` не дал активного пути под права пользователя | `plan_joins → degrade` без генерации | `FLAG_PLAN_JOINS_NO_PATH` |
 
-**validate_sql — различение причин (ADR-005).** «Таблица/связь не существует» —
-галлюцинация → retry через `diagnose_error` (попытка 2 — та же модель + текст
-ошибки, попытка 3 — уровень вверх при достатке бюджета с резервом 0,6 ₽).
-«Существует, но вне прав» — сигнал безопасности → `degrade` БЕЗ retry (модель не
-должна «уговорить» валидатор). Каталог мира — `agent_data_sources`: вне каталога —
-«не существует» (retry), в каталоге вне прав — «вне прав» (degrade).
+## Инструмент: run_sql
 
-**probe COUNT.** `execute_sql` вернул 0 строк → код-проба `COUNT(*)` без фильтра:
-счётчик тоже 0 — «реально пусто» (валидный пустой ответ); счётчик > 0 —
-подозрение на потерянный джойн → `diagnose_error` → retry. `LIMIT 1000` /
-timeout 30 s / роль `agent_ro` (RLS по `app.user_id`) — исполнитель S13.
+[RunSqlTool](../src/text_to_sql_agent/application/services/run_sql_tool.py) — единственный
+канал исполнения SQL. В FSM он вызывается узлом `execute_sql`; в tool-контуре CLI
+тот же объект вызывается по tool call. Границы одинаковые:
 
-**degrade — отказ бизнес-понятиями с двухслойными гарантиями (S9, S15).** Код
-фиксирует, чего не хватает (`DegradationCase`); модель mid формулирует отказ +
-доступный вариант (одна попытка): в промпт не попадают чужие имена (R8), выход
-санитируется детерминированно — имена недоступных таблиц и слова подтверждения
-существования данных (стемы «существ/присутству/содерж/имеютс/имее/наличи/
-обнаруж/встреча/найден…») → нарушение ⇒ шаблон-fallback. Пользовательский текст
-не раскрывает схему; служебный канал трейса имеет право на детали.
+- роль `agent_ro` (read-only), `LIMIT 1000` принудительно, timeout 30 s;
+- ACL: под `agent_ro` действует RLS по `app.user_id` — таблица вне прав не
+  отдаст строк, даже если валидатор пропустил;
+- `EXPLAIN` разрешён, `EXPLAIN ANALYZE` — нет (он исполняет запрос).
 
-**Инструмент/память** (ДЗ-02…04) — уже подключены и демонстрируются в прогоне:
-retrieval-нога plan_joins (pgvector гибрид dense+FTS, фильтр прав в обеих ногах),
-граф связей Neo4j (`find_join_paths`, `graph_version` пинится на прогон), тул
-`run_sql` под `agent_ro`, стриминг объяснения (CLI retrieval-контур `--fsm` не
-использует; объяснение FSM — буферное `interpret_result`).
+## Память
+
+| Уровень | Что хранит | Где | Кто читает в прогоне |
+|---|---|---|---|
+| **Знания** (семантическая) | 324 документа корпуса: DDL таблиц, карточки связей, глоссарий, few-shot; шум 300 дистракторов | `agent_knowledge`, pgvector + FTS (`content_tsv` + GIN), гибридный RRF α=0.5 | `plan_joins` (таблицы/рёбра), `generate_sql` (DDL скелета, глоссарий, примеры) |
+| **Связи** (структурная) | снапшот топологии Neo4j: 5 рёбер, `graph_version`; семантика — реестр `agent_relationships` (ключи, `join_type`, `meaning`, `usage_notes`) | Neo4j + PostgreSQL | `find_join_paths` по `allowed_tables`; `path_semantics` по `rel_id`; `usage_notes` уходят в ответ |
+| **Сессия** (рабочая) | `AgentState` прогона: план, скелет, SQL, счётчики капов, `visited_nodes` | LangGraph + [ValkeyCheckpointer](../src/text_to_sql_agent/infrastructure/cache/valkey_checkpointer.py), TTL 600 s | resume после `interrupt()`; тот же `thread_id`, капы персистятся |
+
+Чего нет и почему: **эпизодической памяти** — истории прошлых вопросов
+пользователя. `initial_state(question, user_id)` собирает прогон с нуля, и это
+осознанное решение, а не пропуск:
+
+- задача — один вопрос → один ответ; требований «помнить предыдущий диалог» в
+  каноне нет (prd.md, FR-1…FR-14);
+- воспроизводимость: трейс вопроса не зависит от того, что спрашивали раньше, —
+  иначе разбор инцидента и бенч retrieval теряют точку отсчёта;
+- безопасность: retrieval фильтрует права в **обеих** ногах, а история диалога
+  таким фильтром не покрыта — это был бы канал протаскивания чужих имён в промпт;
+- контекст между шагами всё равно нужен — его несёт `AgentState`, а между
+  паузами — checkpointer.
+
+Память видна в логе прогона: [§8](run-log.md#8-память-в-прогоне-выдача-retrieval-и-сборка-промпта)
+— что выбралось по ролям со скорами, как легло в промпт, какие `usage_notes`
+дошли до ответа.
 
 ## Пример выполнения
 
-Воспроизводимость (порядок обязателен — на холодной БД без сидов/синка plan_joins
-не найдёт рёбер и уйдёт в no-path):
+Шесть живых прогонов на одном стенде, разные ветки и исходы
+(полные маршруты, вердикты, SQL, ответы — в [run-log.md](run-log.md)):
 
-```bash
-make infra-up && make infra-migrate && make sync-graph && make index-knowledge
-TOKEN_U_LOGIST=<из AGENT_DEV_TOKENS в .env — формат user_id:token>
-uv run --env-file .env python -m apps.cli "Сколько заказов у клиентов из РФ?" \
-    --fsm --token "$TOKEN_U_LOGIST"       # > stdout-ответ, 2> stderr-трейс
-```
-
-Шлюз — локальный LM Studio (`qwen3.8-9b`, D-020), стоимость 0,00 ₽ (цены локальной
-модели нулевые). `stdout` — ответ; `stderr` — трейс этапов (ConsoleTracer):
-вопрос → узлы → вердикты (plan/SQL/validate/interpret с payload) → вызовы модели
-(токены/латентность/₽). graph_version монотонен (правки реестра растят счётчик) —
-в трейсах ниже 223–225, важен факт пина, не значение.
-
-### Сцена 1 — happy-path: вопрос → допущения → план → SQL → валидация → ответ
-
-`hw-05/fsm-happy-stdout.txt` / `fsm-happy-stderr.txt` — «Сколько заказов у клиентов
-из РФ?», пользователь u_logist. Полный маршрут 10 узлов → `done`; SQL собран кодом
-по скелету (`INNER JOIN customers ON orders.customer_id = customers.customer_id`),
-ловушка кодов обойдена (`country = 'RU'`, не `'Russia'` — подсказка справочника в
-SYSTEM_PROMPT, S24), допущение из `usage_notes` ребра раскрыто в ответе:
-
-```text
-Маршрут: resolve_access -> clarify -> plan_joins -> build_skeleton -> generate_sql
-         -> validate_sql -> check_cost -> execute_sql -> compact_result -> interpret_result
-Исход: done
-Ответ: У клиентов из РФ оформлено 100 заказов.
-SQL: SELECT COUNT(*) AS orders_count FROM orders INNER JOIN customers ON
-     orders.customer_id = customers.customer_id WHERE (customers.country = 'RU') LIMIT 1000
-Допущение: customers.created_at — критерий «новый клиент» (по created_at)
-Стоимость: 0.0000 руб.
-```
-
-Трейс (`fsm-happy-stderr.txt`, выдержка):
-
-```text
-▶ Вопрос: Сколько заказов у клиентов из РФ?
-  → узел resolve_access
-  → узел clarify
-  · qwen3.8-9b · 1031→63 ток · 6.0с · 0.00₽
-  · clarify: исход unambiguous, допущений 1
-  → узел plan_joins
-  · plan_joins: исход plan, gv 223, кандидаты: orders, customers
-  → узел generate_sql
-  · generate_sql: исход sql, таблиц 2, вызовов 1, эскалация нет
-  → узел validate_sql
-  · validate_sql: исход ok, замечаний 0, LIMIT 1000
-  ...
-  · interpret: answer, строк 1, 0.00₽
-```
-
-### Сцена 2 — clarify-interrupt: пауза, ответ пользователя, тот же прогон
-
-`hw-05/fsm-clarify-resume-stdout.txt` / `fsm-clarify-resume-stderr.txt` —
-«клиенты, пришедшие из рекламы», u_logist, ответ со stdin («только заказы с
-привязкой к кампании»). Равные кандидаты атрибуции → interrupt (живой
-Valkey-checkpointer) → ответ резюмирует тот же прогон (`clarify` ×2, допущение
-`user_answer`) → `done`: «Всего 20 клиентов, пришедших из рекламы (first-touch…)».
-Дополнительно в этом же трейсе — ветвление validate: первая генерация
-`hallucination` → `diagnose` (класс semantics) → регенерация по M1 → `ok`.
-
-Без ответа (`stdin` закрыт) — честный `clarification`-исход:
-`hw-05/fsm-clarify-eof-stdout.txt` («ответ на уточняющий вопрос не получен —
-сессия истечёт по TTL»).
-
-### Сцена 3 — retry-самокоррекция: галлюцинация → diagnose → регенерация
-
-`hw-05/fsm-retry-stdout.txt` / `fsm-retry-stderr.txt` — «Сколько заказов у
-клиентов из Бурундии?» (страны нет в сиде), u_logist: первая генерация отклонена
-валидатором (`hallucination`) → `diagnose` → попытка 2 (та же модель + текст
-ошибки, D-016) → `ok` → честный ответ «0 шт.»:
-
-```text
-Маршрут: resolve_access -> clarify -> plan_joins -> build_skeleton -> generate_sql
-         -> validate_sql -> diagnose_error -> generate_sql -> validate_sql
-         -> check_cost -> execute_sql -> compact_result -> interpret_result
-Ответ: Заказов у клиентов из Бурундии нет: 0 шт.
-```
-
-### Сцена 4 — deny: «премии» без прав HR (clarify-мир ADR-005)
-
-`hw-05/fsm-deny-bonuses-stdout.txt` / `fsm-deny-bonuses-stderr.txt` — «Какие
-премии получили сотрудники в октябре?», пользователь **u_analyst** (права только
-orders/order_items/products). Права-фильтрованный retrieval (ADR-005 «недоступное
-не существует») — employees/bonuses не существуют в мире агента, чужих имён ни
-промпт, ни вопрос классификатора не содержат: агент честно спрашивает «о каких
-выплатах речь» → interrupt → EOF → `clarification`:
-
-```text
-Уточнение: Какие именно премии вас интересуют: все выплаты, называемые «премиями»,
-           или только премии за результативность (KPI)?
-Исход: clarification
-```
-
-Проверка S9 по пользовательскому тексту: `grep -icE "employees|bonuses"
-hw-05/fsm-deny-bonuses-stdout.txt` → 0.
-
-Это канонный исход deny-мира: права-ограниченный пользователь получает уточняющий
-вопрос, а не отказ — данные, о которых он спрашивает, для него не существуют
-(детиагностика — S15, живой опыт; решение зафиксировано ruling'ом ARCH-GATE S27:
-в артефакт идут ОБЕ сцены — clarify-мир здесь и degrade ниже).
-
-### Сцена 5 — degrade: полный цикл ретраев → честный отказ
-
-`hw-05/fsm-degrade-validate-retries-stdout.txt` / `-stderr.txt` — «Сколько
-клиентов имеет более одной рекламной кампании?», u_logist: прямого ребра
-customers×campaigns в реестре нет — планер собирает то, что есть в графе
-(campaigns↔orders), модель дважды галлюцинирует колонку (`validate_sql:
-hallucination` ×2 → `diagnose` ×2 → попытка 3 — **эскалация strong**), DB
-(второй рубеж) отвергает неисчезнувшую галлюцинацию (`column orders.client_id
-does not exist` — ACL `'*'` не ловит несуществующую колонку), `diagnose` (класс
-syntax) → fuse генератора исчерпан → `degrade` с формулировкой модели mid:
-отказ без деталей инфраструктуры, только свои темы u_logist (campaigns, customers,
-orders, order_items, products — «своё упоминать можно», ADR-005):
-
-```text
-Маршрут: ... -> execute_sql -> diagnose_error -> degrade
-Исход: degrade
-Ответ: К сожалению, я не могу выполнить ваш запрос в данный момент... Я работаю
-       с данными о рекламных кампаниях (campaigns), клиентах (customers), заказах
-       (orders) ... Пожалуйста, попробуйте задать вопрос позже.
-```
-
-`hw-05/fsm-degrade-execute-retries-stdout.txt` / `-stderr.txt` — второй контур
-ретраев (S14): execute → diagnose → регенерация ×3 → degrade. Деградация —
-валидный исход, не сбой: недоступное не выполняется, неполное не выдаётся за
-полное.
+| Вопрос | Ветка | Исход |
+|---|---|---|
+| «Сколько позиций в каждом заказе?» | happy path, 10 узлов | `done` |
+| «Какая выручка по каждой рекламной кампании за 2026 год?» | валидатор → диагноз → retry | `done` |
+| «Сколько товаров продано клиентам из РФ за 2026 год?» | три галлюцинации → эскалация → исчерпание | `degrade` |
+| «Сколько премий получили сотрудники в 2026 году?» (u_hr) | clarify → resume, два retry + эскалация | `done` |
+| «Сколько премий получили сотрудники в 2026 году?» (u_logist) | вопрос вне прав: правленый мир, цикл уточнений | пауза (наблюдение) |
+| «Какие товары покупали клиенты из РФ в 2026 году?» | clarify → resume, два retry | `done` |
 
 ## Ограничения стенда (не баги)
 
-1. **check_cost — транзитный узел-заглушка**: пороги T2 (hw-01 §3.4) не активны
-   до S12/feat-012 (веха V5/выпускная) — узел всегда пропускает к execute_sql.
-2. **plan_query / generate_step_sql — заглушки**: декомпозиция T1 (ADR-004) —
-   выпускная feat-017 (план Б hw-plan §5); ветка T1 в графе заложена, не активна.
-3. **LM Studio — одна модель на все роли** (D-020): эскалация «уровень вверх» в
-   трейсе НЕ меняет модель (qwen3.8-9b играет cheap/mid/strong) — лимит стенда,
-   экономика с ненулевыми ценами — облако routerai.ru (ADR-007).
-4. **Планер недетерминирован** (temp 0, но retrieval/ранжирование на локальной
-   модели варьируются): формулировки «клиенты × кампании» сегодня собирают
-   campaigns↔orders, а не no-path — сцена 5 снята как наблюдаемая (правило
-   воспроизводимости: фиксируем факт, не ожидание).
+1. **4 узла — заглушки**: `plan_query`, `generate_step_sql`, `merge_results`
+   (декомпозиция T1, ADR-004) и `check_cost` (пороги T2, веха V5). Рёбра
+   заложены, флаги не выставляются — прогон идёт одиночным SQL.
+2. **`probe` — не узел**: проба `COUNT(*)` исполняется кодом внутри
+   `execute_sql`, поэтому в `visited_nodes` её нет, хотя в канонической схеме она
+   нарисована отдельным состоянием.
+3. **LM Studio — одна модель на все роли** (D-020): эскалация «уровнем вверх»
+   видна в трейсе (`role: strong`), но играет та же `qwen3.8-9b`. Ненулевая
+   экономика — только на облачном шлюзе (ADR-007).
+4. **Кап по вызовам проверяется на входе в узел**: `interpret_result` делает до
+   двух вызовов, поэтому в q6 счётчик дошёл до 9 при капе 8 — гвард не пустил бы
+   в следующий LLM-узел, но внутри узла превышение на единицу возможно. Честный
+   разбор — [§10](run-log.md#10-предохранители-и-их-видимость).
+5. **Ответ на уточнение не влияет на выбор таблиц**: `plan_joins` сознательно
+   работает от `question`, а не от `rewritten_question` (S08 — вне объёма);
+   в q2/q6 уточнение про группировку по товарам план не изменило.
+6. **Вопрос вне прав ведёт в цикл уточнений, а не в отказ** (q4): для
+   u_logist таблиц `employees`/`bonuses` «не существует», поэтому классификатор
+   честно уточняет, а планер каждый раз не находит пути и возвращает в clarify.
+   Терминала не наступает — зафиксировано наблюдением, не исправлением.
+7. **Планер недетерминирован** на локальной модели: фиксируем факт прогона,
+   а не ожидание.
 
 ## Как воспроизвести
 
 ```bash
 make infra-up && make infra-migrate && make sync-graph && make index-knowledge
-uv run pytest src/tests/unit/test_interpret.py -q          # 66: санитайзер/шаблоны S9
-uv run pytest src/tests/unit/test_graph.py -q              # каркас FSM, interrupt, гейты
-uv run pytest src/tests/unit/test_valkey_checkpointer.py -q # allowlist serde чекпойнтера
-uv run --env-file .env python -m apps.cli "<вопрос>" --fsm --token "$TOKEN"   # сцены выше
+TOKEN_U_LOGIST=<user_id:token из AGENT_DEV_TOKENS в .env>
+uv run --env-file .env python -m apps.cli "Сколько заказов у клиентов из РФ?" \
+    --fsm --token "$TOKEN_U_LOGIST"       # stdout — ответ, stderr — трейс этапов
+
+uv run pytest src/tests/unit/test_graph.py -q              # рёбра, гейты, терминалы
+uv run pytest src/tests/unit/test_clarify.py -q            # interrupt/resume
+uv run pytest src/tests/unit/test_valkey_checkpointer.py -q # allowlist serde сессии
+uv run pytest src/tests/unit/test_plan_joins.py -q         # план по графу
+uv run pytest src/tests/unit/test_run_sql_tool.py -q       # инструмент и его границы
 ```
 
-Полный верификационный контур — `make check` (uv sync + ruff + pytest, 898+).
-Правки интеграционной сборки этой сессии: ConsoleTracer рендерит FSM-события,
-`agent.start` в трейсе FSM-прогона, allowlist msgpack-типов чекпойнтера (устранён
-deprecation-warning LangGraph на resume), стемы санитайзера BL-020 — каждая с
-регрессионными тестами (коммиты 1a61840, 6cd7d9f, d3f22ca).
+Полный верификационный контур — `make check` (uv sync + ruff + lint-imports +
+pytest + self-tests). Прогоны в [run-log.md](run-log.md) сняты на HEAD `6e703f2`
+ветки `harness/v3-port-v4`, стенд — локальный LM Studio, Valkey, PostgreSQL.
