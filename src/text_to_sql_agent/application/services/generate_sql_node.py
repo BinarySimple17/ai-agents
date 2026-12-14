@@ -20,6 +20,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from text_to_sql_agent.application.ports.tracer import (
+    EVENT_AGENT_DEGRADE,
     EVENT_GENERATE_SQL_UNAVAILABLE,
     EVENT_GENERATE_SQL_VERDICT,
     Tracer,
@@ -127,6 +128,15 @@ def make_generate_sql_node(
             start_attempt=start_attempt,
         )
         if tracer is not None:
+            # Retrieval-деградации (реранк/DDL/бюджет) — до вердикта: fail-open
+            # без события был бы «тихим no-op» (canon-check (D-026 доп. 6), ревью V4 I-2)
+            for reason in result.degradations:
+                tracer.record(
+                    Trace(
+                        event=EVENT_AGENT_DEGRADE,
+                        payload={"user_id": user_id, "reason": reason},
+                    )
+                )
             tracer.record(
                 Trace(
                     event=EVENT_GENERATE_SQL_VERDICT,
@@ -135,6 +145,7 @@ def make_generate_sql_node(
                         "outcome": result.outcome.value,
                         "llm_calls": result.llm_calls,
                         "escalated": result.escalated,
+                        "degradations": len(result.degradations),
                         "tables": len(skeleton.tables),
                     },
                 )

@@ -27,9 +27,9 @@ Intent-Based роутингом «узел → навык → модель» (ch
 | `src/apps/` (cli, index_knowledge, sync_graph, streamlit_app) | точки входа: CLI-прогон, индексация знаний, синк графа и Streamlit-демо RBAC (живой выбор пользователя) | Python, argparse / streamlit |
 | `src/text_to_sql_agent/orchestration/` | LangGraph state machine: граф и условные переходы — только рёбра | langgraph |
 | `.../application/services/` | по одному классу на узел (clarify, plan_joins, generate_sql, …) | чистая логика + порты |
-| `.../application/ports/` | Protocol-интерфейсы: LLMProvider (complete с tools/usage, complete_stream — S19, embed), VectorStore, SchemaGraphStore, SQLExecutor, SemanticCache, AuthProvider + PermissionStore (S05: identity/права), Tracer, BudgetGuard, GraphRunner (S04; run/resume — interrupt-сессии S08), InterruptGate (S08: пауза узла — interrupt + checkpointer) | typing.Protocol |
+| `.../application/ports/` | Protocol-интерфейсы: LLMProvider (complete с tools/usage, complete_stream — S19, embed), VectorStore, Reranker (ролевой retrieval, заглушка), SchemaGraphStore, SQLExecutor, SemanticCache, AuthProvider + PermissionStore (S05: identity/права), Tracer, BudgetGuard, GraphRunner (S04; run/resume — interrupt-сессии S08), InterruptGate (S08: пауза узла — interrupt + checkpointer) | typing.Protocol |
 | `.../domain/` | сущности (AgentState, JoinPlan), value objects, ошибки — без внешних зависимостей | Python + pydantic |
-| `.../infrastructure/` | адаптеры портов: openai_provider, pgvector_store, neo4j_graph_store, postgres_executor, valkey_cache, guardrails (sqlglot-валидатор), jsonl_tracer | psycopg, openai SDK, neo4j, redis-py, sqlglot |
+| `.../infrastructure/` | адаптеры портов: openai_provider, pgvector_store, neo4j_graph_store, postgres_executor, valkey_cache, guardrails (sqlglot-валидатор), jsonl_tracer, rerank (NoopReranker) | psycopg, openai SDK, neo4j, redis-py, sqlglot |
 | `.../config/` | pydantic-settings: единственная точка чтения env | pydantic-settings |
 | `.../composition/` | единственное место сборки зависимостей (container) | — |
 | `src/migrations/` | инициализация и эволюция схемы БД — только миграции Alembic (`make infra-migrate`) | alembic + sqlalchemy |

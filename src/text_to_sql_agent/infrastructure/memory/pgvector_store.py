@@ -120,7 +120,7 @@ _RIGHTS_FILTER_SQL = """(
 # шаблона ноги (до ORDER BY/LIMIT), не доклейкой
 _MODEL_FILTER_SQL = "\n    AND model_version = %s"
 
-# Фильтр вида документа (S99104): ролевые запросы (глоссарий/связи/примеры)
+# Фильтр вида документа (D-026 доп. 6): ролевые запросы (глоссарий/связи/примеры)
 # отдают только свой вид — шум и DDL не участвуют в семантической лотерее
 # ролей. В ОБЕИХ ногах ДО слияния: фильтр после RRF пропустил бы чужие виды в
 # ранги и сдвинул бы порядок. Пустой фильтр — ValueError (см. `_kind_values`),
@@ -172,7 +172,7 @@ ORDER BY leg_score DESC, k.id
 LIMIT {depth}
 """
 
-# Kind-fetch (S99104): детерминированная выборка ВСЕХ доступных документов вида
+# Kind-fetch (D-026 доп. 6): детерминированная выборка ВСЕХ доступных документов вида
 # (DDL-схема контекста) — без эмбеддинга и score, порядок по source_ref.
 # ACL и model_version — в SQL, не пост-фильтр: `ddl:<table>` без предиката прав
 # был бы обходом NFR-4 (та же граница прав, что у search).
@@ -260,7 +260,7 @@ def _rrf_merge(
     *,
     alpha_dense: float,
 ) -> list[KnowledgeDocument]:
-    """Взвешенный RRF (D-026 доп. 1(1)) — чистая функция, тестируется без БД.
+    """Взвешенный RRF (D-026 доп. 6(в)) — чистая функция, тестируется без БД.
 
     Ранги 1-based по каждой ноге; нога, не нашедшая документ, не вносит вклад
     (документ «найден только одной ногой»). Итоговый score — RRF-оценка, она
@@ -323,7 +323,7 @@ class PgVectorStore:
         if not 0.0 <= rrf_alpha_dense <= 1.0:
             raise ValueError(
                 f"rrf_alpha_dense={rrf_alpha_dense} вне [0, 1] — вес dense-ноги RRF "
-                "(0 — только FTS, 1 — только dense; канон D-026: 0.9)"
+                "(0 — только FTS, 1 — только dense; канон D-026 доп. 6: 0.5)"
             )
         self._search_dsn = search_dsn
         self._write_dsn = write_dsn
@@ -365,7 +365,7 @@ class PgVectorStore:
                 # Обе ноги — одна транзакция одного соединения: окно рассогласования
                 # между ногами минимально (READ COMMITTED: снапшот на statement)
                 # Порядок bind-параметров = порядок плейсхолдеров шаблона:
-                # rights.user_id → model_version → doc_kinds (S99104).
+                # rights.user_id → model_version → doc_kinds (D-026 доп. 6).
                 dense_params = [
                     vector_literal,
                     ctx.user_id,
@@ -405,7 +405,7 @@ class PgVectorStore:
     def get_by_kind(self, doc_kind: DocKind, *, ctx: RunContext) -> list[KnowledgeDocument]:
         """Все доступные документы вида, детерминированно (по source_ref).
 
-        DDL-схема ролевой сборки (S99104): без эмбеддинга и score, ACL и
+        DDL-схема ролевой сборки (D-026 доп. 6): без эмбеддинга и score, ACL и
         model_version — в SQL (общие фрагменты с search), не пост-фильтром:
         `ddl:<table>` для недоступной таблицы не существует в мире агента
         (NFR-4 ACL-leak = 0). Полнота важнее порядка — LIMIT нет (DDL-доков

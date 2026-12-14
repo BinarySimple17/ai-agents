@@ -66,7 +66,7 @@ class Container:
     executor: PostgresExecutor
     run_sql_tool: RunSqlTool
     vector_store: PgVectorStore
-    # Реранкер (S99104): заглушка сохраняет порядок; реальный адаптер — отдельное
+    # Реранкер (D-026 доп. 6): заглушка сохраняет порядок; реальный адаптер — отдельное
     # решение владельца (внешний вызов только через LLM-шлюз, бюджет ADR-007)
     reranker: Reranker
     graph_store: Neo4jGraphStore
@@ -187,7 +187,7 @@ def build_container(
     # Узел generate_sql (S10/feat-010): наполнение скелета deepseek/mid; ретраи
     # M1 с эскалацией mid→strong при остатке с резервом (ruling R7 ARCH-GATE —
     # тот же шов бюджета, что у plan_joins/clarify)
-    # Реранкер (S99104): заглушка NoopReranker — порядок поиска сохраняется;
+    # Реранкер (D-026 доп. 6): заглушка NoopReranker — порядок поиска сохраняется;
     # реальный адаптер включается заменой реализации в этой сборке
     reranker = reranker or NoopReranker()
     if generate_sql_service is None:

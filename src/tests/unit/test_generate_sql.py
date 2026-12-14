@@ -27,6 +27,7 @@ from text_to_sql_agent.application.ports.llm_provider import (
     Usage,
 )
 from text_to_sql_agent.application.ports.tracer import (
+    EVENT_AGENT_DEGRADE,
     EVENT_GENERATE_SQL_UNAVAILABLE,
     EVENT_GENERATE_SQL_VERDICT,
     EVENT_PLAN_JOINS_UNAVAILABLE,
@@ -49,6 +50,7 @@ from text_to_sql_agent.application.services.generate_sql_node import (
     make_generate_sql_node,
 )
 from text_to_sql_agent.application.services.generate_sql_service import (
+    _DDL_CONTEXT_MAX_CHARS,
     GenerateFailKind,
     GenerateSqlOutcome,
     GenerateSqlResult,
@@ -539,6 +541,106 @@ class TestGenerateSqlService:
         assert "CREATE TABLE orders" in user_text
         assert "дистрактор" not in user_text  # NOISE в промпт не идёт (S26)
 
+    @staticmethod
+    def _doc(kind: DocKind, ref: str, content: str) -> KnowledgeDocument:
+        return KnowledgeDocument(doc_kind=kind, content=content, model_version="m", source_ref=ref)
+
+    def test_prompt_contains_full_ddl_of_skeleton_tables(self) -> None:
+        # Регресс C-1 (ревью V4): знания ролей не вытесняют схему — DDL таблиц
+        # скелета идёт отдельным приоритетным бюджетом и полным текстом. На
+        # плоском бюджете пять ~400-символьных сниппетов ролей исчерпывали кап
+        # и DDL в промпт не попадал вовсе (или попадала одна алфавитная таблица).
+        padding = "семантика " * 40
+        documents = [
+            self._doc(
+                DocKind.GLOSSARY, "glossary:выручка", "Выручка = SUM(orders.total) " + padding
+            ),
+            self._doc(DocKind.GLOSSARY, "glossary:клиент", "Клиент — " + padding),
+            self._doc(DocKind.RELATIONSHIP, "rel:e1", "Смысл ребра 1 " + padding),
+            self._doc(DocKind.RELATIONSHIP, "rel:e2", "Смысл ребра 2 " + padding),
+            self._doc(DocKind.RELATIONSHIP, "rel:e3", "Смысл ребра 3 " + padding),
+            self._doc(
+                DocKind.DDL,
+                "ddl:orders",
+                "DDL " + padding + "\nCREATE TABLE orders (order_id int);",
+            ),
+            self._doc(
+                DocKind.DDL,
+                "ddl:order_items",
+                "DDL " + padding + "\nCREATE TABLE order_items (order_id int);",
+            ),
+        ]
+        llm = _ScriptedLLM([_tool_response(select="count(*)")])
+        result = _service(llm, documents).generate(
+            skeleton=build_skeleton(_plan()), question=QUESTION, ctx=CTX
+        )
+        user_text = llm.calls[0][1][1]["content"]
+        assert "CREATE TABLE orders (order_id int);" in user_text  # DDL не срезан
+        assert "CREATE TABLE order_items (order_id int);" in user_text
+        assert result.degradations == ()
+
+    def test_few_shot_has_reserved_budget_under_dense_knowledge(self) -> None:
+        # C-1: примеры не должны «не доходить никогда» — под few-shot резерв
+        # остатка, иначе пять знаний съедают бюджет и пример не попадает в промпт
+        padding = "семантика " * 40
+        documents = [
+            self._doc(DocKind.GLOSSARY, "glossary:1", "Определение 1 " + padding),
+            self._doc(DocKind.GLOSSARY, "glossary:2", "Определение 2 " + padding),
+            self._doc(DocKind.RELATIONSHIP, "rel:e1", "Смысл ребра 1 " + padding),
+            self._doc(DocKind.RELATIONSHIP, "rel:e2", "Смысл ребра 2 " + padding),
+            self._doc(DocKind.RELATIONSHIP, "rel:e3", "Смысл ребра 3 " + padding),
+            self._doc(DocKind.DDL, "ddl:orders", "CREATE TABLE orders (order_id int);"),
+            self._doc(DocKind.DDL, "ddl:order_items", "CREATE TABLE order_items (order_id int);"),
+            self._doc(
+                DocKind.FEW_SHOT,
+                "few_shot:позиции",
+                "Вопрос: позиции заказа → SQL: SELECT count(*) FROM order_items",
+            ),
+        ]
+        llm = _ScriptedLLM([_tool_response(select="count(*)")])
+        _service(llm, documents).generate(
+            skeleton=build_skeleton(_plan()), question=QUESTION, ctx=CTX
+        )
+        user_text = llm.calls[0][1][1]["content"]
+        assert "[few_shot]" in user_text
+        assert "CREATE TABLE orders (order_id int);" in user_text
+
+    def test_dropped_ddl_is_reported_in_degradations(self) -> None:
+        # DDL-бюджет исчерпан первой таблицей: вторая не влезла — «схема либо
+        # полна, либо помечена»: потеря уходит наружу, не теряется молча
+        huge = self._doc(
+            DocKind.DDL,
+            "ddl:orders",
+            "CREATE TABLE orders (" + "x" * (_DDL_CONTEXT_MAX_CHARS - 40) + ");",
+        )
+        second = self._doc(
+            DocKind.DDL, "ddl:order_items", "CREATE TABLE order_items (order_id int);"
+        )
+        llm = _ScriptedLLM([_tool_response(select="count(*)")])
+        result = _service(llm, [huge, second]).generate(
+            skeleton=build_skeleton(_plan()), question=QUESTION, ctx=CTX
+        )
+        user_text = llm.calls[0][1][1]["content"]
+        assert "CREATE TABLE orders" in user_text
+        assert "CREATE TABLE order_items" not in user_text
+        assert any("ddl:order_items" in reason for reason in result.degradations)
+
+    def test_missing_skeleton_table_ddl_is_reported(self) -> None:
+        documents = [self._doc(DocKind.DDL, "ddl:orders", "CREATE TABLE orders (order_id int);")]
+        llm = _ScriptedLLM([_tool_response(select="count(*)")])
+        result = _service(llm, documents).generate(
+            skeleton=build_skeleton(_plan()), question=QUESTION, ctx=CTX
+        )
+        assert any("order_items" in reason for reason in result.degradations)
+
+    def test_empty_role_context_reports_degradations(self) -> None:
+        llm = _ScriptedLLM([_tool_response(select="count(*)")])
+        result = _service(llm).generate(
+            skeleton=build_skeleton(_plan()), question=QUESTION, ctx=CTX
+        )
+        assert "схема без DDL: доступных DDL-документов нет" in result.degradations
+        assert any("orders" in reason for reason in result.degradations)
+
     def test_assumptions_from_clarify_are_in_prompt(self) -> None:
         llm = _ScriptedLLM([_tool_response(select="count(*)")])
         _service(llm).generate(
@@ -988,6 +1090,30 @@ class TestGenerateSqlNode:
         assert len(verdict) == 1
         assert verdict[0].payload["outcome"] == "sql"
         assert verdict[0].payload["escalated"] is False
+
+    def test_retrieval_degradations_emit_agent_degrade(self) -> None:
+        # I-2 (ревью V4): fail-open ролевой сборки обязан быть виден в трейсе —
+        # сбой реранка/DDL/бюджет не должен оставаться «тихим no-op»
+        tracer = _RecordingTracer()
+        service = self._service_result(
+            GenerateSqlOutcome.SQL,
+            sql="SELECT count(*)\nFROM orders",
+            llm_calls=1,
+            degradations=("схема без DDL: доступных DDL-документов нет",),
+        )
+        updated = make_generate_sql_node(service, tracer=tracer)(
+            {
+                "question": QUESTION,
+                "user_id": "u_analyst",
+                "skeleton": build_skeleton(_plan()).model_dump(),
+            }
+        )
+        events = [t for t in tracer.records if t.event == EVENT_AGENT_DEGRADE]
+        assert len(events) == 1
+        assert "без DDL" in events[0].payload["reason"]
+        assert updated["sql"] is not None  # деградация не отменяет исход
+        verdict = [t for t in tracer.records if t.event == EVENT_GENERATE_SQL_VERDICT]
+        assert verdict[0].payload["degradations"] == 1
 
     def test_fail_outcome_flags_degrade_branch(self) -> None:
         # Ruling R2: отказ генератора → FLAG_GENERATE_SQL_FAILED → degrade

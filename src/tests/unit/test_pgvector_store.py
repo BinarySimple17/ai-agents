@@ -563,9 +563,9 @@ def test_search_without_expected_model_version_has_no_filter(fake_conn: _FakeCon
         assert params[user_index] == _CTX.user_id
 
 
-# --- S99104: kind-фильтр в обеих ногах + детерминированный get_by_kind ---
+# --- D-026 доп. 6: kind-фильтр в обеих ногах + детерминированный get_by_kind ---
 def test_search_kind_filter_applied_to_both_legs_before_merge(fake_conn: _FakeConn) -> None:
-    # Ролевые запросы (S99104): вид — в SQL ОБЕИХ ног до RRF; иначе чужие виды
+    # Ролевые запросы (D-026 доп. 6): вид — в SQL ОБЕИХ ног до RRF; иначе чужие виды
     # получат ранги и сдвинут порядок роли. Значения — .value, bind-параметром.
     store = PgVectorStore(_DSN)
     store.search(
@@ -617,7 +617,7 @@ def _kind_row(i: int = 0, table: str = "orders", ref: str = "ddl:orders") -> dic
 def test_get_by_kind_applies_acl_and_model_filter_in_sql(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Kind-fetch DDL (S99104): ACL и model_version — в SQL (общие фрагменты с
+    # Kind-fetch DDL (D-026 доп. 6): ACL и model_version — в SQL (общие фрагменты с
     # search), порядок детерминирован; иначе `ddl:<table>` без прав = обход NFR-4
     conn = _FakeConn(rows=[_kind_row()])
     monkeypatch.setattr(pgvector_module.psycopg, "connect", _connect_to(conn))

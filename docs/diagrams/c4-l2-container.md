@@ -96,7 +96,7 @@ graph TB
   (только рёбра графа LangGraph) и `infrastructure` (адаптеры: routerai-провайдер,
   pgvector, neo4j, sqlglot, Valkey, DevToken/OIDC; единственный вместе с
   composition читает `config`) — обе внутрь: `application` (сервисы узлов + порты
-  `LLMProvider`, `VectorStore`, `SchemaGraphStore`, `SQLExecutor`, `SemanticCache`,
+  `LLMProvider`, `VectorStore`, `Reranker`, `SchemaGraphStore`, `SQLExecutor`, `SemanticCache`,
   `AuthProvider`, `Tracer`, `BudgetGuard`; инфраструктура реализует только порты)
   → `domain` (сущности AgentState, JoinPlan, JoinEdge, QueryPlan, QueryStep,
   ResultCompact). Точки входа `apps` — над `composition`; `apps → {infrastructure,

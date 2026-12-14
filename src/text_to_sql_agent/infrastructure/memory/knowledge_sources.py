@@ -199,7 +199,7 @@ def relationship_documents(dsn: str, *, model_version: str) -> list[KnowledgeDoc
 def _relationship_doc(row: dict, *, model_version: str) -> KnowledgeDocument:
     """Карточка ребра из строки вьюхи `agent_relationships_active`.
 
-    V6 (S99104): в индексируемый контент добавлены `intent_tags` и колонки
+    V6 (D-026 доп. 6): в индексируемый контент добавлены `intent_tags` и колонки
     джойна — поля реестра уже были, но эмбеддер видел только `meaning`, и ребро
     проигрывало шумовым карточкам на вопросах про атрибуцию («клиенты из
     рекламы»). Пустые теги/колонки строку не добавляют: не плодим шум в

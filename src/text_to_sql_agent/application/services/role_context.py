@@ -1,4 +1,4 @@
-"""Ролевая сборка retrieval-контекста (S99104; перенос V3 → V4).
+"""Ролевая сборка retrieval-контекста (D-026 доп. 6; перенос V3 → V4).
 
 Retrieval-контекст FSM собирается не одной семантической лотереей, а ролями:
 глоссарий/связи/примеры — отдельные kind-поиски, DDL — детерминированный
@@ -23,7 +23,7 @@ from text_to_sql_agent.application.ports.vector_store import (
 )
 from text_to_sql_agent.domain.entities import RunContext
 
-# Числа ролей — замер S99104: вопрос редко требует больше двух терминов и трёх
+# Числа ролей — замер D-026 доп. 6: вопрос редко требует больше двух терминов и трёх
 # связей; DDL приходит полнотой kind-fetch, а не ростом top-k.
 GLOSSARY_TOP_K = 2
 RELATIONSHIP_TOP_K = 3

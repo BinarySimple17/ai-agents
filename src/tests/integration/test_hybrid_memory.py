@@ -183,9 +183,11 @@ def test_fts_leg_filters_rights_exact_text_match(store, seeded) -> None:
     assert f"{_REF_PREFIX}noise-002" not in _refs(analyst_docs)  # шум тоже отфильтрован
     assert "bonuses" not in {t for d in analyst_docs for t in d.referenced_tables}
     # Позитивный контроль: u_hr с правами на bonuses видит тот же текстовый матч
-    # (top_k=50: при α=0.5 FTS-нога поднимает и шумовые документы — проверяем
-    # доступность, а не позицию; ранжирование меряется bench/экспериментом)
-    hr_docs = store.search("премии bonuses amount", V_BONUSES, ctx=CTX_HR, top_k=50)
+    # на канонном top_k=8 в своей роли (kind-фильтр глоссария — как ролевая
+    # сборка): проверяем доступность документа потребителю, не позицию в шуме
+    hr_docs = store.search(
+        "премии bonuses amount", V_BONUSES, ctx=CTX_HR, top_k=8, doc_kinds=[DocKind.GLOSSARY]
+    )
     assert f"{_REF_PREFIX}glossary-premii" in _refs(hr_docs)
     # ACL держится и на полном top_k: FTS-нога не обходит границу прав
     analyst_top8 = store.search("премии bonuses amount", V_ORDERS, ctx=CTX_ANALYST, top_k=8)
@@ -193,7 +195,7 @@ def test_fts_leg_filters_rights_exact_text_match(store, seeded) -> None:
 
 
 def test_search_kind_filter_excludes_other_kinds_and_noise(store, seeded) -> None:
-    """S99104: ролевой фильтр вида — в обеих ногах; шум и чужие виды не попадают."""
+    """D-026 доп. 6: ролевой фильтр вида — в обеих ногах; шум и чужие виды не попадают."""
     docs = store.search(
         "выручка по заказам", V_ORDERS, ctx=CTX_ANALYST, top_k=8, doc_kinds=[DocKind.GLOSSARY]
     )
@@ -203,7 +205,7 @@ def test_search_kind_filter_excludes_other_kinds_and_noise(store, seeded) -> Non
 
 
 def test_get_by_kind_applies_acl_and_returns_all_ddl(store, seeded) -> None:
-    """(a) Kind-fetch DDL (S99104): все доступные DDL, ACL в SQL; u_analyst не
+    """(a) Kind-fetch DDL (D-026 доп. 6): все доступные DDL, ACL в SQL; u_analyst не
     видит ddl:bonuses (HR), u_hr не видит ddl:orders — deny-by-default."""
     analyst_ddl = store.get_by_kind(DocKind.DDL, ctx=CTX_ANALYST)
     analyst_refs = _refs(analyst_ddl)
@@ -238,7 +240,7 @@ def test_hybrid_hits_at_least_dense_on_fixed_questions(store, seeded) -> None:
 
     Синтетический корпус (реальный шлюз в тестах не вызывается — S00 правило 7);
     настоящий замер и baseline — make bench-retrieval (layer-3, model-card §1).
-    Инвариант D-026 доп. 1(1): взвешенный RRF (α=0.9) не теряет хиты dense.
+    Инвариант D-026 доп. 6(в): взвешенный RRF (α=0.5) не теряет хиты dense.
     """
     settings = load_settings()
     store_dense = PgVectorStore(  # α=1.0: вклад FTS-ноги нулевой — порядок = dense

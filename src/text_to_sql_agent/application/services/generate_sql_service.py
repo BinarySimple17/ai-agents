@@ -28,6 +28,7 @@ R7 ARCH-GATE).
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
 
 import sqlglot
@@ -45,7 +46,6 @@ from text_to_sql_agent.application.ports.llm_provider import (
 from text_to_sql_agent.application.ports.reranker import Reranker
 from text_to_sql_agent.application.ports.vector_store import (
     DocKind,
-    KnowledgeDocument,
     VectorStore,
     VectorStoreError,
 )
@@ -55,17 +55,25 @@ from text_to_sql_agent.application.services.m1_policy import (
     MAX_ATTEMPTS,
     ROLE_UP,
 )
-from text_to_sql_agent.application.services.role_context import collect_role_context
+from text_to_sql_agent.application.services.role_context import RoleContext, collect_role_context
 from text_to_sql_agent.domain.entities import Assumption, RunContext
 from text_to_sql_agent.domain.skeleton import Skeleton, assemble_sql
 
 # --- Константы (AGENTS.md: магические числа — именованные, с «почему») ---
 
-# Сниппет одного документа: генератору нужны определения/usage_notes, не полные DDL
+# Сниппет знания/примера: генератору нужны определения/usage_notes, не полные DDL
 _SNIPPET_CHARS = 400
 # Кап суммарного контекста БЗ: генерация — самый дорогой промпт узла, канон §6
 # держит весь прогон ~6,6К токенов (скелет+вопрос уже занимают основную часть)
 _CONTEXT_MAX_CHARS = 2000
+# DDL-бюджет — приоритетный и отдельный от знаний: схема таблиц скелета нужна
+# модели целиком (колонки/типы) — срез DDL посреди строки теряет якорь-таблицу
+# и смысл (ACCURACY §6.2). 60% капа покрывает 2–3 таблицы типового скелета;
+# что не влезло — деградация в трейс («схема либо полна, либо помечена»)
+_DDL_CONTEXT_MAX_CHARS = 1200
+# Резерв под few-shot: формат «вопрос → SQL» — сильнейший сигнал генератору;
+# без резерва знания вытесняют примеры полностью (C-1)
+_EXAMPLE_CONTEXT_MAX_CHARS = 300
 
 # Роль попытки 1 — матрица ADR-007 §4.2: generate_sql = deepseek mid («модель
 # наполняет готовый скелет — средней достаточно, эскалация редка»)
@@ -193,6 +201,9 @@ class GenerateSqlResult(BaseModel):
     clarifying_question: str | None = None  # честный отказ — вопрос переформулировки
     llm_calls: int = Field(ge=0, default=0)
     escalated: bool = False
+    # Причины деградации retrieval-ноги (реранк/DDL/бюджет) — для agent.degrade
+    # в узле: fail-open без наблюдаемости был бы «тихим no-op» (D-026 доп. 6)
+    degradations: tuple[str, ...] = ()
 
 
 def _parse_fill(response: LLMResponse) -> FillFields:
@@ -305,19 +316,104 @@ def _last_output_text(response: LLMResponse) -> str:
     return response.text or ""
 
 
-def _context_block(documents: Sequence[KnowledgeDocument]) -> str:
-    """Сниппеты хитов БЗ для промпта (дистракторы NOISE в промпт не идут — S26)."""
-    parts: list[str] = []
-    total = 0
-    for doc in documents:
-        if doc.doc_kind == DocKind.NOISE:
+# source_ref DDL-документа индексатора: «ddl:{table}» (knowledge_sources.ddl_documents)
+_DDL_SOURCE_REF_PREFIX = "ddl:"
+
+
+@dataclass(frozen=True)
+class _ContextAssembly:
+    """Промпт-блок контекста + потери схемы (деградация — в трейс узла)."""
+
+    text: str
+    missing_ddl: tuple[str, ...] = ()
+    dropped_ddl: tuple[str, ...] = ()
+
+
+def _assemble_context(
+    role_context: RoleContext, *, skeleton_tables: Sequence[str]
+) -> _ContextAssembly:
+    """Ролевой бюджет промпт-блока: DDL скелета целиком, знания/примеры — остаток.
+
+    Плоский общий бюджет вытеснял схему знаниями: пять сниппетов ролей
+    исчерпывали кап, и ``break`` отрубал DDL и примеры (ревью C-1). Здесь DDL
+    таблиц скелета имеет приоритетный бюджет и идёт полным текстом (срез
+    посреди DDL теряет якорь-таблицу), порядок — по ``skeleton.tables`` плана;
+    DDL вне плана не грузится вовсе — модель наполняет только таблицы скелета.
+    Недостача/вытеснение DDL возвращаются наружу: «схема либо полна, либо
+    помечена» (канон D-026 доп. 6; деградацию эмитит узел).
+    """
+    by_ref = {doc.source_ref: doc for doc in role_context.ddl_docs}
+    missing: list[str] = []
+    dropped: list[str] = []
+    ddl_parts: list[str] = []
+    ddl_used = 0
+    for table in dict.fromkeys(skeleton_tables):
+        doc = by_ref.get(f"{_DDL_SOURCE_REF_PREFIX}{table}")
+        if doc is None:
+            missing.append(table)
             continue
+        snippet = f"[{doc.doc_kind}] {doc.content}"
+        if ddl_used + len(snippet) > _DDL_CONTEXT_MAX_CHARS:
+            dropped.append(doc.source_ref)
+            continue
+        ddl_parts.append(snippet)
+        ddl_used += len(snippet)
+
+    remaining = _CONTEXT_MAX_CHARS - ddl_used
+    examples = [
+        doc
+        for doc in role_context.docs
+        if doc.doc_kind is DocKind.FEW_SHOT  # DDL собран по плану; шум в промпт не идёт
+    ]
+    knowledge = [
+        doc
+        for doc in role_context.docs
+        if doc.doc_kind not in (DocKind.FEW_SHOT, DocKind.DDL, DocKind.NOISE)
+    ]
+
+    # Примеры — с резервом от остатка: few-shot задаёт формат ответа, иначе
+    # пять сниппетов знаний съедают остаток и примеры не доходят никогда (C-1)
+    example_parts: list[str] = []
+    example_used = 0
+    for doc in examples:
         snippet = f"[{doc.doc_kind}] {doc.content[:_SNIPPET_CHARS]}"
-        if total + len(snippet) > _CONTEXT_MAX_CHARS:
-            break
-        parts.append(snippet)
-        total += len(snippet)
-    return "\n---\n".join(parts)
+        if example_used + len(snippet) > _EXAMPLE_CONTEXT_MAX_CHARS or len(snippet) > remaining:
+            continue
+        example_parts.append(snippet)
+        example_used += len(snippet)
+    remaining -= example_used
+
+    knowledge_parts: list[str] = []
+    for doc in knowledge:
+        snippet = f"[{doc.doc_kind}] {doc.content[:_SNIPPET_CHARS]}"
+        if len(snippet) > remaining:
+            continue  # короткие документы из остатка ролей могут ещё влезть
+        knowledge_parts.append(snippet)
+        remaining -= len(snippet)
+    parts = [*knowledge_parts, *ddl_parts, *example_parts]
+    return _ContextAssembly(
+        text="\n---\n".join(parts),
+        missing_ddl=tuple(missing),
+        dropped_ddl=tuple(dropped),
+    )
+
+
+def _retrieval_degradations(
+    role_context: RoleContext, assembly: _ContextAssembly
+) -> tuple[str, ...]:
+    """Причины деградации retrieval-ноги в словарь agent.degrade (реестр V3)."""
+    reasons: list[str] = []
+    if role_context.rerank_failed:
+        reasons.append("реранкер недоступен — сохранён порядок поиска")
+    if role_context.ddl_error is not None:
+        reasons.append(f"схема без DDL: kind-fetch недоступен — {role_context.ddl_error}")
+    elif not role_context.ddl_docs:
+        reasons.append("схема без DDL: доступных DDL-документов нет")
+    if assembly.missing_ddl:
+        reasons.append(f"схема без DDL: не найдено для таблиц {list(assembly.missing_ddl)}")
+    if assembly.dropped_ddl:
+        reasons.append(f"DDL не влез в бюджет контекста: {list(assembly.dropped_ddl)}")
+    return tuple(reasons)
 
 
 class GenerateSqlService:
@@ -382,7 +478,9 @@ class GenerateSqlService:
             )
         except (LLMProviderError, VectorStoreError) as exc:
             return self._fail(f"retrieval недоступен: {exc}")
-        context = _context_block(role_context.docs)
+        assembly = _assemble_context(role_context, skeleton_tables=skeleton.tables)
+        degradations = _retrieval_degradations(role_context, assembly)
+        context = assembly.text
 
         # --- Наполнение: ретраи M1 (попытка 1 — mid; 2 — mid + ошибка;
         # 3 — strong при достатке бюджета с резервом) ---
@@ -415,6 +513,7 @@ class GenerateSqlService:
                         "(ADR-007 §4.3) — ретраи исчерпаны",
                         llm_calls=calls,
                         clarifying_question=_FAIL_CLARIFY_QUESTION,
+                        degradations=degradations,
                     )
                 role = ROLE_UP[role]
                 escalated = True
@@ -431,7 +530,9 @@ class GenerateSqlService:
             except LLMProviderError as exc:
                 # Политика провайдера исчерпана (backoff/breaker/бюджет) — ретрай
                 # M1 поверх неё бессмыслен: честный отказ (S00 правило 8)
-                return self._fail(f"шлюз недоступен: {exc}", llm_calls=calls + 1)
+                return self._fail(
+                    f"шлюз недоступен: {exc}", llm_calls=calls + 1, degradations=degradations
+                )
             calls += 1
             try:
                 fields = _parse_fill(response)
@@ -461,6 +562,7 @@ class GenerateSqlService:
                 sql=sql,
                 llm_calls=calls,
                 escalated=escalated,
+                degradations=degradations,
             )
         # Исчерпание цикла — выходы модели не разобрались (kind GENERATION):
         # на FSM-ретрай-визите узел ведёт ребро эскалации (ruling R3/BL-016);
@@ -470,6 +572,7 @@ class GenerateSqlService:
             kind=GenerateFailKind.GENERATION,
             llm_calls=calls,
             clarifying_question=_FAIL_CLARIFY_QUESTION,
+            degradations=degradations,
         )
 
     def _messages(
@@ -524,6 +627,7 @@ class GenerateSqlService:
         kind: GenerateFailKind = GenerateFailKind.UNAVAILABLE,
         llm_calls: int = 0,
         clarifying_question: str | None = None,
+        degradations: tuple[str, ...] = (),
     ) -> GenerateSqlResult:
         return GenerateSqlResult(
             outcome=GenerateSqlOutcome.FAIL,
@@ -531,4 +635,5 @@ class GenerateSqlService:
             fail_kind=kind,
             llm_calls=llm_calls,
             clarifying_question=clarifying_question,
+            degradations=degradations,
         )

@@ -249,11 +249,15 @@ erDiagram
   реальными, в промпт не попадает; `table_name NULL`, `referenced_tables` — по
   упоминаниям, ruling N2 ARCH-GATE S26 — guard прав универсален); автонаполнение
   кураторских знаний запрещено. Поиск — гибрид dense+FTS (D-026, S26/BL-007):
-  dense — HNSW по cosine; ключевая нога — `content_tsv tsvector GENERATED ALWAYS AS
+  dense — HNSW по cosine; нога идентификаторов — `content_tsv tsvector GENERATED ALWAYS AS
   (to_tsvector('russian', content)) STORED` + GIN (миграция 0010; конфиг литералом —
-  immutable; нормализация U+0301/ё→е — хелпером ДО записи); слияние — взвешенный RRF
-  α_dense=0.9 в адаптере, кап глубины ноги; фильтр `model_version` (смена эмбеддера —
-  BL-009 M3). **Фильтр прав — джойн в SQL ОБЕИХ ног по ВСЕМ таблицам документа ДО
+  immutable; нормализация U+0301/ё→е — хелпером ДО записи; запрос с латинским
+  токеном — identifier-gated OR, русский — plainto-AND); слияние — взвешенный RRF
+  α_dense=0.5 (D-026 доп. 6) в адаптере, кап глубины ноги, rescue-квоты нет;
+  kind-фильтр ролей (`doc_kinds`) применяется в ОБЕИХ ногах ДО RRF; фильтр
+  `model_version` (смена эмбеддера —
+  BL-009 M3). Карточки рёбер несут `intent_tags` и колонки джойна (V6).
+  **Фильтр прав — джойн в SQL ОБЕИХ ног по ВСЕМ таблицам документа ДО
   слияния** (`referenced_tables`, миграции 006+007 — инвариант ревью S06 Critical-1:
   кросс-табличный few-shot «orders+campaigns» скрыт от пользователя без прав на
   campaigns; ADR-005 «граница знаний = граница прав», NFR-4 ACL-leak = 0);

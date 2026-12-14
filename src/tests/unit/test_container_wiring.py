@@ -13,9 +13,11 @@ from pydantic import SecretStr
 from tests.unit.fakes import FakeExecutor
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
 from text_to_sql_agent.application.ports.permission_store import UserRights
+from text_to_sql_agent.application.ports.reranker import Reranker
 from text_to_sql_agent.application.ports.vector_store import DocKind, KnowledgeDocument
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.config.settings import Settings
+from text_to_sql_agent.infrastructure.rerank.noop import NoopReranker
 
 _DOC = KnowledgeDocument(doc_kind=DocKind.DDL, content="x", model_version="m", source_ref="s")
 _VEC = [0.01] * 1024
@@ -55,6 +57,15 @@ def _settings(tmp_path) -> Settings:
         registry_writer_password=SecretStr("registry_writer"),
         trace_jsonl_path=tmp_path / "trace.jsonl",
     )
+
+
+def test_build_container_wires_noop_reranker(tmp_path) -> None:
+    # D-026 доп. 6: заглушка реранкера собирается в composition и доходит до сервиса
+    # генерации; поведение — no-op, порт реализован структурно (runtime_checkable)
+    container = build_container(_settings(tmp_path))
+    assert isinstance(container.reranker, NoopReranker)
+    assert isinstance(container.reranker, Reranker)
+    assert container.generate_sql_service._reranker is container.reranker  # noqa: SLF001
 
 
 def test_default_container_cannot_write_knowledge(tmp_path) -> None:

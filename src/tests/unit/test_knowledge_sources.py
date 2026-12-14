@@ -166,7 +166,7 @@ def test_guard_accepts_full_declaration(tmp_path: Path) -> None:
     check_declared_references(docs, business_tables=_TABLES)  # не падает
 
 
-# --- V6 (S99104): карточка ребра несёт теги и колонки джойна ---
+# --- V6 (D-026 доп. 6): карточка ребра несёт теги и колонки джойна ---
 _EDGE_ROW = {
     "edge_id": "e_customers_orders",
     "left_table": "customers",

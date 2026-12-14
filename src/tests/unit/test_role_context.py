@@ -1,4 +1,4 @@
-"""Ролевая сборка контекста (S99104): kind-поиски, DDL-fetch, fail-open реранка."""
+"""Ролевая сборка контекста (D-026 доп. 6): kind-поиски, DDL-fetch, fail-open реранка."""
 
 from text_to_sql_agent.application.ports.vector_store import (
     DocKind,
