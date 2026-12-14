@@ -576,12 +576,13 @@ class GenerateSqlService:
         # Исчерпание цикла — выходы модели не разобрались (kind GENERATION):
         # на FSM-ретрай-визите узел ведёт ребро эскалации (ruling R3/BL-016);
         # на первом визите узел видит on_fsm_retry=False → degrade как раньше.
-        # Число вызовов в тексте — фактическое (calls): на ретрай-визите цикл
-        # делает ровно одну попытку, и «3 из 3» было бы ложью в трейсе (D-046).
-        if call_limit < MAX_ATTEMPTS:
-            limit_note = visit_limit_note(call_limit)
-        elif not first_visit:
+        # Число вызовов в тексте — фактическое (calls). Причина: ретрай-визит
+        # делает ровно одну попытку по политике (даже если остаток капа 2) —
+        # она и называетcя; срез остатком капа — только на первом визите.
+        if not first_visit:
             limit_note = " — визит FSM-ретрая: одна попытка"
+        elif call_limit < MAX_ATTEMPTS:
+            limit_note = visit_limit_note(call_limit)
         else:
             limit_note = ""
         return self._fail(
