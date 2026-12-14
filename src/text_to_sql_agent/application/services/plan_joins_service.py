@@ -26,6 +26,7 @@ state.permissions/graph_version в state, interrupt() — V4/S04, S08.
 
 import json
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
@@ -106,8 +107,9 @@ _RANK_TOOL_SPEC: dict[str, Any] = {
     "function": {
         "name": _RANK_TOOL_NAME,
         "description": (
-            "Ранжирование кандидатов путей джойна по релевантности вопросу. "
-            "Пути построены кодом — джойны выдумывать нельзя, ранжируйте только "
+            "Ранжирование кандидатов плана по релевантности вопросу: пути джойна "
+            "и одно-табличные варианты без JOIN (single_table=true). Кандидаты "
+            "построены кодом — джойны выдумывать нельзя, ранжируйте только "
             "существующие индексы."
         ),
         "parameters": {
@@ -134,12 +136,15 @@ _RANK_TOOL_SPEC: dict[str, Any] = {
 }
 
 _RANKING_SYSTEM_PROMPT = (
-    "Ты — планировщик SQL-джойнов в аналитическом агенте. Тебе дают вопрос пользователя "
-    "и кандидатов путей: каждый путь — цепочка активных рёбер реестра связей с бизнес-"
-    "семантикой (meaning — что связь значит, usage_notes — ловушки, intent_tags — intent "
-    "ребра). Вызови тул rank_paths ровно один раз: ranking — индексы кандидатов в порядке "
-    "убывания релевантности вопросу (учитывай meaning/intent_tags/usage_notes и то, какие "
-    "сущности упомянуты в вопросе). Если кандидаты равнозначны для вопроса — поставь "
+    "Ты — планировщик SQL-запроса в аналитическом агенте. Тебе дают вопрос пользователя "
+    "и кандидатов: пути джойнов по активным рёбрам реестра с бизнес-семантикой "
+    "(meaning — что связь значит, usage_notes — ловушки, intent_tags — intent ребра) и "
+    "одно-табличные варианты без JOIN (edges пусто, single_table=true). Вызови тул "
+    "rank_paths ровно один раз: ranking — индексы кандидатов в порядке убывания "
+    "релевантности вопросу (учитывай meaning/intent_tags/usage_notes, сущности вопроса и "
+    "то, какие колонки нужны для ответа). Если вопрос закрывается одной таблицей — "
+    "выбирай single_table-кандидата; JOIN добавляй только когда без второй таблицы не "
+    "получить нужные данные. Если кандидаты равнозначны для вопроса — поставь "
     "ambiguous=true и предложи один уточняющий вопрос. Не выдумывай пути и джойны."
 )
 
@@ -203,6 +208,19 @@ class PathRanking(BaseModel):
     clarifying_question: str | None = None
 
 
+@dataclass(frozen=True)
+class _RankOption:
+    """Кандидат ранжирования: путь джойнов или одно-табличный план без JOIN."""
+
+    tables: tuple[str, ...]
+    edges: tuple[JoinEdge, ...]
+    total_weight: float
+
+    @property
+    def is_single_table(self) -> bool:
+        return not self.edges
+
+
 class PlanJoinsService:
     """Узел plan_joins: retrieval-нога + графовая + ранжирование + валидация."""
 
@@ -259,8 +277,30 @@ class PlanJoinsService:
         candidate_tables = self._candidate_tables(documents, allowed)
         hit_edge_ids = self._hit_edge_ids(documents)
         if len(candidate_tables) < 2:
-            # Джойн строится минимум из двух таблиц; retrieval не дал контекста —
-            # спрашиваем пользователя (уточнение контентом узла, не interrupt)
+            # Одиночная таблица — валидный одно-табличный план без JOIN (S99041);
+            # пустой retrieval — честное уточнение (уточнение контентом узла)
+            if len(candidate_tables) == 1:
+                try:
+                    graph_version = self._graph_store.graph_version()
+                except SchemaGraphError as exc:
+                    return self._fail(str(exc))
+                if graph_version == 0:
+                    return self._fail(
+                        "снапшот графа не загружен (graph_version=0) — выполните make sync-graph"
+                    )
+                plan = JoinPlan(tables=[candidate_tables[0]], edges=[], graph_version=graph_version)
+                issues = validate_join_plan(
+                    plan, permissions=permissions, active_rel_ids=frozenset()
+                )
+                if issues:
+                    return self._fail("план не прошёл валидацию: " + "; ".join(issues))
+                return PlanJoinsResult(
+                    outcome=PlanOutcome.PLAN,
+                    plan=plan,
+                    graph_version=graph_version,
+                    candidate_tables=candidate_tables,
+                    hit_edge_ids=hit_edge_ids,
+                )
             return PlanJoinsResult(
                 outcome=PlanOutcome.CLARIFY,
                 clarifying_question=(
@@ -337,7 +377,7 @@ class PlanJoinsService:
         # (3) МИНИМАЛЬНЫЙ план — лишние таблицы раздувают скелет S10 и бюджет;
         # вес реестра ранжирует параллельные рёбра ОДНОЙ пары (ADR-003 §4), а
         # не выбор длины пути между разными парами; затем вес и rel_id-тайбрейк.
-        candidates = sorted(
+        ranked_paths = sorted(
             (p for p in paths_by_rel_ids.values() if len(p.tables) <= MAX_JOIN_PLAN_TABLES),
             key=lambda p: (
                 not any(e.rel_id in hit_edge_ids for e in p.edges),
@@ -347,7 +387,7 @@ class PlanJoinsService:
                 tuple(e.rel_id for e in p.edges),
             ),
         )[:_MAX_RANK_CANDIDATES]
-        if not candidates:
+        if not ranked_paths:
             # Все найденные пути длиннее лимита JoinPlan (ревью I3: порт не
             # ограничивает хопы — константа хопа живёт в реализации Neo4j,
             # замена хранилища по D-015 может вернуть больше)
@@ -356,19 +396,32 @@ class PlanJoinsService:
                 "такой вопрос подлежит декомпозиции, а не джойн-плану"
             )
 
-        winner = candidates[0]
+        # S99041: к путям добавляются одно-табличные кандидаты (без JOIN).
+        # Индексы путей сохраняются первыми — модель ранжирует и выбирает
+        # «джойн не нужен», когда вопрос закрывается одной таблицей.
+        rank_options = [
+            _RankOption(
+                tables=tuple(path.tables), edges=tuple(path.edges), total_weight=path.total_weight
+            )
+            for path in ranked_paths
+        ] + [_RankOption(tables=(table,), edges=(), total_weight=0.0) for table in candidate_tables]
+
+        winner = rank_options[0]
         llm_calls = 0
-        if len(candidates) > 1:
+        if len(rank_options) > 1:
             verdict, ranking, llm_calls = self._rank_by_llm(
-                question, candidates, sem_by_rel, max_llm_calls=max_llm_calls
+                question, rank_options, sem_by_rel, max_llm_calls=max_llm_calls
             )
             if verdict is not None:  # FAIL — честный исход без плана (llm_calls внутри)
                 return verdict
             tie = (
-                abs(candidates[0].total_weight - candidates[1].total_weight) <= _WEIGHT_TIE_EPSILON
+                bool(rank_options[0].edges)
+                and bool(rank_options[1].edges)
+                and abs(rank_options[0].total_weight - rank_options[1].total_weight)
+                <= _WEIGHT_TIE_EPSILON
             )
             if ranking.ambiguous or tie:
-                chains = " / ".join(self._chain(candidates[i]) for i in ranking.ranking[:2])
+                chains = " / ".join(self._chain(rank_options[i]) for i in ranking.ranking[:2])
                 return PlanJoinsResult(
                     outcome=PlanOutcome.CLARIFY,
                     graph_version=graph_version,
@@ -379,12 +432,13 @@ class PlanJoinsService:
                     hit_edge_ids=hit_edge_ids,
                     llm_calls=llm_calls,
                 )
-            winner = candidates[ranking.ranking[0]]
-        # Один кандидат: ранжировать нечего — вызов шлюза не тратим (экономия
-        # бюджета; модель подключается там, где есть выбор)
+            winner = rank_options[ranking.ranking[0]]
 
         try:
-            plan = self._build_plan(winner, sem_by_rel, graph_version)
+            if winner.edges:
+                plan = self._build_plan(winner, sem_by_rel, graph_version)
+            else:
+                plan = JoinPlan(tables=[winner.tables[0]], edges=[], graph_version=graph_version)
         except ValueError as exc:
             # Дрейф граф↔реестр (направление ≠ left/right) или брак сборки —
             # типизированный честный FAIL, не сырой вылет (ревью I3)
@@ -479,7 +533,7 @@ class PlanJoinsService:
     def _rank_by_llm(
         self,
         question: str,
-        candidates: list[JoinPath],
+        candidates: Sequence[_RankOption],
         sem_by_rel: dict[str, EdgeSemantics],
         *,
         max_llm_calls: int = MAX_ATTEMPTS,
@@ -546,7 +600,7 @@ class PlanJoinsService:
 
     @staticmethod
     def _ranking_payload(
-        candidates: list[JoinPath], sem_by_rel: dict[str, EdgeSemantics]
+        candidates: Sequence[_RankOption], sem_by_rel: dict[str, EdgeSemantics]
     ) -> list[dict[str, Any]]:
         """Кандидаты для промпта: таблицы/вес/рёбра с семантикой (KISS-JSON)."""
         payload: list[dict[str, Any]] = []
@@ -574,6 +628,7 @@ class PlanJoinsService:
                     "tables": list(path.tables),
                     "total_weight": round(path.total_weight, _PAYLOAD_WEIGHT_PRECISION),
                     "edges": edges,
+                    "single_table": path.is_single_table,
                 }
             )
         return payload
@@ -672,7 +727,7 @@ class PlanJoinsService:
 
     @staticmethod
     def _build_plan(
-        winner: JoinPath, sem_by_rel: dict[str, EdgeSemantics], graph_version: int
+        winner: _RankOption, sem_by_rel: dict[str, EdgeSemantics], graph_version: int
     ) -> JoinPlan:
         """Сборка JoinPlan кодом из победившего пути (модель план не строит).
 
@@ -726,8 +781,10 @@ class PlanJoinsService:
         )
 
     @staticmethod
-    def _chain(path: JoinPath) -> str:
+    def _chain(path: _RankOption) -> str:
         """Человекочитаемая цепочка пути для уточняющего вопроса: a←b→c."""
+        if not path.edges:
+            return path.tables[0]
         arrows: list[str] = [path.edges[0].from_table]
         for edge in path.edges:
             arrows.append(f"↔{edge.to_table}")
