@@ -172,7 +172,7 @@ def test_fsm_runner_wired_from_settings(tmp_path) -> None:
 
 
 def test_fsm_runner_honors_caps_and_completes(tmp_path) -> None:
-    # Гвард глобальных капов — из Settings (≤ 8 вызовов / ≤ 2 ₽), не моделью:
+    # Гвард глобальных капов — из Settings (≤ 10 вызовов / ≤ 2 ₽), не моделью:
     # исчерпанный счётчик вызовов → budget_stop ДО первого LLM-узла.
     # user_id обязателен (S05): узел resolve_access fail-closed на пустой
     # identity → rejected сработал бы раньше гварда (решение ребра первично).

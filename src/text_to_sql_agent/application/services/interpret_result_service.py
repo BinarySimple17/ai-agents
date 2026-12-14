@@ -181,6 +181,7 @@ class InterpretService:
         truncated: bool,
         approximate: bool,
         incomplete: bool,
+        max_llm_calls: int = MAX_ATTEMPTS,
     ) -> InterpretResult:
         """Объяснить компакт: ANSWER (текст) или INCOMPLETE (честный отказ).
 
@@ -188,10 +189,13 @@ class InterpretService:
         ``usage_notes`` — замечания рёбер из state.join_plan (S10) — оба списка
         входят в промпт и в финальный payload (код склеивает — модель не
         редактирует список допущений, только объясняет).
+        ``max_llm_calls`` — потолок LLM-вызовов этого визита (остаток глобального
+        капа, D-043): интерпретатор не выходит за кап прогона.
         """
         calls = 0
         error_text: str | None = None
-        for _attempt in range(1, MAX_ATTEMPTS + 1):
+        call_limit = max(1, min(MAX_ATTEMPTS, max_llm_calls))
+        for _attempt in range(1, call_limit + 1):
             try:
                 response = self._llm.complete(
                     _INTERPRET_ROLE,

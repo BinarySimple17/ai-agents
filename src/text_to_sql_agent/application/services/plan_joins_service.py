@@ -180,7 +180,7 @@ class PlanJoinsResult(BaseModel):
     error: str | None = None
     candidate_tables: list[str] = Field(default_factory=list)
     hit_edge_ids: list[str] = Field(default_factory=list)
-    # Учёт прогона для state.budget_used (гвард капов ≤ 8 — routing.llm_guard;
+    # Учёт прогона для state.budget_used (гвард капов ≤ 10 — routing.llm_guard;
     # S10/ruling R6 ARCH-GATE: честный расход при подключении узла к FSM —
     # прецедент ClarifyResult.llm_calls)
     llm_calls: int = Field(ge=0, default=0)

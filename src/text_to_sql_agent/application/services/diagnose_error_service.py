@@ -155,7 +155,7 @@ class DiagnoseResult(BaseModel):
 
     ``verdict is None`` — шлюз недоступен/невалидные выходы M1 исчерпаны: узел
     НЕ назначает ретрай (деградация — валидный исход, S00-8), деталь — S9-трейс.
-    ``llm_calls`` — учёт прогона для state.budget_used (гвард капов ≤ 8 —
+    ``llm_calls`` — учёт прогона для state.budget_used (гвард капов ≤ 10 —
     routing.llm_guard; единый источник расхода, как в generate_sql_service).
     """
 

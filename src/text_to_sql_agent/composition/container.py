@@ -250,7 +250,7 @@ def build_container(
     # FSM-каркас (S04/feat-004): граф на заглушках-транзитах; содержательные
     # сервисы подменяются в последующих сессиях вехи V4 (S05/S08/S10/S11/S14/S15)
     # — сборка остаётся здесь (composition — единственное место сборки). Гвард
-    # глобальных капов — из Settings (≤ 8 вызовов / ≤ 2 ₽), дедлайн и
+    # глобальных капов — из Settings (≤ 10 вызовов / ≤ 2 ₽), дедлайн и
     # recursion_limit раннер берёт из Settings (комментарии «почему» — там же).
     fsm_runner = build_fsm_runner(
         tracer=tracer,
@@ -272,7 +272,9 @@ def build_container(
             "clarify": make_clarify_node(clarify_service, LangGraphInterruptGate(), tracer=tracer),
             "plan_joins": make_plan_joins_node(plan_joins_service, tracer=tracer),
             "build_skeleton": make_build_skeleton_node(tracer=tracer),
-            "generate_sql": make_generate_sql_node(generate_sql_service, tracer=tracer),
+            "generate_sql": make_generate_sql_node(
+                generate_sql_service, tracer=tracer, llm_cap=settings.fsm_max_llm_calls
+            ),
             # S14/feat-014: execute_sql — исполнение S13 + probe COUNT при 0 строк
             # (маршрут — routing.route_execute_sql: дефект → degrade, ошибка →
             # diagnose_error, потерянный джойн → diagnose_error, пусто → compact_result)
@@ -286,7 +288,10 @@ def build_container(
             # терминал; ₽-снапшот budget_guard (R6) в обоих узлах
             "compact_result": make_compact_result_node(tracer=tracer),
             "interpret_result": make_interpret_result_node(
-                interpret_service, budget_guard=budget_guard, tracer=tracer
+                interpret_service,
+                budget_guard=budget_guard,
+                tracer=tracer,
+                llm_cap=settings.fsm_max_llm_calls,
             ),
             "degrade": make_degrade_node(degrade_service, budget_guard=budget_guard, tracer=tracer),
             "validate_sql": make_validate_sql_node(

@@ -36,8 +36,10 @@ from text_to_sql_agent.application.ports.vector_store import (
     KnowledgeDocument,
     VectorStoreError,
 )
+from text_to_sql_agent.application.services.plan_joins_node import make_plan_joins_node
 from text_to_sql_agent.application.services.plan_joins_service import (
     PathRanking,
+    PlanJoinsResult,
     PlanJoinsService,
     PlanOutcome,
     _columns_for_direction,
@@ -1129,3 +1131,45 @@ def test_version_change_during_semantics_fails() -> None:
     ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
     assert result.outcome is PlanOutcome.FAIL
     assert "изменился при чтении семантики" in (result.error or "")
+
+
+class _RecordingPlanService:
+    """Фейк узла plan_joins: записывает вопрос, вернуть план не требуется."""
+
+    def __init__(self) -> None:
+        self.seen: list[str] = []
+
+    def plan(self, question: str, *, ctx: Any, permissions: Any) -> PlanJoinsResult:
+        self.seen.append(question)
+        return PlanJoinsResult(outcome=PlanOutcome.CLARIFY, clarifying_question="Уточните")
+
+
+def _plan_joins_node_state(**overrides: Any) -> dict[str, Any]:
+    state: dict[str, Any] = {
+        "question": "Сколько товаров продано клиентам из РФ?",
+        "user_id": "u_logist",
+        "permissions": PERMISSIONS_ALL,
+        "budget_used": {"llm_calls": 0, "rub": 0.0},
+    }
+    state.update(overrides)
+    return state
+
+
+def test_node_uses_rewritten_question_for_retrieval_and_ranking() -> None:
+    # D-044: ответ на уточнение входит в вопрос планера
+    service = _RecordingPlanService()
+    node = make_plan_joins_node(service)
+    node(
+        _plan_joins_node_state(
+            rewritten_question="Сколько товаров продано клиентам из РФ?; уточнение: за 2026 год"
+        )
+    )
+    assert service.seen == ["Сколько товаров продано клиентам из РФ?; уточнение: за 2026 год"]
+
+
+def test_node_falls_back_to_original_question() -> None:
+    # Без ответа на уточнение (rewritten_question=None) планер работает от вопроса
+    service = _RecordingPlanService()
+    node = make_plan_joins_node(service)
+    node(_plan_joins_node_state(rewritten_question=None))
+    assert service.seen == ["Сколько товаров продано клиентам из РФ?"]

@@ -78,7 +78,10 @@ def make_plan_joins_node(
             # пустой identity) — пустой user_id здесь означает подмену каркаса;
             # честный fail-closed отказ (флаг исчерпания — терминал fail)
             return _fail_verdict(flags, "identity_missing", _IDENTITY_MISSING_MESSAGE)
-        question = (state.get("question") or "").strip()
+        # D-044: ответ на уточнение входит в вопрос планера (накопленный
+        # rewritten_question); generate_sql/interpret_result остаются на исходном
+        # question. Права на retrieval не меняются — их фильтрует сам сервис.
+        question = (state.get("rewritten_question") or state.get("question") or "").strip()
         if not question:
             # Пустой вопрос дошёл бы до VectorStore.search (ValueError наружу
             # графа) — fail-closed до ног (прецедент clarify M-r6b)

@@ -190,7 +190,7 @@ class FillFields(BaseModel):
 class GenerateSqlResult(BaseModel):
     """Результат узла generate_sql: SQL (собран кодом) или вердикт отказа.
 
-    ``llm_calls`` — учёт прогона для state.budget_used (гвард капов ≤ 8 —
+    ``llm_calls`` — учёт прогона для state.budget_used (гвард капов ≤ 10 —
     routing.llm_guard; ₽-аккумулятор — резидент адаптера, в state — S15);
     ``escalated`` — фактическая эскалация на strong (пейлоад трейса, ruling R6).
     """
@@ -447,6 +447,7 @@ class GenerateSqlService:
         last_error: str | None = None,
         start_role: Role = _GENERATOR_ROLE_START,
         start_attempt: int = 1,
+        max_llm_calls: int = MAX_ATTEMPTS,
     ) -> GenerateSqlResult:
         """Наполнить скелет: SQL поверх фиксированных джойнов или честный отказ.
 
@@ -454,6 +455,9 @@ class GenerateSqlService:
         в контексте только последняя попытка + текст ошибки (контракт 2 S00);
         ``start_role``/``start_attempt`` — сеются узлом из ``attempts_used``
         (ruling R7 ARCH-GATE: S14 подключит ребро, сервису знать state не нужно).
+        ``max_llm_calls`` — потолок LLM-вызовов этого визита (остаток глобального
+        капа, D-043): M1-цикл обрывается, не исчерпав кап прогона; это лимит
+        вызовов, а не номер попытки (``start_attempt`` живёт отдельно).
         ``permissions`` — мир агента (S00 контракт 3) для defense-in-depth
         парсера (ruling R5).
         """
@@ -493,12 +497,16 @@ class GenerateSqlService:
         last_output: str | None = last_sql
         calls = 0
         escalated = False
+        # Потолок вызовов визита: не больше M1 и не больше остатка капа (D-043).
+        call_limit = max(1, min(MAX_ATTEMPTS, max_llm_calls))
         first_visit = max(start_attempt, 1) == 1
         if first_visit:
             attempt_numbers = range(1, MAX_ATTEMPTS + 1)
         else:
             attempt_numbers = (max(start_attempt, 1),)  # ровно одна попытка визита
         for attempt in attempt_numbers:
+            if calls >= call_limit:
+                break  # остаток глобального капа исчерпан — без лишнего вызова
             if attempt == ESCALATION_ATTEMPT and role != ROLE_UP[role]:
                 # Эскалация — только вверх и только при остатке бюджета с
                 # резервом (ADR-007 §4.3); не хватает — честный отказ

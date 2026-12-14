@@ -11,9 +11,12 @@ ARCH-GATE S08):
   S00-8).
 - **visit 2 (interrupt-ветка, БЕЗ LLM — ruling R6):** вопрос уже в state →
   ``gate.ask`` (InterruptGate: interrupt + checkpointer, resume тем же thread)
-  → ответ пользователя становится допущением ``{source: "user_answer"}`` →
-  вопрос и флаг чистятся → план_joins. Пустой/whitespace-ответ — fail-closed
-  отказ (терминал clarification), не молчаливое продолжение.
+  → ответ пользователя становится допущением ``{source: "user_answer"}`` и
+  входит в ``rewritten_question`` для планера (D-044) → вопрос и флаг чистятся
+  → план_joins. Пустой/whitespace-ответ — fail-closed отказ (терминал
+  clarification), не молчаливое продолжение. Потолок раундов (D-042): гвард
+  на входе ветки до ``gate.ask`` — при исчерпании 2 раундов вопрос не задаётся,
+  узел возвращает флаг без вопроса → терминал clarification.
 
 Каждый вход в классификацию учитывает фактический расход LLM в
 ``budget_used.llm_calls`` (гвард капов — routing.llm_guard); ₽-аккумулятор —
@@ -52,6 +55,16 @@ _EMPTY_ANSWER_MESSAGE = "ответ на уточняющий вопрос пу�
 _IDENTITY_MISSING_MESSAGE = "идентификация не пройдена — запрос отклонён (fail-closed)"
 _EMPTY_QUESTION_MESSAGE = "вопрос пуст — сформулируйте его подробнее"
 
+# Потолок раундов уточнения (D-042): раунд — заданный вопрос с полученным
+# ответом. Два уточнения — предел терпения, третье превращается в допрос.
+# Гвард стоит до вопроса, инкремент — вместе с ответом: ответ не выталкивает
+# сам себя в терминал на ре-исполнении узла после interrupt().
+MAX_CLARIFY_ROUNDS = 2
+CLARIFY_ROUNDS_EXHAUSTED_CLASS = "clarify_rounds_exhausted"
+_CLARIFY_ROUNDS_EXHAUSTED_MESSAGE = (
+    f"уточнение не удалось за {MAX_CLARIFY_ROUNDS} раунда — переформулируйте вопрос"
+)
+
 State = dict[str, Any]
 
 
@@ -72,6 +85,19 @@ def make_clarify_node(
         # Событие паузы (clarify.interrupt) пишет раннер: resume-визит
         # ре-исполняет узел с начала и не отличает паузу от продолжения
         if pending_question:
+            rounds = state.get("clarify_rounds") or 0
+            if rounds >= MAX_CLARIFY_ROUNDS:
+                # Потолок раундов (D-042): очередной вопрос не задаётся —
+                # честный терминал clarification. Гвард до gate.ask и до
+                # инкремента: ответ на уже заданный вопрос сюда не попадает.
+                return {
+                    "clarify_question": None,
+                    "route_flags": {**flags, CLARIFICATION_NEEDED_FLAG: True},
+                    "error": {
+                        "class": CLARIFY_ROUNDS_EXHAUSTED_CLASS,
+                        "message": _CLARIFY_ROUNDS_EXHAUSTED_MESSAGE,
+                    },
+                }
             answer = gate.ask(pending_question).strip()
             if not answer:
                 # fail-closed (S00-8): пустой ответ — честный отказ, не продолжение
@@ -84,9 +110,15 @@ def make_clarify_node(
                 *(state.get("assumptions") or []),
                 Assumption(source="user_answer", text=answer),
             ]
+            # Ответ пользователя входит в вопрос планера (D-044): накопление по
+            # раундам, детерминированно, только внутри этого прогона; исходный
+            # question остаётся для generate_sql/interpret_result.
+            base = (state.get("rewritten_question") or state.get("question") or "").strip()
             return {
                 "assumptions": assumptions,
                 "clarify_question": None,
+                "clarify_rounds": rounds + 1,
+                "rewritten_question": f"{base}; уточнение: {answer}",
                 "route_flags": {**flags, CLARIFICATION_NEEDED_FLAG: False},
                 "error": None,
             }
@@ -137,7 +169,8 @@ def make_clarify_node(
 
         if result.outcome == ClarifyOutcome.UNAMBIGUOUS:
             return {
-                "rewritten_question": None,  # переписывание вопроса — вне скоупа S08
+                # rewritten_question не сбрасывается: ответ прошлого раунда
+                # остаётся базой для планера (D-044); на первом визите поле None
                 "assumptions": [*(state.get("assumptions") or []), *result.assumptions],
                 "route_flags": {**flags, CLARIFICATION_NEEDED_FLAG: False},
                 "error": None,

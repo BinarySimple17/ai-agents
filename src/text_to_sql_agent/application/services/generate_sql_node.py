@@ -30,6 +30,7 @@ from text_to_sql_agent.application.services.generate_sql_service import (
     GenerateSqlOutcome,
     GenerateSqlService,
 )
+from text_to_sql_agent.application.services.m1_policy import MAX_ATTEMPTS
 from text_to_sql_agent.domain.entities import RunContext, Trace
 from text_to_sql_agent.domain.skeleton import Skeleton
 
@@ -61,8 +62,14 @@ def make_generate_sql_node(
     service: GenerateSqlService,
     *,
     tracer: Tracer | None = None,
+    llm_cap: int | None = None,
 ) -> Any:
-    """Фабрика узла generate_sql: сервис наполнения + опциональный трейс."""
+    """Фабрика узла generate_sql: сервис наполнения + опциональный трейс.
+
+    ``llm_cap`` — глобальный кап LLM-вызовов прогона (D-043): узел передаёт
+    сервису лимит вызовов этого визита = остаток капа. None — кап не подключён
+    (прямые вызовы узла в юнит-тестах) → M1-лимит.
+    """
 
     def node(state: State) -> dict[str, Any]:
         flags = dict(state.get("route_flags") or {})
@@ -117,6 +124,11 @@ def make_generate_sql_node(
             last_error = raw_error
             if raw_error and hint:
                 last_error = f"{raw_error}\nПодсказка регенерации: {hint}"
+        # D-043: лимит вызовов этого визита — остаток глобального капа. Гвард на
+        # ребре проверяет только вход в узел, поэтому многопопыточный узел
+        # ограничивает себя сам: факт прогона не превышает кап.
+        used_calls = (state.get("budget_used") or {}).get("llm_calls") or 0
+        max_llm_calls = MAX_ATTEMPTS if llm_cap is None else max(1, llm_cap - used_calls)
         result = service.generate(
             skeleton=skeleton,
             question=question,
@@ -126,6 +138,7 @@ def make_generate_sql_node(
             last_sql=state.get("sql") if on_fsm_retry else None,
             last_error=last_error,
             start_attempt=start_attempt,
+            max_llm_calls=max_llm_calls,
         )
         if tracer is not None:
             # Retrieval-деградации (реранк/DDL/бюджет) — до вердикта: fail-open

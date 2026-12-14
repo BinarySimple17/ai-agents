@@ -520,6 +520,41 @@ class TestGenerateSqlService:
         assert llm.calls[0][0] == "mid"  # матрица ADR-007 §4.2: generate_sql — mid
         assert llm.embed_calls == 1  # retrieval-нога вызвана
 
+    def test_max_llm_calls_caps_internal_m1_retries(self) -> None:
+        # D-043: остаток глобального капа ограничивает M1-цикл визита —
+        # жадный мок не превращает один визит в три вызова
+        llm = _ScriptedLLM(
+            [
+                LLMResponse(text="битый 1", usage=Usage(), model="mid"),
+                LLMResponse(text="битый 2", usage=Usage(), model="mid"),
+            ]
+        )
+        result = _service(llm).generate(
+            skeleton=build_skeleton(_plan()),
+            question=QUESTION,
+            ctx=CTX,
+            permissions=PERMISSIONS,
+            max_llm_calls=1,
+        )
+        assert len(llm.calls) == 1
+        assert result.outcome == GenerateSqlOutcome.FAIL
+        assert result.llm_calls == 1
+
+    def test_max_llm_calls_is_calls_not_attempt_number(self) -> None:
+        # D-043: лимит вызовов ≠ номер попытки; FSM-ретрай-визит (start=2)
+        # при остатке 1 вызов исполняется, а не отбрасывается как «исчерпано»
+        llm = _ScriptedLLM([_tool_response(select="order_id")])
+        result = _service(llm).generate(
+            skeleton=build_skeleton(_plan()),
+            question=QUESTION,
+            ctx=CTX,
+            permissions=PERMISSIONS,
+            start_attempt=2,
+            max_llm_calls=1,
+        )
+        assert result.outcome == GenerateSqlOutcome.SQL
+        assert len(llm.calls) == 1
+
     def test_context_block_in_prompt_and_noise_filtered(self) -> None:
         doc = KnowledgeDocument(
             doc_kind=DocKind.DDL,

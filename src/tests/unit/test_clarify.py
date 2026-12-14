@@ -37,6 +37,8 @@ from text_to_sql_agent.application.ports.vector_store import (
 )
 from text_to_sql_agent.application.services.clarify_node import (
     CLARIFICATION_NEEDED_FLAG,
+    CLARIFY_ROUNDS_EXHAUSTED_CLASS,
+    MAX_CLARIFY_ROUNDS,
     make_clarify_node,
 )
 from text_to_sql_agent.application.services.clarify_service import (
@@ -384,7 +386,7 @@ class TestClarifyNode:
         assert updated["route_flags"][CLARIFICATION_NEEDED_FLAG] is False
         assert updated["error"] is None
         assert updated["budget_used"]["llm_calls"] == 1  # учёт фактического расхода
-        assert updated["rewritten_question"] is None  # переписывание — вне скоупа S08
+        assert "rewritten_question" not in updated  # однозначный вопрос не переписывался
 
     def test_ambiguous_visit_writes_question_but_no_interrupt_yet(self) -> None:
         # Visit 1 только фиксирует вопрос в state; interrupt — visit 2 по
@@ -420,6 +422,67 @@ class TestClarifyNode:
         assert updated["clarify_question"] is None
         assert updated["route_flags"][CLARIFICATION_NEEDED_FLAG] is False
         assert updated["error"] is None
+
+    def test_answer_increments_rounds_and_rewrites_question(self) -> None:
+        # D-042/D-044: ответ — один раунд и вход в rewritten_question планера
+        service = self._scripted_service(self._service_result(ClarifyOutcome.UNAMBIGUOUS))
+        gate = _RecordingGate("за 2026 год")
+        node = make_clarify_node(service, gate)
+        updated = node(
+            {
+                "question": "Сколько заказов?",
+                "user_id": "u_analyst",
+                "clarify_question": "За какой период?",
+                "clarify_rounds": 0,
+                "route_flags": {CLARIFICATION_NEEDED_FLAG: True},
+            }
+        )
+        assert updated["clarify_rounds"] == 1
+        assert updated["rewritten_question"] == "Сколько заказов?; уточнение: за 2026 год"
+
+    def test_second_answer_accumulates_rewritten_question(self) -> None:
+        # D-044 (F7): второй раунд не затирает первый ответ
+        service = self._scripted_service(self._service_result(ClarifyOutcome.UNAMBIGUOUS))
+        gate = _RecordingGate("по товарам")
+        node = make_clarify_node(service, gate)
+        updated = node(
+            {
+                "question": "Сколько заказов?",
+                "user_id": "u_analyst",
+                "clarify_question": "Ещё уточнение?",
+                "clarify_rounds": 1,
+                "rewritten_question": "Сколько заказов?; уточнение: за 2026 год",
+                "route_flags": {CLARIFICATION_NEEDED_FLAG: True},
+            }
+        )
+        assert updated["clarify_rounds"] == 2
+        assert (
+            updated["rewritten_question"]
+            == "Сколько заказов?; уточнение: за 2026 год; уточнение: по товарам"
+        )
+
+    def test_rounds_exhausted_returns_terminal_without_asking(self) -> None:
+        # D-042: третий вопрос не задаётся — флаг без вопроса ведёт в
+        # terminal_clarification (routing не меняется); счётчик не растёт
+        gate = _RecordingGate("ответ")
+        service = self._scripted_service(self._service_result(ClarifyOutcome.UNAMBIGUOUS))
+        node = make_clarify_node(service, gate)
+        updated = node(
+            {
+                "question": "Сколько премий получили сотрудники?",
+                "user_id": "u_logist",
+                "clarify_question": "Ещё уточнение?",
+                "clarify_rounds": MAX_CLARIFY_ROUNDS,
+                "route_flags": {CLARIFICATION_NEEDED_FLAG: False},
+            }
+        )
+        assert gate.asked == []
+        assert service.called == 0
+        assert updated["clarify_question"] is None
+        assert updated["route_flags"][CLARIFICATION_NEEDED_FLAG] is True
+        assert updated["error"]["class"] == CLARIFY_ROUNDS_EXHAUSTED_CLASS
+        assert "clarify_rounds" not in updated
+        assert "уточнение" in updated["error"]["message"]
 
     def test_empty_answer_is_fail_closed_rejection(self) -> None:
         # S00-8 + fail-closed: пустой/whitespace ответ — отказ, не молчаливое

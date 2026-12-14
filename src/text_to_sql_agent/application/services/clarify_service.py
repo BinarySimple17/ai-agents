@@ -169,7 +169,7 @@ class ClarifyVerdict(BaseModel):
 class ClarifyResult(BaseModel):
     """Результат узла clarify: вердикт + допущения (VO с провенансом — ruling R5).
 
-    ``llm_calls`` — учёт прогона для state.budget_used (гвард капов ≤ 8 —
+    ``llm_calls`` — учёт прогона для state.budget_used (гвард капов ≤ 10 —
     routing.llm_guard); ₽-аккумулятор — резидент адаптера (S03), в state —
     BudgetGuard (S15), как в каркасе S04.
     """

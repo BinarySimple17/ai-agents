@@ -15,7 +15,10 @@ from langgraph.errors import GraphRecursionError
 
 from text_to_sql_agent.application.ports.checkpointer import CheckpointStoreError
 from text_to_sql_agent.application.ports.llm_provider import BudgetExceededError, LLMRequestError
-from text_to_sql_agent.application.services.clarify_node import make_clarify_node
+from text_to_sql_agent.application.services.clarify_node import (
+    CLARIFY_ROUNDS_EXHAUSTED_CLASS,
+    make_clarify_node,
+)
 from text_to_sql_agent.application.services.clarify_service import (
     ClarifyOutcome,
     ClarifyResult,
@@ -44,7 +47,7 @@ from text_to_sql_agent.orchestration.runner import (
 )
 
 QUESTION = "Сколько заказов у клиентов из РФ?"
-CAPS = FSMGuardCaps(max_llm_calls=8, budget_rub=2.0)
+CAPS = FSMGuardCaps(max_llm_calls=10, budget_rub=2.0)
 
 # Канонный happy path (state-agent v1.5, T1 выключен — порог feat-017):
 # plan_query/generate_step_sql/diagnose_error/merge_results/degrade — ветки
@@ -216,8 +219,8 @@ class TestPerNodeFuse:
 class TestGlobalCaps:
     def test_llm_calls_cap_stops_before_first_llm_node(self) -> None:
         # Гвард — на ребре В llm-узел (clarify — первый): resolve_access прошёл,
-        # дальше — budget_stop (кап ≤ 8 вызовов, state-agent:100)
-        final = _invoke(budget_used={"llm_calls": 8, "rub": 0.0})
+        # дальше — budget_stop (кап ≤ 10 вызовов, state-agent v1.9/D-043)
+        final = _invoke(budget_used={"llm_calls": 10, "rub": 0.0})
         assert final["outcome"] == "budget_stop"
         assert final["visited_nodes"] == ["resolve_access"]
 
@@ -261,7 +264,7 @@ class TestGlobalCaps:
         # До фикса: гейт вёл в plan_joins безусловно — fuse отрабатывал «fail».
         final = _invoke(
             {"plan_joins_invalid": True},
-            budget_used={"llm_calls": 6, "rub": 0.0},
+            budget_used={"llm_calls": CAPS.max_llm_calls - 2, "rub": 0.0},
         )
         assert final["outcome"] == "budget_stop"
         assert final["visited_nodes"].count("plan_joins") == 1
@@ -544,6 +547,52 @@ class TestInterruptFlow:
         # останавливает прогон: счётчик пережил паузу
         assert final["outcome"] == "budget_stop"
         assert final["budget_used"]["llm_calls"] == CAPS.max_llm_calls
+
+
+class TestClarifyRoundCeiling:
+    """D-042: маршрут q4 (классификатор → планер → планер) завершается
+    терминалом clarification после двух заданных вопросов."""
+
+    def test_plan_joins_loop_ends_with_clarification_after_two_rounds(self) -> None:
+        service = _ScriptedClarifyService(
+            ClarifyResult(outcome=ClarifyOutcome.CLARIFY, question="Какие именно премии?")
+        )
+
+        def plan_asks_again(state: dict[str, Any]) -> dict[str, Any]:
+            # Планер каждый раз формулирует новый вопрос (ребро FIX-009)
+            flags = dict(state.get("route_flags") or {})
+            flags[FLAG_PLAN_JOINS_CLARIFY] = True
+            return {
+                "clarify_question": "Вы имеете в виду премии за заказы?",
+                "route_flags": flags,
+            }
+
+        runner = build_fsm_runner(
+            caps=CAPS,
+            checkpointer=MemorySaver(),
+            deadline_s=90.0,
+            recursion_limit=50,
+            node_overrides={
+                "resolve_access": _rights_passing_node,
+                "clarify": make_clarify_node(service, LangGraphInterruptGate()),
+                "plan_joins": plan_asks_again,
+            },
+        )
+        state = initial_state(QUESTION, user_id="u_logist")
+        first = runner.run(state, thread_id="t-rounds")
+        assert first["interrupted"] is True  # классификатор: вопрос 1
+
+        second = runner.resume("Ответ 1", thread_id="t-rounds")
+        assert second["interrupted"] is True  # планер: вопрос 2
+        assert second["clarify_rounds"] == 1
+
+        third = runner.resume("Ответ 2", thread_id="t-rounds")
+        # Третий вопрос не задаётся — узел вернул флаг без вопроса
+        assert third["outcome"] == "clarification"
+        assert third["interrupted"] is False
+        assert third["error"]["class"] == CLARIFY_ROUNDS_EXHAUSTED_CLASS
+        assert third["clarify_rounds"] == 2
+        assert service.called == 1  # классификация — ровно один раз
 
 
 class _FakeClock:

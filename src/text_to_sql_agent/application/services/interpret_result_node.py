@@ -26,6 +26,7 @@ from text_to_sql_agent.application.services.interpret_result_service import (
     InterpretOutcome,
     InterpretService,
 )
+from text_to_sql_agent.application.services.m1_policy import MAX_ATTEMPTS
 from text_to_sql_agent.domain.entities import Trace
 
 # Ключ payload финального ответа: текст + SQL + допущения + флаги + стоимость
@@ -51,8 +52,14 @@ def make_interpret_result_node(
     *,
     budget_guard: BudgetGuard | None = None,
     tracer: Tracer | None = None,
+    llm_cap: int | None = None,
 ) -> Any:
-    """Фабрика узла interpret_result: сервис + optional guard снапшота ₽ + трейс."""
+    """Фабрика узла interpret_result: сервис + optional guard снапшота ₽ + трейс.
+
+    ``llm_cap`` — глобальный кап LLM-вызовов прогона (D-043): лимит вызовов
+    визита = остаток капа (интерпретатор в норме делает два вызова); None —
+    кап не подключён (прямые вызовы узла в юнит-тестах) → M1-лимит.
+    """
 
     def node(state: State) -> dict[str, Any]:
         compact = state.get("compact") if isinstance(state.get("compact"), dict) else {}
@@ -71,6 +78,11 @@ def make_interpret_result_node(
         # самого дорогого вызова — ревью S15 I1: разница ~0,58 ₽ из капа 2 ₽)
         prompt_cost = round(budget_guard.spent_rub(), 6) if budget_guard is not None else None
 
+        # D-043: лимит вызовов этого визита — остаток глобального капа. Гвард на
+        # ребре проверяет только вход; интерпретатор делает до двух вызовов,
+        # поэтому узел ограничивает их сам — факт не превышает кап.
+        used_calls = (state.get("budget_used") or {}).get("llm_calls") or 0
+        max_llm_calls = MAX_ATTEMPTS if llm_cap is None else max(1, llm_cap - used_calls)
         result = service.interpret(
             question=(state.get("question") or "").strip(),
             sql=state.get("sql"),
@@ -81,6 +93,7 @@ def make_interpret_result_node(
             truncated=truncated,
             approximate=approximate,
             incomplete=incomplete_before,
+            max_llm_calls=max_llm_calls,
         )
 
         budget = dict(state.get("budget_used") or {})

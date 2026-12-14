@@ -78,7 +78,7 @@ class RunContext(BaseModel):
 # не проверена (fail-closed); fail — отказ + уточняющий вопрос после исчерпания
 # попыток; degraded_out — T2-исход async/отказ с рекомендацией; short_circuit —
 # «данных нет» (пустой key-set шага, hw-01 §3.5.4); overflow — кап кардинальности
-# key-set превышен; budget_stop — глобальная капа прогона (≤ 8 вызовов / ≤ 90 s /
+# key-set превышен; budget_stop — глобальная капа прогона (≤ 10 вызовов / ≤ 90 s /
 # ≤ 2 ₽) или превышение стоимости на плановой точке check_cost.
 TerminalOutcome = Literal[
     "done",
@@ -130,6 +130,9 @@ class AgentState(TypedDict, total=False):
                       классификатора, plan_joins — вопрос равных кандидатов (S10);
                       читают clarify (interrupt) и ребро routing (само-ребро
                       clarify → clarify)
+    clarify_rounds    clarify — завершённые раунды уточнения (D-042): растёт
+                      вместе с принятым ответом, гвард узла читает до вопроса;
+                      restart-safe (0 — уточнений не было)
     permissions       resolve_access
     graph_version     resolve_access (0 = снапшот не загружен — ADR-006 §4.3)
     join_plan         plan_joins
@@ -206,6 +209,7 @@ class AgentState(TypedDict, total=False):
     rewritten_question: str | None
     assumptions: list[Assumption]  # ruling R5 ARCH-GATE S08: VO с провенансом
     clarify_question: str | None  # вопрос пользователю — interrupt-механика (S08, R1/R2)
+    clarify_rounds: int  # завершённые раунды уточнения — гвард D-042
     permissions: dict[str, Any]  # {tables: {table: [columns]}} — scope (стык 3)
     graph_version: int | None  # пин снапшота реестра на прогон (ADR-006 §4.3)
     join_plan: dict[str, Any] | None
