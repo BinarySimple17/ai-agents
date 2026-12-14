@@ -2,12 +2,13 @@
 
 Реальный реранкер — отдельное решение владельца (D-026); заглушка проверяется
 как контракт: порядок поиска сохраняется, `top_k` режет хвост, порт структурно
-реализован, ошибки типизированы (RerankError).
+реализован. Fail-open на типизированном RerankError — тест потребителя
+(test_role_context.test_rerank_error_is_fail_open).
 """
 
 import pytest
 
-from text_to_sql_agent.application.ports.reranker import Reranker, RerankError
+from text_to_sql_agent.application.ports.reranker import Reranker
 from text_to_sql_agent.application.ports.vector_store import DocKind, KnowledgeDocument
 from text_to_sql_agent.infrastructure.rerank.noop import NoopReranker
 
@@ -49,8 +50,3 @@ def test_noop_reranker_rejects_non_positive_top_k() -> None:
 
 def test_noop_reranker_satisfies_runtime_protocol() -> None:
     assert isinstance(NoopReranker(), Reranker)
-
-
-def test_rerank_error_is_typed_exception() -> None:
-    # Fail-open живёт на стороне потребителя, но сбой обязан быть различим
-    assert issubclass(RerankError, Exception)

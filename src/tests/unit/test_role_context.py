@@ -1,5 +1,6 @@
 """Ролевая сборка контекста (D-026 доп. 6): kind-поиски, DDL-fetch, fail-open реранка."""
 
+from text_to_sql_agent.application.ports.reranker import RerankError
 from text_to_sql_agent.application.ports.vector_store import (
     DocKind,
     KnowledgeDocument,
@@ -69,6 +70,11 @@ class _FailingReranker:
         raise RuntimeError("реранкер упал")
 
 
+class _TypedFailingReranker:
+    def rerank(self, query: str, docs: list[KnowledgeDocument], *, top_k: int | None):
+        raise RerankError("сеть реранкера недоступна")
+
+
 class _IdentityReranker:
     def __init__(self) -> None:
         self.calls = 0
@@ -124,6 +130,19 @@ def test_reranker_failure_is_fail_open() -> None:
     )
     assert role_context.rerank_failed is True
     assert role_context.docs  # знания не потеряны
+
+
+def test_rerank_error_is_fail_open() -> None:
+    # Контракт порта: типизированный RerankError не теряет найденное (fail-open)
+    role_context = collect_role_context(
+        "выручка",
+        llm=_FakeLLM(),
+        vector_store=_FakeStore(_corpus()),
+        reranker=_TypedFailingReranker(),
+        ctx=_CTX,
+    )
+    assert role_context.rerank_failed is True
+    assert role_context.docs
 
 
 def test_reranker_called_once_without_ddl() -> None:

@@ -18,6 +18,7 @@ import pytest
 
 import text_to_sql_agent.infrastructure.memory.pgvector_store as pgvector_module
 from text_to_sql_agent.application.ports.vector_store import (
+    DENSE_ONLY_ALPHA,
     EMBEDDING_DIM,
     DocKind,
     KnowledgeDocument,
@@ -25,7 +26,6 @@ from text_to_sql_agent.application.ports.vector_store import (
 )
 from text_to_sql_agent.domain.entities import RunContext
 from text_to_sql_agent.infrastructure.memory.pgvector_store import (
-    DENSE_ONLY_ALPHA,
     MAX_LEG_DEPTH,
     RRF_ALPHA_DENSE,
     RRF_K,

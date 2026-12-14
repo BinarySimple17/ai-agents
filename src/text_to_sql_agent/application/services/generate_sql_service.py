@@ -45,6 +45,7 @@ from text_to_sql_agent.application.ports.llm_provider import (
 )
 from text_to_sql_agent.application.ports.reranker import Reranker
 from text_to_sql_agent.application.ports.vector_store import (
+    DDL_SOURCE_REF_PREFIX,
     DocKind,
     VectorStore,
     VectorStoreError,
@@ -68,12 +69,14 @@ _SNIPPET_CHARS = 400
 _CONTEXT_MAX_CHARS = 2000
 # DDL-бюджет — приоритетный и отдельный от знаний: схема таблиц скелета нужна
 # модели целиком (колонки/типы) — срез DDL посреди строки теряет якорь-таблицу
-# и смысл (ACCURACY §6.2). 60% капа покрывает 2–3 таблицы типового скелета;
-# что не влезло — деградация в трейс («схема либо полна, либо помечена»)
-_DDL_CONTEXT_MAX_CHARS = 1200
+# и смысл (ACCURACY §6.2). 1500 покрывает документированный максимум JoinPlan
+# ≤ 4 таблиц (живая 4-табличная цепочка ≈1309 симв.); что не влезло —
+# деградация в трейс («схема либо полна, либо помечена»)
+_DDL_CONTEXT_MAX_CHARS = 1500
 # Резерв под few-shot: формат «вопрос → SQL» — сильнейший сигнал генератору;
-# без резерва знания вытесняют примеры полностью (C-1)
-_EXAMPLE_CONTEXT_MAX_CHARS = 300
+# без резерва знания вытесняют примеры полностью (C-1). Производный от
+# сниппета: хотя бы один полный пример обязан влезать по построению
+_EXAMPLE_CONTEXT_MAX_CHARS = _SNIPPET_CHARS + len("[few_shot] ")
 
 # Роль попытки 1 — матрица ADR-007 §4.2: generate_sql = deepseek mid («модель
 # наполняет готовый скелет — средней достаточно, эскалация редка»)
@@ -316,10 +319,6 @@ def _last_output_text(response: LLMResponse) -> str:
     return response.text or ""
 
 
-# source_ref DDL-документа индексатора: «ddl:{table}» (knowledge_sources.ddl_documents)
-_DDL_SOURCE_REF_PREFIX = "ddl:"
-
-
 @dataclass(frozen=True)
 class _ContextAssembly:
     """Промпт-блок контекста + потери схемы (деградация — в трейс узла)."""
@@ -348,7 +347,7 @@ def _assemble_context(
     ddl_parts: list[str] = []
     ddl_used = 0
     for table in dict.fromkeys(skeleton_tables):
-        doc = by_ref.get(f"{_DDL_SOURCE_REF_PREFIX}{table}")
+        doc = by_ref.get(f"{DDL_SOURCE_REF_PREFIX}{table}")
         if doc is None:
             missing.append(table)
             continue

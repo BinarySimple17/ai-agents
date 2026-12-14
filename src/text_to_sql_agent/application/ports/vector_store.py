@@ -42,6 +42,16 @@ from text_to_sql_agent.domain.entities import RunContext
 # документе фиксирует, каким эмбеддером он построен.
 EMBEDDING_DIM = 1024
 
+# α_dense измерительного dense-only режима (bench_retrieval): FTS-нога не
+# должна влиять на выдачу, иначе dense-базлайн завышается и сравнение теряет
+# смысл. В порту — чтобы бенч (apps) не импортировал адаптер (границы S30)
+DENSE_ONLY_ALPHA = 1.0
+
+# Префикс source_ref у DDL-документов индексатора: «ddl:{table}». Единый
+# источник для индексатора и консьюмеров (kind-fetch/ролевой контекст):
+# переименование в одном месте не теряет схему молча (прецедент RELATIONSHIP_*)
+DDL_SOURCE_REF_PREFIX = "ddl:"
+
 # Префикс source_ref у RELATIONSHIP-документов индексатора (knowledge_sources):
 # «rel:{edge_id}» — единственный маппинг «документ поиска → ребро реестра»;
 # узел plan_joins читает им retrieval-подтверждение рёбер (ревью M2: константа

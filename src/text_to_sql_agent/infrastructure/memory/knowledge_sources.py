@@ -27,6 +27,7 @@ from psycopg.rows import dict_row
 
 from text_to_sql_agent.application.ports.sql_executor import CONNECT_TIMEOUT_S, STATEMENT_TIMEOUT_S
 from text_to_sql_agent.application.ports.vector_store import (
+    DDL_SOURCE_REF_PREFIX,
     RELATIONSHIP_SOURCE_REF_PREFIX,
     DocKind,
     KnowledgeDocument,
@@ -161,7 +162,7 @@ def ddl_documents(
                 content,
                 table_name=table,
                 referenced_tables=[table],
-                source_ref=f"ddl:{table}",
+                source_ref=f"{DDL_SOURCE_REF_PREFIX}{table}",
                 model_version=model_version,
             )
         )

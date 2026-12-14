@@ -605,6 +605,83 @@ class TestGenerateSqlService:
         assert "[few_shot]" in user_text
         assert "CREATE TABLE orders (order_id int);" in user_text
 
+    def test_long_few_shot_example_fits_reserved_budget(self) -> None:
+        # IMP-2: резерв few-shot производный от сниппет-капа — реальный пример
+        # корпуса (~500+ символов) доходит хотя бы одним полным сниппетом;
+        # при резерве 300 он выбрасывался целиком
+        padding = "семантика " * 40
+        documents = [
+            self._doc(DocKind.GLOSSARY, "glossary:1", "Определение 1 " + padding),
+            self._doc(DocKind.GLOSSARY, "glossary:2", "Определение 2 " + padding),
+            self._doc(DocKind.RELATIONSHIP, "rel:e1", "Смысл ребра 1 " + padding),
+            self._doc(DocKind.RELATIONSHIP, "rel:e2", "Смысл ребра 2 " + padding),
+            self._doc(DocKind.RELATIONSHIP, "rel:e3", "Смысл ребра 3 " + padding),
+            self._doc(DocKind.DDL, "ddl:orders", "CREATE TABLE orders (order_id int);"),
+            self._doc(DocKind.DDL, "ddl:order_items", "CREATE TABLE order_items (order_id int);"),
+            self._doc(
+                DocKind.FEW_SHOT,
+                "few_shot:выручка-по-кампаниям",
+                "Вопрос: выручка по кампаниям → SQL: SELECT count(*) FROM orders; " + "y" * 460,
+            ),
+        ]
+        llm = _ScriptedLLM([_tool_response(select="count(*)")])
+        _service(llm, documents).generate(
+            skeleton=build_skeleton(_plan()), question=QUESTION, ctx=CTX
+        )
+        user_text = llm.calls[0][1][1]["content"]
+        assert "[few_shot]" in user_text
+        assert "SQL: SELECT count(*) FROM orders;" in user_text
+
+    def test_four_table_skeleton_gets_full_ddl(self) -> None:
+        # IMP-1: документированный максимум плана — 4 таблицы (JoinPlan ≤ 4);
+        # DDL-бюджет покрывает цепочку целиком, без молчаливой потери схемы
+        plan = JoinPlan(
+            tables=["customers", "orders", "order_items", "products"],
+            edges=[
+                JoinPlanEdge(
+                    rel_id="e1",
+                    from_table="customers",
+                    to_table="orders",
+                    from_columns=("customer_id",),
+                    to_columns=("customer_id",),
+                    join_type="inner",
+                ),
+                JoinPlanEdge(
+                    rel_id="e2",
+                    from_table="orders",
+                    to_table="order_items",
+                    from_columns=("order_id",),
+                    to_columns=("order_id",),
+                    join_type="inner",
+                ),
+                JoinPlanEdge(
+                    rel_id="e3",
+                    from_table="order_items",
+                    to_table="products",
+                    from_columns=("product_id",),
+                    to_columns=("product_id",),
+                    join_type="inner",
+                ),
+            ],
+            graph_version=3,
+        )
+        padding = "x" * 300  # 4 таблицы × ~333 симв. > прежнего капа 1200, < 1500
+        documents = [
+            self._doc(DocKind.DDL, f"ddl:{table}", f"CREATE TABLE {table} ({padding});")
+            for table in plan.tables
+        ]
+        llm = _ScriptedLLM([_tool_response(select="count(*)")])
+        result = _service(llm, documents).generate(
+            skeleton=build_skeleton(plan),
+            question=QUESTION,
+            ctx=CTX,
+            permissions={table: ["*"] for table in plan.tables},
+        )
+        user_text = llm.calls[0][1][1]["content"]
+        for table in plan.tables:
+            assert f"CREATE TABLE {table} (" in user_text
+        assert result.degradations == ()
+
     def test_dropped_ddl_is_reported_in_degradations(self) -> None:
         # DDL-бюджет исчерпан первой таблицей: вторая не влезла — «схема либо
         # полна, либо помечена»: потеря уходит наружу, не теряется молча

@@ -86,9 +86,6 @@ from text_to_sql_agent.infrastructure.memory.text_normalizer import normalize_te
 # identifier-16 даёт 16/16, MRR@8 0.797, nDCG@8 0.840 (α=0.9 + квота: 14/16,
 # 0.614, 0.669). Порог входа FTS-only в top-8 — α < (RRF_K+8)/(2·RRF_K+9) ≈ 0.527.
 RRF_ALPHA_DENSE = 0.5
-# α=1.0 — измерительный dense-only режим (bench_retrieval): FTS-нога не должна
-# влиять на выдачу, иначе dense-базлайн завышается и сравнение теряет смысл.
-DENSE_ONLY_ALPHA = 1.0
 # RRF_K: каноническая константа Reciprocal Rank Fusion (Cormack et al., 2009).
 RRF_K = 60
 # Глубина ноги: сколько строк берёт каждая нога до слияния. На ~350 документах не

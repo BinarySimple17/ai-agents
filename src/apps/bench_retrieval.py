@@ -25,14 +25,12 @@ import sys
 from collections.abc import Sequence
 
 from apps.cli import RETRIEVAL_TOP_K  # S24: 8 документов в выдаче — единый источник
+from text_to_sql_agent.application.ports.vector_store import DENSE_ONLY_ALPHA
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.domain.entities import RunContext
 
 BENCH_USER_ID = "u_logist"  # самые широкие права сида 0003 (см. докстринг)
 HIT_K = 5  # метрика hit@5: цель в первых HIT_K позициях выдачи (канон D-026)
-# Режим dense-only: α_dense=1.0 — вклад FTS-ноги нулевой, порядок = чистому dense
-# (вес передаётся контейнеру параметром сборки; apps не импортирует адаптер — S30)
-DENSE_ONLY_ALPHA = 1.0
 
 # Датасет: (вопрос, целевые source_ref) — цели видны BENCH_USER_ID; вопрос
 # словами пользователя, не дословно заголовком документа (иначе dense всегда
