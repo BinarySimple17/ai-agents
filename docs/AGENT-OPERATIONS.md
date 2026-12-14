@@ -34,7 +34,7 @@
    (guard-enforced). Отчёт ревью — по формату из определения агента
    (`~/.zcode/agents/code-reviewer.md`, вне репо): `file:line` + цитата ≤ 1 строки.
 3. **Риски/блокеры:** unresolved risks or blockers → `progress.md` и `DECISIONS.md`;
-   out-of-scope findings → `solution/backlog/` (BL-NN files).
+   out-of-scope findings → `solution/backlog/` (BL-99NNN files).
 4. **Сообщение коммита:** записать в файл (коммиты объясняют WHY, не только WHAT) —
    путь понадобится скрипту.
 5. **`make close-session S=<ID> MSG=<файл-сообщение> [--push] [--dry-run]`** —

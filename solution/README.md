@@ -13,7 +13,7 @@
 | [sessions/S00_session.md](sessions/S00_session.md) | **Канон проекта**: стек, порты, контракты стыков, архитектура кода, запреты, процесс. Источник истины при любом конфликте. Не архивируется |
 | [sessions/TEMPLATE_session.md](sessions/TEMPLATE_session.md) | Шаблон рабочей сессии (копируется под новый ID) |
 | [sessions/archive/](sessions/archive/) | Закрытые сессии (переносит `make archive`; строки в таблице `sessions.md` остаются как история) |
-| [backlog/](backlog/README.md) | **Беклог**: записи вне скоупа сессий — по одному файлу `BL-NN-*.md`; закрытые переносятся в [backlog/archive/](backlog/archive/) тем же `make archive` |
+| [backlog/](backlog/README.md) | **Беклог**: записи вне скоупа сессий — по одному файлу `BL-99NNN-*.md`; закрытые переносятся в [backlog/archive/](backlog/archive/) тем же `make archive` |
 | [FIXES.md](FIXES.md) | Журнал устранения противоречий канона (документ ↔ документ, документ ↔ код) |
 
 ## Жизненный цикл сессии
@@ -34,4 +34,4 @@
 
 ## Обнаруженное вне скоупа
 
-Всё найденное по ходу сессии, что не входит в её скоуп, — отдельным файлом в [backlog/](backlog/README.md) (`BL-NN-краткое-имя.md`, шаблон и реестр — в [backlog/README.md](backlog/README.md)); закрытые записи `make archive` переносит в [backlog/archive/](backlog/archive/). То, что влияет на приёмку текущей сессии, остаётся в сессии, а не уходит в беклог.
+Всё найденное по ходу сессии, что не входит в её скоуп, — отдельным файлом в [backlog/](backlog/README.md) (`BL-99NNN-краткое-имя.md`, шаблон и реестр — в [backlog/README.md](backlog/README.md)); закрытые записи `make archive` переносит в [backlog/archive/](backlog/archive/). То, что влияет на приёмку текущей сессии, остаётся в сессии, а не уходит в беклог.

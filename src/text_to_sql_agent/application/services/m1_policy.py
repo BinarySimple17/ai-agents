@@ -18,7 +18,7 @@ S15/BudgetGuard): попытка M1 = шаг политики ролей (1 — 
 глобальный гвард капов routing.llm_guard ≤ 10 вызовов (D-043). Узлы с несколькими
 вызовами на визит (`generate_sql`, `interpret_result`) ограничивают их остатком
 капа — для них факт не превышает кап; внутренние M1-циклы `clarify`/`plan_joins`/
-`diagnose_error` ограничены только входным гвардом (BL-055).
+`diagnose_error` ограничены только входным гвардом (BL-99055).
 """
 
 from text_to_sql_agent.application.ports.llm_provider import Role

@@ -152,4 +152,4 @@ uv run --env-file .env python -m apps.cli "<вопрос>" --fsm --token dev-ana
 - Отклонения от плана:
   - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-NN-файл в solution/backlog/ (см. backlog/README.md)]
+  - [ID сессии — что перенесено и почему; если в беклог — BL-99NNN-файл в solution/backlog/ (см. backlog/README.md)]
