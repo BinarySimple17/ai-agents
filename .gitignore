@@ -7,9 +7,13 @@
 .docs/
 .private_docs/
 .tmp/
+# Локальные артефакты harness: трейсы FR-11, замеры eval/retrieval-fusion — не исходники
+.harness/
 
 # Секреты: ключи LLM-шлюза — только в .env (см. AGENTS.md: Constraints)
 .env
+.env.*
+!.env.example
 .env.local
 .secrets/
 
@@ -37,12 +41,6 @@ dist/
 *.tmp
 *.orig
 *.rej
-
-# Рантайм-артефакты наблюдаемости (не исходники): JSONL-трейс FR-11
-.harness/traces/
-
-# Отчёты eval-прогонов (артефакты проверок, не исходники)
-.harness/eval/
 
 # Локальные настройки агентов
 .claude/settings.local.json
