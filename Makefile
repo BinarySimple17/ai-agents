@@ -3,7 +3,7 @@
 
 SHELL := /bin/bash
 
-.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-migrate index-knowledge sync-graph bench-retrieval verify-feature vcr archive new-session close-session session-start session-end clean-check
+.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-migrate index-knowledge sync-graph bench-retrieval mini-eval verify-feature vcr archive new-session close-session session-start session-end clean-check
 
 # Полная установка + верификация с чистого состояния
 # (в Makefile — через `bash init.sh`: на Windows make гоняет рецепты через
@@ -56,6 +56,12 @@ sync-graph:
 # (ручная Layer-3 операция: реальный эмбеддер шлюза, тестами не вызывается)
 bench-retrieval:
 	uv run --env-file .env python -m apps.bench_retrieval
+
+# Mini-eval FSM-контура (HW-05): 12 вопросов из hw-05/mini-eval.json, живой
+# шлюз; токены ролей — AGENT_DEV_TOKENS из .env.local; отчёты — .harness/eval/mini-eval/
+# ARGS="--only q1,q10" — выборочный прогон
+mini-eval:
+	uv run --env-file .env python -m apps.mini_eval $(ARGS)
 
 # --- Инфраструктура (PostgreSQL pgvector+AGE, Valkey) ---
 
