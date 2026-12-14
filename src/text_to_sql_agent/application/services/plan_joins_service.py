@@ -422,7 +422,12 @@ class PlanJoinsService:
         for doc in documents:
             if doc.doc_kind is DocKind.NOISE:
                 continue
-            for table in (doc.table_name, *doc.referenced_tables):
+            # S99041 EXP3: у глоссария якорь — его table_name; referenced_tables
+            # глоссария («выручка» упоминает order_items/products) раздували
+            # кандидатов таблицами, которых вопрос не просил. Few-shot/связи/DDL
+            # по-прежнему дают всю цепочку своих таблиц.
+            refs = () if doc.doc_kind is DocKind.GLOSSARY else doc.referenced_tables
+            for table in (doc.table_name, *refs):
                 if table and table in allowed and table not in seen:
                     seen.add(table)
                     tables.append(table)

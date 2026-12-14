@@ -1037,6 +1037,29 @@ def test_noise_docs_never_become_candidates() -> None:
     assert tables == ["orders"]  # noise-таблицы не кандидаты, real — кандидат
 
 
+def test_glossary_referenced_tables_do_not_pollute_candidates() -> None:
+    """S99041 EXP3: глоссарий даёт только якорную таблицу, не referenced_tables;
+    few-shot/связи по-прежнему отдают всю свою цепочку."""
+    glossary = KnowledgeDocument(
+        doc_kind=DocKind.GLOSSARY,
+        table_name="orders",
+        referenced_tables=["orders", "order_items", "products"],
+        content="выручка",
+        model_version="bge-m3",
+        source_ref="glossary:выручка",
+    )
+    few_shot = KnowledgeDocument(
+        doc_kind=DocKind.FEW_SHOT,
+        table_name="orders",
+        referenced_tables=["campaigns", "orders"],
+        content="выручка по кампаниям",
+        model_version="bge-m3",
+        source_ref="few_shot:выручка-по-кампаниям",
+    )
+    tables = PlanJoinsService._candidate_tables([glossary, few_shot], set(PERMISSIONS_ALL))
+    assert tables == ["orders", "campaigns"]
+
+
 def test_proposals_capped_per_run() -> None:
     """M12: 4+ кандидата без путей — заявок не больше капа прогона."""
     many = ["orders", "customers", "campaigns", "order_items", "products", "employees"]
