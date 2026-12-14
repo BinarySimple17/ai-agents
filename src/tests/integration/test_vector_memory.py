@@ -186,7 +186,8 @@ def test_denied_table_never_surfaces_even_with_exact_match(store, seeded) -> Non
     assert f"{_REF_PREFIX}ddl-bonuses" not in _refs(analyst_docs)
     assert "bonuses" not in {t for d in analyst_docs for t in d.referenced_tables}
     # Позитивный контроль: u_hr с правами на bonuses видит тот же документ
-    hr_docs = store.search("премии bonuses", V_BONUSES, ctx=CTX_HR, top_k=5)
+    # (top_k=50: α=0.5 поднимает и шум FTS-ногой — проверяем доступность, не позицию)
+    hr_docs = store.search("премии bonuses", V_BONUSES, ctx=CTX_HR, top_k=50)
     assert f"{_REF_PREFIX}ddl-bonuses" in _refs(hr_docs)
 
 
@@ -303,10 +304,8 @@ def test_real_corpus_leaks_no_tables_outside_rights(store) -> None:
     service_dsn = settings.postgres_dsn.get_secret_value()
     business_tables = business_tables_from_catalog(service_dsn)
     with psycopg.connect(service_dsn) as conn:
-        # Guard — по корпусу ТЕКУЩЕЙ модели (тот же фильтр, что у search, BL-009 M3):
-        # строки чужого model_version ('synthetic' сиды тестов) не обязывают тест
-        # жить — иначе свежая БД CI с остатками синов НЕ скипается и падает
-        # на пустом поиске (живой CI 2026-11-25)
+        # V4-фикс (живой CI 2026-11-25): guard — по корпусу ТЕКУЩЕЙ модели, как
+        # в search (BL-009 M3); строки чужого model_version не обязывают тест жить
         row = conn.execute(
             "SELECT count(*) FROM agent_knowledge"
             " WHERE source_ref NOT LIKE %s AND model_version = %s",

@@ -12,6 +12,7 @@ from text_to_sql_agent.application.ports.auth_provider import AuthProvider
 from text_to_sql_agent.application.ports.budget_guard import BudgetGuard
 from text_to_sql_agent.application.ports.llm_provider import LLMProvider
 from text_to_sql_agent.application.ports.permission_store import PermissionStore
+from text_to_sql_agent.application.ports.reranker import Reranker
 from text_to_sql_agent.application.ports.sql_executor import SQLExecutor
 from text_to_sql_agent.application.ports.tracer import Tracer
 from text_to_sql_agent.application.services.build_skeleton_node import make_build_skeleton_node
@@ -47,6 +48,7 @@ from text_to_sql_agent.infrastructure.persistence.dev_token_auth import DevToken
 from text_to_sql_agent.infrastructure.persistence.edge_proposal_store import PgEdgeProposalStore
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
 from text_to_sql_agent.infrastructure.persistence.postgres_executor import PostgresExecutor
+from text_to_sql_agent.infrastructure.rerank.noop import NoopReranker
 from text_to_sql_agent.infrastructure.token_budget import TokenBudgetGuard
 from text_to_sql_agent.orchestration.interrupt_gate import LangGraphInterruptGate
 from text_to_sql_agent.orchestration.routing import FSMGuardCaps
@@ -64,6 +66,9 @@ class Container:
     executor: PostgresExecutor
     run_sql_tool: RunSqlTool
     vector_store: PgVectorStore
+    # Реранкер (S99104): заглушка сохраняет порядок; реальный адаптер — отдельное
+    # решение владельца (внешний вызов только через LLM-шлюз, бюджет ADR-007)
+    reranker: Reranker
     graph_store: Neo4jGraphStore
     edge_proposal_store: PgEdgeProposalStore
     plan_joins_service: PlanJoinsService
@@ -91,6 +96,7 @@ def build_container(
     console_trace: bool = False,
     knowledge_writer: bool = False,
     rrf_alpha_dense: float | None = None,
+    reranker: Reranker | None = None,
     permission_store: PermissionStore | None = None,
     checkpointer: object | None = None,
     clarify_service: ClarifyService | None = None,
@@ -137,7 +143,7 @@ def build_container(
     # make index-knowledge; runtime-роли в память знаний не пишут (ruling W1).
     # expected_model_version (BL-009 M3): смена эмбеддера до пересборки — строки
     # чужого векторного пространства не смешиваются с текущим (Task 5 S26).
-    # rrf_alpha_dense — вес dense-ноги RRF: None = канон D-026 (0.9); явное
+    # rrf_alpha_dense — вес dense-ноги RRF: None = канон D-026 доп. 6 (0.5); явное
     # значение — для измерительных контуров (bench: α=1.0 = pure dense, I3 ревью —
     # адаптер собирается ТОЛЬКО здесь, не в apps)
     vector_store_kwargs = (
@@ -181,11 +187,15 @@ def build_container(
     # Узел generate_sql (S10/feat-010): наполнение скелета deepseek/mid; ретраи
     # M1 с эскалацией mid→strong при остатке с резервом (ruling R7 ARCH-GATE —
     # тот же шов бюджета, что у plan_joins/clarify)
+    # Реранкер (S99104): заглушка NoopReranker — порядок поиска сохраняется;
+    # реальный адаптер включается заменой реализации в этой сборке
+    reranker = reranker or NoopReranker()
     if generate_sql_service is None:
         generate_sql_service = GenerateSqlService(
             llm=llm,
             vector_store=vector_store,
             budget_remaining_roubles=budget_guard.remaining_rub,
+            reranker=reranker,
         )
     # Права и identity (S05/feat-005): чтение настроек — agent_planner (гранты
     # SELECT 0002:80-83, ruling R1 ARCH-GATE S05); инъекция фейка — юнит-тесты
@@ -295,6 +305,7 @@ def build_container(
         executor=executor,
         run_sql_tool=run_sql_tool,
         vector_store=vector_store,
+        reranker=reranker,
         graph_store=graph_store,
         edge_proposal_store=edge_proposal_store,
         plan_joins_service=plan_joins_service,

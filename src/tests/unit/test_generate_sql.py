@@ -470,6 +470,9 @@ class _EmptyVectorStore:
     def search(self, *args: Any, **kwargs: Any) -> list[KnowledgeDocument]:
         return self._documents
 
+    def get_by_kind(self, doc_kind: DocKind, *, ctx: Any) -> list[KnowledgeDocument]:
+        return [doc for doc in self._documents if doc.doc_kind is doc_kind]
+
 
 def _tool_response(*, select: str, where: str | None = None, **extra: str) -> LLMResponse:
     arguments: dict[str, Any] = {"select_list": select}

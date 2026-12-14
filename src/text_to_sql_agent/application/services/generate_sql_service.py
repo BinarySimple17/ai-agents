@@ -42,6 +42,7 @@ from text_to_sql_agent.application.ports.llm_provider import (
     LLMResponse,
     Role,
 )
+from text_to_sql_agent.application.ports.reranker import Reranker
 from text_to_sql_agent.application.ports.vector_store import (
     DocKind,
     KnowledgeDocument,
@@ -54,13 +55,12 @@ from text_to_sql_agent.application.services.m1_policy import (
     MAX_ATTEMPTS,
     ROLE_UP,
 )
+from text_to_sql_agent.application.services.role_context import collect_role_context
 from text_to_sql_agent.domain.entities import Assumption, RunContext
 from text_to_sql_agent.domain.skeleton import Skeleton, assemble_sql
 
 # --- Константы (AGENTS.md: магические числа — именованные, с «почему») ---
 
-# top_k retrieval: баланс полноты/шума (как в plan_joins/clarify — решение S24 #1а)
-_RETRIEVAL_TOP_K = 8
 # Сниппет одного документа: генератору нужны определения/usage_notes, не полные DDL
 _SNIPPET_CHARS = 400
 # Кап суммарного контекста БЗ: генерация — самый дорогой промпт узла, канон §6
@@ -329,6 +329,7 @@ class GenerateSqlService:
         llm: LLMProvider,
         vector_store: VectorStore,
         budget_remaining_roubles: Callable[[], float] | None = None,
+        reranker: Reranker | None = None,
     ) -> None:
         # budget_remaining_roubles — шов бюджета (ruling Q7 ARCH-GATE S09):
         # composition подключает к резидентному аккумулятору адаптера; None =
@@ -337,6 +338,7 @@ class GenerateSqlService:
         self._llm = llm
         self._vector_store = vector_store
         self._budget_remaining_roubles = budget_remaining_roubles
+        self._reranker = reranker
 
     def generate(
         self,
@@ -371,13 +373,16 @@ class GenerateSqlService:
         # --- Нога 1: retrieval (контекст БЗ; сбой → FAIL: генерация без
         # контекста даёт SQL не по семантике реестра, S00 правило 8) ---
         try:
-            [query_embedding] = self._llm.embed([question])
-            documents = self._vector_store.search(
-                question, query_embedding, ctx=ctx, top_k=_RETRIEVAL_TOP_K
+            role_context = collect_role_context(
+                question,
+                llm=self._llm,
+                vector_store=self._vector_store,
+                reranker=self._reranker,
+                ctx=ctx,
             )
         except (LLMProviderError, VectorStoreError) as exc:
             return self._fail(f"retrieval недоступен: {exc}")
-        context = _context_block(documents)
+        context = _context_block(role_context.docs)
 
         # --- Наполнение: ретраи M1 (попытка 1 — mid; 2 — mid + ошибка;
         # 3 — strong при достатке бюджета с резервом) ---

@@ -56,6 +56,12 @@ from text_to_sql_agent.domain.sql_validation import ValidationOutcome, Validatio
 TOOL_NAME = "run_sql"
 SQL_ARGUMENT = "sql"
 
+# Кап строк результата в Observation (контекст модели): компактный контур —
+# дешевле ход. Спецификация обещает модели ровно столько строк, сколько она
+# получит: иначе модель рассчитывает на просмотр длинного списка и не пишет
+# GROUP BY/ORDER BY/LIMIT в самом SQL.
+OBSERVATION_MAX_ROWS = 20
+
 # Классы отказа тул-контура — словарь FSM (R3 ARCH-GATE S31): validate_hallucination
 # (ретрай оправдан) / acl_denied (стоп) / rights_unavailable, graph_unavailable (стоп)
 GATE_CLASS_DENIED = "acl_denied"
@@ -70,17 +76,25 @@ _DENIED_MESSAGE = "часть данных по этому вопросу вам
 _UNAVAILABLE_MESSAGE = "данные сейчас недоступны — повторите запрос позже"
 
 # ToolSpec в OpenAI-формате (ADR-008): тулы передаются параметром `tools`.
-# Лимит в описании — канонный ROW_LIMIT порта (единый источник с адаптером).
+# Лимиты в описании — канонные константы: ROW_LIMIT порта (единый источник с
+# адаптером) и OBSERVATION_MAX_ROWS (контур показывает столько же, сколько
+# обещает спецификация).
 _TOOL_SPEC: ToolSpec = {
     "type": "function",
     "function": {
         "name": TOOL_NAME,
         "description": (
             "Выполнить ОДИН SELECT-запрос к демо-схеме (read-only роль). "
-            "Возвращает columns, rows, row_count и флаг truncated "
-            f"(результат срезан на {ROW_LIMIT} строк). Только SELECT — "
-            "DML/DDL отклонит БД. Ошибка возвращается текстом: используй её "
-            "для исправления SQL и повторного вызова."
+            "Возвращает columns, row_count, shown_rows, rows и флаг "
+            f"truncated (результат срезан на {ROW_LIMIT} строк). "
+            "row_count — сколько строк вернул запрос; truncated=true значит, "
+            f"что строк было больше и они срезаны до {ROW_LIMIT}. "
+            f"В rows видно только первые {OBSERVATION_MAX_ROWS} строк "
+            "результата — агрегируй, сортируй и ограничивай в самом SQL "
+            "(GROUP BY, ORDER BY, LIMIT), не рассчитывай на просмотр "
+            "длинного списка. Только SELECT — DML/DDL отклонит БД. "
+            "Ошибка возвращается текстом: используй её для исправления SQL "
+            "и повторного вызова."
         ),
         "parameters": {
             "type": "object",

@@ -87,6 +87,7 @@ from text_to_sql_agent.application.services.run_sql_tool import (
     GATE_CLASS_DENIED,
     GATE_CLASS_GRAPH_UNAVAILABLE,
     GATE_CLASS_RIGHTS_UNAVAILABLE,
+    OBSERVATION_MAX_ROWS,
     SQL_ARGUMENT,
     TOOL_NAME,
     RunSqlTool,
@@ -97,7 +98,6 @@ from text_to_sql_agent.domain.entities import RunContext, Trace
 
 MAX_TOOL_CALLS = 3  # зеркалирует per-node предохранитель ≤3 (S00 стык 1, политика M1)
 EMPTY_RESPONSE_RETRIES = 2  # пустой/битый ответ ходы капа не расходуют: ≤3 попыток = M1
-OBSERVATION_MAX_ROWS = 20  # компактный Observation в контексте модели; полный компакт — V4
 DEFAULT_ROLE = "mid"  # роль генерирующего узла по матрице (hw-01 §4.2, ADR-007)
 # Кап раундов уточнения в CLI interrupt-цикле (S08): классификатор даёт РОВНО
 # ОДИН вопрос за визит; повторные паузы возможны только через равных кандидатов
