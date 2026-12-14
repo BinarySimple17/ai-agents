@@ -1,6 +1,6 @@
-"""Инвариант «факт ≤ кап» (D-043, D-046): узлы с несколькими вызовами на визит
+"""Инвариант «факт ≤ кап» (D-043, D-046): пять LLM-узлов с внутренними M1-циклами
 (`clarify`, `plan_joins`, `generate_sql`, `diagnose_error`, `interpret_result`)
-ограничивают попытки остатком глобального капа. Жадный мок (каждая попытка =
+ограничивают вызовы визита остатком глобального капа. Жадный мок (каждая попытка =
 вызов) не выводит прогон за кап.
 
 Тест узловой (вход/выход glue) + сервисный (внутренний M1-цикл интерпретатора):
@@ -36,6 +36,11 @@ from text_to_sql_agent.application.services.interpret_result_service import (
     InterpretOutcome,
     InterpretResult,
     InterpretService,
+)
+from text_to_sql_agent.application.services.m1_policy import (
+    MAX_ATTEMPTS,
+    clamp_visit_limit,
+    visit_limit_note,
 )
 from text_to_sql_agent.application.services.plan_joins_node import make_plan_joins_node
 from text_to_sql_agent.application.services.plan_joins_service import (
@@ -213,6 +218,14 @@ def test_node_never_exceeds_remaining_cap(case: Callable[[], tuple[Any, Any, dic
     updated = node(state)
     assert service.limits == [CAP - used_before]  # остаток капа = лимит визита
     assert updated["budget_used"]["llm_calls"] == CAP
+
+
+def test_visit_limit_helpers_boundaries() -> None:
+    # Верхний кламп M1 и пустое пояснение на штатном лимите — границы политики
+    assert clamp_visit_limit(7) == MAX_ATTEMPTS
+    assert clamp_visit_limit(0) == 1
+    assert visit_limit_note(MAX_ATTEMPTS) == ""
+    assert "остаток глобального капа" in visit_limit_note(MAX_ATTEMPTS - 1)
 
 
 class _InvalidOutputLLM:

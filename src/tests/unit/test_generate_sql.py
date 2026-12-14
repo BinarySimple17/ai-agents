@@ -875,6 +875,11 @@ class TestGenerateSqlService:
         )
         assert visit2.outcome == GenerateSqlOutcome.FAIL  # битый выход — fail визита
         assert visit2.llm_calls == 1  # БЕЗ внутривизитного ретрая на попытку 3
+        # D-046: текст исчерпания называет ФАКТ (1 вызов), а не «3 из 3»;
+        # причина — ретрай-визит, а не остаток капа
+        assert "1 из 3" in (visit2.error or "")
+        assert "3 из 3" not in (visit2.error or "")
+        assert "визит FSM-ретрая" in (visit2.error or "")
         visit3 = service.generate(
             skeleton=build_skeleton(_plan()), question=QUESTION, ctx=CTX, start_attempt=3
         )

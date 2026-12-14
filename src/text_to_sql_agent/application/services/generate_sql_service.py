@@ -575,10 +575,18 @@ class GenerateSqlService:
             )
         # Исчерпание цикла — выходы модели не разобрались (kind GENERATION):
         # на FSM-ретрай-визите узел ведёт ребро эскалации (ruling R3/BL-016);
-        # на первом визите узел видит on_fsm_retry=False → degrade как раньше
+        # на первом визите узел видит on_fsm_retry=False → degrade как раньше.
+        # Число вызовов в тексте — фактическое (calls): на ретрай-визите цикл
+        # делает ровно одну попытку, и «3 из 3» было бы ложью в трейсе (D-046).
+        if call_limit < MAX_ATTEMPTS:
+            limit_note = visit_limit_note(call_limit)
+        elif not first_visit:
+            limit_note = " — визит FSM-ретрая: одна попытка"
+        else:
+            limit_note = ""
         return self._fail(
             f"наполнение скелета не удалось: исчерпан лимит вызовов визита "
-            f"(M1, {call_limit} из {MAX_ATTEMPTS}{visit_limit_note(call_limit)}): "
+            f"(M1, {calls} из {MAX_ATTEMPTS}{limit_note}): "
             f"последняя ошибка: {error_text}",
             kind=GenerateFailKind.GENERATION,
             llm_calls=calls,
