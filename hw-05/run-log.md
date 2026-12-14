@@ -383,9 +383,9 @@ skeleton_tables=['bonuses', 'employees'] block_chars=1671
 Кап LLM-вызовов — 10 (`fsm_max_llm_calls`, D-043). Расчёт: худший нормальный
 путь M1 = clarify 1 + plan_joins 1 + generate_sql 3 + diagnose 2 +
 interpret_result 2 = 9, плюс один вызов запаса. `llm_guard` проверяет
-`budget_used.llm_calls >= 10` на входе в LLM-узел; узлы с несколькими попытками
-(`generate_sql`, `interpret_result`) дополнительно ограничивают вызовы визита
-остатком капа: `call_limit = max(1, min(MAX_ATTEMPTS, max_llm_calls))`,
+`budget_used.llm_calls >= 10` на входе в LLM-узел; на снятых прогонах остаток капа
+ограничивал `generate_sql` и `interpret_result` (D-043), после D-046 тот же лимит
+действует для всех пяти LLM-узлов: `call_limit = max(1, min(MAX_ATTEMPTS, max_llm_calls))`,
 `MAX_ATTEMPTS = 3`.
 
 Снимок «до» (HEAD `6e703f2`, кап 8) и «после» (текущее дерево, кап 10):
@@ -430,7 +430,7 @@ interpret_result 2 = 9, плюс один вызов запаса. `llm_guard` �
 ```bash
 uv run pytest src/tests/unit/test_graph.py -q               # рёбра, гейты, терминалы, гварды, потолок раундов
 uv run pytest src/tests/unit/test_clarify.py -q             # interrupt/resume, TTL, гвард раундов
-uv run pytest src/tests/unit/test_budget_invariant.py -q    # факт ≤ кап для generate/interpret (D-043)
+uv run pytest src/tests/unit/test_budget_invariant.py -q    # факт ≤ кап для пяти LLM-узлов (D-043/D-046)
 uv run pytest src/tests/unit/test_valkey_checkpointer.py -q # allowlist serde сессии
 uv run pytest src/tests/unit/test_plan_joins.py -q          # план по графу, пины версии, rewritten_question
 uv run pytest src/tests/unit/test_generate_sql.py -q        # адаптивный лимит вызовов визита
@@ -440,5 +440,5 @@ uv run pytest src/tests/unit/test_run_sql_tool.py -q        # границы и�
 
 Живые прогоны выше дополняют юнит-уровень: тесты проверяют рёбра по флагам,
 прогоны — что флаги реально выставляются моделью и граф доходит до терминала.
-Полный контур — `make check`: на этом дереве **1058 тестов зелёные**, плюс
+Полный контур — `make check`: на этом дереве **1065 тестов зелёные** (после D-046), плюс
 self-tests ритуальных скриптов (29 passed).
