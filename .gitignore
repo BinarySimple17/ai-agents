@@ -11,6 +11,7 @@
 # Секреты: ключи LLM-шлюза — только в .env (см. AGENTS.md: Constraints)
 .env
 .env.local
+.env.single
 .secrets/
 
 # Python / uv
@@ -38,8 +39,9 @@ dist/
 *.orig
 *.rej
 
-# Рантайм-артефакты наблюдаемости (не исходники): JSONL-трейс FR-11
-.harness/traces/
+# Рантайм-артефакты наблюдаемости (не исходники): JSONL-трейс FR-11,
+# локальные прогоны и eval-отчёты (канон — в docs/, сюда не коммитятся)
+.harness/
 
 # Локальные настройки агентов
 .claude/settings.local.json

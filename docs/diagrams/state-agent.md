@@ -1,6 +1,6 @@
 # State Diagram — агент Text-to-SQL (FSM)
 
-- **Статус:** каноническая схема v1.8 (2026-11-22 — ruling R3 ARCH-GATE S14/BL-016: ребро `generate_sql → generate_sql` (гейт retry_generate_sql) — generation-fail на FSM-ретрай-визите (битый выход модели) при незатраченном fuse → визит 3 — эскалация strong с бюджет-проверкой в сервисе; детур через diagnose_error отвергнут — битый выход генератора самодиагностируем; определение «попытки узла» — ruling R6, раздел «Ретраи»; подключение execute_sql + probe COUNT (код визита, не узел) и diagnose_error — feat-014). v1.7 — ruling R2 ARCH-GATE S10: два ребра отказа генерирующей цепочки — `plan_joins → degrade` («нет активного пути» + заявка владельцу — behavior feat-009, hw-01 §3.1; в v1.6 не рисовалось, диаграмма против канона) и `generate_sql → degrade` (исчерпание M1/бюджет/дефект скелета — носитель отказа генератора — degrade, state-agent: «лимит попыток / бюджет / дедлайн»; терминал `fail` исходит только из plan_joins); подключение plan_joins/build_skeleton/generate_sql — feat-010. **Механика M1 на петлях** (ревью S10 I7): попытки 1–2/3 исполняются ВНУТРИ узлов-сервисов (plan_joins/generate_sql — ruling R7 S10, счётчик не расходует FSM-рёбра); FSM-петли `retry_*` — каркас ретраев ВАЛИДАТОРА и ИСПОЛНЕНИЯ (validate_sql → diagnose_error → generate_sql — S11, execute_sql — S14): реальный узел plan_joins флаг `plan_joins_invalid` не пишет. v1.6 — FIX-009/ruling R1 ARCH-GATE S08: ребро `plan_joins → clarify` (равные кандидаты пути — hw-01 §4.2; в v1.5 ребро не рисовалось, канон-текст против диаграммы); clarify-механика interrupt: само-ребро `clarify → clarify` (вопрос сформулирован → пауза), `clarify → clarification` — отказ при несформулированном вопросе, TTL-истёк — clarification исходом от раннера. v1.5 — FIX-008: входящие рёбра overflow/short_circuit, цикл merge_results → generate_step_sql; v1.4 — 2026-11-18: ретрай шага декомпозиции — явное ребро `diagnose_error → generate_step_sql` (ретраится упавший шаг, не весь план); T2: approximate/matview — через `compact_result → interpret_result` с флагом `approximate`, async/отказ — терминал. v1.3 — состав 15 узлов = hw-01 §2.1, M1, recursion_limit, T2 → degraded_out; v1.2 — валидация JoinPlan; v1.1 — ревизия 02)
+- **Статус:** каноническая схема v1.9 (2026-12-14 — D-042/D-043/D-044: потолок раундов уточнения — 2, второй повод ребра `clarify → clarification` (гвард на входе interrupt-ветки до вопроса); глобальный кап LLM-вызовов 8→10, узлы с несколькими вызовами (`generate_sql`, `interpret_result`) ограничены остатком капа — факт ≤ кап; ответ на уточнение входит в `rewritten_question` планера). v1.8 — 2026-11-22 — ruling R3 ARCH-GATE S14/BL-016: ребро `generate_sql → generate_sql` (гейт retry_generate_sql) — generation-fail на FSM-ретрай-визите (битый выход модели) при незатраченном fuse → визит 3 — эскалация strong с бюджет-проверкой в сервисе; детур через diagnose_error отвергнут — битый выход генератора самодиагностируем; определение «попытки узла» — ruling R6, раздел «Ретраи»; подключение execute_sql + probe COUNT (код визита, не узел) и diagnose_error — feat-014). v1.7 — ruling R2 ARCH-GATE S10: два ребра отказа генерирующей цепочки — `plan_joins → degrade` («нет активного пути» + заявка владельцу — behavior feat-009, hw-01 §3.1; в v1.6 не рисовалось, диаграмма против канона) и `generate_sql → degrade` (исчерпание M1/бюджет/дефект скелета — носитель отказа генератора — degrade, state-agent: «лимит попыток / бюджет / дедлайн»; терминал `fail` исходит только из plan_joins); подключение plan_joins/build_skeleton/generate_sql — feat-010. **Механика M1 на петлях** (ревью S10 I7): попытки 1–2/3 исполняются ВНУТРИ узлов-сервисов (plan_joins/generate_sql — ruling R7 S10, счётчик не расходует FSM-рёбра); FSM-петли `retry_*` — каркас ретраев ВАЛИДАТОРА и ИСПОЛНЕНИЯ (validate_sql → diagnose_error → generate_sql — S11, execute_sql — S14): реальный узел plan_joins флаг `plan_joins_invalid` не пишет. v1.6 — FIX-009/ruling R1 ARCH-GATE S08: ребро `plan_joins → clarify` (равные кандидаты пути — hw-01 §4.2; в v1.5 ребро не рисовалось, канон-текст против диаграммы); clarify-механика interrupt: само-ребро `clarify → clarify` (вопрос сформулирован → пауза), `clarify → clarification` — отказ при несформулированном вопросе, TTL-истёк — clarification исходом от раннера. v1.5 — FIX-008: входящие рёбра overflow/short_circuit, цикл merge_results → generate_step_sql; v1.4 — 2026-11-18: ретрай шага декомпозиции — явное ребро `diagnose_error → generate_step_sql` (ретраится упавший шаг, не весь план); T2: approximate/matview — через `compact_result → interpret_result` с флагом `approximate`, async/отказ — терминал. v1.3 — состав 15 узлов = hw-01 §2.1, M1, recursion_limit, T2 → degraded_out; v1.2 — валидация JoinPlan; v1.1 — ревизия 02)
 - **Требования prd.md:** FR-1…FR-14; переходы контролирует код — модель не может перепрыгнуть валидацию или уйти из цикла (ADR-002)
 - **Связанные:** ADR-002 (recursion_limit — второй предохранитель), ADR-004 (ветка декомпозиции, T2-исходы), ADR-005 (degrade vs diagnose), ADR-006 (JoinPlan по `edge_id`), ADR-007 (политика ретраев M1), ADR-009 (кэш); c4-l3-agent.md (компоненты узлов), sequence-query.md (интерактивный путь целиком)
 
@@ -10,8 +10,8 @@ stateDiagram-v2
     resolve_access --> clarify: права + graph_version в state (scope)
     resolve_access --> rejected: identity не проверена — fail-closed
 
-    clarify --> clarify: неоднозначный вердикт (qwen/cheap) → РОВНО ОДИН уточняющий вопрос → interrupt() (сессия в checkpointer, TTL 10 мин); ответ пользователя резюмирует тот же прогон
-    clarify --> clarification: вопрос сформулировать не удалось (сбой классификации) — честный отказ (S00-8)
+    clarify --> clarify: неоднозначный вердикт (qwen/cheap) → РОВНО ОДИН уточняющий вопрос → interrupt() (сессия в checkpointer, TTL 10 мин); ответ пользователя резюмирует тот же прогон; не более двух раундов на прогон (D-042)
+    clarify --> clarification: вопрос сформулировать не удалось (сбой классификации) ИЛИ исчерпан потолок раундов (2, D-042) — честный отказ (S00-8)
     clarification --> [*]: валидный результат (TTL сессии истёк — тот же исход синтезирует раннер, ruling R3 S08)
     clarify --> plan_joins: допущения зафиксированы (вердикт классификатора + ответ пользователя)
 
@@ -102,11 +102,15 @@ stateDiagram-v2
   `clarify → clarify` → ре-вход узла вызывает `interrupt()` — пауза; сессия живёт
   в checkpointer (Valkey, TTL 10 мин), ответ пользователя резюмирует ТОТ ЖЕ прогон
   (тот же thread; капы персистятся, дедлайн обработки перевзводится — ruling R6
-  S08) и становится допущением `user_answer`. TTL истёк — прогон завершается
-  `clarification`-исходом (синтез раннера, ruling R3 S08), не исключением.
+  S08) и становится допущением `user_answer`; он же входит в `rewritten_question`
+  планера (`{вопрос}; уточнение: {ответ}`, накопление по раундам — D-044), при этом
+  `generate_sql`/`interpret_result` отвечают на исходный вопрос. TTL истёк — прогон
+  завершается `clarification`-исходом (синтез раннера, ruling R3 S08), не исключением.
   Ребро `plan_joins → clarify` — равные кандидаты пути (FIX-009; активирует S10).
   Узел не смог сформулировать вопрос (LLM/retrieval сбой) — `clarification`-терминал
-  честным отказом (флаг без вопроса, S00-8).
+  честным отказом (флаг без вопроса, S00-8). Потолок раундов (D-042): после двух
+  отвеченных раундов гвард узла не задаёт третий вопрос — флаг без вопроса ведёт в
+  тот же терминал (`error.class=clarify_rounds_exhausted`).
 - **Контракт `budget_stop` — неполное не выдаётся за полное.** Бюджет-гuard
   проверяется до каждого LLM-вызова; в диаграмме показана плановая точка
   (`check_cost`). При срабатывании: без `interpret_result` над неполными
@@ -124,7 +128,9 @@ stateDiagram-v2
 - **Два уровня предохранителей (оба — код, ADR-002):** счётчики попыток **на узел**
   (≤ 3, политика M1) и **`recursion_limit` на весь граф** — страховка от комбинаций
   ветвлений, которые наузловые лимиты не покрывают. Плюс глобальные капы на прогон:
-  ≤ 8 LLM-вызовов, ≤ 90 s, ≤ 2 ₽. Модель не переопределяет лимиты.
+  ≤ 10 LLM-вызовов (D-043), ≤ 90 s, ≤ 2 ₽. Узлы с несколькими вызовами
+  (`generate_sql`, `interpret_result`) ограничивают попытки остатком капа — факт не
+  превышает кап. Модель не переопределяет лимиты.
 - **Ретраи — политика M1 (D-016, ADR-007 §4.1):** попытка 1 — базовая модель узла;
   попытка 2 — **та же модель + текст ошибки**; попытка 3 — **уровень вверх**,
   только если остатка бюджета хватает (проверка с резервом 0,6 ₽ под
@@ -134,7 +140,8 @@ stateDiagram-v2
   попытка M1 = шаг политики ролей (1/2/3); на первом визите шаги крутит
   внутренний цикл сервиса (≤ 3 вызовов LLM), на FSM-ретрай-визитах — ровно одна
   попытка (гейт считает визиты, fuse ≤ 3 визитов); потолок генератора — 5
-  LLM-вызовов на прогон, абсолютный рубеж — гвард капов ≤ 8 (llm_guard).
+  LLM-вызовов на прогон, абсолютный рубеж — гвард капов ≤ 10 (llm_guard), а внутри
+  многопопыточных узлов — остаток капа (D-043).
   **Generation-fail на FSM-ретрай-визите (R3/BL-016)** — ретрай оправдан:
   ребро `generate_sql → retry_generate_sql` (гейт) → визит 3 — эскалация strong;
   шлюз/retrieval/бюджет — degrade без ретрая (R2 в своей зоне). Детур через
@@ -167,4 +174,4 @@ stateDiagram-v2
 
 ## Трассировка
 
-Ревизии: v1.8 (R3 S14/BL-016: ребро generate_sql → generate_sql — generation-fail на FSM-ретрай-визите → гейт retry_generate_sql → попытка 3 strong; execute_sql + probe COUNT и diagnose_error подключены — feat-014; определение «попытки узла» — R6) · v1.6 (FIX-009/R1 S08: ребро plan_joins → clarify, clarify-механика interrupt — само-ребро, TTL-истёк через раннер) · v1.5 (FIX-008: входящие рёбра overflow/short_circuit, цикл merge_results → generate_step_sql) · v1.4 (ретрай шага, T2: approximate/matview через interpret_result) · Связанные ADR: ADR-002, ADR-004, ADR-005, ADR-006, ADR-007, ADR-009 · Канон: hw-01/README.md §2, §3.1, §6
+Ревизии: v1.9 (S99039/D-042–D-044: потолок уточнений 2 — терминал clarification, rewritten_question планера; кап LLM-вызовов 10 + ограничение попыток остатком капа) · v1.8 (R3 S14/BL-016: ребро generate_sql → generate_sql — generation-fail на FSM-ретрай-визите → гейт retry_generate_sql → попытка 3 strong; execute_sql + probe COUNT и diagnose_error подключены — feat-014; определение «попытки узла» — R6) · v1.6 (FIX-009/R1 S08: ребро plan_joins → clarify, clarify-механика interrupt — само-ребро, TTL-истёк через раннер) · v1.5 (FIX-008: входящие рёбра overflow/short_circuit, цикл merge_results → generate_step_sql) · v1.4 (ретрай шага, T2: approximate/matview через interpret_result) · Связанные ADR: ADR-002, ADR-004, ADR-005, ADR-006, ADR-007, ADR-009 · Канон: hw-01/README.md §2, §3.1, §6

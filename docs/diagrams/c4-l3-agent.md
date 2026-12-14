@@ -11,7 +11,7 @@ graph TB
     subgraph AG ["Агент: state machine на коде — модель заполняет узлы, код ведёт маршрут (15 узлов = hw-01 §2.1)"]
         RA["resolve_access — код<br/>user_id → роли → allowed_tables, allowed_columns, scope<br/>(кэш per-user, проверка версии прав)"]
 
-        CL["clarify — cheap (qwen)<br/>Reason: однозначен ли вопрос?<br/>→ один уточняющий вопрос (interrupt() + checkpointer, TTL 10 мин)<br/>ИЛИ явные допущения"]
+        CL["clarify — cheap (qwen)<br/>Reason: однозначен ли вопрос?<br/>→ один уточняющий вопрос (interrupt() + checkpointer, TTL 10 мин; до 2 раундов — D-042)<br/>ИЛИ явные допущения"]
 
         PJ["plan_joins — код строит k взвешенных путей (find_join_paths),<br/>cheap (qwen) ранжирует топ-5; при равных — clarify<br/>Act: retrieval (pgvector, фильтр scope) + граф<br/>→ JoinPlan: edge_id рёбер<br/>валидация плана — код при парсинге (scope, рёбра графа, ≤ 4 таблиц)<br/>retry по M1: попытка 2 — та же модель + ошибка, попытка 3 — уровень вверх"]
 
@@ -42,7 +42,7 @@ graph TB
     GRAPH["Граф связей (Neo4j) — производный снапшот реестра (ADR-006 §4.3)<br/>топология active-рёбер (edge_id); graph_version пинится на прогон;<br/>семантика ребра — из PG-строк; хранилище заменяемо за find_join_paths() (D-015)"]
     PERM["Настройки прав<br/>agent_permissions · agent_user_roles"]
     CACHE["Кэш Valkey<br/>ключ: rights_hash + graph_version + assumptions → SQL<br/>(декомпозированный: query_plan + sql_steps)"]
-    BUDGET["Бюджет-контур — код<br/>per-node ≤ 3 (M1) + recursion_limit · глобальные капы ≤ 8 вызовов / ≤ 90 s / ≤ 2 ₽ (резерв 0,6 ₽)<br/>backoff 1→2→4с · breaker 5→60с → деградация, не пустая ошибка"]
+    BUDGET["Бюджет-контур — код<br/>per-node ≤ 3 (M1) + recursion_limit · глобальные капы ≤ 10 вызовов / ≤ 90 s / ≤ 2 ₽ (резерв 0,6 ₽; D-043)<br/>backoff 1→2→4с · breaker 5→60с → деградация, не пустая ошибка"]
     LLMR["LLM-шлюз: роли cheap / mid / strong (ADR-007)"]
 
     U --> RA
@@ -133,7 +133,7 @@ graph TB
   назначает код (`retry_count`); в контекст при retry — только последний SQL/план +
   текст ошибки.
 - **Бюджет-контур — сквозной:** два уровня предохранителей (per-node ≤ 3 +
-  `recursion_limit` — ADR-002) и глобальные капы (≤ 8 вызовов / ≤ 90 s / ≤ 2 ₽);
+  `recursion_limit` — ADR-002) и глобальные капы (≤ 10 вызовов / ≤ 90 s / ≤ 2 ₽, D-043);
   guard проверяется до каждого LLM-вызова и перед каждой эскалацией (плановая точка
   — `check_cost` → `budget_stop`, state-agent.md). Контракт остановки: неполное не
   выдаётся за полное — частичный результат только с `incomplete`-флагом, иначе
