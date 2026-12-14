@@ -25,7 +25,6 @@ top-50» на живом корпусе и сравнение кандидато
 """
 
 import json
-import math
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -34,7 +33,7 @@ from pathlib import Path
 import psycopg
 from psycopg.rows import dict_row
 
-from apps.bench_retrieval import _DATASET, HIT_K
+from apps.bench_retrieval import _DATASET, IDENTIFIER_DATASET, _metrics
 from text_to_sql_agent.application.ports.vector_store import DocKind, KnowledgeDocument
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.infrastructure.memory.pgvector_store import (
@@ -66,26 +65,10 @@ DEMO_QUESTION = "клиенты, пришедшие из рекламы"
 # Кап кандидатов-таблиц plan_joins (BL-011): сравнение входов узла — с капом
 MAX_CANDIDATE_TABLES = 6
 
-# Identifier-heavy вопросы (E2): цели — реальные кураторские source_ref ⊆ прав
-# u_logist. Пригодность (adversarial) определяется фактическим рангом, не априори.
-ADVERSARIAL_CANDIDATES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("Что такое e_customers_orders?", ("rel:e_customers_orders",)),
-    ("Чем unit_price отличается от price?", ("ddl:order_items",)),
-    ("Какие статусы бывают: paid, shipped, cancelled?", ("ddl:orders",)),
-    ("Что означает канал ads?", ("ddl:campaigns",)),
-    ("Где хранится started_at?", ("ddl:campaigns",)),
-    ("Как считается first-touch?", ("rel:e_campaigns_orders",)),
-    ("Что такое таблица products?", ("ddl:products",)),
-    ("Как связаны orders и order_items?", ("rel:e_orders_items",)),
-    ("Что такое e_products_items?", ("rel:e_products_items",)),
-    ("Что означает fanout_guard?", ("rel:e_orders_items", "rel:e_products_items")),
-    ("Что такое cardinality n:1?", ("rel:e_campaigns_orders",)),
-    ("Почему NULL campaign_id теряется при INNER JOIN?", ("rel:e_campaigns_orders",)),
-    ("Где хранится customer_id?", ("ddl:customers",)),
-    ("Что означает status = cancelled?", ("ddl:orders", "glossary:справочник статусов заказа")),
-    ("Как посчитать выручку по campaigns?", ("few_shot:выручка-по-кампаниям",)),
-    ("Что такое total в orders?", ("ddl:orders",)),
-)
+# Identifier-набор живёт в бенче — первичном источнике доказательств; здесь —
+# рабочее имя эксперимента (E2). Пригодность (adversarial) определяется
+# фактическим рангом, не априори.
+ADVERSARIAL_CANDIDATES: tuple[tuple[str, tuple[str, ...]], ...] = IDENTIFIER_DATASET
 
 _DENSE_SQL = """
 SELECT source_ref, doc_kind, table_name, referenced_tables
@@ -273,40 +256,6 @@ def quota_merge(
     rescued = [ref for ref in fts_only_refs if ref not in anchor][:quota]
     tail = [ref for ref in rrf_refs[QUOTA_ANCHOR:] if ref not in rescued]
     return [*anchor, *rescued, *tail][:TOP_K]
-
-
-def _first_rank(refs: Sequence[str], targets: Sequence[str]) -> int | None:
-    for rank, ref in enumerate(refs[:TOP_K], start=1):
-        if ref in targets:
-            return rank
-    return None
-
-
-def _metrics(refs_by_question: dict[str, list[str]], dataset) -> dict[str, float]:
-    """hit@5, MRR@8 и nDCG@8 по набору вопросов.
-
-    MRR@8 — по первой релевантной цели (`_first_rank`), не усреднение по целям:
-    у вопроса с двумя целями вторая не влияет на MRR. nDCG@8 — бинарная
-    релевантность по всем целям, IDCG — по min(|цели|, 8). Определения зафиксированы
-    в §4 отчёта: на core-14 они совпадают, на полном identifier-наборе — нет.
-    """
-    n = len(dataset)
-    hits = sum(1 for q, t in dataset if any(ref in t for ref in refs_by_question[q][:HIT_K]))
-    mrr = (
-        sum(
-            1.0 / rank
-            for q, t in dataset
-            if (rank := _first_rank(refs_by_question[q], t)) is not None
-        )
-        / n
-    )
-    ndcg = 0.0
-    for q, t in dataset:
-        refs = refs_by_question[q][:TOP_K]
-        dcg = sum(1.0 / math.log2(rank + 1) for rank, ref in enumerate(refs, 1) if ref in t)
-        ideal = sum(1.0 / math.log2(i + 1) for i in range(1, min(len(t), TOP_K) + 1))
-        ndcg += dcg / ideal
-    return {"hit@5": float(hits), "n": float(n), "mrr@8": mrr, "ndcg@8": ndcg / n}
 
 
 def variants_for(

@@ -20,7 +20,9 @@ products): шумовой корпус объявляет таблицы по у
 Layer-3 операция, в тестах не вызывается (S00 правило 7).
 """
 
+import math
 import sys
+from collections.abc import Sequence
 
 from apps.cli import RETRIEVAL_TOP_K  # S24: 8 документов в выдаче — единый источник
 from text_to_sql_agent.composition.container import build_container
@@ -49,69 +51,149 @@ _DATASET: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Как товары попадают в заказы?", ("rel:e_orders_items", "rel:e_products_items")),
 )
 
+# Identifier-heavy вопросы (E2): цели — реальные кураторские source_ref ⊆ прав
+# u_logist. Пригодность (adversarial) определяется фактическим рангом, не априори.
+# Набор отдельный от core-14: здесь цель — не средний вопрос, а точный
+# идентификатор или термин из карточки, где FTS-нога обязана внести вклад.
+IDENTIFIER_DATASET: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Что такое e_customers_orders?", ("rel:e_customers_orders",)),
+    ("Чем unit_price отличается от price?", ("ddl:order_items",)),
+    ("Какие статусы бывают: paid, shipped, cancelled?", ("ddl:orders",)),
+    ("Что означает канал ads?", ("ddl:campaigns",)),
+    ("Где хранится started_at?", ("ddl:campaigns",)),
+    ("Как считается first-touch?", ("rel:e_campaigns_orders",)),
+    ("Что такое таблица products?", ("ddl:products",)),
+    ("Как связаны orders и order_items?", ("rel:e_orders_items",)),
+    ("Что такое e_products_items?", ("rel:e_products_items",)),
+    ("Что означает fanout_guard?", ("rel:e_orders_items", "rel:e_products_items")),
+    ("Что такое cardinality n:1?", ("rel:e_campaigns_orders",)),
+    ("Почему NULL campaign_id теряется при INNER JOIN?", ("rel:e_campaigns_orders",)),
+    ("Где хранится customer_id?", ("ddl:customers",)),
+    ("Что означает status = cancelled?", ("ddl:orders", "glossary:справочник статусов заказа")),
+    ("Как посчитать выручку по campaigns?", ("few_shot:выручка-по-кампаниям",)),
+    ("Что такое total в orders?", ("ddl:orders",)),
+)
 
-def _hit_rank(docs: list, targets: tuple[str, ...]) -> int | None:
-    """Позиция (1-based) первой цели в top-HIT_K выдачи; None — промах hit@5."""
-    for rank, doc in enumerate(docs[:HIT_K], start=1):
-        if doc.source_ref in targets:
+
+def _first_rank(refs: Sequence[str], targets: Sequence[str]) -> int | None:
+    """Позиция (1-based) первой цели в top-RETRIEVAL_TOP_K; None — цели нет."""
+    for rank, ref in enumerate(refs[:RETRIEVAL_TOP_K], start=1):
+        if ref in targets:
             return rank
     return None
 
 
+def _metrics(refs_by_question: dict[str, list[str]], dataset) -> dict[str, float]:
+    """hit@5, MRR@8 и nDCG@8 по набору вопросов.
+
+    MRR@8 — по первой релевантной цели (`_first_rank`), не усреднение по целям:
+    у вопроса с двумя целями вторая не влияет на MRR. nDCG@8 — бинарная
+    релевантность по всем целям, IDCG — по min(|цели|, 8). На core-14
+    first-target и per-target MRR совпадают; на identifier-16 расходятся
+    (у вопроса `fanout_guard` две цели) — методика зафиксирована в §4 отчёта
+    `docs/retrieval-fusion-investigation.md`.
+    """
+    n = len(dataset)
+    hits = sum(1 for q, t in dataset if any(ref in t for ref in refs_by_question[q][:HIT_K]))
+    mrr = (
+        sum(
+            1.0 / rank
+            for q, t in dataset
+            if (rank := _first_rank(refs_by_question[q], t)) is not None
+        )
+        / n
+    )
+    ndcg = 0.0
+    for q, t in dataset:
+        refs = refs_by_question[q][:RETRIEVAL_TOP_K]
+        dcg = sum(1.0 / math.log2(rank + 1) for rank, ref in enumerate(refs, 1) if ref in t)
+        ideal = sum(1.0 / math.log2(i + 1) for i in range(1, min(len(t), RETRIEVAL_TOP_K) + 1))
+        ndcg += dcg / ideal
+    return {"hit@5": float(hits), "n": float(n), "mrr@8": mrr, "ndcg@8": ndcg / n}
+
+
 def _run_bench(
-    container,  # гибридный контур (канонное α_dense=0.9, D-026)
+    container,  # гибридный контур (канонное α_dense=0.5, D-026 доп. 6)
     container_dense,  # dense-only контур (α_dense=1.0 — вклад FTS-ноги нулевой)
     ctx: RunContext,
-    hits: dict[str, int],
-    misses: dict[str, list[str]],
-) -> None:
+    dataset: tuple[tuple[str, tuple[str, ...]], ...],
+    label: str = "",
+) -> dict[str, dict[str, list[str]]]:
+    subject = f"на {len(dataset)} вопросах"
+    if label:
+        subject += f" — {label}"
     print(
-        f"Бенч retrieval: hit@5 на {len(_DATASET)} вопросах (top_k={RETRIEVAL_TOP_K}, "
+        f"Бенч retrieval: hit@5 {subject} (top_k={RETRIEVAL_TOP_K}, "
         f"пользователь {BENCH_USER_ID}, корпус = кураторский + шумовой)"
     )
     print(f"{'вопрос':<52} {'dense':>6} {'гибрид':>7}")
-    for question, targets in _DATASET:
+    refs: dict[str, dict[str, list[str]]] = {"dense": {}, "hybrid": {}}
+    for question, targets in dataset:
         [vector] = container.llm.embed([question])
-        ranks: dict[str, int | None] = {}
         for mode, store in (
             ("dense", container_dense.vector_store),
             ("hybrid", container.vector_store),
         ):
             docs = store.search(question, vector, ctx=ctx, top_k=RETRIEVAL_TOP_K)
-            rank = _hit_rank(docs, targets)
-            ranks[mode] = rank
-            if rank is not None:
-                hits[mode] += 1
-            else:
-                misses[mode].append(question)
-        print(f"{question:<52} {str(ranks['dense']):>6} {str(ranks['hybrid']):>7}")
+            refs[mode][question] = [doc.source_ref for doc in docs]
+        dense_rank = _first_rank(refs["dense"][question], targets)
+        hybrid_rank = _first_rank(refs["hybrid"][question], targets)
+        print(
+            f"{question:<52} {('—' if dense_rank is None else dense_rank):>6} "
+            f"{('—' if hybrid_rank is None else hybrid_rank):>7}"
+        )
+    return refs
+
+
+def _print_totals(
+    label: str,
+    dataset: tuple[tuple[str, tuple[str, ...]], ...],
+    refs: dict[str, dict[str, list[str]]],
+) -> tuple[dict[str, float], dict[str, float]]:
+    suffix = f" ({label})" if label else ""
+    metrics = {mode: _metrics(refs[mode], dataset) for mode in ("dense", "hybrid")}
+    total = int(metrics["dense"]["n"])
+    print(
+        f"\nИтог hit@{HIT_K}{suffix}: dense {int(metrics['dense']['hit@5'])}/{total}, "
+        f"гибрид {int(metrics['hybrid']['hit@5'])}/{total}"
+    )
+    print(
+        f"MRR@8 / nDCG@8{suffix}: dense {metrics['dense']['mrr@8']:.3f} / "
+        f"{metrics['dense']['ndcg@8']:.3f}, гибрид {metrics['hybrid']['mrr@8']:.3f} / "
+        f"{metrics['hybrid']['ndcg@8']:.3f}"
+    )
+    return metrics["dense"], metrics["hybrid"]
 
 
 def main() -> int:
-    container = build_container()  # гибрид: канонное α_dense=0.9 (D-026)
+    container = build_container()  # гибрид: канонное α_dense=0.5 (D-026 доп. 6)
     ctx = RunContext(trace_id="bench-retrieval", user_id=BENCH_USER_ID)
     # dense-only: тот же контур с α=1.0 — сборка ТОЛЬКО через composition (I3 ревью)
     container_dense = build_container(rrf_alpha_dense=1.0)
-    modes = ("dense", "hybrid")
-    hits: dict[str, int] = {mode: 0 for mode in modes}
-    misses: dict[str, list[str]] = {mode: [] for mode in modes}
     try:
-        _run_bench(container, container_dense, ctx, hits, misses)
+        for dataset, label in (
+            (_DATASET, ""),
+            (IDENTIFIER_DATASET, "вопросы с идентификаторами"),
+        ):
+            refs = _run_bench(container, container_dense, ctx, dataset, label)
+            dense, hybrid = _print_totals(label, dataset, refs)
+            if hybrid["hit@5"] < dense["hit@5"]:
+                print(
+                    f"\nСТОП: hit@{HIT_K}(гибрид) < hit@{HIT_K}(dense) — инвариант D-026 нарушен."
+                )
+                print("Разбор промахов гибрида:")
+                for question, targets in dataset:
+                    if _first_rank(refs["hybrid"][question], targets) is None:
+                        print(f"  - {question}")
+                print("Тюнинг α_dense по канону D-026; реранкер — только решение владельца.")
+                return 1
+            for question, targets in dataset:
+                if _first_rank(refs["hybrid"][question], targets) is None:
+                    print(f"промах (оба режима): {question}")
     finally:
         # Второй контейнер — свой Neo4j-драйвер: не закрывать — незакрытый ресурс
         # (new-m2 ревью S26; бенч — one-shot, но гигиена одна для всех точек входа)
         container_dense.graph_store.close()
-    total = len(_DATASET)
-    print(f"\nИтог hit@{HIT_K}: dense {hits['dense']}/{total}, гибрид {hits['hybrid']}/{total}")
-    if hits["hybrid"] < hits["dense"]:
-        print(f"\nСТОП: hit@{HIT_K}(гибрид) < hit@{HIT_K}(dense) — инвариант D-026 нарушен.")
-        print("Разбор промахов гибрида:")
-        for question in misses["hybrid"]:
-            print(f"  - {question}")
-        print("Тюнинг α_dense по канону D-026; реранкер — только решение владельца.")
-        return 1
-    for question in misses["hybrid"]:
-        print(f"промах (оба режима): {question}")
     print("Инвариант D-026 выполняется: гибрид ≥ dense — baseline записан в model-card §1.")
     return 0
 
