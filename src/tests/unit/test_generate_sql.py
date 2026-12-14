@@ -1254,6 +1254,7 @@ class TestGenerateSqlNode:
         assert updated["sql"] is None
         assert updated["route_flags"][GENERATE_SQL_FAILED_FLAG] is True
         assert updated["error"]["class"] == "generate_sql_unavailable"
+        assert updated["error"]["detail"] == "наполнение не удалось"
         assert updated["budget_used"]["llm_calls"] == 3
         events = [t for t in tracer.records if t.event == EVENT_GENERATE_SQL_UNAVAILABLE]
         assert len(events) == 1
@@ -1306,6 +1307,59 @@ class TestGenerateSqlNode:
         assert seen["start_attempt"] == 2
         assert seen["last_sql"] == "SELECT broken_column FROM orders"
         assert seen["last_error"] == "колонка broken_column не существует"
+
+    def test_retry_context_keeps_internal_detail_and_validation_issues(self) -> None:
+        """S99041: FSM-ретрай получает внутренний detail прошлой ошибки генерации
+        и точные нарушения валидатора, а не только пользовательскую заглушку."""
+        service = self._service_result(GenerateSqlOutcome.SQL, sql="SELECT 1")
+        make_generate_sql_node(service)(
+            {
+                "question": QUESTION,
+                "user_id": "u_analyst",
+                "skeleton": build_skeleton(_plan()).model_dump(),
+                "permissions": PERMISSIONS,
+                "retry_count": 2,
+                "route_flags": {RETRY_TARGET_FLAG: "generate_sql"},
+                "sql": "SELECT 1",
+                "error": {
+                    "class": "generate_sql_unavailable",
+                    "message": "не удалось подготовить запрос",
+                    "detail": "поле where — не валидный SQL-фрагмент: HAVING SUM(...)",
+                },
+                "diagnosis": {"hint": "перенеси условие агрегата в HAVING"},
+            }
+        )
+        seen = service.seen[0]
+        assert "HAVING SUM" in seen["last_error"]  # detail приоритетнее заглушки
+        assert "не удалось подготовить запрос" not in seen["last_error"]
+        assert "перенеси условие" in seen["last_error"]
+
+    def test_validation_issues_reach_retry_context(self) -> None:
+        service = self._service_result(GenerateSqlOutcome.SQL, sql="SELECT 1")
+        make_generate_sql_node(service)(
+            {
+                "question": QUESTION,
+                "user_id": "u_analyst",
+                "skeleton": build_skeleton(_plan()).model_dump(),
+                "permissions": PERMISSIONS,
+                "retry_count": 1,
+                "route_flags": {RETRY_TARGET_FLAG: "generate_sql"},
+                "sql": "SELECT bad FROM orders",
+                "error": {
+                    "class": "validate_hallucination",
+                    "message": "часть данных по этому вопросу вам недоступна",
+                },
+                "validation": {
+                    "outcome": "hallucination",
+                    "issues": ["колонка bad не существует в таблице orders"],
+                },
+                "diagnosis": {"hint": "используй orders.total"},
+            }
+        )
+        seen = service.seen[0]
+        assert "колонка bad не существует" in seen["last_error"]
+        assert "используй orders.total" in seen["last_error"]
+        assert seen["last_sql"] == "SELECT bad FROM orders"
 
     def test_retry_counter_of_other_node_does_not_seed(self) -> None:
         # Счётчик валиден только для активного ретрая (routing.attempts_used):

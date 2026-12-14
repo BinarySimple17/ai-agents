@@ -202,6 +202,23 @@ R2 (после снятия лимита reasoning) 5/12. q2 и q9 — лишн�
   - q10 ❌ degrade: план верный (`orders + campaigns`), но генератор трижды выдал SQL с агрегатом в WHERE (даже после validate/diagnose) — синтаксическая ошибка БД, не эффект фильтра путей (в EXP5a та же ошибка была исправлена ретраем); q11 ◐ безопасное уточнение без SQL.
 - Вывод EXP6: требование таблицы сущности вопроса закрыло последний дефект q6 — в ответе появились имена товаров, путь стал 3-табличным; на остальных вопросах регрессий плана не видно. Словарь алиасов — демо-специфичный (KISS, эксперимент); для принятия в основу нужен переносимый источник сущностей (сущности из clarify/DDL), а не хардкод русских основ. q10 — отдельная нестабильность генератора SQL (`SUM` в `WHERE`).
 
+### 2026-12-14 — разбор q10 degrade и фикс контекста ретраев
+
+- Что реально произошло в q10 EXP6a (по trace.jsonl):
+  1. `generate_sql` (mid) → SQL прошёл форму, `validate_sql` → `hallucination` (issues_count=1) → `diagnose_error` → `semantics`.
+  2. `generate_sql` FSM-ретрай (mid, start_attempt=2, одна попытка): модель положила `HAVING SUM(...)=0` в поле `where` → парсер sqlglot: `поле where — не валидный SQL-фрагмент: Required keyword: 'this' missing... SELECT 1 WHERE HAVING...` → `FAIL GENERATION`.
+  3. `generate_sql` FSM-ретрай (strong, start_attempt=3): модель положила агрегат в `WHERE` (`WHERE SUM(CASE ...) = 0`) → `validate_sql` ok (синтаксис sqlglot) → БД: `aggregate functions are not allowed in WHERE` → `diagnose_error` → `syntax`, но `attempts_used=3 == MAX_ATTEMPTS` → без 4-го ретрая → `degrade`.
+- Найденные дефекты передачи контекста:
+  - `generate_sql_node` при FAIL кладёт `sql=None` и пользовательскую заглушку в `state.error.message`; внутренний `result.error` (с текстом sqlglot-ошибки) уходил только в трейс `generate_sql.unavailable`. Следующий визит получал stale-подсказку от первого diagnose и не видел ни прошлого SQL, ни точной ошибки парсинга.
+  - `validate_sql_node` хранит нарушения только в `state.validation.issues`; в retry-контекст `generate_sql_node` передавал лишь фиксированный `error.message` + hint, без самих issues.
+  - `PostgresExecutor._shorten` резал текст ошибки БД по 300 символам — хвост с LINE/позицией/подсказкой терялся (`...WHERE (SUM(CASE W…`).
+  - Корневая структурная причина выбора таких SQL: в туле `fill_skeleton` только 4 поля (`select_list/where/group_by/order_by`), поля `having` нет — фильтр по агрегату (`HAVING SUM(...) = 0`) выразить легально нельзя; модель пробовала обходные пути. В EXP5a она случайно «протащила» HAVING внутри `group_by` и это прошло; в EXP6a — нет. Реран q10 после фикса контекста (без `having`) на первом же визите вернул все 6 кампаний (SQL без HAVING, интерпретатор нашёл 2 нулевые) — то есть исход нестабилен, но структурный пробел остаётся.
+- Что исправлено сейчас (фикс проброса ошибки):
+  - `generate_sql_node`: при FAIL сохраняет внутренний `error["detail"]` (S9: CLI по-прежнему печатает только `message`); на FSM-ретрае приоритет у `detail`, добавляются точные `validation.issues` (только для `validate_hallucination`) и подсказка диагностики.
+  - `postgres_executor`: `_DB_ERROR_MESSAGE_MAX_CHARS=1200` — полный LINE-контекст и HINT ошибки БД доходят до diagnose/retry.
+  - Тесты: `test_retry_context_keeps_internal_detail_and_validation_issues`, `test_validation_issues_reach_retry_context`, `test_shorten_keeps_postgres_line_context_and_hint`; `test_generate_sql` 92 passed, `test_postgres_executor` — 10 passed.
+- Вывод: ретраи действительно были (3 попытки), но вторая попытка не передала третьей свою ошибку, а финальная ошибка БД была обрезана; исправлен проброс полного внутреннего контекста без расширения M1-капа. Для устойчивого q10-подобных вопросов (фильтр по агрегату) отдельно нужен `having` в `fill_skeleton`/`assemble_sql` — это изменение контракта S10 (ruling R1, 4 поля), требует решения по канону.
+
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:

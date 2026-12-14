@@ -119,11 +119,28 @@ def make_generate_sql_node(
         # пользовательский state.error.message не смешивается)
         last_error = None
         if on_fsm_retry:
-            raw_error = (state.get("error") or {}).get("message")
+            raw = state.get("error") or {}
+            # S99041: внутренний detail (битый выход генератора) не заменяем
+            # пользовательской заглушкой — иначе следующий визит не знает, что
+            # именно не так с прошлой попыткой (q10 EXP6a: потерян текст
+            # sqlglot-ошибки поля where).
+            base_error = raw.get("detail") or raw.get("message")
+            parts: list[str] = []
+            if base_error:
+                parts.append(str(base_error))
+            validation = state.get("validation")
+            if (
+                raw.get("class") == "validate_hallucination"
+                and isinstance(validation, dict)
+                and validation.get("outcome") == "hallucination"
+            ):
+                issues = validation.get("issues") or []
+                if issues:
+                    parts.append("Нарушения валидатора: " + "; ".join(str(i) for i in issues))
             hint = (state.get("diagnosis") or {}).get("hint")
-            last_error = raw_error
-            if raw_error and hint:
-                last_error = f"{raw_error}\nПодсказка регенерации: {hint}"
+            if hint:
+                parts.append(f"Подсказка регенерации: {hint}")
+            last_error = "\n".join(parts) or None
         # D-043: лимит вызовов этого визита — остаток глобального капа. Гвард на
         # ребре проверяет только вход в узел, поэтому многопопыточный узел
         # ограничивает себя сам: факт прогона не превышает кап.
@@ -200,7 +217,14 @@ def make_generate_sql_node(
             and result.outcome == GenerateSqlOutcome.FAIL
             and result.fail_kind == GenerateFailKind.GENERATION
         )
-        return _fail(flags, "generate_sql_unavailable", message, budget, retryable=retryable)
+        return _fail(
+            flags,
+            "generate_sql_unavailable",
+            message,
+            budget,
+            retryable=retryable,
+            detail=result.error,
+        )
 
     return node
 
@@ -212,6 +236,7 @@ def _fail(
     budget: dict[str, Any] | None = None,
     *,
     retryable: bool = False,
+    detail: str | None = None,
 ) -> dict[str, Any]:
     """Отказ генератора: FLAG_GENERATE_SQL_FAILED → degrade (ruling R2 ARCH-GATE).
 
@@ -223,10 +248,13 @@ def _fail(
     out_flags = {**flags, GENERATE_SQL_FAILED_FLAG: True}
     if retryable:
         out_flags[GENERATE_SQL_RETRYABLE_FLAG] = True
+    error: dict[str, Any] = {"class": error_class, "message": message}
+    if detail:
+        error["detail"] = detail  # внутренний ключ для ретрая/трейса (S9: CLI печатает message)
     update: dict[str, Any] = {
         "sql": None,
         "route_flags": out_flags,
-        "error": {"class": error_class, "message": message},
+        "error": error,
     }
     if budget is not None:
         update["budget_used"] = budget
