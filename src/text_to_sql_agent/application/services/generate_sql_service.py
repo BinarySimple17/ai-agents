@@ -92,7 +92,7 @@ _FILL_TOOL_SPEC: dict[str, object] = {
         "name": _FILL_TOOL_NAME,
         "description": (
             "Наполнение готового скелета SQL-запроса. Вызывается ровно один раз: "
-            "четыре поля наполнения; FROM/JOIN/ON фиксированы скелетом и в поля "
+            "пять полей наполнения; FROM/JOIN/ON фиксированы скелетом и в поля "
             "не входят."
         ),
         "parameters": {
@@ -116,6 +116,14 @@ _FILL_TOOL_SPEC: dict[str, object] = {
                     "type": "string",
                     "description": "Столбцы группировки (без слов GROUP BY). Пусто/null — нет.",
                 },
+                "having": {
+                    "type": "string",
+                    "description": (
+                        "Условие фильтрации агрегатов после группировки (без слова "
+                        "HAVING). Фильтр по SUM/COUNT/AVG — здесь, не в where. "
+                        "Пусто/null — нет."
+                    ),
+                },
                 "order_by": {
                     "type": "string",
                     "description": ("Сортировка (без слов ORDER BY). Пусто/null — нет."),
@@ -131,8 +139,9 @@ _GENERATE_SQL_SYSTEM_PROMPT = (
     "запроса: FROM/JOIN/ON и обязательные предикаты построены кодом из реестра "
     "связей и ИЗМЕНЯТЬ ИХ НЕЛЬЗЯ. Вызови тул fill_skeleton ровно один раз: "
     "select_list — выражения SELECT; where — условия вопроса (обязательные "
-    "предикаты уже включены, их не повторяй); group_by/order_by — при "
-    "необходимости. Не добавляй FROM/JOIN/ON/подзапросы; не упоминай таблицы, "
+    "предикаты уже включены, их не повторяй); group_by/having/order_by — при "
+    "необходимости (фильтр по агрегату SUM/COUNT/AVG — в having, не в where: "
+    "агрегаты в WHERE запрещены SQL). Не добавляй FROM/JOIN/ON/подзапросы; не упоминай таблицы, "
     "которых нет в скелете; не выдумывай колонки; не используй алиасы таблиц — "
     "алиасы скелетом не объявлены, обращайся к таблицам по полным именам. "
     "Учитывай допущения, принятые ранее."
@@ -168,7 +177,8 @@ class GenerateFailKind(StrEnum):
 
 
 class FillFields(BaseModel):
-    """Structured output генератора (ADR-008): 4 поля наполнения скелета.
+    """Structured output генератора (ADR-008): 5 полей наполнения скелета
+    (having добавлен S99041 для фильтра по агрегату).
 
     select_list обязателен и непуст (SQL без SELECT-списка бессмысленен);
     остальные поля опциональны (пусто = секции нет).
@@ -179,6 +189,7 @@ class FillFields(BaseModel):
     select_list: str
     where: str | None = None
     group_by: str | None = None
+    having: str | None = None
     order_by: str | None = None
 
     @field_validator("select_list")
@@ -257,6 +268,7 @@ def _ensure_tables_from_skeleton(
             fields.select_list,
             fields.where or "",
             fields.group_by or "",
+            fields.having or "",
             fields.order_by or "",
         )
         if part
@@ -265,7 +277,7 @@ def _ensure_tables_from_skeleton(
         if re.search(rf"\b{re.escape(table)}\b", blob):
             raise ValueError(
                 f"наполнение упоминает таблицу {table}, которой нет в скелете — "
-                "модель не выбирает таблицы (только SELECT/WHERE/GROUP BY/ORDER BY)"
+                "модель не выбирает таблицы (только SELECT/WHERE/GROUP BY/HAVING/ORDER BY)"
             )
 
 
@@ -275,7 +287,7 @@ def _validate_fill_structure(field: str, text: str) -> None:
     Текст модели — НЕ доверенный: парсим поле в контексте пробного SELECT
     (диалект postgres) и отклоняем → ретрай M1: ошибки парсинга, JOIN,
     подзапросы, UNION/INTERSECT/EXCEPT/INTO (модель не пишет структуры SQL —
-    только содержимое 4 секций; INTO — DDL-класс, re-review I-r1). Лексический
+    только содержимое 5 секций; INTO — DDL-класс, re-review I-r1). Лексический
     барьер (комментарии/«;»/скобки) — ``domain.skeleton.validate_fill_text``,
     вызывается assemble_sql; здесь — структурный уровень, полная валидация — S11.
     """
@@ -285,6 +297,7 @@ def _validate_fill_structure(field: str, text: str) -> None:
         "select_list": f"SELECT {text}",
         "where": f"SELECT 1 WHERE {text}",
         "group_by": f"SELECT 1 GROUP BY {text}",
+        "having": f"SELECT 1 HAVING {text}",
         "order_by": f"SELECT 1 ORDER BY {text}",
     }
     try:
@@ -546,7 +559,7 @@ class GenerateSqlService:
             try:
                 fields = _parse_fill(response)
                 _validate_fill_structure("select_list", fields.select_list)
-                for optional_field in ("where", "group_by", "order_by"):
+                for optional_field in ("where", "group_by", "having", "order_by"):
                     _validate_fill_structure(optional_field, getattr(fields, optional_field) or "")
                 _ensure_tables_from_skeleton(
                     fields,
@@ -558,6 +571,7 @@ class GenerateSqlService:
                     select_list=fields.select_list,
                     where=fields.where,
                     group_by=fields.group_by,
+                    having=fields.having,
                     order_by=fields.order_by,
                 )
             except ValueError as exc:

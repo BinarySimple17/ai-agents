@@ -29,7 +29,7 @@ stateDiagram-v2
     plan_query --> generate_step_sql: QueryPlan валиден (инварианты — код)
     plan_query --> generate_sql: план невалиден после retry по M1 → откат к одиночному SQL
 
-    generate_sql --> validate_sql: наполнение скелета (тул 4 поля: SELECT/WHERE/GROUP BY/ORDER BY — SQL собирает код, R1)
+    generate_sql --> validate_sql: наполнение скелета (тул 5 полей: SELECT/WHERE/GROUP BY/HAVING/ORDER BY — SQL собирает код, R1 + S99041)
     generate_sql --> generate_sql: generation-fail на FSM-ретрай-визите (BL-016, R3 S14) при незатраченном fuse — через гейт retry_generate_sql → попытка 3 — эскалация strong с бюджет-проверкой; первый визит — внутренние M1, исчерпание fuse — degrade
     generate_sql --> degrade: исчерпание M1 / бюджет — носитель отказа генератора (S10, R2)
     generate_step_sql --> validate_sql: наполнение шага скелетом

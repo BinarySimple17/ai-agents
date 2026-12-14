@@ -1,7 +1,7 @@
 """Узел generate_sql для FSM (feat-010, S10) — glue сервис ↔ state (прецедент формы:
 clarify_node S08, plan_joins_node S10).
 
-Сервис наполняет скелет (тул fill_skeleton — 4 поля, финальный SQL собирает код,
+Сервис наполняет скелет (тул fill_skeleton — 5 полей, включая having; финальный SQL собирает код,
 ruling R1 ARCH-GATE) — узел кладёт его в state.sql (карта владения: sql —
 generate_sql/generate_step_sql) и гасит флаг отказа; FAIL после внутреннего M1 →
 FLAG_GENERATE_SQL_FAILED → узел degrade (ruling R2: носитель отказа генератора

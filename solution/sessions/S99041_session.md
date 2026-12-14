@@ -219,6 +219,17 @@ R2 (после снятия лимита reasoning) 5/12. q2 и q9 — лишн�
   - Тесты: `test_retry_context_keeps_internal_detail_and_validation_issues`, `test_validation_issues_reach_retry_context`, `test_shorten_keeps_postgres_line_context_and_hint`; `test_generate_sql` 92 passed, `test_postgres_executor` — 10 passed.
 - Вывод: ретраи действительно были (3 попытки), но вторая попытка не передала третьей свою ошибку, а финальная ошибка БД была обрезана; исправлен проброс полного внутреннего контекста без расширения M1-капа. Для устойчивого q10-подобных вопросов (фильтр по агрегату) отдельно нужен `having` в `fill_skeleton`/`assemble_sql` — это изменение контракта S10 (ruling R1, 4 поля), требует решения по канону.
 
+### 2026-12-14 — EXP7: поле having в fill_skeleton и assemble_sql
+
+- Решение владельца: добавить `having` (правка контракта S10 / ruling R1: 4 → 5 полей).
+- Что меняли:
+  - `domain/skeleton.py`: `assemble_sql(..., having=None)`; поле проходит `validate_fill_text`, выводится отдельной секцией `HAVING ...` после `GROUP BY` и до `ORDER BY`.
+  - `generate_sql_service.py`: `FillFields.having`, схема тула `fill_skeleton` (5 полей), системный промпт («фильтр по агрегату — в having, не в where»), `_validate_fill_structure` probe `SELECT 1 HAVING ...`, проверка чужих таблиц и вызов `assemble_sql`.
+  - Доки: `docs/quality-document.md`, `docs/diagrams/state-agent.md` — 5 полей.
+  - Тесты: `test_having_placed_after_group_by_and_before_order_by`, `test_having_hostile_fragment_rejected`, `test_having_field_assembled_for_aggregate_filter`, `test_having_foreign_table_is_rejected`; `test_generate_sql` — 96 passed, `test_validate_sql*` + `test_graph` — 211 passed.
+- Живой q10 (облако, с ответом на уточнение): `generate_sql` 1 вызов, план `orders + campaigns`; SQL содержит `HAVING COALESCE(SUM(CASE ...), 0) = 0`; `validate_sql` ok; `execute_sql` ok; ответ называет Autumn Promo и Winter Warmup с нулевой выручкой. `make check` — зелёный.
+- Вывод: структурный пробел закрыт — фильтр по агрегату теперь штатно выражается тулом и собирается кодом; q10 проходит без обходных путей и без ретраев.
+
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:

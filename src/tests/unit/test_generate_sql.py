@@ -5,7 +5,7 @@
   месте, skeleton_hash стабилен (детерминизм) и чувствителен к реальным
   изменениям (Ловушка 4: нормализация глушит пробел/регистр, не смысл);
   assemble_sql собирает финальный SELECT кодом (ruling R1: модель не пишет джойны);
-- Task 2 — сервис: тул fill_skeleton (4 поля), reasoning-only → ретрай (D-021),
+- Task 2 — сервис: тул fill_skeleton (5 полей, включая having), reasoning-only → ретрай (D-021),
   выдуманная таблица → ретрай (ruling R5), LLMProviderError → честный отказ;
 - Task 3 — ретраи M1: попытка 2 — mid + текст ошибки (в контексте ТОЛЬКО
   последний выход, контракт 2 S00); попытка 3 — strong при остатке бюджета
@@ -432,7 +432,26 @@ class TestAssembleSql:
         sql = assemble_sql(skeleton, select_list="count(*)")
         assert "WHERE" not in sql
         assert "GROUP BY" not in sql
+        assert "HAVING" not in sql
         assert "ORDER BY" not in sql
+
+    def test_having_placed_after_group_by_and_before_order_by(self) -> None:
+        skeleton = build_skeleton(_plan())
+        sql = assemble_sql(
+            skeleton,
+            select_list="orders.customer_id, count(*) AS cnt",
+            group_by="orders.customer_id",
+            having="COUNT(*) > 1",
+            order_by="orders.customer_id",
+        )
+        lines = sql.splitlines()
+        assert lines.index("GROUP BY orders.customer_id") < lines.index("HAVING COUNT(*) > 1")
+        assert lines.index("HAVING COUNT(*) > 1") < lines.index("ORDER BY orders.customer_id")
+
+    def test_having_hostile_fragment_rejected(self) -> None:
+        skeleton = build_skeleton(_plan())
+        with pytest.raises(ValueError, match="комментарий"):
+            assemble_sql(skeleton, select_list="count(*)", having="COUNT(*) > 1 -- x")
 
 
 # ===================== Tasks 2–3: сервис generate_sql =====================
@@ -503,7 +522,7 @@ def _service(
 class TestGenerateSqlService:
     def test_happy_path_assembles_sql_from_tool_fields(self) -> None:
         # Behavior: «по скелету и вопросу модель возвращает один валидный по
-        # форме SELECT» — модель даёт 4 поля, SQL собирает КОД (ruling R1)
+        # форме SELECT» — модель даёт 5 полей, SQL собирает КОД (ruling R1 + S99041 having)
         llm = _ScriptedLLM([_tool_response(select="order_id, count(*)", where="o.x > 1")])
         result = _service(llm).generate(
             skeleton=build_skeleton(_plan()),
@@ -519,6 +538,41 @@ class TestGenerateSqlService:
         assert result.escalated is False
         assert llm.calls[0][0] == "mid"  # матрица ADR-007 §4.2: generate_sql — mid
         assert llm.embed_calls == 1  # retrieval-нога вызвана
+
+    def test_having_field_assembled_for_aggregate_filter(self) -> None:
+        llm = _ScriptedLLM(
+            [
+                _tool_response(
+                    select="orders.customer_id, count(*) AS cnt",
+                    group_by="orders.customer_id",
+                    having="COUNT(*) > 1",
+                    order_by="orders.customer_id",
+                )
+            ]
+        )
+        result = _service(llm).generate(
+            skeleton=build_skeleton(_plan()),
+            question=QUESTION,
+            ctx=CTX,
+            permissions=PERMISSIONS,
+        )
+        assert result.outcome == GenerateSqlOutcome.SQL
+        assert result.sql is not None
+        lines = result.sql.splitlines()
+        assert lines.index("GROUP BY orders.customer_id") < lines.index("HAVING COUNT(*) > 1")
+        assert lines.index("HAVING COUNT(*) > 1") < lines.index("ORDER BY orders.customer_id")
+
+    def test_having_foreign_table_is_rejected(self) -> None:
+        hostile = _tool_response(select="count(*)", having="customers.customer_id = 1")
+        llm = _ScriptedLLM([hostile, hostile, hostile])
+        result = _service(llm).generate(
+            skeleton=build_skeleton(_plan()),
+            question=QUESTION,
+            ctx=CTX,
+            permissions=PERMISSIONS,
+        )
+        assert result.outcome == GenerateSqlOutcome.FAIL
+        assert "нет в скелете" in (result.error or "")
 
     def test_max_llm_calls_caps_internal_m1_retries(self) -> None:
         # D-043: остаток глобального капа ограничивает M1-цикл визита —
