@@ -76,7 +76,7 @@ _DDL_CONTEXT_MAX_CHARS = 1500
 # Резерв под few-shot: формат «вопрос → SQL» — сильнейший сигнал генератору;
 # без резерва знания вытесняют примеры полностью (C-1). Производный от
 # сниппета: хотя бы один полный пример обязан влезать по построению
-_EXAMPLE_CONTEXT_MAX_CHARS = _SNIPPET_CHARS + len("[few_shot] ")
+_EXAMPLE_CONTEXT_MAX_CHARS = _SNIPPET_CHARS + len(f"[{DocKind.FEW_SHOT}] ")
 
 # Роль попытки 1 — матрица ADR-007 §4.2: generate_sql = deepseek mid («модель
 # наполняет готовый скелет — средней достаточно, эскалация редка»)
