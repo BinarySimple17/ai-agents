@@ -99,6 +99,19 @@ _PAYLOAD_WEIGHT_PRECISION = 4
 # окончания без морфологического словаря (AGENTS.md: KISS).
 _GLOSSARY_SOURCE_REF_PREFIX = "glossary:"
 _GLOSSARY_TERM_STEM_CHARS = 5
+# S99041 EXP6: сущность вопроса → обязательная таблица пути. Демо-схема хранит
+# имена таблиц по-английски, а вопросы — по-русски; словарь основ для демо-таблиц
+# (KISS: без морфологического словаря и LLM-вызова). Таблица вне прав
+# пользователя игнорируется — deny-by-default на границе.
+_QUESTION_ENTITY_ALIASES: dict[str, tuple[str, ...]] = {
+    "customers": ("клиент", "покупател"),
+    "campaigns": ("кампани",),
+    "products": ("товар", "продукт"),
+    "orders": ("заказ",),
+    "order_items": ("позици",),
+    "employees": ("сотрудник",),
+    "bonuses": ("преми", "бонус"),
+}
 
 # Роль попытки 1 — матрица ADR-007 §4: план_joins = дешёвая модель (ранжирование
 # готовых кандидатов — классификационная задача, ошибка дёшево исправима ретраем)
@@ -286,6 +299,12 @@ class PlanJoinsService:
         candidate_tables = self._candidate_tables(
             documents, allowed, glossary_refs=matched_glossary_refs
         )
+        # Сущность вопроса обязательна, только если retrieval её нашёл: пустой
+        # контекст остаётся честным уточнением, а не одно-табличным планом.
+        entity_tables = self._question_entity_tables(question, allowed) & frozenset(
+            candidate_tables
+        )
+        required_tables = required_tables | entity_tables
         hit_edge_ids = self._hit_edge_ids(documents)
         if len(candidate_tables) < 2:
             # Одиночная таблица — валидный одно-табличный план без JOIN (S99041);
@@ -487,6 +506,16 @@ class PlanJoinsService:
         )
 
     # --- Ноги узла ---
+
+    @staticmethod
+    def _question_entity_tables(question: str, allowed: set[str]) -> frozenset[str]:
+        """S99041 EXP6: таблицы сущностей, явно упомянутых в вопросе."""
+        folded = question.casefold()
+        return frozenset(
+            table
+            for table, stems in _QUESTION_ENTITY_ALIASES.items()
+            if table in allowed and any(stem in folded for stem in stems)
+        )
 
     @staticmethod
     def _glossary_requirements(

@@ -61,7 +61,7 @@ PERMISSIONS_ALL = {
     "order_items": ["*"],
     "products": ["*"],
 }
-_QUESTION = "клиенты, пришедшие из рекламы"
+_QUESTION = "сводные показатели по рекламе"
 
 _FIRST_TOUCH_NOTE = (
     "«пришли из рекламы» = first-touch: первый заказ клиента из ads-кампании; "
@@ -1124,7 +1124,7 @@ def test_short_path_missing_glossary_anchor_is_filtered() -> None:
     )
     llm = ScriptedLLM(results=[_tool_response({"ranking": [1, 0]})])
     result = _service(llm, StaticVectorStore([glossary]), graph, RecordingProposals()).plan(
-        "Топ-5 товаров по выручке", ctx=CTX, permissions=PERMISSIONS_ALL
+        "Показать выручку по периодам", ctx=CTX, permissions=PERMISSIONS_ALL
     )
     assert result.outcome is PlanOutcome.PLAN
     assert result.plan is not None
@@ -1136,6 +1136,41 @@ def test_short_path_missing_glossary_anchor_is_filtered() -> None:
     assert ("products", "order_items") not in offered  # короткий путь без orders отсечён
     assert ("order_items",) not in offered  # одно-табличный без orders тоже
     assert all("orders" in tables for tables in offered)
+
+
+def test_question_entity_table_is_required_in_path() -> None:
+    """S99041 EXP6: сущность вопроса «товаров» требует products в пути (q6),
+    а глоссарий «выручка» — orders; короткий путь без обеих таблиц отсекается."""
+    glossary = KnowledgeDocument(
+        doc_kind=DocKind.GLOSSARY,
+        table_name="orders",
+        referenced_tables=["orders", "order_items", "products"],
+        content="Выручка — сумма orders.total по статусам paid/shipped",
+        model_version="bge-m3",
+        source_ref="glossary:выручка",
+    )
+    two = _path(("e_orders_items", "orders", "order_items", 1.0), total=1.0)
+    short = _path(("e_products_items", "products", "order_items", 1.0), total=1.0)
+    long = _path(
+        ("e_orders_items", "orders", "order_items", 1.0),
+        ("e_products_items", "order_items", "products", 1.0),
+        total=2.0,
+    )
+    graph = ScriptedGraphStore(
+        {
+            ("orders", "order_items"): [two],
+            ("orders", "products"): [long],
+            ("order_items", "products"): [short],
+        }
+    )
+    llm = ScriptedLLM()
+    result = _service(llm, StaticVectorStore([glossary]), graph, RecordingProposals()).plan(
+        "Топ-5 товаров по выручке", ctx=CTX, permissions=PERMISSIONS_ALL
+    )
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["orders", "order_items", "products"]
+    assert llm.complete_calls == []  # единственный покрывающий путь — без выбора моделью
 
 
 def test_proposals_capped_per_run() -> None:
