@@ -55,12 +55,17 @@ from text_to_sql_agent.domain.entities import Assumption, RunContext
 
 # top_k retrieval: баланс полноты/шума (как в plan_joins — решение S24 #1а)
 _RETRIEVAL_TOP_K = 8
-# Сниппет одного документа в контексте классификации: классификатору достаточно
-# заголовков/определений — полный контекст (~2К токенов) нужен планеру (S09), не здесь
-_SNIPPET_CHARS = 240
-# Кап суммарного контекста БЗ в промпте (классификация дешёвого входа — экономия
-# бюджета; вопрос пользователя — главный сигнал, контекст лишь уточняет сущности)
-_CONTEXT_MAX_CHARS = 1200
+# Сниппет одного документа в контексте классификации (S99041 EXP2): 700
+# покрывает самый длинный кураторский документ; прежние 240 резали определения
+# и примеры почти в заголовке
+_SNIPPET_CHARS = 700
+# Кап суммарного контекста БЗ в промпте (S99041 EXP2: 2200 — полные определения
+# и примеры, без обрыва посередине; DDL идёт отдельным бюджетом ниже)
+_CONTEXT_MAX_CHARS = 2200
+# DDL-схема — отдельный приоритетный бюджет (S99041): как в HW-04, полный DDL
+# доступных таблиц приходит детерминированным get_by_kind, а не семантической
+# лотереей top-8; 2400 символов покрывают 5 таблиц демо-схемы (~1567).
+_DDL_CONTEXT_MAX_CHARS = 2400
 # Ретраи M1 / резерв эскалации / роль попытки 3 — общие константы политики
 # (application/services/m1_policy.py; унификация при третьем потребителе
 # generate_sql — S10, как и предсказывал этот комментарий в S08)
@@ -122,8 +127,9 @@ _CLARIFY_SYSTEM_PROMPT = (
     "связи). Вызови тул record_clarification ровно один раз. В assumptions перечисли "
     "явные допущения, принятые при трактовке вопроса (одно допущение — один элемент). "
     "Если вопрос неоднозначен или данных не хватает — задай РОВНО ОДИН короткий "
-    "уточняющий вопрос пользователю в clarifying_question. Не выдумывай таблицы и "
-    "колонки; не раскрывай внутреннее устройство базы."
+    "уточняющий вопрос пользователю в clarifying_question. Опирайся на DDL в "
+    "контексте: не спрашивай, где хранится колонка или категория, если она есть "
+    "в схеме. Не выдумывай таблицы и колонки; не раскрывай внутреннее устройство базы."
 )
 
 
@@ -218,19 +224,32 @@ def _last_output_text(response: LLMResponse) -> str:
     return ""
 
 
-def _context_block(documents: list[KnowledgeDocument]) -> str:
-    """Сниппеты хитов БЗ для промпта (дистракторы NOISE в промпт не идут — S26)."""
-    parts: list[str] = []
+def _context_block(documents: list[KnowledgeDocument], ddl_docs: list[KnowledgeDocument]) -> str:
+    """Контекст классификатора: полный DDL доступных таблиц + сниппеты хитов БЗ.
+
+    DDL идёт первым и отдельным бюджетом (S99041, поведение HW-04): семантический
+    top-8 с шумом больше не может вытеснить схему; NOISE и дубли DDL из хитов
+    в промпт не идут (S26).
+    """
+    ddl_parts: list[str] = []
+    ddl_total = 0
+    for doc in ddl_docs:
+        snippet = f"[{doc.doc_kind}] {doc.content}"
+        if ddl_total + len(snippet) > _DDL_CONTEXT_MAX_CHARS:
+            break
+        ddl_parts.append(snippet)
+        ddl_total += len(snippet)
+    knowledge_parts: list[str] = []
     total = 0
     for doc in documents:
-        if doc.doc_kind == DocKind.NOISE:
+        if doc.doc_kind in (DocKind.NOISE, DocKind.DDL):
             continue
         snippet = f"[{doc.doc_kind}] {doc.content[:_SNIPPET_CHARS]}"
         if total + len(snippet) > _CONTEXT_MAX_CHARS:
             break
-        parts.append(snippet)
+        knowledge_parts.append(snippet)
         total += len(snippet)
-    return "\n---\n".join(parts)
+    return "\n---\n".join([*ddl_parts, *knowledge_parts])
 
 
 class ClarifyService:
@@ -275,9 +294,10 @@ class ClarifyService:
             documents = self._vector_store.search(
                 question, query_embedding, ctx=ctx, top_k=_RETRIEVAL_TOP_K
             )
+            ddl_docs = self._vector_store.get_by_kind(DocKind.DDL, ctx=ctx)
         except (LLMProviderError, VectorStoreError) as exc:
             return self._fail(f"retrieval недоступен: {exc}")
-        context = _context_block(documents)
+        context = _context_block(documents, ddl_docs)
 
         # --- Классификация: ретраи M1 (попытка 1 — cheap; 2 — cheap + ошибка;
         # 3 — mid при достатке бюджета с резервом) ---

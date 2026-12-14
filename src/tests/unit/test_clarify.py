@@ -100,6 +100,11 @@ class _FakeVectorStore:
             raise VectorStoreError("pgvector недоступен")
         return self.docs[:top_k]
 
+    def get_by_kind(self, doc_kind: DocKind, *, ctx: Any) -> list[Any]:
+        if self.broken:
+            raise VectorStoreError("pgvector недоступен")
+        return [doc for doc in self.docs if doc.doc_kind is doc_kind]
+
 
 class _RecordingGate:
     """Фейковый InterruptGate: копит вопросы, возвращает заготовленный ответ."""
@@ -349,6 +354,16 @@ class TestClarifyService:
         prompt = llm.calls[0]["messages"][1]["content"]
         assert "дистрактор" not in prompt
         assert "orders" in prompt
+
+    def test_ddl_context_prioritized_even_when_top8_is_noise(self) -> None:
+        # S99041: DDL приходит отдельным get_by_kind и не вытесняется шумом top-8
+        noise = [_doc(DocKind.NOISE, f"шум-{i}") for i in range(8)]
+        ddl = _doc(DocKind.DDL, "CREATE TABLE products (category text NOT NULL)")
+        llm = _ScriptedLLM([_tool_response({"ambiguity": "unambiguous", "assumptions": []})])
+        self._service(llm, _FakeVectorStore(docs=[*noise, ddl])).clarify("Электроника?", ctx=_CTX)
+        prompt = llm.calls[0]["messages"][1]["content"]
+        assert "category" in prompt
+        assert "шум-0" not in prompt
 
 
 class TestClarifyNode:
