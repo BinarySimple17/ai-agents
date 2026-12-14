@@ -330,7 +330,16 @@ class TestClarifyService:
         )
         result = self._service(llm, budget_remaining=lambda: 2.0).clarify("Сколько?", ctx=_CTX)
         assert result.outcome == ClarifyOutcome.FAIL
-        assert "3 попытки (M1)" in (result.error or "")
+        assert "3 из 3" in (result.error or "")
+
+    def test_call_limit_cuts_retries_and_names_cap(self) -> None:
+        # D-046: лимит визита из остатка капа — ровно один вызов, причина среза в тексте
+        llm = _ScriptedLLM([LLMResponse(text="битый", usage=Usage(), model="cheap")])
+        result = self._service(llm).clarify("Сколько?", ctx=_CTX, max_llm_calls=1)
+        assert result.outcome == ClarifyOutcome.FAIL
+        assert result.llm_calls == 1
+        assert "1 из 3" in (result.error or "")
+        assert "остаток глобального капа" in (result.error or "")
 
     def test_noise_documents_never_reach_prompt(self) -> None:
         # S26: дистракторы ранжируются, но в промпт не попадают
@@ -353,7 +362,7 @@ class TestClarifyNode:
             def __init__(self) -> None:
                 self.called = 0
 
-            def clarify(self, question: str, *, ctx: Any, permissions: Any) -> Any:
+            def clarify(self, question: str, *, ctx: Any, permissions: Any, **_kwargs: Any) -> Any:
                 self.called += 1
                 return result
 

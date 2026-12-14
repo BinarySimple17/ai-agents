@@ -229,12 +229,16 @@ class PlanJoinsService:
         *,
         ctx: RunContext,
         permissions: Mapping[str, Sequence[str]],
+        max_llm_calls: int = MAX_ATTEMPTS,
     ) -> PlanJoinsResult:
         """План джойнов для вопроса под правами пользователя (S00 контракт 3).
 
         permissions — {table: [columns|'*']} (строка-CSV «a,b» нормализуется на
         границе — agent_permissions.columns хранит текст), единственный источник
         мира агента (resolve_access передаёт из state — V4); deny-by-default.
+
+        ``max_llm_calls`` — потолок LLM-вызовов этого визита (остаток глобального
+        капа, D-046): M1-цикл ранжирования обрывается, не исчерпав кап прогона.
         """
         permissions = _normalize_permissions(permissions)
         allowed = set(permissions)
@@ -353,7 +357,9 @@ class PlanJoinsService:
         winner = candidates[0]
         llm_calls = 0
         if len(candidates) > 1:
-            verdict, ranking, llm_calls = self._rank_by_llm(question, candidates, sem_by_rel)
+            verdict, ranking, llm_calls = self._rank_by_llm(
+                question, candidates, sem_by_rel, max_llm_calls=max_llm_calls
+            )
             if verdict is not None:  # FAIL — честный исход без плана (llm_calls внутри)
                 return verdict
             tie = (
@@ -468,6 +474,8 @@ class PlanJoinsService:
         question: str,
         candidates: list[JoinPath],
         sem_by_rel: dict[str, EdgeSemantics],
+        *,
+        max_llm_calls: int = MAX_ATTEMPTS,
     ) -> tuple[PlanJoinsResult | None, PathRanking | None, int]:
         """Ранжирование моделью с ретраями M1 (Task 3).
 
@@ -483,7 +491,8 @@ class PlanJoinsService:
         last_output: str | None = None
         role: Role = _RANKING_ROLE_START
         calls = 0
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        call_limit = max(1, min(MAX_ATTEMPTS, max_llm_calls))
+        for attempt in range(1, call_limit + 1):
             if attempt == ESCALATION_ATTEMPT:
                 if (
                     self._budget_remaining_roubles is not None
@@ -515,9 +524,13 @@ class PlanJoinsService:
                 last_output = _last_output_text(response)
                 continue
             return None, ranking, calls
+        # Срез остатком капа называем явно (D-046): «N из 3» — факт лимита визита,
+        # а не «модель не справилась»
+        limit_note = "" if call_limit == MAX_ATTEMPTS else " — остаток глобального капа, D-046"
         return (
             self._fail(
-                f"ранжирование не удалось за {MAX_ATTEMPTS} попытки (M1): "
+                f"ранжирование не удалось: исчерпан лимит вызовов визита "
+                f"(M1, {call_limit} из {MAX_ATTEMPTS}{limit_note}): "
                 f"последняя ошибка: {error_text}",
                 llm_calls=calls,
             ),

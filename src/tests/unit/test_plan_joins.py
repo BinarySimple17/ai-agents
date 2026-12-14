@@ -699,6 +699,18 @@ def test_escalation_allowed_with_enough_budget() -> None:
     assert [call[0] for call in llm.complete_calls] == ["cheap", "cheap", "mid"]
 
 
+def test_call_limit_cuts_ranking_retries_and_names_cap() -> None:
+    """D-046: лимит визита из остатка капа — один вызов ранжирования, причина в тексте."""
+    llm = ScriptedLLM(results=[_text_response("x")])
+    result = _service(
+        llm, StaticVectorStore(_demo_docs()), _multi_path_graph(), RecordingProposals()
+    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL, max_llm_calls=1)
+    assert result.outcome is PlanOutcome.FAIL
+    assert len(llm.complete_calls) == 1
+    assert "1 из 3" in (result.error or "")
+    assert "остаток глобального капа" in (result.error or "")
+
+
 def test_retries_exhausted_honest_fail() -> None:
     """Исчерпание ретраев → fail с уточняющим вопросом, НЕ выдуманный план."""
     llm = ScriptedLLM(results=[_text_response("x"), _text_response("y"), _text_response("z")])
@@ -1139,7 +1151,7 @@ class _RecordingPlanService:
     def __init__(self) -> None:
         self.seen: list[str] = []
 
-    def plan(self, question: str, *, ctx: Any, permissions: Any) -> PlanJoinsResult:
+    def plan(self, question: str, *, ctx: Any, permissions: Any, **_kwargs: Any) -> PlanJoinsResult:
         self.seen.append(question)
         return PlanJoinsResult(outcome=PlanOutcome.CLARIFY, clarifying_question="Уточните")
 

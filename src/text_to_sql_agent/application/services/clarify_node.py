@@ -39,6 +39,7 @@ from text_to_sql_agent.application.services.clarify_service import (
     ClarifyOutcome,
     ClarifyService,
 )
+from text_to_sql_agent.application.services.m1_policy import attempts_within_cap
 from text_to_sql_agent.domain.entities import Assumption, RunContext, Trace
 
 # application не импортирует orchestration — имя флага дублируется из
@@ -73,8 +74,14 @@ def make_clarify_node(
     gate: InterruptGate,
     *,
     tracer: Tracer | None = None,
+    llm_cap: int | None = None,
 ) -> Any:
-    """Фабрика узла clarify: сервис + InterruptGate (+ опциональный трейс)."""
+    """Фабрика узла clarify: сервис + InterruptGate (+ опциональный трейс).
+
+    ``llm_cap`` — глобальный кап LLM-вызовов прогона (D-046): классификатор
+    получает лимит вызовов визита = остаток капа. None — кап не подключён
+    (прямые вызовы узла в юнит-тестах) → M1-лимит.
+    """
 
     def node(state: State) -> dict[str, Any]:
         flags = dict(state.get("route_flags") or {})
@@ -148,10 +155,14 @@ def make_clarify_node(
             trace_id=state.get("trace_id") or uuid4().hex,
             user_id=user_id,
         )
+        # D-046: лимит вызовов визита — остаток глобального капа (тот же шов,
+        # что у generate/interpret, D-043); гвард на ребре проверяет только вход.
+        used_calls = (state.get("budget_used") or {}).get("llm_calls") or 0
         result = service.clarify(
             question,
             ctx=ctx,
             permissions=state.get("permissions") or {},
+            max_llm_calls=attempts_within_cap(llm_cap, used_calls),
         )
         if tracer is not None:
             tracer.record(

@@ -362,7 +362,9 @@ class _ScriptedClarifyService:
         self._result = result
         self.called = 0
 
-    def clarify(self, question: str, *, ctx: Any, permissions: Any) -> ClarifyResult:
+    def clarify(
+        self, question: str, *, ctx: Any, permissions: Any, **_kwargs: Any
+    ) -> ClarifyResult:
         self.called += 1
         return self._result
 
@@ -834,7 +836,7 @@ class _ScriptedPlanService:
         self._result = result
         self.called = 0
 
-    def plan(self, question: str, *, ctx: Any, permissions: Any) -> Any:
+    def plan(self, question: str, *, ctx: Any, permissions: Any, **_kwargs: Any) -> Any:
         self.called += 1
         return self._result
 

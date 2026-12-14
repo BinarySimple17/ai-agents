@@ -194,11 +194,15 @@ def test_fsm_runner_honors_caps_and_completes(tmp_path) -> None:
     from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
 
     class _ScriptedClarify:
-        def clarify(self, question: str, *, ctx: object, permissions: object) -> ClarifyResult:
+        def clarify(
+            self, question: str, *, ctx: object, permissions: object, **_kwargs: object
+        ) -> ClarifyResult:
             return ClarifyResult(outcome=ClarifyOutcome.UNAMBIGUOUS)
 
     class _ScriptedPlanJoins:
-        def plan(self, question: str, *, ctx: object, permissions: object) -> PlanJoinsResult:
+        def plan(
+            self, question: str, *, ctx: object, permissions: object, **_kwargs: object
+        ) -> PlanJoinsResult:
             return PlanJoinsResult(
                 outcome=PlanOutcome.PLAN,
                 plan=JoinPlan(
@@ -327,11 +331,11 @@ def test_full_happy_path_yields_final_answer(tmp_path) -> None:
     from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
 
     class _Clarify:
-        def clarify(self, question, *, ctx, permissions):
+        def clarify(self, question, *, ctx, permissions, **_kwargs):
             return ClarifyResult(outcome=ClarifyOutcome.UNAMBIGUOUS)
 
     class _PlanJoins:
-        def plan(self, question, *, ctx, permissions):
+        def plan(self, question, *, ctx, permissions, **_kwargs):
             return PlanJoinsResult(
                 outcome=PlanOutcome.PLAN,
                 plan=JoinPlan(
@@ -407,11 +411,11 @@ def test_acl_denied_ends_in_degrade_with_final_answer(tmp_path) -> None:
     from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
 
     class _Clarify:
-        def clarify(self, question, *, ctx, permissions):
+        def clarify(self, question, *, ctx, permissions, **_kwargs):
             return ClarifyResult(outcome=ClarifyOutcome.UNAMBIGUOUS)
 
     class _PlanJoins:
-        def plan(self, question, *, ctx, permissions):
+        def plan(self, question, *, ctx, permissions, **_kwargs):
             return PlanJoinsResult(
                 outcome=PlanOutcome.PLAN,
                 plan=JoinPlan(
@@ -491,25 +495,38 @@ def test_run_sql_tool_wired_behind_single_gate(tmp_path) -> None:
 
 
 def test_fsm_llm_cap_wired_into_multi_call_nodes(tmp_path, monkeypatch) -> None:
-    # D-043: composition передаёт fsm_max_llm_calls в оба узла с несколькими
-    # вызовами. Без этой проверки тесты узлов остаются зелёными, даже если
-    # проводка llm_cap потеряна, — и q6-перерасход возвращается молча.
+    # D-043/D-046: composition передаёт fsm_max_llm_calls во все узлы с несколькими
+    # вызовами на визит. Без этой проверки тесты узлов остаются зелёными, даже если
+    # проводка llm_cap потеряна, — и перерасход капа возвращается молча.
     from text_to_sql_agent.composition import container as container_module
 
     captured: dict[str, int | None] = {}
-    real_generate = container_module.make_generate_sql_node
-    real_interpret = container_module.make_interpret_result_node
+    factories = {
+        "generate": container_module.make_generate_sql_node,
+        "interpret": container_module.make_interpret_result_node,
+        "clarify": container_module.make_clarify_node,
+        "plan_joins": container_module.make_plan_joins_node,
+        "diagnose": container_module.make_diagnose_error_node,
+    }
 
-    def spy_generate(service, **kwargs):
-        captured["generate"] = kwargs.get("llm_cap")
-        return real_generate(service, **kwargs)
+    def spy(name: str):
+        real = factories[name]
 
-    def spy_interpret(service, **kwargs):
-        captured["interpret"] = kwargs.get("llm_cap")
-        return real_interpret(service, **kwargs)
+        def wrapper(*args, **kwargs):
+            captured[name] = kwargs.get("llm_cap")
+            return real(*args, **kwargs)
 
-    monkeypatch.setattr(container_module, "make_generate_sql_node", spy_generate)
-    monkeypatch.setattr(container_module, "make_interpret_result_node", spy_interpret)
+        return wrapper
+
+    for name, factory in factories.items():
+        monkeypatch.setattr(container_module, factory.__name__, spy(name))
+
     settings = _settings(tmp_path).model_copy(update={"fsm_max_llm_calls": 7})
     build_container(settings, checkpointer=_mem_ckpt())
-    assert captured == {"generate": 7, "interpret": 7}
+    assert captured == {
+        "generate": 7,
+        "interpret": 7,
+        "clarify": 7,
+        "plan_joins": 7,
+        "diagnose": 7,
+    }

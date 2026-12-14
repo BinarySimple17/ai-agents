@@ -28,6 +28,7 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_PLAN_JOINS_VERDICT,
     Tracer,
 )
+from text_to_sql_agent.application.services.m1_policy import attempts_within_cap
 from text_to_sql_agent.application.services.plan_joins_service import (
     PlanJoinsService,
     PlanOutcome,
@@ -66,8 +67,14 @@ def make_plan_joins_node(
     service: PlanJoinsService,
     *,
     tracer: Tracer | None = None,
+    llm_cap: int | None = None,
 ) -> Any:
-    """Фабрика узла plan_joins: сервис S09 + опциональный трейс."""
+    """Фабрика узла plan_joins: сервис S09 + опциональный трейс.
+
+    ``llm_cap`` — глобальный кап LLM-вызовов прогона (D-046): ранжирование
+    получает лимит вызовов визита = остаток капа. None — кап не подключён
+    (прямые вызовы узла в юнит-тестах) → M1-лимит.
+    """
 
     def node(state: State) -> dict[str, Any]:
         flags = dict(state.get("route_flags") or {})
@@ -93,7 +100,15 @@ def make_plan_joins_node(
             trace_id=state.get("trace_id") or uuid4().hex,
             user_id=user_id,
         )
-        result = service.plan(question, ctx=ctx, permissions=state.get("permissions") or {})
+        # D-046: лимит вызовов визита — остаток глобального капа (шов D-043);
+        # гвард на ребре проверяет только вход.
+        used_calls = (state.get("budget_used") or {}).get("llm_calls") or 0
+        result = service.plan(
+            question,
+            ctx=ctx,
+            permissions=state.get("permissions") or {},
+            max_llm_calls=attempts_within_cap(llm_cap, used_calls),
+        )
         if tracer is not None:
             tracer.record(
                 Trace(

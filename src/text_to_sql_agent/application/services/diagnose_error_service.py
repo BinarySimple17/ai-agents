@@ -222,6 +222,7 @@ class DiagnoseService:
         sql: str | None = None,
         validation_issues: tuple[str, ...] | list[str] = (),
         probe_context: str | None = None,
+        max_llm_calls: int = MAX_ATTEMPTS,
     ) -> DiagnoseResult:
         """Разобрать сбой: futile — без LLM, иначе cheap-LLM с ретраями M1.
 
@@ -230,6 +231,8 @@ class DiagnoseService:
         только она); ``validation_issues`` — внутренний контекст валидатора (S11);
         ``probe_context`` — факты COUNT-пробы из error["probe"] (execute_sql, S14 —
         S9: пользовательский message фиксированный, факты — внутренний канал).
+        ``max_llm_calls`` — потолок LLM-вызовов этого визита (остаток глобального
+        капа, D-046); futile-классы его не расходуют.
         """
         mapped = _DETERMINISTIC_MAP.get(error_class)
         if mapped in _FUTILE_CLASSES:
@@ -250,7 +253,8 @@ class DiagnoseService:
         role: Role = _DIAG_ROLE_START
         error_text: str | None = error_message
         calls = 0
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        call_limit = max(1, min(MAX_ATTEMPTS, max_llm_calls))
+        for attempt in range(1, call_limit + 1):
             if attempt == ESCALATION_ATTEMPT and role != ROLE_UP[role]:
                 if (
                     self._budget_remaining_roubles is not None
@@ -294,8 +298,14 @@ class DiagnoseService:
                 ),
                 llm_calls=calls,
             )
+        # Срез остатком капа называем явно (D-046): «N из 3» — факт лимита визита
+        limit_note = "" if call_limit == MAX_ATTEMPTS else " — остаток глобального капа, D-046"
         return DiagnoseResult(
-            error=f"разбор не удался (M1): последняя ошибка: {error_text}",
+            error=(
+                "разбор не удался: исчерпан лимит вызовов визита "
+                f"(M1, {call_limit} из {MAX_ATTEMPTS}{limit_note}): "
+                f"последняя ошибка: {error_text}"
+            ),
             llm_calls=calls,
         )
 

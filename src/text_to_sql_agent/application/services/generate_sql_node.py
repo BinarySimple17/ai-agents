@@ -30,7 +30,7 @@ from text_to_sql_agent.application.services.generate_sql_service import (
     GenerateSqlOutcome,
     GenerateSqlService,
 )
-from text_to_sql_agent.application.services.m1_policy import MAX_ATTEMPTS
+from text_to_sql_agent.application.services.m1_policy import attempts_within_cap
 from text_to_sql_agent.domain.entities import RunContext, Trace
 from text_to_sql_agent.domain.skeleton import Skeleton
 
@@ -131,7 +131,7 @@ def make_generate_sql_node(
         # остаток здесь >= 1; max(1, ...) сохраняет одну попытку при прямом
         # вызове мимо ребра — это нарушение контракта вызывающего, не штатный ноль.
         used_calls = (state.get("budget_used") or {}).get("llm_calls") or 0
-        max_llm_calls = MAX_ATTEMPTS if llm_cap is None else max(1, llm_cap - used_calls)
+        max_llm_calls = attempts_within_cap(llm_cap, used_calls)
         result = service.generate(
             skeleton=skeleton,
             question=question,

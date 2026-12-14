@@ -29,7 +29,10 @@ from text_to_sql_agent.application.services.diagnose_error_service import (
     DiagnoseResult,
     DiagnoseService,
 )
-from text_to_sql_agent.application.services.m1_policy import MAX_ATTEMPTS
+from text_to_sql_agent.application.services.m1_policy import (
+    MAX_ATTEMPTS,
+    attempts_within_cap,
+)
 from text_to_sql_agent.domain.entities import Trace
 
 # application не импортирует orchestration — имена флагов дублируются из
@@ -62,8 +65,14 @@ def make_diagnose_error_node(
     service: DiagnoseService,
     *,
     tracer: Tracer | None = None,
+    llm_cap: int | None = None,
 ) -> Any:
-    """Фабрика узла diagnose_error: разбор + назначение ретрая генератору."""
+    """Фабрика узла diagnose_error: разбор + назначение ретрая генератору.
+
+    ``llm_cap`` — глобальный кап LLM-вызовов прогона (D-046): разбор получает
+    лимит вызовов визита = остаток капа (futile-классы LLM не зовут). None —
+    кап не подключён (прямые вызовы узла в юнит-тестах) → M1-лимит.
+    """
 
     def node(state: State) -> dict[str, Any]:
         passthrough_flags = dict(state.get("route_flags") or {})
@@ -96,6 +105,9 @@ def make_diagnose_error_node(
             if isinstance(issues, (list, tuple)):
                 validation_issues = tuple(str(item) for item in issues)
 
+        # D-046: лимит вызовов визита — остаток глобального капа (шов D-043);
+        # гвард на ребре проверяет только вход.
+        used_calls = (state.get("budget_used") or {}).get("llm_calls") or 0
         result: DiagnoseResult = service.diagnose(
             error_class=str(raw_error.get("class")),
             error_message=str(raw_error.get("message") or ""),
@@ -106,6 +118,7 @@ def make_diagnose_error_node(
             probe_context=(
                 str(raw_error["probe"]) if isinstance(raw_error.get("probe"), str) else None
             ),
+            max_llm_calls=attempts_within_cap(llm_cap, used_calls),
         )
         budget = dict(state.get("budget_used") or {})
         budget["llm_calls"] = (budget.get("llm_calls") or 0) + result.llm_calls

@@ -162,11 +162,12 @@ stateDiagram-v2
 2. **Глобальные капы прогона**: ≤ 10 LLM-вызовов, ≤ 90 s, ≤ 2 ₽. Гвард стоит на
    рёбрах, ведущих в LLM-узел (`make_guarded_route` + `llm_guard`), включая
    рёбра через гейты ретраев — иначе цикл ретрая вошёл бы в генератор мимо
-   исчерпанных капов. Узлы с несколькими попытками (`generate_sql`,
-   `interpret_result`) дополнительно ограничивают их остатком капа, поэтому **эти
-   два узла** не превышают кап; внутренние M1-циклы остальных LLM-узлов
-   (`clarify`, `plan_joins`, `diagnose_error`) ограничены только входным гвардом —
-   остаток BL-99055. Сработал кап → `budget_stop` с флагом `incomplete`.
+   исчерпанных капов. Все пять узлов с несколькими вызовами на визит
+   (`clarify`, `plan_joins`, `generate_sql`, `diagnose_error`,
+   `interpret_result`) дополнительно ограничивают их остатком капа
+   (`m1_policy.attempts_within_cap`, D-046), поэтому факт прогона не превышает
+   кап; срез попытки называет причину в тексте исчерпания. Сработал кап →
+   `budget_stop` с флагом `incomplete`.
 3. **`recursion_limit = 50`** — страховка от комбинаций ветвлений
    (`GraphRecursionError` раннер переводит в валидный исход, не в исключение).
 
@@ -263,7 +264,7 @@ uv run --env-file .env python -m apps.cli "Сколько заказов у кл
 
 uv run pytest src/tests/unit/test_graph.py -q               # рёбра, гейты, терминалы, потолок раундов
 uv run pytest src/tests/unit/test_clarify.py -q             # interrupt/resume, гвард раундов
-uv run pytest src/tests/unit/test_budget_invariant.py -q     # generate/interpret ≤ остатка капа (D-043)
+uv run pytest src/tests/unit/test_budget_invariant.py -q     # пять многопопыточных узлов ≤ остатка капа (D-043/D-046)
 uv run pytest src/tests/unit/test_valkey_checkpointer.py -q  # allowlist serde сессии
 uv run pytest src/tests/unit/test_plan_joins.py -q           # план по графу, rewritten_question
 uv run pytest src/tests/unit/test_run_sql_tool.py -q         # инструмент и его границы

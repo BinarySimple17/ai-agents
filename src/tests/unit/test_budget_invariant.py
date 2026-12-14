@@ -1,14 +1,27 @@
-"""Инвариант «факт ≤ кап» (D-043): узлы с несколькими вызовами на визит
-(`generate_sql`, `interpret_result`) ограничивают попытки остатком глобального
-капа. Жадный мок (каждая попытка = вызов) не выводит прогон за кап.
+"""Инвариант «факт ≤ кап» (D-043, D-046): узлы с несколькими вызовами на визит
+(`clarify`, `plan_joins`, `generate_sql`, `diagnose_error`, `interpret_result`)
+ограничивают попытки остатком глобального капа. Жадный мок (каждая попытка =
+вызов) не выводит прогон за кап.
 
 Тест узловой (вход/выход glue) + сервисный (внутренний M1-цикл интерпретатора):
 сам факт вызовов проверяется на границе, которую видит прогон.
 """
 
+from collections.abc import Callable
 from typing import Any
 
+import pytest
+
 from text_to_sql_agent.application.ports.llm_provider import LLMResponse, Usage
+from text_to_sql_agent.application.services.clarify_node import make_clarify_node
+from text_to_sql_agent.application.services.clarify_service import (
+    ClarifyOutcome,
+    ClarifyResult,
+)
+from text_to_sql_agent.application.services.diagnose_error_node import (
+    make_diagnose_error_node,
+)
+from text_to_sql_agent.application.services.diagnose_error_service import DiagnoseResult
 from text_to_sql_agent.application.services.generate_sql_node import (
     make_generate_sql_node,
 )
@@ -23,6 +36,11 @@ from text_to_sql_agent.application.services.interpret_result_service import (
     InterpretOutcome,
     InterpretResult,
     InterpretService,
+)
+from text_to_sql_agent.application.services.plan_joins_node import make_plan_joins_node
+from text_to_sql_agent.application.services.plan_joins_service import (
+    PlanJoinsResult,
+    PlanOutcome,
 )
 from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
 from text_to_sql_agent.domain.skeleton import build_skeleton
@@ -72,37 +90,126 @@ class _GreedyInterpretService:
         return InterpretResult(outcome=InterpretOutcome.INCOMPLETE, llm_calls=limit)
 
 
-def test_generate_node_never_exceeds_remaining_cap() -> None:
+class _GreedyClarifyService:
+    """Жадный классификатор: тратит лимит визита и уходит в FAIL."""
+
+    def __init__(self) -> None:
+        self.limits: list[int] = []
+
+    def clarify(self, question: str, **kwargs: Any) -> ClarifyResult:
+        limit = kwargs["max_llm_calls"]
+        self.limits.append(limit)
+        return ClarifyResult(outcome=ClarifyOutcome.FAIL, llm_calls=limit)
+
+
+class _GreedyPlanJoinsService:
+    """Жадный планер: тратит лимит визита и уходит в FAIL."""
+
+    def __init__(self) -> None:
+        self.limits: list[int] = []
+
+    def plan(self, question: str, **kwargs: Any) -> PlanJoinsResult:
+        limit = kwargs["max_llm_calls"]
+        self.limits.append(limit)
+        return PlanJoinsResult(outcome=PlanOutcome.FAIL, llm_calls=limit)
+
+
+class _GreedyDiagnoseService:
+    """Жадный разбор: тратит лимит визита и возвращает «разбор не удался»."""
+
+    def __init__(self) -> None:
+        self.limits: list[int] = []
+
+    def diagnose(self, **kwargs: Any) -> DiagnoseResult:
+        limit = kwargs["max_llm_calls"]
+        self.limits.append(limit)
+        return DiagnoseResult(verdict=None, llm_calls=limit)
+
+
+class _UnusedGate:
+    """InterruptGate без pending-вопроса не вызывается — падение = дефект теста."""
+
+    def ask(self, question: str) -> str:  # pragma: no cover
+        raise AssertionError("gate.ask не должен вызываться без pending-вопроса")
+
+
+def _generate_case() -> tuple[Callable[..., Any], Any, dict[str, Any]]:
     service = _GreedyGenerateService()
     node = make_generate_sql_node(service, llm_cap=CAP)
-    updated = node(
-        {
-            "question": "Сколько позиций в каждом заказе?",
-            "user_id": "u_analyst",
-            "skeleton": _skeleton_dict(),
-            "permissions": {"orders": ["*"], "order_items": ["*"]},
-            "budget_used": {"llm_calls": CAP - 2, "rub": 0.0},
-        }
-    )
-    assert service.limits == [2]  # остаток капа = лимит визита
-    assert updated["budget_used"]["llm_calls"] == CAP
+    state = {
+        "question": "Сколько позиций в каждом заказе?",
+        "user_id": "u_analyst",
+        "skeleton": _skeleton_dict(),
+        "permissions": {"orders": ["*"], "order_items": ["*"]},
+        "budget_used": {"llm_calls": CAP - 2, "rub": 0.0},
+    }
+    return node, service, state
 
 
-def test_interpret_node_never_exceeds_remaining_cap() -> None:
+def _interpret_case() -> tuple[Callable[..., Any], Any, dict[str, Any]]:
     service = _GreedyInterpretService()
     node = make_interpret_result_node(service, llm_cap=CAP)
-    updated = node(
-        {
-            "question": "Сколько позиций в каждом заказе?",
-            "sql": "SELECT count(*) FROM orders",
-            "compact": {"row_count": 1},
-            "budget_used": {"llm_calls": CAP - 1, "rub": 0.0},
-            "truncated": False,
-            "approximate": False,
-            "incomplete": False,
-        }
-    )
-    assert service.limits == [1]
+    state = {
+        "question": "Сколько позиций в каждом заказе?",
+        "sql": "SELECT count(*) FROM orders",
+        "compact": {"row_count": 1},
+        "budget_used": {"llm_calls": CAP - 1, "rub": 0.0},
+        "truncated": False,
+        "approximate": False,
+        "incomplete": False,
+    }
+    return node, service, state
+
+
+def _clarify_case() -> tuple[Callable[..., Any], Any, dict[str, Any]]:
+    service = _GreedyClarifyService()
+    node = make_clarify_node(service, _UnusedGate(), llm_cap=CAP)
+    state = {
+        "question": "Сколько позиций в каждом заказе?",
+        "user_id": "u_analyst",
+        "budget_used": {"llm_calls": 1, "rub": 0.0},
+    }
+    return node, service, state
+
+
+def _plan_joins_case() -> tuple[Callable[..., Any], Any, dict[str, Any]]:
+    service = _GreedyPlanJoinsService()
+    node = make_plan_joins_node(service, llm_cap=CAP)
+    state = {
+        "question": "Сколько позиций в каждом заказе?",
+        "user_id": "u_analyst",
+        "budget_used": {"llm_calls": 2, "rub": 0.0},
+    }
+    return node, service, state
+
+
+def _diagnose_case() -> tuple[Callable[..., Any], Any, dict[str, Any]]:
+    service = _GreedyDiagnoseService()
+    node = make_diagnose_error_node(service, llm_cap=CAP)
+    state = {
+        "user_id": "u_analyst",
+        "error": {"class": "syntax", "message": "битый SQL"},
+        "budget_used": {"llm_calls": 1, "rub": 0.0},
+    }
+    return node, service, state
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        _generate_case,
+        _interpret_case,
+        _clarify_case,
+        _plan_joins_case,
+        _diagnose_case,
+    ],
+    ids=["generate_sql", "interpret_result", "clarify", "plan_joins", "diagnose_error"],
+)
+def test_node_never_exceeds_remaining_cap(case: Callable[[], tuple[Any, Any, dict]]) -> None:
+    node, service, state = case()
+    used_before = state["budget_used"]["llm_calls"]
+    updated = node(state)
+    assert service.limits == [CAP - used_before]  # остаток капа = лимит визита
     assert updated["budget_used"]["llm_calls"] == CAP
 
 

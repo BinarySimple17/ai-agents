@@ -15,10 +15,10 @@ S15/BudgetGuard): попытка M1 = шаг политики ролей (1 — 
 РОВНО ОДНА попытка на визит (номер = счётчик гейта + 1, ruling R7). Гейт считает
 визиты, fuse ≤ 3 ограничивает визиты ретрая; потолок генератора — 5 LLM-вызовов
 на прогон (3 внутренних первого визита + 2 ретрай-визита), абсолютный рубеж —
-глобальный гвард капов routing.llm_guard ≤ 10 вызовов (D-043). Узлы с несколькими
-вызовами на визит (`generate_sql`, `interpret_result`) ограничивают их остатком
-капа — для них факт не превышает кап; внутренние M1-циклы `clarify`/`plan_joins`/
-`diagnose_error` ограничены только входным гвардом (BL-99055).
+глобальный гвард капов routing.llm_guard ≤ 10 вызовов (D-043). Все узлы с
+несколькими вызовами на визит (`clarify`, `plan_joins`, `generate_sql`,
+`diagnose_error`, `interpret_result`) ограничивают их остатком капа через
+`attempts_within_cap` — для них факт не превышает кап (D-046, закрывает BL-99055).
 """
 
 from text_to_sql_agent.application.ports.llm_provider import Role
@@ -32,3 +32,15 @@ ESCALATION_ATTEMPT = 3
 ESCALATION_RESERVE_ROUBLES = 0.6
 # D-016: попытка 3 — роль вверх (cheap→mid→strong); вершина — сама на себя
 ROLE_UP: dict[Role, Role] = {"cheap": "mid", "mid": "strong", "strong": "strong"}
+
+
+def attempts_within_cap(llm_cap: int | None, used_calls: int) -> int:
+    """Лимит LLM-вызовов визита: остаток глобального капа (D-043), None — M1-лимит.
+
+    Единственный источник политики «сколько вызовов разрешено визиту»: LLM-узлы
+    не повторяют арифметику остатка (D-046). ``max(1, ...)`` намеренно: входной
+    ``llm_guard`` не пропускает узел при ``used >= cap``, поэтому штатный остаток
+    >= 1; прямой вызов узла мимо ребра — нарушение контракта вызывающего, но
+    одна попытка сохраняется (не нулевой лимит).
+    """
+    return MAX_ATTEMPTS if llm_cap is None else max(1, llm_cap - used_calls)

@@ -81,7 +81,9 @@ def _settings(tmp_path: Path) -> Settings:
 class _ScriptedClarify:
     """Цикл тестирует ретраи, не clarify (S08): вердикт — мок (S00-7)."""
 
-    def clarify(self, question: str, *, ctx: object, permissions: object) -> object:
+    def clarify(
+        self, question: str, *, ctx: object, permissions: object, **_kwargs: object
+    ) -> object:
         from text_to_sql_agent.application.services.clarify_service import (
             ClarifyOutcome,
             ClarifyResult,
@@ -93,7 +95,7 @@ class _ScriptedClarify:
 class _ScriptedPlanJoins:
     """Планер — мок (S00-7): PLAN по активному ребру сидов orders ↔ order_items."""
 
-    def plan(self, question: str, *, ctx: object, permissions: object) -> object:
+    def plan(self, question: str, *, ctx: object, permissions: object, **_kwargs: object) -> object:
         from text_to_sql_agent.application.services.plan_joins_service import (
             PlanJoinsResult,
             PlanOutcome,

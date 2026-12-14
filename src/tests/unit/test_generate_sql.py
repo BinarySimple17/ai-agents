@@ -1029,7 +1029,7 @@ class _ScriptedPlanJoins:
         self.called = 0
         self.seen: list[dict[str, Any]] = []
 
-    def plan(self, question: str, *, ctx: Any, permissions: Any) -> PlanJoinsResult:
+    def plan(self, question: str, *, ctx: Any, permissions: Any, **_kwargs: Any) -> PlanJoinsResult:
         self.called += 1
         self.seen.append({"question": question, "ctx": ctx, "permissions": permissions})
         return self._result

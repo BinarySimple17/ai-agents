@@ -255,12 +255,16 @@ class ClarifyService:
         *,
         ctx: RunContext,
         permissions: dict[str, object] | None = None,
+        max_llm_calls: int = MAX_ATTEMPTS,
     ) -> ClarifyResult:
         """Классифицировать вопрос под правами пользователя (S00 контракт 3).
 
-        permissions — карта прав из state (фильтр retrieval живёт в самом
+        ``permissions`` — карта прав из state (фильтр retrieval живёт в самом
         поиске, NFR-4 ACL-leak=0); параметр — документация контракта вызова,
         сервис фильтр не дублирует.
+
+        ``max_llm_calls`` — потолок LLM-вызовов этого визита (остаток глобального
+        капа, D-046): M1-цикл обрывается, не исчерпав кап прогона.
         """
         # --- Нога 1: retrieval (контекст БЗ; сбой → FAIL: классификация без
         # контекста — ложные вердикты, S00 правило 8; прецедент S09) ---
@@ -279,7 +283,8 @@ class ClarifyService:
         last_output: str | None = None
         role: Role = _CLASSIFIER_ROLE_START
         calls = 0
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        call_limit = max(1, min(MAX_ATTEMPTS, max_llm_calls))
+        for attempt in range(1, call_limit + 1):
             if attempt == ESCALATION_ATTEMPT:
                 if (
                     self._budget_remaining_roubles is not None
@@ -322,8 +327,12 @@ class ClarifyService:
                 question=verdict.clarifying_question,
                 llm_calls=calls,
             )
+        # Срез остатком капа называем явно: «3 из 3» — штатный M1, меньше —
+        # визит вошёл на исходе глобального капа (D-046), а не модель «не смогла»
+        limit_note = "" if call_limit == MAX_ATTEMPTS else " — остаток глобального капа, D-046"
         return self._fail(
-            f"классификация не удалась за {MAX_ATTEMPTS} попытки (M1): "
+            f"классификация не удалась: исчерпан лимит вызовов визита "
+            f"(M1, {call_limit} из {MAX_ATTEMPTS}{limit_note}): "
             f"последняя ошибка: {error_text}",
             llm_calls=calls,
         )

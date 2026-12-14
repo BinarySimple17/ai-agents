@@ -269,8 +269,17 @@ def build_container(
         # заглушки остаются для юнит-тестов каркаса (test_graph строит граф сам)
         node_overrides={
             "resolve_access": make_resolve_access_node(resolve_access_service, tracer=tracer),
-            "clarify": make_clarify_node(clarify_service, LangGraphInterruptGate(), tracer=tracer),
-            "plan_joins": make_plan_joins_node(plan_joins_service, tracer=tracer),
+            # D-046: clarify/plan_joins/diagnose_error получают тот же llm_cap, что
+            # generate/interpret (D-043) — остаток капа = лимит вызовов визита
+            "clarify": make_clarify_node(
+                clarify_service,
+                LangGraphInterruptGate(),
+                tracer=tracer,
+                llm_cap=settings.fsm_max_llm_calls,
+            ),
+            "plan_joins": make_plan_joins_node(
+                plan_joins_service, tracer=tracer, llm_cap=settings.fsm_max_llm_calls
+            ),
             "build_skeleton": make_build_skeleton_node(tracer=tracer),
             "generate_sql": make_generate_sql_node(
                 generate_sql_service, tracer=tracer, llm_cap=settings.fsm_max_llm_calls
@@ -282,7 +291,9 @@ def build_container(
             # S14/feat-014: diagnose_error — разбор + назначение ретрая генератору
             # (диагноз qwen/cheap; futile-классы — код без LLM; замыкает цикл
             # самокоррекции ADR-002 §4: generate → validate → execute → diagnose → generate)
-            "diagnose_error": make_diagnose_error_node(diagnose_service, tracer=tracer),
+            "diagnose_error": make_diagnose_error_node(
+                diagnose_service, tracer=tracer, llm_cap=settings.fsm_max_llm_calls
+            ),
             # S15/feat-015: компакт (код) → объяснение (strong) → done; отказ
             # правами — degrade (формулировка mid + шаблон-fallback) → degrade-
             # терминал; ₽-снапшот budget_guard (R6) в обоих узлах
