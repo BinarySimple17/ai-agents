@@ -263,7 +263,7 @@ uv run --env-file .env python -m apps.cli "Сколько заказов у кл
 
 uv run pytest src/tests/unit/test_graph.py -q               # рёбра, гейты, терминалы, потолок раундов
 uv run pytest src/tests/unit/test_clarify.py -q             # interrupt/resume, гвард раундов
-uv run pytest src/tests/unit/test_budget_invariant.py -q     # факт вызовов ≤ кап 10
+uv run pytest src/tests/unit/test_budget_invariant.py -q     # generate/interpret ≤ остатка капа (D-043)
 uv run pytest src/tests/unit/test_valkey_checkpointer.py -q  # allowlist serde сессии
 uv run pytest src/tests/unit/test_plan_joins.py -q           # план по графу, rewritten_question
 uv run pytest src/tests/unit/test_run_sql_tool.py -q         # инструмент и его границы
