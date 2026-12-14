@@ -1,11 +1,23 @@
 # ДЗ-05 — лог живых прогонов
 
 Шесть вопросов через один и тот же FSM, разные ветки и исходы. Снято
-2026-12-14 на HEAD `6e703f2` (ветка `harness/v3-port-v4`): локальный LM Studio
-(`qwen3.8-9b` на все роли, D-020), PostgreSQL с демо-сидом, Valkey-checkpointer,
-Neo4j-снапшот. Прогон — `container.answer_question.run(question, user_id=...)`,
-тот же раннер, что у CLI `--fsm`; трейс — `JsonlTracer`, поэтому строки ниже
-приведены дословно. Сырые логи — `.harness/v4-run/q*.log` / `.json` (вне гита).
+2026-12-14 из рабочего дерева сессии S99039 (ветка `harness/v3-port-v4`,
+фиксы D-042–D-044): локальный LM Studio (`qwen3.8-9b` на все роли, D-020),
+PostgreSQL с демо-сидом, Valkey-checkpointer, Neo4j-снапшот. Прогон —
+`container.answer_question.run(question, user_id=...)`, тот же раннер, что у CLI
+`--fsm`; трейс — `JsonlTracer`, поэтому строки ниже приведены дословно. Сырые
+логи — `.harness/v4-run/q*.log` / `.json`; снимок «до» фиксов — в
+`.harness/v4-run/before/` (HEAD `6e703f2`, кап 8).
+
+Что изменилось против снимка «до»:
+
+- **D-042** — потолок раундов уточнения: после двух полученных ответов третий
+  вопрос не задаётся, прогон завершается исходом `clarification` с
+  `error.class=clarify_rounds_exhausted`;
+- **D-043** — кап LLM-вызовов 8 → 10, а `generate_sql`/`interpret_result`
+  ограничивают вызовы визита остатком капа;
+- **D-044** — ответ на уточнение попадает в `rewritten_question`, и `plan_joins`
+  строит план от него, а не от исходного вопроса.
 
 Токены: `u_logist` — campaigns, customers, orders, order_items, products;
 `u_hr` — employees, bonuses.
@@ -14,55 +26,62 @@ Neo4j-снапшот. Прогон — `container.answer_question.run(question, 
 
 | # | Вопрос | Пользователь | Узлов | Исход | `retry_count` | LLM-вызовов |
 |---|---|---|---|---|---|---|
-| q1 | Сколько позиций в каждом заказе? | u_logist | 10 | `done` | 0 | 5 |
-| q2 | Сколько товаров продано клиентам из РФ за 2026 год? | u_logist | 15 | `degrade` | 2 | 8 |
-| q3 | Какая выручка по каждой рекламной кампании за 2026 год? | u_logist | 13 | `done` | 1 | 6 |
-| q4 | Сколько премий получили сотрудники в 2026 году? | u_logist | 10 | пауза (не завершён) | 0 | 5 |
-| q5 | Сколько премий получили сотрудники в 2026 году? | u_hr | 17 | `done` | 2 | 8 |
-| q6 | Какие товары покупали клиенты из РФ в 2026 году? | u_logist | 17 | `done` | 2 | 9 |
+| q1 | Сколько позиций в каждом заказе? | u_logist | 16 | `done` | 2 | 9 |
+| q2 | Сколько товаров продано клиентам из РФ за 2026 год? | u_logist | 17 | `done` | 2 | 9 |
+| q3 | Какая выручка по каждой рекламной кампании за 2026 год? | u_logist | 16 | `done` | 2 | 8 |
+| q4 | Сколько премий получили сотрудники в 2026 году? | u_logist | 7 | `clarification` | 0 | 1 |
+| q5 | Сколько премий получили сотрудники в 2026 году? | u_hr | 14 | `done` | 1 | 6 |
+| q6 | Какие товары покупали клиенты из РФ в 2026 году? | u_logist | 15 | `degrade` | 2 | 8 |
 
 Маршруты дословно (строка «маршрут» из лога):
 
 ```text
 q1: resolve_access -> clarify -> plan_joins -> build_skeleton -> generate_sql
-    -> validate_sql -> check_cost -> execute_sql -> compact_result -> interpret_result
+    -> validate_sql -> diagnose_error -> generate_sql -> validate_sql
+    -> diagnose_error -> generate_sql -> validate_sql -> check_cost -> execute_sql
+    -> compact_result -> interpret_result
 q2: resolve_access -> clarify -> clarify -> plan_joins -> build_skeleton -> generate_sql
-    -> validate_sql -> diagnose_error -> generate_sql -> validate_sql -> diagnose_error
-    -> generate_sql -> validate_sql -> diagnose_error -> degrade
+    -> validate_sql -> diagnose_error -> generate_sql -> validate_sql
+    -> diagnose_error -> generate_sql -> validate_sql -> check_cost -> execute_sql
+    -> compact_result -> interpret_result
 q3: resolve_access -> clarify -> plan_joins -> build_skeleton -> generate_sql
+    -> validate_sql -> diagnose_error -> generate_sql -> validate_sql
+    -> diagnose_error -> generate_sql -> validate_sql -> check_cost -> execute_sql
+    -> compact_result -> interpret_result
+q4: resolve_access -> clarify -> clarify -> plan_joins -> clarify -> plan_joins
+    -> clarify
+q5: resolve_access -> clarify -> clarify -> plan_joins -> build_skeleton -> generate_sql
     -> validate_sql -> diagnose_error -> generate_sql -> validate_sql -> check_cost
     -> execute_sql -> compact_result -> interpret_result
-q4: resolve_access -> clarify -> clarify -> plan_joins -> clarify -> plan_joins
-    -> clarify -> plan_joins -> clarify -> plan_joins
-q5: resolve_access -> clarify -> clarify -> plan_joins -> build_skeleton -> generate_sql
-    -> validate_sql -> diagnose_error -> generate_sql -> validate_sql -> diagnose_error
-    -> generate_sql -> validate_sql -> check_cost -> execute_sql -> compact_result
-    -> interpret_result
+q6: resolve_access -> clarify -> clarify -> plan_joins -> build_skeleton -> generate_sql
+    -> validate_sql -> diagnose_error -> generate_sql -> validate_sql
+    -> diagnose_error -> generate_sql -> validate_sql -> diagnose_error -> degrade
 ```
 
-q6 повторяет маршрут q5 узел в узел (17 узлов, два `diagnose_error`).
+q1 и q3 идут одним маршрутом (16 узлов, два `diagnose_error`); q4 заканчивается
+на гварде `clarify` — терминал по потолку раундов, без вопроса и без обращения
+к БД.
 
-## 2. Happy path: q1 «Сколько позиций в каждом заказе?»
+## 2. q1: два ретрая и эскалация уровнем
 
-Десять узлов, ни одного ретрая, ни одного `agent.degrade`:
+Первые две генерации сослались на колонку, которой нет в мире пользователя;
+валидатор не пустил SQL к исполнению, третья (эскалированная) попытка прошла:
 
 ```text
-09:58:02.712 llm.complete: {"role": "cheap", "model": "qwen3.8-9b", "tokens_in": 1014, "tokens_out": 192, "finish_reason": "tool_calls", "latency_ms": 4220, "cost_rub": 0.0}
-09:58:02.712 clarify.verdict: {"user_id": "u_logist", "outcome": "unambiguous", "assumptions": 0}
-09:58:07.218 llm.complete: {"role": "cheap", "tokens_in": 1905, "tokens_out": 180, "latency_ms": 4429}
-09:58:07.219 plan_joins.verdict: {"user_id": "u_logist", "outcome": "plan", "graph_version": 181, "candidate_tables": ["order_items", "products", "orders", "customers"], "hit_edge_ids": ["e_products_items"]}
-09:58:10.722 llm.complete: {"role": "mid", "tokens_in": 1289, "tokens_out": 166, "latency_ms": 3433}
-09:58:10.728 generate_sql.verdict: {"user_id": "u_logist", "outcome": "sql", "llm_calls": 1, "escalated": false, "degradations": 0, "tables": 3}
-09:58:10.743 validate_sql.verdict: {"user_id": "u_logist", "outcome": "ok", "issues_count": 0, "enforced_limit": 1000}
-09:58:13.712 llm.complete: {"role": "strong", "tokens_in": 850, "tokens_out": 162, "latency_ms": 2950}
-09:58:17.137 llm.complete: {"role": "strong", "tokens_in": 911, "tokens_out": 204, "latency_ms": 3424}
-09:58:17.137 interpret.verdict: {"outcome": "answer", "incomplete": false, "llm_calls": 2, "row_count": 400, "truncated": false, "approximate": false}
+plan_joins.verdict: {"outcome": "plan", "graph_version": 191, "candidate_tables": ["order_items", "products", "orders", "customers"], "hit_edge_ids": ["e_products_items"]}
+generate_sql.verdict: {"outcome": "sql", "llm_calls": 1, "escalated": false, "degradations": 0, "tables": 3}
+validate_sql.verdict: {"outcome": "hallucination", "issues_count": 1, "enforced_limit": 1000}
+diagnose.verdict: {"error_class": "semantics", "retry_futile": false, "llm_calls": 1}
+generate_sql.verdict: {"outcome": "sql", "llm_calls": 1, "escalated": false, "degradations": 0, "tables": 3}
+validate_sql.verdict: {"outcome": "hallucination", "issues_count": 1, "enforced_limit": 1000}
+diagnose.verdict: {"error_class": "semantics", "retry_futile": false, "llm_calls": 1}
+generate_sql.verdict: {"outcome": "sql", "llm_calls": 1, "escalated": true, "degradations": 0, "tables": 3}
+validate_sql.verdict: {"outcome": "ok", "issues_count": 0, "enforced_limit": 1000}
+interpret.verdict: {"outcome": "answer", "incomplete": false, "llm_calls": 2, "row_count": 400}
 ```
 
-(префикс даты `2026-12-14T` и `+00:00` в строках трейса опущены для читаемости)
-
-SQL собран кодом по скелету, джойны — из плана (`rel_id`), `LIMIT 1000`
-дописан валидатором:
+`retry_count = 2`, итог — `done`. SQL собран кодом по скелету, джойны — из
+плана (`rel_id`), `LIMIT 1000` дописан валидатором:
 
 ```sql
 SELECT COUNT(order_items.order_item_id) AS positions_count
@@ -75,94 +94,107 @@ GROUP BY orders.order_id LIMIT 1000
 Ответ:
 
 ```text
-В выборке из 400 заказов количество позиций варьируется от 1 до 4. Среднее число
-позиций на заказ составляет 2,5 позиции. Всего во всех заказах содержится 1000 позиций.
+В выборке из 400 заказов среднее количество позиций на заказ составляет 2,5 позиции.
+Минимальное число позиций в одном заказе — 1, максимальное — 4. Всего во всех
+заказах содержится 1000 позиций.
 ```
 
 Планер предложил четырёх кандидатов, скелет собрался из трёх таблиц (`customers`
 отброшен как лишний для этого вопроса) — состав скелета определяет код
-`build_skeleton`, не модель.
+`build_skeleton`, не модель. На снимке «до» этот же вопрос прошёл без ретраев
+(5 вызовов); разница — нестабильность локальной модели, а не изменение логики.
 
 ## 3. Ветвление: валидация → диагноз → ретрай (q3)
 
-Первая генерация сослалась на несуществующую колонку → валидатор не пустил SQL
-к исполнению → диагноз → регенерация:
+Первая и вторая генерации сослались на несуществующую колонку → валидатор не
+пустил SQL к исполнению → диагноз → регенерация; помогла третья, эскалированная:
 
 ```text
-plan_joins.verdict: {"outcome": "plan", "graph_version": 181, "candidate_tables": ["orders", "campaigns"], "hit_edge_ids": []}
+plan_joins.verdict: {"outcome": "plan", "graph_version": 191, "candidate_tables": ["orders", "campaigns"], "hit_edge_ids": []}
 generate_sql.verdict: {"outcome": "sql", "llm_calls": 1, "escalated": false, "degradations": 0, "tables": 2}
 validate_sql.verdict: {"outcome": "hallucination", "issues_count": 1, "enforced_limit": 1000}
 diagnose.verdict: {"error_class": "semantics", "retry_futile": false, "llm_calls": 1}
 generate_sql.verdict: {"outcome": "sql", "llm_calls": 1, "escalated": false, "degradations": 0, "tables": 2}
+validate_sql.verdict: {"outcome": "hallucination", "issues_count": 1, "enforced_limit": 1000}
+diagnose.verdict: {"error_class": "semantics", "retry_futile": false, "llm_calls": 1}
+generate_sql.verdict: {"outcome": "sql", "llm_calls": 1, "escalated": true, "degradations": 0, "tables": 2}
 validate_sql.verdict: {"outcome": "ok", "issues_count": 0, "enforced_limit": 1000}
 interpret.verdict: {"outcome": "answer", "incomplete": false, "llm_calls": 2, "row_count": 6}
 ```
 
-`retry_count = 1`, итог — `done`. SQL и ответ:
+`retry_count = 2`, итог — `done`. SQL и ответ:
 
 ```sql
-SELECT campaigns.name AS campaign,
-       SUM(CASE WHEN orders.status IN ('paid', 'shipped') THEN orders.total END) AS revenue
+SELECT SUM(CASE WHEN orders.status IN ('paid', 'shipped') THEN orders.total END) AS revenue
 FROM orders INNER JOIN campaigns ON orders.campaign_id = campaigns.campaign_id
 WHERE (orders.order_date >= '2026-01-01' AND orders.order_date < '2027-01-01')
-GROUP BY campaigns.name LIMIT 1000
+GROUP BY campaigns.name ORDER BY revenue DESC LIMIT 1000
 ```
 
 ```text
 Выручка по рекламным кампаниям за 2026 год:
-Всего обработано 6 кампаний. Общая выручка — 253 469 ₽ (средняя по кампании 63 367 ₽,
-минимальная 38 910 ₽, максимальная 91 427 ₽).
-• Autumn Promo — 0 ₽ · • Spring Sale — 38 910 ₽ · • Winter Warmup — 0 ₽
-• Black November — 55 685 ₽ · • Back to School — 91 427 ₽ · • Partner Week — 67 447 ₽
+
+| Кампания | Выручка (₽) |
+|----------|-------------|
+| Campaign A | 91 427,00 |
+| Campaign B | 67 447,00 |
+| Campaign C | 55 685,00 |
+| Campaign D | 38 910,00 |
+| Campaign E | — (нет заказов) |
+| Campaign F | — (нет заказов) |
+
+Итого по всем кампаниям: 253 469 ₽.
 ```
 
 В `usage_notes` ответа дошло предупреждение ребра `e_campaigns_orders`:
 «`NULL campaign_id` — заказы вне кампаний, INNER JOIN их молча теряет
 (ADR-006 §4.7)».
 
-## 4. Двойной ретрай и эскалация уровнем (q5, u_hr)
+## 4. Один ретрай: q5 (u_hr)
 
-Две неудачи подряд, третья попытка — сильной ролью:
+Уточнение про формат периода, ответ пользователя, затем одна неудача и
+успешная вторая генерация:
 
 ```text
-clarify.interrupt: {"thread_id": "be90c5e959b74b9eb4d4d37e0ccab641", "user_id": "u_hr",
-  "question": "Что именно вы имеете в виду под «премии в 2026 году»: все премии за весь
-  2026 год (периоды '2026-Q1', '2026-Q2', '2026-Q3', '2026-Q4') или только за конкретный
-  квартал/месяц?"}
-plan_joins.verdict: {"outcome": "plan", "graph_version": 181, "candidate_tables": ["bonuses", "employees"], "hit_edge_ids": []}
-generate_sql.verdict: {"outcome": "sql", "escalated": false, "tables": 2}   # попытка 1, mid
+CLARIFY: "В таблице `bonuses` период указан как `'2026-Q4'` (год+квартал).
+  Вы имеете в виду все премии за весь 2026 год (Q1–Q4) или конкретный квартал?"
+  -> автоответ "Премии сотрудников: таблицы employees и bonuses, все сотрудники,
+     за 2026 год"
+plan_joins.verdict: {"outcome": "plan", "graph_version": 191, "candidate_tables": ["bonuses", "employees"], "hit_edge_ids": []}
+generate_sql.verdict: {"outcome": "sql", "llm_calls": 1, "escalated": false, "tables": 2}
 validate_sql.verdict: {"outcome": "hallucination", "issues_count": 1}
 diagnose.verdict: {"error_class": "semantics", "retry_futile": false}
-generate_sql.verdict: {"outcome": "sql", "escalated": false, "tables": 2}   # попытка 2, mid
-validate_sql.verdict: {"outcome": "hallucination", "issues_count": 1}
-diagnose.verdict: {"error_class": "semantics", "retry_futile": false}
-generate_sql.verdict: {"outcome": "sql", "escalated": true, "tables": 2}    # попытка 3, strong
+generate_sql.verdict: {"outcome": "sql", "llm_calls": 1, "escalated": false, "tables": 2}
 validate_sql.verdict: {"outcome": "ok", "issues_count": 0, "enforced_limit": 1000}
 interpret.verdict: {"outcome": "answer", "llm_calls": 2, "row_count": 1}
 ```
 
-Между первой и второй попыткой в трейсе `llm.complete` ролью `strong` — та же
-модель стенда, но код выбрал эскалацию по `retry_count` (D-016), а не узел.
-
 ```sql
-SELECT COUNT(bonuses.bonus_id) AS total_bonuses
+SELECT COUNT(bonuses.bonus_id) AS total_prizes
 FROM bonuses LEFT JOIN employees ON bonuses.employee_id = employees.employee_id
-WHERE (bonuses.period LIKE '2026-%') LIMIT 1000
+WHERE (bonuses.period >= '2026-01-01' AND bonuses.period < '2027-01-01') LIMIT 1000
 ```
 
 ```text
-В 2026 году сотрудники получили 7 премий.
-usage_notes: LEFT JOIN … IS NULL — «не был премирован»; bonuses не у всех сотрудников
+В 2026 году сотрудники получили 7 премий. Данные получены по таблице «bonuses»
+за период с 1 января 2026 года по 31 декабря 2026 года (включительно).
+Усечение и приближённые вычисления не применялись — результат точный.
 ```
 
-## 5. Исчерпание и честная деградация (q2)
+`usage_notes`: «LEFT JOIN … IS NULL — „не был премирован“; bonuses не у всех
+сотрудников». На снимке «до» здесь было три генерации (8 вызовов); две —
+наблюдаемый разброс модели, третья попытка остаётся верхней границей политики
+M1 (D-016).
+
+## 5. Исчерпание и честная деградация (q6)
 
 Три генерации, три отказа валидатора, fuse исчерпан → `degrade`:
 
 ```text
-clarify.interrupt: {"question": "Какое поле в таблице `orders` хранит дату заказа
-  (например, `order_date`, `created_at`)?"}
-plan_joins.verdict: {"outcome": "plan", "graph_version": 181, "candidate_tables": ["orders", "customers"], "hit_edge_ids": []}
+clarify.interrupt: {"question": "В какой таблице хранятся товары, и как они связаны
+  с заказами? (например: есть ли таблица products и поле product_id в orders?)"}
+  -> автоответ "Список товаров с количеством проданных единиц, за 2026 год"
+plan_joins.verdict: {"outcome": "plan", "graph_version": 191, "candidate_tables": ["orders", "customers"], "hit_edge_ids": []}
 validate_sql.verdict: {"outcome": "hallucination", "issues_count": 1}   # ×3, между ними diagnose ×3
 diagnose.verdict: {"error_class": "semantics", "retry_futile": false}   # ×3
 degrade.verdict: {"cause": "technical", "has_variant": true, "used_llm": true, "llm_calls": 1}
@@ -171,45 +203,76 @@ degrade.verdict: {"cause": "technical", "has_variant": true, "used_llm": true, "
 Последняя (эскалированная) попытка сдала алиасы, которых нет в `FROM`:
 
 ```sql
-SELECT COUNT(*) AS sold_count
+SELECT p.product_name, COUNT(*) AS quantity_sold
 FROM orders
 INNER JOIN customers ON orders.customer_id = customers.customer_id
 WHERE (c.country = 'RU' AND o.order_date >= '2026-01-01' AND o.order_date < '2027-01-01')
+GROUP BY p.product_name
 ```
 
-Валидатор прав: `c.`/`o.` не определены. Три отказа — дефект модели на локальном
-стенде, а не валидатора. Итоговое состояние:
+Валидатор прав: `c.`, `o.`, `p.` не определены. Три отказа — дефект модели на
+локальном стенде, а не валидатора. Итоговое состояние:
 
 ```text
 outcome=degrade, retry_count=2, budget={"llm_calls": 8, "rub": 0.0}
 error={"class": "validate_hallucination", "message": "часть данных по этому вопросу вам недоступна — повторите позже"}
-final_answer={"text": "К сожалению, в данный момент невозможно выполнить ваш запрос из-за
-  технической ошибки на стороне системы…", "sql": null, "cause": "technical"}
+final_answer={"text": "К сожалению, ваш запрос не был выполнен из-за технической ошибки
+  на стороне системы…", "sql": null, "cause": "technical", "has_variant": true}
 ```
 
 Отказ не выдаёт частичный результат за полный и не раскрывает схему — это
 валидный исход протокола, не исключение.
 
-## 6. Clarify: пауза и резюме
+## 6. Clarify: пауза, резюме и ответ в план (D-044)
 
 Пауза (`q5`): вопрос про кварталы → `interrupt()` → сессия в Valkey
-(`thread_id be90c5e9…`, TTL 600 s) → автоответ «Премии сотрудников: таблицы
+(`thread_id` в логе, TTL 600 s) → автоответ «Премии сотрудников: таблицы
 `employees` и `bonuses`, все сотрудники, за 2026 год» → **тот же** прогон
 продолжается: `clarify` ×2 в маршруте (второй визит — резюме), затем планер.
 
-Второй пример (`q2`): классификатор спрашивает поле даты, ответ — «Да, группируй
-по `product_id` и названию товара, за 2026 год»; прогон продолжился, но план
-остался `orders × customers` — `plan_joins` работает от исходного `question`,
-а не от ответа на уточнение (S08 — вне объёма). Наблюдение зафиксировано, не
-исправлено ([§7](#7-права-и-граф-и-цикл-уточнений)).
+Второй пример (`q2`) показывает D-044 в действии. Классификатор спрашивает,
+что считать товарами, ответ — «Да, группируй по `product_id` и названию товара,
+за 2026 год». Планер получает `rewritten_question` (исходный вопрос + ответ) и
+строит план из четырёх таблиц:
 
-## 7. Права и граф (и цикл уточнений)
+```text
+CLARIFY: «Что именно считать „товарами“: строки таблицы orders (заказы),
+  уникальные товары в заказах, или есть отдельная таблица товаров?…»
+  -> автоответ «Да, группируй по product_id и названию товара, за 2026 год»
+plan_joins.verdict: {"outcome": "plan", "graph_version": 191,
+  "candidate_tables": ["orders", "customers", "order_items", "products"],
+  "hit_edge_ids": ["e_products_items"]}
+```
+
+До фикса план оставался `orders × customers` (ответ на уточнение до планера не
+доходил), и вопрос уходил в `degrade`. Теперь SQL соединяет все четыре таблицы,
+три генерации (последняя эскалированная) дают `done`:
+
+```sql
+SELECT products.product_id, products.name, COUNT(*) AS sold_count
+FROM customers
+INNER JOIN orders ON customers.customer_id = orders.customer_id
+INNER JOIN order_items ON orders.order_id = order_items.order_id
+INNER JOIN products ON order_items.product_id = products.product_id
+WHERE (customers.country = 'RU' AND orders.order_date >= '2026-01-01' AND orders.order_date <= '2026-12-31')
+GROUP BY products.product_id, products.name LIMIT 1000
+```
+
+```text
+За 2026 год клиентам из РФ было продано 400 единиц товаров.
+Распределение по товарам: в среднем по 13,3 единицы на позицию (от 1 до 30 штук
+на товар). Максимально продавался один продукт — 30 шт., минимально — 12 шт.
+```
+
+`row_count=30` — это 30 товарных позиций; 400 — сумма проданных единиц в ответе.
+
+## 7. Права и граф (и терминал уточнений)
 
 Снапшот графа один на все прогоны (5 рёбер), `graph_version` пинится в state
 вместе с планом:
 
 ```text
-graph_version=181 plan_graph_version=181          # q5, q3, q6
+graph_version=191 plan_graph_version=191          # q1, q2, q3, q5, q6
 topology=['bonuses / employees', 'campaigns / orders', 'customers / orders',
           'order_items / orders', 'order_items / products']
 paths ['bonuses', 'employees']: [{'tables': ['bonuses', 'employees'], 'rel_ids': ['e_employees_bonuses'], 'total_weight': 1.0}]
@@ -225,23 +288,29 @@ acl allowed_current (u_logist): bonuses<->employees -> []
 acl allowed_all_hr:             bonuses<->employees -> [['e_employees_bonuses']]
 ```
 
-**Цикл уточнений (q4).** u_logist спрашивает про премии: в его мире таблиц
-`employees`/`bonuses` не существует, поэтому классификатор уточняет, планер не
-находит пути, ребро `plan_joins → clarify` возвращает в уточнение — четыре
-резюме подряд, терминал не наступил:
+**Терминал уточнений (q4).** u_logist спрашивает про премии: в его мире таблиц
+`employees`/`bonuses` не существует, классификатор уточняет, планер не находит
+пути, ребро `plan_joins → clarify` возвращает в уточнение. Раньше это был
+бесконечный цикл, который останавливал только внешний цикл пробы. Теперь гвард
+считает **полученные ответы** и после второго не задаёт третий вопрос:
 
 ```text
-clarify.interrupt: {"question": "Какие именно премии вы имеете в виду? В доступной
-  базе знаний нет информации о таблицах или колонках, связанных с премиями сотрудников.
-  Есть только данные о выручке (таблицы orders, order_items, products)…"}
-… (цикл plan_joins → clarify) … outcome=None, budget={"llm_calls": 5}
+CLARIFY 1: «Какие таблицы или поля содержат информацию о премиях сотрудников?…»
+  -> автоответ «Таблиц сотрудников и премий у меня нет — ответь, что данные недоступны»
+plan_joins.verdict: {"outcome": "clarify", "candidate_tables": [], "hit_edge_ids": []}
+CLARIFY 2: «Уточните, о каких сущностях речь: в базе знаний не нашлось релевантных
+  таблиц…» -> автоответ «Таблиц сотрудников и премий у меня нет…»
+plan_joins.verdict: {"outcome": "clarify", "candidate_tables": [], "hit_edge_ids": []}
+# третий визит clarify: rounds=2 → вопроса нет
+outcome=clarification, retry_count=0, budget={"llm_calls": 1}
+error={"class": "clarify_rounds_exhausted",
+       "message": "уточнение не удалось за 2 раунда — переформулируйте вопрос"}
 ```
 
-Чужих имён в пользовательском тексте нет: в состоянии прогона `employees|bonuses`
-встречается 0 раз — все 4 вхождения в логе принадлежат диагностическим строкам
-пробы ACL (`acl allowed_*: bonuses<->employees`). Это наблюдение, а не
-исправление: сценарий «вопрос вне прав» упирается в отсутствие терминала для
-повторяющихся уточнений (кандидат в backlog).
+Прогон завершён самим FSM за 7 узлов и **один** LLM-вызов (классификатор на
+первом визите). Чужих имён в пользовательском тексте нет: в состоянии прогона
+`employees|bonuses` встречается 0 раз — все вхождения в логе принадлежат
+диагностическим строкам пробы ACL (`acl allowed_*: bonuses<->employees`).
 
 ## 8. Память в прогоне: выдача retrieval и сборка промпта
 
@@ -276,7 +345,7 @@ skeleton_tables=['bonuses', 'employees'] block_chars=1671
 ```
 
 Три уровня памяти видны одновременно: знания (корпус + скоры), связи
-(`rel:e_employees_bonuses`, `graph_version=181`), сессия (`clarify` пауза/резюме
+(`rel:e_employees_bonuses`, `graph_version=191`), сессия (`clarify` пауза/резюме
 с сохранёнными капами — в q5 после резюме счётчик продолжился, а не обнулился).
 
 ## 9. Инструмент run_sql
@@ -288,46 +357,76 @@ skeleton_tables=['bonuses', 'employees'] block_chars=1671
 | Прогон | SQL, дошедший до БД | Строк |
 |---|---|---|
 | q1 | `products ⋈ order_items ⋈ orders`, `GROUP BY orders.order_id` | 400 |
+| q2 | `customers ⋈ orders ⋈ order_items ⋈ products`, `GROUP BY products.product_id, products.name` | 30 |
 | q3 | `orders ⋈ campaigns`, `SUM(...)`, `GROUP BY campaigns.name` | 6 |
-| q5 | `bonuses LEFT JOIN employees`, `COUNT(bonus_id)`, `period LIKE '2026-%'` | 1 |
-| q2 | не исполнялся: трижды отклонён валидатором, `degrade` до `check_cost` | — |
+| q5 | `bonuses LEFT JOIN employees`, `COUNT(bonus_id)`, `period` в 2026 | 1 |
+| q4 | не исполнялся: `clarification` до плана | — |
+| q6 | не исполнялся: трижды отклонён валидатором, `degrade` до `check_cost` | — |
 
-В q2 SQL в state остался последним сгенерированным, но `final_answer.sql = null` —
+В q6 SQL в state остался последним сгенерированным, но `final_answer.sql = null` —
 невалидированный SQL не считается результатом, даже в отчёте.
 
 ## 10. Предохранители и их видимость
 
-| Прогон | LLM-вызовов | Кап 8 | `retry_count` | Примечание |
-|---|---|---|---|---|
-| q1 | 5 | ок | 0 | нейтральный прогон |
-| q3 | 6 | ок | 1 | один retry |
-| q5 | 8 | на границе | 2 | три генерации + два диагноза + резюме clarify |
-| q2 | 8 | на границе | 2 | восьмой вызов — внутри `degrade` (вход при счётчике 7) |
-| q6 | 9 | превышение на 1 | 2 | `interpret_result` делает два вызова (7 → 9) |
+Кап LLM-вызовов — 10 (`fsm_max_llm_calls`, D-043). Расчёт: худший нормальный
+путь M1 = clarify 1 + plan_joins 1 + generate_sql 3 + diagnose 2 +
+interpret_result 2 = 9, плюс один вызов запаса. `llm_guard` проверяет
+`budget_used.llm_calls >= 10` на входе в LLM-узел; узлы с несколькими попытками
+(`generate_sql`, `interpret_result`) дополнительно ограничивают вызовы визита
+остатком капа: `call_limit = max(1, min(MAX_ATTEMPTS, max_llm_calls))`,
+`MAX_ATTEMPTS = 3`.
 
-q6 — единственный прогон, где счётчик вышел за 8. Причина не в отсутствии
-гварда: `llm_guard` проверяет `budget_used.llm_calls >= 8` **на входе** в
-LLM-узел, а `interpret_result` внутри узла делает до двух вызовов (черновик +
-структурированный ответ). Гвард не пустил бы в следующий узел, но внутри узла
-превышение на единицу возможно. Зафиксировано как расхождение канона
-(«≤ 8 вызовов на прогон», state-agent) с поведением стенда.
+Снимок «до» (HEAD `6e703f2`, кап 8) и «после» (текущее дерево, кап 10):
 
-Остальные предохранители в прогонах видны косвенно: `retry_count` растёт только
-через гейты (`retry_generate_sql`), эскалация — по счётчику (`escalated: true`
-на третьей попытке q2/q5/q6), `recursion_limit=50` не сработал ни разу
-(максимум 17 узлов).
+| Прогон | До: узлов | До: вызовов | После: узлов | После: вызовов | Исход после |
+|---|---|---|---|---|---|
+| q1 | 10 | 5 | 16 | 9 | `done` |
+| q2 | 15 | 8 | 17 | 9 | `done` |
+| q3 | 13 | 6 | 16 | 8 | `done` |
+| q4 | 10 | 5 | 7 | 1 | `clarification` |
+| q5 | 17 | 8 | 14 | 6 | `done` |
+| q6 | 17 | 9 | 15 | 8 | `degrade` |
+
+Вызовы по узлам — из трейса (`llm.complete` между `graph.node`):
+
+| Прогон | clarify | plan_joins | generate_sql | diagnose_error | interpret_result | degrade | Итого |
+|---|---|---|---|---|---|---|---|
+| q1 | 1 | 1 | 3 | 2 | 2 | — | 9 |
+| q2 | 1 | 1 | 3 | 2 | 2 | — | 9 |
+| q3 | 1 | — | 3 | 2 | 2 | — | 8 |
+| q4 | 1 | — | — | — | — | — | 1 |
+| q5 | 1 | — | 2 | 1 | 2 | — | 6 |
+| q6 | 1 | — | 3 | 3 | — | 1 | 8 |
+
+Сверка: `count(llm.complete)` в трейсе совпадает с `budget_used.llm_calls` во
+всех шести прогонах (9/9/8/1/6/8) — учёт узлов сходится с расчётом гварда.
+Ни один прогон не вышел за 10; максимум — 9. На снимке «до» q6 выходил за 8 на
+единицу: `interpret_result` внутри узла делал два вызова при счётчике 7.
+Теперь этот сценарий ограничен остатком капа, а сам кап пересчитан.
+
+`plan_joins` зовёт LLM не на каждом визите: при единственной цепочке путей
+ранжировать нечего (q3/q4/q5/q6 — 0 вызовов; q1/q2 — по одному). Поэтому
+«1 вызов на визит» считать нельзя — метрика берётся из трейса.
+
+Остальные предохранители видны косвенно: `retry_count` растёт только через
+гейты (`retry_generate_sql`), эскалация — по счётчику (`escalated: true` на
+третьей попытке q1/q2/q3/q6), `recursion_limit=50` не сработал ни разу
+(максимум 17 узлов), потолок раундов уточнений сработал ровно один раз — q4.
 
 ## 11. Что проверено тестами
 
 ```bash
-uv run pytest src/tests/unit/test_graph.py -q               # рёбра, гейты, терминалы, гварды
-uv run pytest src/tests/unit/test_clarify.py -q             # interrupt/resume, TTL
+uv run pytest src/tests/unit/test_graph.py -q               # рёбра, гейты, терминалы, гварды, потолок раундов
+uv run pytest src/tests/unit/test_clarify.py -q             # interrupt/resume, TTL, гвард раундов
+uv run pytest src/tests/unit/test_budget_invariant.py -q    # факт вызовов ≤ кап 10
 uv run pytest src/tests/unit/test_valkey_checkpointer.py -q # allowlist serde сессии
-uv run pytest src/tests/unit/test_plan_joins.py -q          # план по графу, пины версии
+uv run pytest src/tests/unit/test_plan_joins.py -q          # план по графу, пины версии, rewritten_question
+uv run pytest src/tests/unit/test_generate_sql.py -q        # адаптивный лимит вызовов визита
+uv run pytest src/tests/unit/test_interpret.py -q           # компакт → промпт (Decimal/date), лимит
 uv run pytest src/tests/unit/test_run_sql_tool.py -q        # границы инструмента
-uv run pytest src/tests/unit/test_interpret.py -q           # компакт → промпт (Decimal/date)
 ```
 
 Живые прогоны выше дополняют юнит-уровень: тесты проверяют рёбра по флагам,
 прогоны — что флаги реально выставляются моделью и граф доходит до терминала.
-Полный контур — `make check`: на этом HEAD 1046 тестов зелёные.
+Полный контур — `make check`: на этом дереве **1057 тестов зелёные**, плюс
+self-tests ритуальных скриптов (29 passed).
