@@ -2,7 +2,9 @@
 # Поднимается по требованию: make infra-up / make infra-down (init.sh БД не поднимает).
 # Схема БД и демо-данные — только миграциями Alembic: make infra-migrate (D-009, правило 5 S00).
 # Порты проброшены только на localhost — наружу не публикуются (security §5).
-# Образы официальные и запинены (правило 10 S00): postgres+pgvector, Neo4j (ADR-003 v2.0), Valkey.
+# Образы официальные и запинены (правило 10 S00): postgres+pgvector, Neo4j (ADR-003 v2.0).
+# Valkey (кэш вопросов, feat-016) в compose не входит: текущие ДЗ его не используют;
+# сервис вернётся вместе с фичей.
 
 services:
   postgres:
@@ -37,17 +39,6 @@ services:
       interval: 5s
       timeout: 5s
       retries: 30
-
-  valkey:
-    image: valkey/valkey:8.1.11-alpine3.24
-    container_name: hw-text2sql-valkey
-    ports:
-      - "127.0.0.1:6379:6379"
-    healthcheck:
-      test: ["CMD", "valkey-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
 
 volumes:
   pgdata:

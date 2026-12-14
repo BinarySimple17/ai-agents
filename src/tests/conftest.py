@@ -60,7 +60,7 @@ def valkey_available() -> bool:
     host = os.getenv("VALKEY_HOST", "127.0.0.1")
     port = int(os.getenv("VALKEY_PORT", "6379"))
     if not _reachable(host, port):
-        pytest.skip(f"Valkey недоступен на {host}:{port} — поднимите инфраструктуру: make infra-up")
+        pytest.skip(f"Valkey недоступен на {host}:{port} — сервис не входит в compose (feat-016)")
     return True
 
 

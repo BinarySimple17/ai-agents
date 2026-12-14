@@ -1,5 +1,5 @@
 # Makefile — все операции репозитория одной командой (см. AGENTS.md).
-# Стек: Python 3.13 + uv; инфраструктура — docker compose (PostgreSQL pgvector, Neo4j, Valkey).
+# Стек: Python 3.13 + uv; инфраструктура — docker compose (PostgreSQL pgvector, Neo4j).
 
 SHELL := /bin/bash
 
@@ -50,9 +50,9 @@ sync-graph:
 bench-retrieval:
 	uv run --env-file .env python -m apps.bench_retrieval
 
-# --- Инфраструктура (PostgreSQL pgvector+AGE, Neo4j) ---
-# Valkey (кэш ответов, ADR-009) в прогонах ДЗ-04/V3 не используется — из
-# стандартного пути исключён; поднять по требованию: docker compose up -d valkey
+# --- Инфраструктура (PostgreSQL pgvector, Neo4j) ---
+# Valkey (кэш ответов, ADR-009) в прогонах ДЗ-04/V3 не используется и в compose
+# не входит; вернётся вместе с feat-016 (docker compose up -d valkey).
 
 infra-up:
 	docker compose up -d --build postgres neo4j
