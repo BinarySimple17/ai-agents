@@ -93,6 +93,12 @@ _MAX_PROPOSALS_PER_RUN = 3
 # Точность веса в payload промпта: NUMERIC реестра несёт лишние знаки,
 # 4 достаточно для сопоставимости кандидатов (ревью M6 — именованная константа)
 _PAYLOAD_WEIGHT_PRECISION = 4
+# S99041 EXP5: термин глоссария, встречающийся в вопросе, задаёт таблицу-якорь,
+# без которой путь не покроет фильтр из определения (q6: «выручка» → orders.status).
+# Совпадение по первому слову термина и основе 5 букв — компромисс под русские
+# окончания без морфологического словаря (AGENTS.md: KISS).
+_GLOSSARY_SOURCE_REF_PREFIX = "glossary:"
+_GLOSSARY_TERM_STEM_CHARS = 5
 
 # Роль попытки 1 — матрица ADR-007 §4: план_joins = дешёвая модель (ранжирование
 # готовых кандидатов — классификационная задача, ошибка дёшево исправима ретраем)
@@ -274,7 +280,12 @@ class PlanJoinsService:
         except (LLMProviderError, VectorStoreError) as exc:
             return self._fail(f"retrieval недоступен: {exc}")
 
-        candidate_tables = self._candidate_tables(documents, allowed)
+        matched_glossary_refs, required_tables = self._glossary_requirements(
+            documents, question, allowed
+        )
+        candidate_tables = self._candidate_tables(
+            documents, allowed, glossary_refs=matched_glossary_refs
+        )
         hit_edge_ids = self._hit_edge_ids(documents)
         if len(candidate_tables) < 2:
             # Одиночная таблица — валидный одно-табличный план без JOIN (S99041);
@@ -377,8 +388,18 @@ class PlanJoinsService:
         # (3) МИНИМАЛЬНЫЙ план — лишние таблицы раздувают скелет S10 и бюджет;
         # вес реестра ранжирует параллельные рёбра ОДНОЙ пары (ADR-003 §4), а
         # не выбор длины пути между разными парами; затем вес и rel_id-тайбрейк.
+        eligible_paths = [
+            p for p in paths_by_rel_ids.values() if len(p.tables) <= MAX_JOIN_PLAN_TABLES
+        ]
+        if required_tables:
+            # S99041 EXP5: короткий путь без таблицы-якоря из определения
+            # глоссария не должен побеждать (q6: order_items↔products без
+            # orders.status считал cancelled выручкой).
+            covering = [p for p in eligible_paths if required_tables.issubset(p.tables)]
+            if covering:
+                eligible_paths = covering
         ranked_paths = sorted(
-            (p for p in paths_by_rel_ids.values() if len(p.tables) <= MAX_JOIN_PLAN_TABLES),
+            eligible_paths,
             key=lambda p: (
                 not any(e.rel_id in hit_edge_ids for e in p.edges),
                 any(sem_by_rel[e.rel_id].temporal for e in p.edges),
@@ -405,6 +426,12 @@ class PlanJoinsService:
             )
             for path in ranked_paths
         ] + [_RankOption(tables=(table,), edges=(), total_weight=0.0) for table in candidate_tables]
+        if required_tables:
+            required_options = [
+                option for option in rank_options if required_tables.issubset(option.tables)
+            ]
+            if required_options:
+                rank_options = required_options
 
         winner = rank_options[0]
         llm_calls = 0
@@ -462,7 +489,42 @@ class PlanJoinsService:
     # --- Ноги узла ---
 
     @staticmethod
-    def _candidate_tables(documents: Sequence[KnowledgeDocument], allowed: set[str]) -> list[str]:
+    def _glossary_requirements(
+        documents: Sequence[KnowledgeDocument], question: str, allowed: set[str]
+    ) -> tuple[frozenset[str], frozenset[str]]:
+        """S99041 EXP5: релевантные термину глоссарии → якоря путей и их таблицы.
+
+        Возвращает (source_ref совпавших глоссариев, обязательные таблицы-якоря).
+        Термин ищется по первому слову (основы 5 букв) в вопросе — так «выручка»
+        в «Топ-5 товаров по выручке» требует путь с orders (фильтр статуса).
+        """
+        question_folded = question.casefold()
+        matched_refs: set[str] = set()
+        required: set[str] = set()
+        for doc in documents:
+            if doc.doc_kind is not DocKind.GLOSSARY:
+                continue
+            if not doc.source_ref.startswith(_GLOSSARY_SOURCE_REF_PREFIX):
+                continue
+            term = doc.source_ref[len(_GLOSSARY_SOURCE_REF_PREFIX) :].strip().casefold()
+            words = term.split()
+            if not words:
+                continue
+            stem = words[0][:_GLOSSARY_TERM_STEM_CHARS]
+            if len(stem) < _GLOSSARY_TERM_STEM_CHARS or stem not in question_folded:
+                continue
+            matched_refs.add(doc.source_ref)
+            if doc.table_name in allowed:
+                required.add(doc.table_name)
+        return frozenset(matched_refs), frozenset(required)
+
+    @staticmethod
+    def _candidate_tables(
+        documents: Sequence[KnowledgeDocument],
+        allowed: set[str],
+        *,
+        glossary_refs: frozenset[str] = frozenset(),
+    ) -> list[str]:
         """Кандидаты-таблицы из retrieval-хитов ∩ права (deny-by-default).
 
         Порядок = релевантность поиска (score убывает); якорь + все
@@ -478,9 +540,14 @@ class PlanJoinsService:
                 continue
             # S99041 EXP3: у глоссария якорь — его table_name; referenced_tables
             # глоссария («выручка» упоминает order_items/products) раздували
-            # кандидатов таблицами, которых вопрос не просил. Few-shot/связи/DDL
-            # по-прежнему дают всю цепочку своих таблиц.
-            refs = () if doc.doc_kind is DocKind.GLOSSARY else doc.referenced_tables
+            # кандидатов таблицами, которых вопрос не просил. EXP5: для термина,
+            # реально упомянутого в вопросе, referenced_tables возвращаются —
+            # это источник таблиц расчёта (q6: products/order_items). Few-shot/
+            # связи/DDL по-прежнему дают всю цепочку своих таблиц.
+            if doc.doc_kind is DocKind.GLOSSARY:
+                refs = doc.referenced_tables if doc.source_ref in glossary_refs else ()
+            else:
+                refs = doc.referenced_tables
             for table in (doc.table_name, *refs):
                 if table and table in allowed and table not in seen:
                     seen.add(table)

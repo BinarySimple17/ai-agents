@@ -1096,6 +1096,48 @@ def test_glossary_referenced_tables_do_not_pollute_candidates() -> None:
     assert tables == ["orders", "campaigns"]
 
 
+def test_short_path_missing_glossary_anchor_is_filtered() -> None:
+    """S99041 EXP5: вопрос про выручку требует таблицу-якорь orders (фильтр
+    orders.status из глоссария); короткий путь order_items↔products без orders
+    не попадает в ранжирование, даже если он короче."""
+    glossary = KnowledgeDocument(
+        doc_kind=DocKind.GLOSSARY,
+        table_name="orders",
+        referenced_tables=["orders", "order_items", "products"],
+        content="Выручка — сумма orders.total по статусам paid/shipped",
+        model_version="bge-m3",
+        source_ref="glossary:выручка",
+    )
+    short = _path(("e_products_items", "products", "order_items", 1.0), total=1.0)
+    two = _path(("e_orders_items", "orders", "order_items", 1.0), total=1.0)
+    long = _path(
+        ("e_orders_items", "orders", "order_items", 1.0),
+        ("e_products_items", "order_items", "products", 1.0),
+        total=2.0,
+    )
+    graph = ScriptedGraphStore(
+        {
+            ("orders", "order_items"): [two],
+            ("orders", "products"): [long],
+            ("order_items", "products"): [short],
+        }
+    )
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [1, 0]})])
+    result = _service(llm, StaticVectorStore([glossary]), graph, RecordingProposals()).plan(
+        "Топ-5 товаров по выручке", ctx=CTX, permissions=PERMISSIONS_ALL
+    )
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["orders", "order_items", "products"]
+    assert result.candidate_tables == ["orders", "order_items", "products"]
+    _, messages, _ = llm.complete_calls[0]
+    payload = json.loads(messages[1]["content"].split("Кандидаты путей (JSON):\n", 1)[1])
+    offered = [tuple(option["tables"]) for option in payload]
+    assert ("products", "order_items") not in offered  # короткий путь без orders отсечён
+    assert ("order_items",) not in offered  # одно-табличный без orders тоже
+    assert all("orders" in tables for tables in offered)
+
+
 def test_proposals_capped_per_run() -> None:
     """M12: 4+ кандидата без путей — заявок не больше капа прогона."""
     many = ["orders", "customers", "campaigns", "order_items", "products", "employees"]
