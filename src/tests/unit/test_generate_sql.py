@@ -1030,6 +1030,7 @@ class TestPlanJoinsNode:
             }
         )
         assert updated["join_plan"]["tables"] == ["orders", "order_items"]
+        assert updated["graph_version"] == 3  # ADR-006 §4.3: реальный пин в state
         assert updated["route_flags"]["plan_joins_invalid"] is False
         assert updated["route_flags"]["plan_joins_no_path"] is False
         assert updated["error"] is None

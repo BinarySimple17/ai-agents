@@ -110,6 +110,9 @@ def make_plan_joins_node(
         if result.outcome == PlanOutcome.PLAN:
             return {
                 "join_plan": result.plan.model_dump() if result.plan else None,
+                # ADR-006 §4.3: ревизия снапшота пинится в state прогона (аудит/
+                # кэш); resolve_access писал 0-заглушку — реальный пин здесь
+                "graph_version": result.graph_version,
                 "route_flags": {**flags, **_ZONE_FLAGS},
                 "error": None,
                 "budget_used": budget,
