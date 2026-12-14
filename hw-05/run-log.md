@@ -5,8 +5,9 @@
 фиксы D-042–D-044): локальный LM Studio (`qwen3.8-9b` на все роли, D-020),
 PostgreSQL с демо-сидом, Valkey-checkpointer, Neo4j-снапшот. Прогон —
 `container.answer_question.run(question, user_id=...)`, тот же раннер, что у CLI
-`--fsm`; трейс — `JsonlTracer`, поэтому строки ниже приведены дословно. Сырые
-логи — `.harness/v4-run/q*.log` / `.json`; снимок «до» фиксов — в
+`--fsm`; трейс — `JsonlTracer`. Строки ниже — выдержки из трейса: поля
+сокращены, числа и вердикты взяты из него без изменений. Сырые логи —
+`.harness/v4-run/q*.log` / `.json`; снимок «до» фиксов — в
 `.harness/v4-run/before/` (HEAD `6e703f2`, кап 8).
 
 Что изменилось против снимка «до»:
@@ -32,6 +33,10 @@ PostgreSQL с демо-сидом, Valkey-checkpointer, Neo4j-снапшот. П
 | q4 | Сколько премий получили сотрудники в 2026 году? | u_logist | 7 | `clarification` | 0 | 1 |
 | q5 | Сколько премий получили сотрудники в 2026 году? | u_hr | 14 | `done` | 1 | 6 |
 | q6 | Какие товары покупали клиенты из РФ в 2026 году? | u_logist | 15 | `degrade` | 2 | 8 |
+
+Метрика «узлов» — длина `visited_nodes`; событий `graph.node` в логе больше,
+потому что узел после `interrupt()` ре-исполняется с начала (S08), а
+`visited_nodes` фиксирует визит один раз.
 
 Маршруты дословно (строка «маршрут» из лога):
 
@@ -350,7 +355,8 @@ skeleton_tables=['bonuses', 'employees'] block_chars=1671
 
 ## 9. Инструмент run_sql
 
-Единственный канал исполнения — `RunSqlTool`: роль `agent_ro`, `LIMIT 1000`
+Исполнитель один — `PostgresExecutor`: в него ходят и FSM-узел `execute_sql`, и
+`RunSqlTool` тул-контура. Гарантии общие: роль `agent_ro`, `LIMIT 1000`
 принудительно, timeout 30 s, RLS по `app.user_id`. Что реально исполнилось
 (из ответов, `row_count`):
 
@@ -418,11 +424,11 @@ interpret_result 2 = 9, плюс один вызов запаса. `llm_guard` �
 ```bash
 uv run pytest src/tests/unit/test_graph.py -q               # рёбра, гейты, терминалы, гварды, потолок раундов
 uv run pytest src/tests/unit/test_clarify.py -q             # interrupt/resume, TTL, гвард раундов
-uv run pytest src/tests/unit/test_budget_invariant.py -q    # факт вызовов ≤ кап 10
+uv run pytest src/tests/unit/test_budget_invariant.py -q    # факт ≤ кап для generate/interpret (D-043)
 uv run pytest src/tests/unit/test_valkey_checkpointer.py -q # allowlist serde сессии
 uv run pytest src/tests/unit/test_plan_joins.py -q          # план по графу, пины версии, rewritten_question
 uv run pytest src/tests/unit/test_generate_sql.py -q        # адаптивный лимит вызовов визита
-uv run pytest src/tests/unit/test_interpret.py -q           # компакт → промпт (Decimal/date), лимит
+uv run pytest src/tests/unit/test_interpret.py -q           # компакт → промпт (Decimal/date)
 uv run pytest src/tests/unit/test_run_sql_tool.py -q        # границы инструмента
 ```
 

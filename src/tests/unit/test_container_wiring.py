@@ -488,3 +488,28 @@ def test_run_sql_tool_wired_behind_single_gate(tmp_path) -> None:
     assert container.run_sql_tool._graph_store is container.graph_store  # noqa: SLF001
     assert container.run_sql_tool._tracer is container.tracer  # noqa: SLF001
     assert container.run_sql_tool._permission_store is container.resolve_access_service._store  # noqa: SLF001
+
+
+def test_fsm_llm_cap_wired_into_multi_call_nodes(tmp_path, monkeypatch) -> None:
+    # D-043: composition передаёт fsm_max_llm_calls в оба узла с несколькими
+    # вызовами. Без этой проверки тесты узлов остаются зелёными, даже если
+    # проводка llm_cap потеряна, — и q6-перерасход возвращается молча.
+    from text_to_sql_agent.composition import container as container_module
+
+    captured: dict[str, int | None] = {}
+    real_generate = container_module.make_generate_sql_node
+    real_interpret = container_module.make_interpret_result_node
+
+    def spy_generate(service, **kwargs):
+        captured["generate"] = kwargs.get("llm_cap")
+        return real_generate(service, **kwargs)
+
+    def spy_interpret(service, **kwargs):
+        captured["interpret"] = kwargs.get("llm_cap")
+        return real_interpret(service, **kwargs)
+
+    monkeypatch.setattr(container_module, "make_generate_sql_node", spy_generate)
+    monkeypatch.setattr(container_module, "make_interpret_result_node", spy_interpret)
+    settings = _settings(tmp_path).model_copy(update={"fsm_max_llm_calls": 7})
+    build_container(settings, checkpointer=_mem_ckpt())
+    assert captured == {"generate": 7, "interpret": 7}

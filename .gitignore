@@ -11,6 +11,7 @@
 # Секреты: ключи LLM-шлюза — только в .env (см. AGENTS.md: Constraints)
 .env
 .env.local
+# .env.single — локальный одноразовый env для живых проб (секреты, не коммитится)
 .env.single
 .secrets/
 
@@ -40,8 +41,10 @@ dist/
 *.rej
 
 # Рантайм-артефакты наблюдаемости (не исходники): JSONL-трейс FR-11,
-# локальные прогоны и eval-отчёты (канон — в docs/, сюда не коммитятся)
-.harness/
+# локальные прогоны и eval-отчёты (канон — в docs/, сюда не коммитятся).
+# arch-rules.json — исключение: promotion архитектурных правил (AGENTS.md).
+.harness/*
+!.harness/arch-rules.json
 
 # Локальные настройки агентов
 .claude/settings.local.json

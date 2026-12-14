@@ -543,8 +543,8 @@ class TestInterruptFlow:
         paused = runner.run(state, thread_id="t-cap")
         assert paused["interrupted"] is True
         final = runner.resume("ответ", thread_id="t-cap")
-        # plan_joins-заглушка платит вызов (7→8), гвард на ребре в generate_sql
-        # останавливает прогон: счётчик пережил паузу
+        # plan_joins-заглушка платит вызов (cap−1 → cap), гвард на ребре в
+        # generate_sql останавливает прогон: счётчик пережил паузу
         assert final["outcome"] == "budget_stop"
         assert final["budget_used"]["llm_calls"] == CAPS.max_llm_calls
 
