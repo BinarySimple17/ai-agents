@@ -14,10 +14,10 @@ uv run --env-file .env python -m apps.cli "Сколько заказов у кл
 → ядро маршрута `resolve_access → clarify → plan_joins → build_skeleton →
 generate_sql → validate_sql → check_cost → execute_sql → compact_result →
 interpret_result`, исход `done`, ответ «У клиентов из РФ оформлено 100 заказов».
-В шести живых прогонах [лога](run-log.md) модель нестабильна: q1/q2/q3 добавили
-по два ретрая, q5 — один, поэтому чистого прогона без `diagnose_error` лог не
-фиксирует. Ядро маршрута то же, отличается только числом ретраев; ветвления,
-деградации и терминалы — в разделах ниже.
+В шести живых прогонах [лога](run-log.md) (облачный шлюз, 2026-12-15) маршруты
+чистые: `retry_count=0` в q1/q2/q3/q5/q6, q4 завершается терминалом уточнений
+(`clarification`) без обращения к БД. Ветвления, деградации и терминалы — в
+разделах ниже.
 
 Что сдаётся:
 
@@ -86,7 +86,7 @@ stateDiagram-v2
 
     build_skeleton --> generate_sql: JOIN-скелет пишет код (ключи, тип) + skeleton_hash
 
-    generate_sql --> validate_sql: модель наполняет скелет (SELECT/WHERE/GROUP/ORDER)
+    generate_sql --> validate_sql: модель наполняет скелет (SELECT/WHERE/GROUP BY/HAVING/ORDER BY — 5 полей)
     generate_sql --> degrade: M1 исчерпан / бюджет
 
     validate_sql --> check_cost: ok (скелет не изменён)
@@ -124,9 +124,9 @@ stateDiagram-v2
 |---|---|---|---|
 | `resolve_access` | проверяет токен, читает права и `graph_version`, кладёт `allowed_tables` в state | — | `identity_failed` → `rejected`, иначе `clarify` |
 | `clarify` | классифицирует вопрос на однозначность; при неоднозначности формулирует РОВНО ОДИН вопрос и встаёт на `interrupt()` | cheap | есть вопрос и раунды < 2 → само-ребро (пауза); получено 2 ответа → `clarification`; иначе `plan_joins` |
-| `plan_joins` | retrieval (dense+FTS по правам) → таблицы-кандидаты → `find_join_paths` в графе → ранжирование путей → `JoinPlan` с `rel_id` | mid | план → `build_skeleton`, равные кандидаты → `clarify`, нет пути → `degrade` |
+| `plan_joins` | retrieval (dense+FTS по правам) → таблицы-кандидаты → `find_join_paths` в графе → ранжирование путей → `JoinPlan` с `rel_id` | cheap | план → `build_skeleton`, равные кандидаты → `clarify`, нет пути → `degrade` |
 | `build_skeleton` | **код** собирает JOIN-скелет по плану: ключи, `join_type`, `skeleton_hash` | — | всегда `generate_sql` (T1 → `plan_query`, заглушка) |
-| `generate_sql` | модель наполняет скелет (4 поля), SQL собирает код; M1: попытка 2 — та же модель + ошибка, попытка 3 — сильнее | mid/strong | SQL → `validate_sql`, исчерпан fuse → `degrade` |
+| `generate_sql` | модель наполняет скелет (5 полей: `select_list`/`where`/`group_by`/`having`/`order_by`), SQL собирает код; M1: попытка 2 — та же модель + ошибка, попытка 3 — сильнее | mid/strong | SQL → `validate_sql`, исчерпан fuse → `degrade` |
 | `validate_sql` | **код**: sqlglot AST + сверка со скелетом (`skeleton_hash`, джойны ⊆ `rel_id`), права, `LIMIT 1000` принудительно | — | ok → `check_cost`, галлюцинация → `diagnose_error`, вне прав → `degrade` |
 | `check_cost` | заглушка порогов T2 (веха V5): пропускает к исполнению | — | `execute_sql` / `budget_stop` (кап по стоимости) |
 | `execute_sql` | **инструмент** `run_sql` под `agent_ro`; 0 строк → проба `COUNT(*)` кодом узла | — | успех → `compact_result`, ошибка → `diagnose_error` |
@@ -176,7 +176,7 @@ stateDiagram-v2
 
 | Ветка | Условие | Что происходит | Где в коде / лог |
 |---|---|---|---|
-| **Валидация: галлюцинация** | модель сослалась на несуществующую таблицу/колонку | `diagnose_error` → retry ×2 (попытка 3 — эскалация уровнем); после третьей неудачи — `degrade` | `route_validate_sql`, `route_diagnose_error`; [§3](run-log.md#3-ветвление-валидация--диагноз--ретрай-q3) |
+| **Валидация: галлюцинация** | модель сослалась на несуществующую таблицу/колонку | `diagnose_error` → retry ×2 (попытка 3 — эскалация уровнем); после третьей неудачи — `degrade` | `route_validate_sql`, `route_diagnose_error`; [§3](run-log.md#3-q3-валидация-и-исполнение), `test_graph.py`/`test_generate_sql.py` |
 | **Валидация: вне прав** | таблица существует, но не в `allowed_tables` | `degrade` **без retry**: модель не может «уговорить» валидатор | `FLAG_ACL_DENIED`; [§7](run-log.md#7-права-и-граф-и-терминал-уточнений) |
 | **Clarify-interrupt** | вопрос неоднозначен или кандидаты пути равны | пауза `interrupt()`, checkpointer в Valkey (TTL 600 s), ответ пользователя резюмирует **тот же** прогон и становится допущением | `make_clarify_node`, `ValkeyCheckpointer`; [§6](run-log.md#6-clarify-пауза-резюме-и-ответ-в-план-d-044) |
 | **Потолок уточнений** | получено 2 ответа, а планер снова просит уточнение | третий вопрос не задаётся: терминал `clarification`, `error.class=clarify_rounds_exhausted`; БД не вызывается | гвард `clarify` (`MAX_CLARIFY_ROUNDS=2`, D-042); [§7](run-log.md#7-права-и-граф-и-терминал-уточнений) |
@@ -225,12 +225,12 @@ stateDiagram-v2
 
 | Вопрос | Ветка | Узлов / вызовов | Исход |
 |---|---|---|---|
-| «Сколько позиций в каждом заказе?» | два retry → эскалация | 16 / 9 | `done` |
-| «Сколько товаров продано клиентам из РФ за 2026 год?» | clarify → resume → план из 4 таблиц (D-044), два retry | 17 / 9 | `done` |
-| «Какая выручка по каждой рекламной кампании за 2026 год?» | валидатор → диагноз → retry ×2 | 16 / 8 | `done` |
-| «Сколько премий получили сотрудники в 2026 году?» (u_hr) | clarify → resume, один retry | 14 / 6 | `done` |
+| «Сколько позиций в каждом заказе?» | одна генерация → план `order_items + orders` | 10 / 4 | `done` |
+| «Сколько товаров продано клиентам из РФ за 2026 год?» | clarify → resume → ответ в план (D-044), план из 3 таблиц | 11 / 4 | `done` |
+| «Какая выручка по каждой рекламной кампании за 2026 год?» | одна генерация → план `orders + campaigns` | 10 / 4 | `done` |
+| «Сколько премий получили сотрудники в 2026 году?» (u_hr) | clarify → resume, одна генерация | 11 / 3 | `done` |
 | «Сколько премий получили сотрудники в 2026 году?» (u_logist) | вопрос вне прав: два ответа, третий вопрос не задаётся | 7 / 1 | `clarification` |
-| «Какие товары покупали клиенты из РФ в 2026 году?» | три галлюцинации → эскалация → исчерпание | 15 / 8 | `degrade` |
+| «Какие товары покупали клиенты из РФ в 2026 году?» | clarify → план без `products` (retrieval miss) → честная оговорка | 11 / 4 | `done` |
 
 ## Ограничения стенда
 
@@ -240,24 +240,26 @@ stateDiagram-v2
 2. **`probe` — не узел**: проба `COUNT(*)` исполняется кодом внутри
    `execute_sql`, поэтому в `visited_nodes` её нет, хотя в канонической схеме она
    нарисована отдельным состоянием.
-3. **LM Studio — одна модель на все роли** (D-020): эскалация «уровнем вверх»
-   видна в трейсе (`role: strong`), но играет та же `qwen3.8-9b`. Ненулевая
-   экономика — только на облачном шлюзе (ADR-007).
+3. **Стенд — облачный шлюз + локальный эмбеддер** (D-020): на снимке `cheap` —
+   `qwen/qwen4-35b-a3b`, `mid/strong` — `deepseek/deepseek-v4.1-flash-1214`;
+   эскалация видна в трейсе ролью и реально меняет модель, экономика ненулевая.
 4. **Потолок уточнений — 2 полученных ответа** (D-042): это защита от цикла
    «планер → clarify», а не диалоговая сессия. Исчерпание — валидный терминал
    `clarification` с просьбой переформулировать вопрос; следующий вопрос
    пользователя начинает новый прогон.
-5. **Локальная модель недетерминирована**: один и тот же вопрос в разных
-   прогонах даёт разное число ретраев (q1 — два, q3 — два, q5 — один), а q6
-   стабильно упирается в алиасы `c.`/`o.`/`p.`, которых нет в `FROM`. Фиксируем
-   факт прогона, а не обещание чистого пути; кап 10 и потолок попыток — это
+5. **Недетерминированность и recall**: на снимке 2026-12-15 ретраев нет
+   (`retry_count=0`), но на прошлом локальном прогоне S99039 было 1–2 ретрая.
+   q6 упирается в recall retrieval: top-8 не принёс DDL `products`/`order_items`,
+   поэтому план `orders + customers`, а модель честно сообщает, что товаров в
+   выборке нет (не выдаёт неполный ответ за полный). Кап 10 и потолок попыток —
    верхняя граница, а не ожидаемое число вызовов.
 
 ## Как воспроизвести
 
 ```bash
 make infra-up && make infra-migrate && make sync-graph && make index-knowledge
-TOKEN_U_LOGIST=<user_id:token из AGENT_DEV_TOKENS в .env>
+export AGENT_DEV_TOKENS="$(grep '^AGENT_DEV_TOKENS=' .env.local | cut -d= -f2-)"
+TOKEN_U_LOGIST=$(printf '%s' "$AGENT_DEV_TOKENS" | tr ',' '\n' | sed -n 's/^u_logist://p')
 uv run --env-file .env python -m apps.cli "Сколько заказов у клиентов из РФ?" \
     --fsm --token "$TOKEN_U_LOGIST"       # stdout — ответ, stderr — трейс этапов
 
@@ -272,6 +274,8 @@ make mini-eval                                               # mini-eval на 12
 ```
 
 Полный верификационный контур — `make check` (uv sync + ruff + lint-imports +
-pytest + self-tests). Прогоны в [run-log.md](run-log.md) сняты из рабочего дерева
-сессии S99039 ветки `harness/v3-port-v4`; снимок «до» фиксов — HEAD `6e703f2`,
-стенд — локальный LM Studio, Valkey, PostgreSQL.
+pytest + self-tests). Прогоны в [run-log.md](run-log.md) сняты 2026-12-15 из
+рабочего дерева `milestone/v4` (`52ad86d`); стенд — облачный шлюз routerai.ru,
+локальный эмбеддер `text-embedding-bge-m3`, Valkey, PostgreSQL. Предыдущий
+локальный снимок S99039 и снимок «до» фиксов — в `.harness/v4-run/prev-s99040/`
+и `.harness/v4-run/before/`.

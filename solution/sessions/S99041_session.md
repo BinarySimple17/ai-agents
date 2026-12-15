@@ -243,6 +243,15 @@ R2 (после снятия лимита reasoning) 5/12. q2 и q9 — лишн�
   - q11 (`u_hr`): `clarification` после двух раундов, SQL не выполнялся (безопасный исход).
 - Проверка: `pytest test_mini_eval` — 9 passed; `ruff` — чисто; далее полный `make check`.
 
+### 2026-12-15 — пересъём HW-05 run-log на `milestone/v4` (`52ad86d`)
+
+- Ветка эксперимента смержена fast-forward в `harness/v3-port-v4` → `milestone/v4`; рабочее дерево чистое.
+- Пересняты 6 живых сценариев HW-05 (`.harness/v4-run/q*.log|json`, скрипт `run_probe.py`; сценарные ответы обновлены под новые формулировки clarify) на облачном шлюзе: cheap `qwen/qwen4-35b-a3b`, mid/strong `deepseek/deepseek-v4.1-flash-1214`, локальный эмбеддер bge-m3, `graph_version=237`.
+- Итоги: q1 10/4 `done`, q2 11/4 `done`, q3 10/4 `done`, q4 7/1 `clarification`, q5 11/3 `done`, q6 11/4 `done`; суммарно 0.7671 ₽; `retry_count=0` у всех шести, `diagnose_error`/`degrade` не вызывались.
+- q1: план `order_items + orders`, COUNT позиций по заказам, 400 строк/1 000 позиций; q2: clarify → `order_items + orders + customers`, SUM(quantity) = 799; q3: `orders + campaigns`, выручка 253 469 ₽ по 6 кампаниям (2 нулевые); q5: `bonuses + employees`, 7 премий.
+- q6: retrieval-нога не подняла `products`/`order_items` в top-8 → план `orders + customers` → `done` с честной оговоркой «товаров в выборке нет» (не `degrade` и не выдумка); ограничение recall/источника сущностей зафиксировано в `hw-05/run-log.md`.
+- Обновлены `hw-05/README.md` и `hw-05/run-log.md` под новый снимок (дата, модели, маршруты/числа, 1086 тестов); прежние локальные логи сохранены в `.harness/v4-run/prev-s99040/`.
+
 ## Отчёт по сессии
 
 - Сделано:
