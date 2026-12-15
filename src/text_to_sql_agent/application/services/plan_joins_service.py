@@ -50,6 +50,7 @@ from text_to_sql_agent.application.ports.schema_graph_store import (
     SchemaGraphStore,
 )
 from text_to_sql_agent.application.ports.vector_store import (
+    CANONICAL_DOC_KINDS,
     RELATIONSHIP_SOURCE_REF_PREFIX,
     DocKind,
     KnowledgeDocument,
@@ -76,6 +77,10 @@ from text_to_sql_agent.domain.join_plan import (
 
 # top_k retrieval: баланс полноты/шума (решение S24 #1а — top_k 8 поверх шумного корпуса)
 _RETRIEVAL_TOP_K = 8
+# S99041 q6: рантайм-планировщик не должен тратить слоты top-8 на шумовой
+# корпус-дистрактор (doc_kind=NOISE) — иначе 300 noise-доков вытесняют реальные
+# связи/глоссарий (q6: в top-8 остались только orders+customers, без products).
+_PLAN_RETRIEVAL_KINDS = CANONICAL_DOC_KINDS
 # Кап кандидатов-таблиц: пары ≤ 15, бюджет вызовов графа ограничен (caller-side
 # кап до стороннего лимита энумерации путей — BL-011 открыт, P3, не закрывает его)
 _MAX_CANDIDATE_TABLES = 6
@@ -288,7 +293,11 @@ class PlanJoinsService:
             [query_embedding] = self._llm.embed([question])
             # Сигнатура гибрида S26: текст вопроса — FTS-ноге, вектор — dense-ноге
             documents = self._vector_store.search(
-                question, query_embedding, ctx=ctx, top_k=_RETRIEVAL_TOP_K
+                question,
+                query_embedding,
+                ctx=ctx,
+                top_k=_RETRIEVAL_TOP_K,
+                doc_kinds=_PLAN_RETRIEVAL_KINDS,
             )
         except (LLMProviderError, VectorStoreError) as exc:
             return self._fail(f"retrieval недоступен: {exc}")

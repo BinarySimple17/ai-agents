@@ -91,14 +91,28 @@ class _FakeVectorStore:
     def __init__(self, docs: list[KnowledgeDocument] | None = None, broken: bool = False) -> None:
         self.docs = docs or []
         self.broken = broken
+        self.calls: list[dict[str, Any]] = []
 
     def upsert(self, documents: Any, embeddings: Any) -> int:  # pragma: no cover
         raise AssertionError("clarify не пишет в память знаний")
 
-    def search(self, query: str, query_embedding: Any, *, ctx: Any, top_k: int) -> list[Any]:
+    def search(
+        self,
+        query: str,
+        query_embedding: Any,
+        *,
+        ctx: Any,
+        top_k: int,
+        doc_kinds: Any = None,
+    ) -> list[Any]:
+        self.calls.append({"top_k": top_k, "doc_kinds": doc_kinds})
         if self.broken:
             raise VectorStoreError("pgvector недоступен")
-        return self.docs[:top_k]
+        docs = self.docs
+        if doc_kinds is not None:
+            kinds = set(doc_kinds)
+            docs = [doc for doc in docs if doc.doc_kind in kinds]
+        return docs[:top_k]
 
 
 class _RecordingGate:
@@ -349,6 +363,16 @@ class TestClarifyService:
         prompt = llm.calls[0]["messages"][1]["content"]
         assert "дистрактор" not in prompt
         assert "orders" in prompt
+
+    def test_retrieval_excludes_noise_kinds(self) -> None:
+        # S99041 q6: clarify не тратит слоты top-8 на noise-корпус — иначе
+        # классификатор не видит реальные таблицы и задаёт ложные уточнения.
+        store = _FakeVectorStore()
+        llm = _ScriptedLLM([_tool_response({"ambiguity": "unambiguous", "assumptions": []})])
+        self._service(llm, store).clarify("Сколько?", ctx=_CTX)
+        sent = store.calls[0]["doc_kinds"]
+        assert DocKind.NOISE not in sent
+        assert set(sent) == set(DocKind) - {DocKind.NOISE}
 
 
 class TestClarifyNode:

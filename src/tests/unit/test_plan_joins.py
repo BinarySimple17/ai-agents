@@ -12,7 +12,7 @@ Q2 — маппинг left/right реестра ↔ направление об�
 """
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from typing import Any
 
 import pytest
@@ -177,14 +177,26 @@ class StaticVectorStore:
 
     def __init__(self, documents: list[KnowledgeDocument] | Exception) -> None:
         self._documents = documents
+        self.search_calls: list[dict[str, Any]] = []
 
     def search(
-        self, query: str, query_embedding: list[float], *, ctx: RunContext, top_k: int
+        self,
+        query: str,
+        query_embedding: list[float],
+        *,
+        ctx: RunContext,
+        top_k: int,
+        doc_kinds: Collection[DocKind] | None = None,
     ) -> list[KnowledgeDocument]:
         # Сигнатура гибрида S26: текст запроса (FTS-нога) + вектор (dense)
+        self.search_calls.append({"top_k": top_k, "doc_kinds": doc_kinds})
         if isinstance(self._documents, Exception):
             raise self._documents
-        return self._documents[:top_k]
+        documents = self._documents
+        if doc_kinds is not None:
+            kinds = set(doc_kinds)
+            documents = [doc for doc in documents if doc.doc_kind in kinds]
+        return documents[:top_k]
 
 
 class ScriptedGraphStore:
@@ -1136,6 +1148,75 @@ def test_short_path_missing_glossary_anchor_is_filtered() -> None:
     assert ("products", "order_items") not in offered  # короткий путь без orders отсечён
     assert ("order_items",) not in offered  # одно-табличный без orders тоже
     assert all("orders" in tables for tables in offered)
+
+
+def test_noise_docs_do_not_consume_plan_retrieval_slots() -> None:
+    """S99041 q6: шумовой корпус не должен занимать top-8 планера и вытеснять
+    реальные связи/глоссарий — иначе q6 видит только orders+customers."""
+    noise_docs = [
+        KnowledgeDocument(
+            doc_kind=DocKind.NOISE,
+            table_name=None,
+            referenced_tables=["customers", "products"],
+            content=f"шум {index}",
+            model_version="bge-m3",
+            source_ref=f"noise:{index:04d}",
+        )
+        for index in range(10)
+    ]
+    real_docs = [
+        KnowledgeDocument(
+            doc_kind=DocKind.FEW_SHOT,
+            table_name="orders",
+            referenced_tables=["customers", "orders"],
+            content="заказы клиентов из РФ",
+            model_version="bge-m3",
+            source_ref="few_shot:заказы-из-РФ",
+        ),
+        KnowledgeDocument(
+            doc_kind=DocKind.RELATIONSHIP,
+            table_name="products",
+            referenced_tables=["order_items", "products"],
+            content="товар продаётся в позициях заказов",
+            model_version="bge-m3",
+            source_ref="rel:e_products_items",
+        ),
+    ]
+    customers_orders = _path(("e_customers_orders", "customers", "orders", 1.0), total=1.0)
+    orders_items = _path(("e_orders_items", "orders", "order_items", 1.0), total=1.0)
+    products_items = _path(("e_products_items", "products", "order_items", 1.0), total=1.0)
+    four_tables = _path(
+        ("e_customers_orders", "customers", "orders", 1.0),
+        ("e_orders_items", "orders", "order_items", 1.0),
+        ("e_products_items", "order_items", "products", 1.0),
+        total=3.0,
+    )
+    graph = ScriptedGraphStore(
+        {
+            ("customers", "orders"): [customers_orders],
+            ("customers", "products"): [four_tables],
+            ("orders", "order_items"): [orders_items],
+            ("order_items", "products"): [products_items],
+        }
+    )
+    store = StaticVectorStore([*noise_docs, *real_docs])
+    result = _service(ScriptedLLM(), store, graph, RecordingProposals()).plan(
+        "Какие товары покупали клиенты из РФ в 2026 году?",
+        ctx=CTX,
+        permissions=PERMISSIONS_ALL,
+    )
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert set(result.plan.tables) == {"customers", "orders", "order_items", "products"}
+    assert set(result.candidate_tables or ()) == {
+        "customers",
+        "orders",
+        "order_items",
+        "products",
+    }
+    sent_kinds = store.search_calls[0]["doc_kinds"]
+    assert DocKind.NOISE not in sent_kinds
+    assert set(sent_kinds) == set(DocKind) - {DocKind.NOISE}
 
 
 def test_question_entity_table_is_required_in_path() -> None:
