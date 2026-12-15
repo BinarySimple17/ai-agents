@@ -192,7 +192,8 @@ class TestClarifyService:
         self._service(llm).clarify("Выручка и число заказов по месяцам 2026 года", ctx=_CTX)
         system = llm.calls[0]["messages"][0]["content"]
         assert "равнозначные трактовки" in system
-        assert "ambiguous" in system
+        assert "это ambiguous" in system
+        assert "не фиксируй такой выбор молчаливым допущением" in system
 
     def test_ambiguous_returns_exactly_one_question(self) -> None:
         llm = _ScriptedLLM(
