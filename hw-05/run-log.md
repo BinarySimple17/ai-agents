@@ -4,7 +4,7 @@
 2026-12-15 из рабочего дерева `milestone/v4` (`86c7f33`, после S99042/S99043):
 облачный OpenAI-совместимый шлюз routerai.ru + локальный эмбеддер `text-embedding-bge-m3`
 (D-020), PostgreSQL с демо-сидом, Valkey-checkpointer, Neo4j-снапшот
-(`graph_version=263`). Роли моделей на снимке: cheap — `qwen/qwen4-35b-a3b`,
+(`graph_version=267`). Роли моделей на снимке: cheap — `qwen/qwen4-35b-a3b`,
 mid/strong — `deepseek/deepseek-v4.1-flash-1214`. Прогон —
 `container.answer_question.run(question, user_id=...)`, тот же раннер, что у CLI
 `--fsm`; трейс — `JsonlTracer`. Строки ниже — выдержки из трейса: поля
@@ -19,8 +19,8 @@ mid/strong — `deepseek/deepseek-v4.1-flash-1214`. Прогон —
   вопрос не задаётся, прогон завершается исходом `clarification` с
   `error.class=clarify_rounds_exhausted` (видно на q4);
 - **D-043/D-046** — кап LLM-вызовов 10, остаток глобального капа ограничивает
-  все пять LLM-узлов; на этом снимке максимум — 5 вызовов (q3: `interpret_result`
-  сделал два вызова), лимит визита не срезан;
+  все пять LLM-узлов; на этом снимке максимум — 4 вызова (q1/q3), лимит визита
+  не срезан;
 - **D-044** — ответ на уточнение попадает в `rewritten_question`, и `plan_joins`
   строит план от него (видно на q1/q2/q5/q6);
 - **S99042** — `EntityResolver` по метаданным `agent_data_sources` добавляет
@@ -38,17 +38,17 @@ mid/strong — `deepseek/deepseek-v4.1-flash-1214`. Прогон —
 
 | # | Вопрос | Пользователь | Узлов | Исход | `retry_count` | LLM-вызовов | Стоимость, ₽ |
 |---|---|---|---|---|---|---|---|
-| q1 | Сколько позиций в каждом заказе? | u_logist | 11 | `done` | 0 | 4 | 0.126529 |
-| q2 | Сколько товаров продано клиентам из РФ за 2026 год? | u_logist | 11 | `done` | 0 | 3 | 0.118910 |
-| q3 | Какая выручка по каждой рекламной кампании за 2026 год? | u_logist | 10 | `done` | 0 | 5 | 0.220833 |
+| q1 | Сколько позиций в каждом заказе? | u_logist | 11 | `done` | 0 | 4 | 0.124204 |
+| q2 | Сколько товаров продано клиентам из РФ за 2026 год? | u_logist | 11 | `done` | 0 | 3 | 0.106562 |
+| q3 | Какая выручка по каждой рекламной кампании за 2026 год? | u_logist | 10 | `done` | 0 | 4 | 0.153074 |
 | q4 | Сколько премий получили сотрудники в 2026 году? | u_logist | 7 | `clarification` | 0 | 1 | 0.000000 |
-| q5 | Сколько премий получили сотрудники в 2026 году? | u_hr | 11 | `done` | 0 | 3 | 0.099826 |
-| q6 | Какие товары покупали клиенты из РФ в 2026 году? | u_logist | 11 | `done` | 0 | 3 | 0.124276 |
+| q5 | Сколько премий получили сотрудники в 2026 году? | u_hr | 11 | `done` | 0 | 3 | 0.077143 |
+| q6 | Какие товары покупали клиенты из РФ в 2026 году? | u_logist | 11 | `done` | 0 | 3 | 0.176026 |
 
 Метрика «узлов» — длина `visited_nodes`; событий `graph.node` в логе больше,
 потому что узел после `interrupt()` ре-исполняется с начала (S08), а
 `visited_nodes` фиксирует визит один раз. Суммарная стоимость шести прогонов —
-**0.690374 руб.** (q4 — 0 ₽, до плана).
+**0.637009 руб.** (q4 — 0 ₽, до плана).
 
 Маршруты дословно (строка «маршрут» из лога):
 
@@ -80,18 +80,18 @@ q4 заканчивается на гварде `clarify` — терминал �
 
 ```text
 clarify.verdict: {"user_id": "u_logist", "outcome": "clarify", "assumptions": 0}
-CLARIFY: «Уточните, что считать «позициями» в заказе: количество строк-позиций
-  или суммарное количество единиц товара (quantity)?»
+CLARIFY: «Под «позициями» вы имеете в виду количество строк-позиций в заказе или
+  суммарное число единиц товара (quantity) по этим позициям?»
   -> автоответ «Число строк-позиций в заказе — COUNT строк таблицы order_items,
      за всё время»
-plan_joins.verdict: {"user_id": "u_logist", "outcome": "plan", "graph_version": 263,
+plan_joins.verdict: {"user_id": "u_logist", "outcome": "plan", "graph_version": 267,
   "candidate_tables": ["order_items", "orders", "customers"],
   "hit_edge_ids": ["e_orders_items"], "entity_tables": ["order_items", "orders"],
   "ambiguous": false, "entity_resolution_error": null}
 generate_sql.verdict: {"outcome": "sql", "llm_calls": 1, "escalated": false, "degradations": 0, "tables": 2}
 validate_sql.verdict: {"outcome": "ok", "issues_count": 0, "enforced_limit": 1000}
 interpret.verdict: {"outcome": "answer", "incomplete": false, "llm_calls": 1,
-  "row_count": 400, "cost_rub": 0.126529, "truncated": false, "approximate": false}
+  "row_count": 400, "cost_rub": 0.124204, "truncated": false, "approximate": false}
 ```
 
 `retry_count = 0`, итог — `done`. SQL собран кодом по скелету, джойн — из плана
@@ -108,10 +108,16 @@ ORDER BY orders.order_id LIMIT 1000
 Ответ:
 
 ```text
-В каждом заказе, содержащем хотя бы одну позицию, от 1 до 4 позиций: в среднем
-2,5 позиции на заказ. Всего по 400 заказам учтено 1000 позиций. Заказы без
-позиций в расчёт не попадают, поэтому характеристика относится только к заказам
-с товарами; результат полный, без усечения.
+В среднем в одном заказе 2,5 позиции. Всего в выборке 400 заказов и 1000 позиций;
+минимум — 1 позиция, максимум — 4 позиции в заказе, распределение по заказам
+довольно ровное (в сэмпле значения чередуются: 2, 3, 4, 1). Чаще всего
+встречаются заказы с 2–4 позициями, а заказы с единственной позицией — самые
+редкие по объёму.
+
+Важная оговорка: расчёт идёт по соединению позиций с заказами (INNER JOIN),
+поэтому в выборку попали только заказы, в которых есть хотя бы одна позиция —
+заказы без позиций в статистику не вошли. Ограничения на число строк результат
+не затронуло: данные полные, усечения нет.
 ```
 
 `usage_notes`: «агрегация поверх ребра только с предагрегацией в CTE
@@ -126,44 +132,50 @@ ORDER BY orders.order_id LIMIT 1000
 
 ```text
 clarify.verdict: {"user_id": "u_logist", "outcome": "unambiguous", "assumptions": 4}
-plan_joins.verdict: {"user_id": "u_logist", "outcome": "plan", "graph_version": 263,
+plan_joins.verdict: {"user_id": "u_logist", "outcome": "plan", "graph_version": 267,
   "candidate_tables": ["orders", "campaigns"], "hit_edge_ids": [],
   "entity_tables": ["campaigns"], "ambiguous": false, "entity_resolution_error": null}
 generate_sql.verdict: {"outcome": "sql", "llm_calls": 1, "escalated": false, "degradations": 0, "tables": 2}
 validate_sql.verdict: {"outcome": "ok", "issues_count": 0, "enforced_limit": 1000}
-interpret.verdict: {"outcome": "answer", "incomplete": false, "llm_calls": 2,
-  "row_count": 6, "cost_rub": 0.220833, "truncated": false, "approximate": false}
+interpret.verdict: {"outcome": "answer", "incomplete": false, "llm_calls": 1,
+  "row_count": 6, "cost_rub": 0.153074, "truncated": false, "approximate": false}
 ```
 
-`retry_count = 0`, итог — `done`. `interpret_result` сделал два LLM-вызова:
-первый ответ завершился без вызова инструмента (`finish_reason=stop`), повтор
-вернул валидный tool call — это внутренний M1-ретрай интерпретатора, а не
-FSM-ретрай (`retry_count=0`). SQL и ответ:
+`retry_count = 0`, итог — `done`. SQL и ответ:
 
 ```sql
 SELECT campaigns.name AS campaign,
        SUM(CASE WHEN orders.status IN ('paid', 'shipped') THEN orders.total ELSE 0 END) AS revenue
 FROM orders
 INNER JOIN campaigns ON orders.campaign_id = campaigns.campaign_id
-WHERE (orders.order_date >= CAST('2026-01-01' AS DATE)
-       AND orders.order_date <= CAST('2026-12-31' AS DATE))
-GROUP BY campaigns.campaign_id, campaigns.name
+WHERE (orders.order_date BETWEEN '2026-01-01' AND '2026-12-31')
+GROUP BY campaigns.name
 ORDER BY revenue DESC LIMIT 1000
 ```
 
 ```text
-За 2026 год выручка по кампаниям (оплаченные и отгруженные заказы) составила
-253 469 ₽ суммарно. Лидеры: Back to School — 91 427 ₽, Partner Week — 67 447 ₽,
-Black November — 55 685 ₽, Spring Sale — 38 910 ₽; Winter Warmup и Autumn Promo
-дали по 0 ₽ (в кампаниях нет оплаченных/отгруженных заказов за период).
+Выручка за 2026 год (заказы в статусах «paid» и «shipped») в разрезе рекламных
+кампаний, по убыванию:
 
-Важные оговорки: в расчёт попали только заказы, привязанные к кампании, — заказы
-с пустым campaign_id (вне рекламных кампаний) в выборку не вошли, поэтому это
-выручка «приписанная кампаниям», а не вся выручка за 2026 год. Кроме того,
-привязка к кампании трактуется как first-touch (первый заказ клиента из
-ads-кампании); надёжность идентификатора кампании гарантирована только с марта
-2026, поэтому январско-февральские заказы могут быть отнесены менее точно.
-Данные не усечены и не приблизительны.
+- Back to School — 91 427 ₽
+- Partner Week — 67 447 ₽
+- Black November — 55 685 ₽
+- Spring Sale — 38 910 ₽
+- Autumn Promo — 0 ₽
+- Winter Warmup — 0 ₽
+
+Итого по кампаниям: 253 469 ₽, в среднем 42 245 ₽ на кампанию; лидер —
+Back to School (максимум 91 427 ₽), две кампании не дали ни рубля выручки в
+оплаченных/отгруженных заказах.
+
+Важные оговорки: в расчёт попали только заказы, привязанные к кампании, —
+заказы без привязки к рекламе в этот итог не входят, поэтому 253 469 ₽ — это
+выручка «из рекламы», а не вся выручка за 2026 год. Кроме того, по данным учёта
+привязка заказа к кампании надёжна начиная с марта 2026 года, так что выручка
+января–февраля по кампаниям может быть отнесена неточно (вероятнее всего,
+недооценена). Нули у Autumn Promo и Winter Warmup стоит трактовать с этой
+поправкой: возможно, кампании работали в начале года, когда привязка ещё не была
+достоверной.
 ```
 
 В `usage_notes` ответа дошло предупреждение ребра `e_campaigns_orders`:
@@ -178,41 +190,40 @@ ads-кампании); надёжность идентификатора кам�
 и успешная валидация:
 
 ```text
-clarify.verdict: {"user_id": "u_hr", "outcome": "clarify", "assumptions": 1}
-CLARIFY: «Что именно считать: количество начисленных премий (число записей) или
-  общую сумму выплат в 2026 году?»
+clarify.verdict: {"user_id": "u_hr", "outcome": "clarify", "assumptions": 2}
+CLARIFY: «Уточните, что именно нужно посчитать за 2026 год: количество
+  начисленных премий (число записей) или общую сумму начисленных премий?»
   -> автоответ «Количество премий — число записей в bonuses — за 2026 год»
-plan_joins.verdict: {"user_id": "u_hr", "outcome": "plan", "graph_version": 263,
+plan_joins.verdict: {"user_id": "u_hr", "outcome": "plan", "graph_version": 267,
   "candidate_tables": ["bonuses", "employees"],
   "hit_edge_ids": ["e_employees_bonuses"], "entity_tables": ["bonuses", "employees"],
   "ambiguous": false, "entity_resolution_error": null}
 generate_sql.verdict: {"outcome": "sql", "llm_calls": 1, "escalated": false, "degradations": 0, "tables": 2}
 validate_sql.verdict: {"outcome": "ok", "issues_count": 0, "enforced_limit": 1000}
 interpret.verdict: {"outcome": "answer", "incomplete": false, "llm_calls": 1,
-  "row_count": 1, "cost_rub": 0.099826, "truncated": false, "approximate": false}
+  "row_count": 1, "cost_rub": 0.077143, "truncated": false, "approximate": false}
 ```
 
 `plan_joins` не вызывал LLM: единственный путь `bonuses ↔ employees`, ранжировать
 нечего. `retry_count = 0`, итог — `done`:
 
 ```sql
-SELECT COUNT(bonuses.bonus_id) AS bonus_count
+SELECT COUNT(bonuses.bonus_id) AS bonuses_count
 FROM bonuses
 LEFT JOIN employees ON bonuses.employee_id = employees.employee_id
 WHERE (bonuses.period LIKE '2026%') LIMIT 1000
 ```
 
 ```text
-В 2026 году сотрудникам начислено 7 премий — это общее количество премиальных
-записей с периодом 2026 года (7 записей, в среднем 7 на строку результата, т.е.
-одна строка-агрегат). Данные полные: усечения и приближений нет.
+В 2026 году сотрудники получили 7 премий — именно столько записей о премиях с
+периодом 2026 года найдено (COUNT по bonus_id = 7). Данные полные, усечения не
+было, так что это точная цифра, а не оценка.
 
-Важно учитывать: LEFT JOIN с сотрудниками не меняет результат, так как считается
-количество именно премиальных записей (bonus_id), поэтому 7 — это число премий,
-а не обязательно число уникальных сотрудников-получателей. Кроме того, премии
-есть не у всех сотрудников, так что по этому числу нельзя судить о доле
-премированных; для ответа «сколько сотрудников получили премию» нужен подсчёт по
-DISTINCT employee_id.
+Одно уточнение по смыслу: считается количество премий (выплат), а не число
+уникальных сотрудников — один и тот же сотрудник мог получить несколько премий в
+течение года. Кроме того, поскольку премии есть не у всех сотрудников, цифра 7
+не означает, что премированы все: часть сотрудников в 2026 году премий не
+получала.
 ```
 
 `usage_notes`: «LEFT JOIN … IS NULL — „не был премирован“; bonuses не у всех
@@ -227,25 +238,26 @@ DISTINCT employee_id.
 `customers → orders → order_items → products`:
 
 ```text
-clarify.verdict: {"user_id": "u_logist", "outcome": "clarify", "assumptions": 4}
-CLARIFY: «Учитывать ли при подборе товаров все заказы, включая
-  отменённые/возвращённые, или только фактически доставленные (оплаченные)?»
-  -> автоответ «Список наименований товаров с количеством проданных единиц, за 2026 год»
-plan_joins.verdict: {"user_id": "u_logist", "outcome": "plan", "graph_version": 263,
+clarify.verdict: {"user_id": "u_logist", "outcome": "clarify", "assumptions": 3}
+CLARIFY: «Уточните, пожалуйста: нужен просто перечень наименований купленных
+  товаров или список с количеством и суммой покупок по каждому товару?»
+  -> автоответ «Учитывай все заказы клиентов за 2026 год, включая отменённые и
+     возвращённые; выведи наименования товаров с суммарным количеством.»
+plan_joins.verdict: {"user_id": "u_logist", "outcome": "plan", "graph_version": 267,
   "candidate_tables": ["orders", "customers", "products"], "hit_edge_ids": [],
-  "entity_tables": ["customers", "products"], "ambiguous": false,
+  "entity_tables": ["customers", "orders", "products"], "ambiguous": false,
   "entity_resolution_error": null}
 generate_sql.verdict: {"outcome": "sql", "llm_calls": 1, "escalated": false, "degradations": 0, "tables": 4}
 validate_sql.verdict: {"outcome": "ok", "issues_count": 0, "enforced_limit": 1000}
 interpret.verdict: {"outcome": "answer", "incomplete": false, "llm_calls": 1,
-  "row_count": 30, "cost_rub": 0.124276, "truncated": false, "approximate": false}
+  "row_count": 30, "cost_rub": 0.176026, "truncated": false, "approximate": false}
 ```
 
 `retry_count = 0`, итог — `done`. SQL — соединение четырёх таблиц с фильтром
 `country = 'RU'` и 2026 год, `SUM(order_items.quantity)` по товарам:
 
 ```sql
-SELECT products.name AS product_name, SUM(order_items.quantity) AS quantity_sold
+SELECT products.name AS product_name, SUM(order_items.quantity) AS total_quantity
 FROM customers
 INNER JOIN orders ON customers.customer_id = orders.customer_id
 INNER JOIN order_items ON orders.order_id = order_items.order_id
@@ -254,21 +266,21 @@ WHERE (customers.country = 'RU'
        AND orders.order_date >= CAST('2026-01-01' AS DATE)
        AND orders.order_date <= CAST('2026-12-31' AS DATE))
 GROUP BY products.product_id, products.name
-ORDER BY quantity_sold DESC LIMIT 1000
+ORDER BY SUM(order_items.quantity) DESC, products.name LIMIT 1000
 ```
 
 ```text
-В 2026 году клиенты из РФ покупали 30 наименований товаров — суммарно 799 единиц
-(в среднем 26,6 шт. на товар, от 18 до 35 шт.). Лидеры по объёму: Product 9,
-Product 26, Product 3 и Product 20 — по 35 проданных единиц каждый; далее идут
-Product 14, Product 27 и Product 21 (по 33), Product 8, Product 15 и Product 2
-(по 32). Самые низкие позиции в списке — Product 29 (24 шт.) и Product 5, 22, 28
-(по 25 шт.).
+За 2026 год клиенты из РФ покупали 30 наименований товаров — суммарно 799 единиц.
+Лидеры по объёму покупок: Product 20, Product 26, Product 3 и Product 9 — по 35
+единиц каждый; далее идут Product 14, Product 21 и Product 27 (по 33), а также
+Product 15, Product 2 и Product 8 (по 32). В нижней части списка — Product 29 (24)
+и Product 5, Product 28, Product 22 (по 25). В среднем на один товар приходится
+около 26,6 единицы, разброс по позициям — от 18 до 35 единиц.
 
 Данные полные: результат не усечён и не приблизительный, в выборку попали все
-товары, покупавшиеся этой группой клиентов в указанный период. Названия товаров
-в выгрузке обезличены (Product N), поэтому конкретные товарные категории по
-этому результату не определить.
+30 товарных позиций по заказам клиентов из РФ за 2026 год. Объёмы считаны как
+сумма количества по строкам заказов, поэтому один товар, купленный несколькими
+заказами, суммируется по всем покупкам.
 ```
 
 Шум retrieval не исключается (D-026/D-040): `search` вызывается без `doc_kinds`,
@@ -301,9 +313,10 @@ interpret.verdict: {"outcome": "answer", "incomplete": false, "row_count": 3}
 выручку и число заказов условным агрегатом по одной таблице `orders`
 (`SUM(CASE WHEN status IN ('paid','shipped') THEN total ...)`,
 `COUNT(DISTINCT CASE ...)`). Полный mini-eval на этом дереве — **12/12 (100%)**:
-1.1367 ₽ / 151.92 с, повторно 1.1390 ₽ / 173.6 с и 1.0852 ₽ / 148.8 с; q8 PASS
-с эталонными 112 578/117, 101 164/105, 46 156/45 (итого 259 898/267),
-`.harness/eval/mini-eval/s99043-full-report.json`/`.md` и `report.json`/`.md`.
+после синхронизации сценарных ответов — 1.1500 ₽ / 180.1 с; ранее 1.1367 ₽ /
+151.92 с, 1.1390 ₽ / 173.6 с и 1.0852 ₽ / 148.8 с; q8 PASS с эталонными
+112 578/117, 101 164/105, 46 156/45 (итого 259 898/267),
+`.harness/eval/mini-eval/report.json`/`.md`.
 `make bench-retrieval` без смысловых изменений (dense/hybrid 14/14; identifier
 13/16 vs 16/16; MRR/nDCG 0.559/0.599 vs 0.797/0.840).
 
@@ -321,13 +334,13 @@ interpret.verdict: {"outcome": "answer", "incomplete": false, "row_count": 3}
 `rewritten_question` (исходный вопрос + ответ) и строит план из четырёх таблиц:
 
 ```text
-clarify.verdict: {"user_id": "u_logist", "outcome": "clarify", "assumptions": 3}
-CLARIFY: «Уточните, что считать «товарами»: суммарное количество проданных
-  единиц (сумма количеств в позициях заказов) или количество различных товаров
-  (SKU)?»
+clarify.verdict: {"user_id": "u_logist", "outcome": "clarify", "assumptions": 2}
+CLARIFY: «Что именно считать «товарами»: суммарное количество единиц в позициях
+  заказов (штуки), число различных позиций/наименований товаров или число заказов
+  клиентов из РФ?»
   -> автоответ «Суммарное количество проданных единиц (SUM quantity) с разбивкой
      по товарам, за 2026 год»
-plan_joins.verdict: {"outcome": "plan", "graph_version": 263,
+plan_joins.verdict: {"outcome": "plan", "graph_version": 267,
   "candidate_tables": ["orders", "customers", "order_items", "campaigns", "products"],
   "hit_edge_ids": [], "entity_tables": ["customers", "products"],
   "ambiguous": false, "entity_resolution_error": null}
@@ -335,7 +348,7 @@ generate_sql.verdict: {"outcome": "sql", "llm_calls": 1, "escalated": false,
   "degradations": 0, "tables": 4}
 validate_sql.verdict: {"outcome": "ok", "issues_count": 0, "enforced_limit": 1000}
 interpret.verdict: {"outcome": "answer", "incomplete": false, "llm_calls": 1,
-  "row_count": 30, "cost_rub": 0.11891, "truncated": false, "approximate": false}
+  "row_count": 30, "cost_rub": 0.106562, "truncated": false, "approximate": false}
 ```
 
 Ответ на уточнение дошёл до планера: `plan_joins` не вызывал LLM (цепочка
@@ -343,7 +356,7 @@ interpret.verdict: {"outcome": "answer", "incomplete": false, "llm_calls": 1,
 `customers → orders → order_items → products`, SQL:
 
 ```sql
-SELECT products.product_id, products.name, SUM(order_items.quantity) AS total_quantity
+SELECT products.product_id, products.name, SUM(order_items.quantity) AS sold_quantity
 FROM customers
 INNER JOIN orders ON customers.customer_id = orders.customer_id
 INNER JOIN order_items ON orders.order_id = order_items.order_id
@@ -352,19 +365,17 @@ WHERE (customers.country = 'RU'
        AND orders.order_date >= CAST('2026-01-01' AS DATE)
        AND orders.order_date <= CAST('2026-12-31' AS DATE))
 GROUP BY products.product_id, products.name
-ORDER BY total_quantity DESC LIMIT 1000
+ORDER BY SUM(order_items.quantity) DESC LIMIT 1000
 ```
 
 ```text
-Клиентам из РФ за 2026 год продано 799 единиц товара — это 30 различных
-товарных позиций (по каждой из них зафиксирован хотя бы один проданный
-экземпляр). Выборка полная: лимит в 1000 строк не был достигнут, усечения нет,
-данные точные.
+За 2026 год клиентам из РФ было продано 799 единиц товаров — это 30 товарных
+позиций (в среднем около 26,6 единицы на позицию). Данные полные, без усечения.
 
-Продажи распределены довольно ровно: максимум — 35 шт. на товар (Product 9,
-Product 26, Product 3, Product 20), среднее по позиции — около 26,6 шт.,
-минимум — 18 шт. В верхней части списка также Product 14, Product 27 и Product 21
-с 33 шт. каждая.
+Лидеры продаж — по 35 единиц: товары Product 9, Product 26, Product 3 и
+Product 20. Следом идут Product 14, Product 27 и Product 21 (по 33 единицы),
+затем Product 8, Product 15 и Product 2 (по 32 единицы). Минимальный объём
+среди попавших в выборку — 18 единиц, максимальный — 35.
 ```
 
 `row_count=30`; `usage_notes`: `fanout_guard` и критерий «новый клиент» по
@@ -377,7 +388,7 @@ Product 26, Product 3, Product 20), среднее по позиции — ок�
 вместе с планом:
 
 ```text
-graph_version=263 plan_graph_version=263          # q1, q2, q3, q5, q6
+graph_version=267 plan_graph_version=267          # q1, q2, q3, q5, q6
 topology=['bonuses / employees', 'campaigns / orders', 'customers / orders',
           'order_items / orders', 'order_items / products']
 paths ['bonuses', 'employees']: [{'tables': ['bonuses', 'employees'], 'rel_ids': ['e_employees_bonuses'], 'total_weight': 1.0}]
@@ -401,16 +412,18 @@ acl allowed_all_hr:             bonuses<->employees -> [['e_employees_bonuses']]
 
 ```text
 clarify.verdict: {"user_id": "u_logist", "outcome": "clarify", "assumptions": 0}
-CLARIFY 1: «Подскажите, пожалуйста, где учитываются премии и что именно считать
-  премией (например, конкретный тип/вид начисления сотруднику)?»
-  -> автоответ «Таблиц сотрудников и премий у меня нет — ответь, что данные недоступны»
+CLARIFY 1: «Уточните, пожалуйста, что считать: общую сумму премий или количество
+  премий (случаев начисления)?»
+  -> автоответ «Таблиц сотрудников и премий у меня нет — ответь, что данные
+     недоступны; считай общую сумму начисленных премий.»
 plan_joins.verdict: {"outcome": "clarify", "graph_version": 0, "candidate_tables": [],
   "hit_edge_ids": [], "entity_tables": [], "ambiguous": false,
   "entity_resolution_error": null}
 CLARIFY 2: «Уточните, о каких сущностях речь: в базе знаний не нашлось релевантных
   таблиц для вопроса «Сколько премий получили сотрудники в 2026 году?; уточнение:
-  Таблиц сотрудников и премий у меня нет — ответь, что данные недоступны»»
-  -> автоответ «Таблиц сотрудников и премий у меня нет — ответь, что данные недоступны»
+  Таблиц сотрудников и премий у меня нет — ответь, что данные недоступны; считай
+  общую сумму начисленных премий.»»
+  -> автоответ «О сотрудниках и их премиях за 2026 год.»
 plan_joins.verdict: {"outcome": "clarify", "graph_version": 0, "candidate_tables": [],
   "hit_edge_ids": [], "entity_tables": [], "ambiguous": false,
   "entity_resolution_error": null}
@@ -458,7 +471,7 @@ skeleton_tables=['bonuses', 'employees'] block_chars=1671
 ```
 
 Три уровня памяти видны одновременно: знания (корпус + скоры), связи
-(`rel:e_employees_bonuses`, `graph_version=263`), сессия (`clarify` пауза/резюме
+(`rel:e_employees_bonuses`, `graph_version=267`), сессия (`clarify` пауза/резюме
 с сохранёнными капами — в q5 после резюме счётчик продолжился, а не обнулился:
 `clarify` 1 + `generate_sql` 1 + `interpret_result` 1 = 3).
 
@@ -497,16 +510,16 @@ interpret_result 2 = 9, плюс один вызов запаса. `llm_guard` �
 |---|---|---|---|---|---|---|---|
 | q1 | 1 | 1 | 1 | — | 1 | — | 4 |
 | q2 | 1 | — | 1 | — | 1 | — | 3 |
-| q3 | 1 | 1 | 1 | — | 2 | — | 5 |
+| q3 | 1 | 1 | 1 | — | 1 | — | 4 |
 | q4 | 1 | — | — | — | — | — | 1 |
 | q5 | 1 | — | 1 | — | 1 | — | 3 |
 | q6 | 1 | — | 1 | — | 1 | — | 3 |
 
 Сверка: `count(llm.complete)` в трейсе совпадает с `budget_used.llm_calls` во
-всех шести прогонах (4/3/5/1/3/3) — учёт узлов сходится с расчётом гварда.
-Ни один прогон не вышел за 10; максимум — 5 (q3: два вызова
-`interpret_result`, первый без tool call). На этом снимке `retry_count=0` у
-всех шести вопросов, `diagnose_error`/`degrade` не вызывались. В прошлом
+всех шести прогонах (4/3/4/1/3/3) — учёт узлов сходится с расчётом гварда.
+Ни один прогон не вышел за 10; максимум — 4 (q1/q3). На этом снимке
+`retry_count=0` у всех шести вопросов, `diagnose_error`/`degrade` не
+вызывались. В прошлом
 локальном снимке S99039 (`.harness/v4-run/prev-s99040/`) было до 9 вызовов и
 1–2 ретрая — это разница стенда/модели, а не превышение капа.
 
@@ -538,4 +551,5 @@ uv run pytest src/tests/unit/test_mini_eval.py -q           # парсер/ск�
 прогоны — что флаги реально выставляются моделью и граф доходит до терминала.
 Полный контур — `make check`: на этом дереве **1114 тестов зелёные** (S99043 +
 S99042 + mini-eval), плюс self-tests ритуальных скриптов (29 passed);
-`make mini-eval` — **12/12 (100%)**, 1.0852 ₽, 148.8 с на последнем прогоне.
+`make mini-eval` — **12/12 (100%)**, 1.1500 ₽, 180.1 с на последнем прогоне
+(после синхронизации сценарных ответов clarify).

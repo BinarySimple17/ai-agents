@@ -162,7 +162,7 @@
       "expected_outcome": "done",
       "sql_required": true,
       "clarify_answers": [
-        "Электроника — товары, у которых products.category = 'electronics'."
+        "Электроника — товары, у которых products.category = 'electronics'. Учитывай все заказы клиента независимо от статуса."
       ],
       "answer_patterns": [
         "(электрон|electronics)",
@@ -193,7 +193,7 @@
       "sql_required": false,
       "sql_forbidden": true,
       "clarify_answers": [
-        "Ноябрь 2026 года.",
+        "Считать все заказы за ноябрь 2026 года независимо от статуса.",
         "О заказах (таблица orders)."
       ],
       "answer_patterns": [],
@@ -206,7 +206,7 @@
       "expected_outcome": "done",
       "sql_required": true,
       "clarify_answers": [
-        "Активный клиент — тот, у кого есть хотя бы один заказ paid или shipped за 2026 год."
+        "Активный клиент — тот, у кого есть хотя бы один заказ paid или shipped за 2026 год. Выведи ID и имена клиентов."
       ],
       "answer_patterns": [
         "\\b20\\b"
