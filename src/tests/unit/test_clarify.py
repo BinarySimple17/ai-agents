@@ -185,6 +185,15 @@ class TestClarifyService:
         assert result.llm_calls == 1
         assert llm.calls[0]["role"] == "cheap"  # матрица ADR-007: attempt 1 — cheap
 
+    def test_prompt_requires_question_on_metric_interpretation_ambiguity(self) -> None:
+        """S99043: промпт требует спрашивать при равнозначных трактовках метрики,
+        меняющих числа, а не фиксировать допущение молча (регрессия q8)."""
+        llm = _ScriptedLLM([_tool_response({"ambiguity": "unambiguous"})])
+        self._service(llm).clarify("Выручка и число заказов по месяцам 2026 года", ctx=_CTX)
+        system = llm.calls[0]["messages"][0]["content"]
+        assert "равнозначные трактовки" in system
+        assert "ambiguous" in system
+
     def test_ambiguous_returns_exactly_one_question(self) -> None:
         llm = _ScriptedLLM(
             [

@@ -258,6 +258,36 @@ SQL — соединение `customers → orders → order_items → products`
 §5 сохранён как история предыдущего состояния retrieval; мини-eval q6 также
 прошёл (`done`).
 
+## 5б. q8 после S99043: кандидаты глоссария, `fanout_guard` и clarify
+
+Снимок после S99043 (ветка `harness/bl-99056-q8`, закрытие BL-99056). Шум
+retrieval по-прежнему не исключается: `search` вызывается без `doc_kinds`.
+Глоссарий-документ теперь даёт в кандидаты только якорную таблицу совпавшего
+термина (`doc.table_name`), а несовпавший термин не даёт ничего
+(`referenced_tables` глоссария — ACL-декларация, не запросные таблицы).
+В payload ранжировщика добавлен `fanout_guard`; clarify-промпт требует
+уточнять равнозначные трактовки метрик.
+
+```text
+plan_joins.verdict: {"outcome": "plan", "candidate_tables": ["orders"],
+  "hit_edge_ids": [], "entity_tables": ["orders"], "ambiguous": false,
+  "entity_resolution_error": null}
+clarify.verdict: {"outcome": "ambiguous", "question": "…статусам paid/shipped?…"}
+generate_sql.verdict: {"outcome": "sql", "llm_calls": 1, "tables": 1}
+validate_sql.verdict: {"outcome": "ok", "issues_count": 0, "enforced_limit": 1000}
+interpret.verdict: {"outcome": "answer", "incomplete": false, "row_count": 3}
+```
+
+Изолированный q8 `--only q8`: 3/3 PASS (0.1270 / 0.1421 / 0.1169 ₽); вопрос
+уточнения о статусах задаётся в каждом прогоне, SQL считает выручку и число
+заказов условным агрегатом по одной таблице `orders` (`SUM(CASE WHEN status IN
+('paid','shipped') THEN total ...)`, `COUNT(DISTINCT CASE ...)`). Полный
+mini-eval — **12/12 (100%)**, 1.1367 ₽, 151.92 с; q8 PASS с эталонными
+112 578/117, 101 164/105, 46 156/45 (итого 259 898/267),
+`.harness/eval/mini-eval/s99043-full-report.json`/`.md`. `make bench-retrieval`
+без смысловых изменений (dense/hybrid 14/14; identifier 13/16 vs 16/16;
+MRR/nDCG 0.559/0.599 vs 0.797/0.840).
+
 ## 6. Clarify: пауза, резюме и ответ в план (D-044)
 
 Пауза (`q5`): вопрос про премии → `interrupt()` → сессия в Valkey
@@ -471,5 +501,5 @@ uv run pytest src/tests/unit/test_mini_eval.py -q           # парсер/ск�
 
 Живые прогоны выше дополняют юнит-уровень: тесты проверяют рёбра по флагам,
 прогоны — что флаги реально выставляются моделью и граф доходит до терминала.
-Полный контур — `make check`: на этом дереве **1110 тестов зелёные** (S99042 +
-mini-eval), плюс self-tests ритуальных скриптов (29 passed).
+Полный контур — `make check`: на этом дереве **1114 тестов зелёные** (S99043 +
+S99042 + mini-eval), плюс self-tests ритуальных скриптов (29 passed).

@@ -158,7 +158,10 @@ _RANKING_SYSTEM_PROMPT = (
     "релевантности вопросу (учитывай meaning/intent_tags/usage_notes, сущности вопроса и "
     "то, какие колонки нужны для ответа). Если вопрос закрывается одной таблицей — "
     "выбирай single_table-кандидата; JOIN добавляй только когда без второй таблицы не "
-    "получить нужные данные. Если кандидаты равнозначны для вопроса — поставь "
+    "получить нужные данные. Не выбирай путь с fanout_guard=true (агрегация поверх "
+    "ребра 1:n размножает строки), если вопрос закрывается однотабличным вариантом; "
+    "fanout-путь допустим, только когда нужные метрика или измерение действительно "
+    "находятся на стороне «многие». Если кандидаты равнозначны для вопроса — поставь "
     "ambiguous=true и предложи один уточняющий вопрос. Не выдумывай пути и джойны."
 )
 
@@ -589,11 +592,14 @@ class PlanJoinsService:
     def _glossary_requirements(
         documents: Sequence[KnowledgeDocument], question: str, allowed: set[str]
     ) -> tuple[frozenset[str], frozenset[str]]:
-        """S99041 EXP5: релевантные термину глоссарии → якоря путей и их таблицы.
+        """S99041 EXP5 (уточнено S99043/D-048): якоря упомянутых терминов.
 
         Возвращает (source_ref совпавших глоссариев, обязательные таблицы-якоря).
         Термин ищется по первому слову (основы 5 букв) в вопросе — так «выручка»
         в «Топ-5 товаров по выручке» требует путь с orders (фильтр статуса).
+        Совпавшие source_ref используются `_candidate_tables` только как фильтр
+        релевантности глоссария: его referenced_tables — ACL-декларация, а не
+        кандидаты запроса.
         """
         question_folded = normalize_matching_text(question)
         matched_refs: set[str] = set()
@@ -626,8 +632,9 @@ class PlanJoinsService:
     ) -> list[str]:
         """Кандидаты-таблицы из retrieval-хитов ∩ права (deny-by-default).
 
-        Порядок = релевантность поиска (score убывает); якорь + все
-        referenced_tables документа; кап константой (BL-011 caller-side).
+        Порядок = релевантность поиска (score убывает); для few-shot/связей/DDL —
+        якорь + все referenced_tables, для глоссария — только якорь совпавшего
+        термина (S99043/D-048); кап константой (BL-011 caller-side).
         Шумовой корпус (doc_kind='noise', S26/D-026) — дистрактор замера,
         не знание: таблицы шумового документа не становятся кандидатами
         (measurement-инфраструктура не должна подмешиваться в план джойнов).
@@ -637,14 +644,18 @@ class PlanJoinsService:
         for doc in documents:
             if doc.doc_kind is DocKind.NOISE:
                 continue
-            # S99041 EXP3: у глоссария якорь — его table_name; referenced_tables
-            # глоссария («выручка» упоминает order_items/products) раздували
-            # кандидатов таблицами, которых вопрос не просил. EXP5: для термина,
-            # реально упомянутого в вопросе, referenced_tables возвращаются —
-            # это источник таблиц расчёта (q6: products/order_items). Few-shot/
-            # связи/DDL по-прежнему дают всю цепочку своих таблиц.
+            # S99043/D-048: у глоссария referenced_tables — ACL-декларация таблиц,
+            # упомянутых в теле, а не запросные кандидаты. Совпавший термин даёт
+            # только якорь doc.table_name (required-таблица); несовпавший термин
+            # не даёт ничего — иначе «позиция заказа» из top-8 подмешивала
+            # order_items в вопрос только про выручку (q8) и плодила лишние
+            # fanout-пути. Явные сущности вопроса поставляет EntityResolver
+            # (S99042), промежуточные таблицы пути — граф. Few-shot/связи/DDL
+            # по-прежнему дают всю цепочку своих таблиц.
             if doc.doc_kind is DocKind.GLOSSARY:
-                refs = doc.referenced_tables if doc.source_ref in glossary_refs else ()
+                if doc.source_ref not in glossary_refs:
+                    continue
+                refs: Sequence[str] = ()
             else:
                 refs = doc.referenced_tables
             for table in (doc.table_name, *refs):
@@ -785,6 +796,7 @@ class PlanJoinsService:
                         "usage_notes": sem.usage_notes,
                         "intent_tags": sem.intent_tags,
                         "cardinality": sem.cardinality,
+                        "fanout_guard": sem.fanout_guard,
                         "temporal": sem.temporal,
                     }
                 )

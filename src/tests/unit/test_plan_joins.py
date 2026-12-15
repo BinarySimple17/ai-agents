@@ -601,6 +601,28 @@ def test_llm_ranking_selects_winner() -> None:
     )  # pre-rank: hit-ребро + минимальный план (hops перед весом, ADR-003 §4)
 
 
+def test_ranking_payload_includes_fanout_guard() -> None:
+    """S99043 Task 2: payload ранжировщика несёт fanout_guard из EdgeSemantics."""
+    path = _path(
+        ("e_customers_orders", "customers", "orders", 1.0),
+        ("e_orders_items", "orders", "order_items", 0.9),
+        total=1.9,
+    )
+    graph = ScriptedGraphStore({("customers", "order_items"): [path]})
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0]})])
+    result = _service(
+        llm,
+        StaticVectorStore([_ddl_doc("customers"), _ddl_doc("order_items")]),
+        graph,
+        RecordingProposals(),
+    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
+    assert result.outcome is PlanOutcome.PLAN
+    _, messages, _ = llm.complete_calls[0]
+    payload = json.loads(messages[1]["content"].split("Кандидаты путей (JSON):\n", 1)[1])
+    edges = payload[0]["edges"]
+    assert [edge["fanout_guard"] for edge in edges] == [False, True]
+
+
 def test_hit_edge_prefilter_ranks_lighter_path_first() -> None:
     """Intent-фильтр кодом (Task 2): путь с retrieval-подтверждённым ребром — вперёд по весу."""
     light_hit = _path(("e_customers_orders", "orders", "customers", 1.0), total=1.0)
@@ -1108,7 +1130,7 @@ def test_noise_docs_never_become_candidates() -> None:
 
 
 def test_glossary_referenced_tables_do_not_pollute_candidates() -> None:
-    """S99041 EXP3: глоссарий даёт только якорную таблицу, не referenced_tables;
+    """S99043/D-048: совпавший глоссарий даёт только якорь, не referenced_tables;
     few-shot/связи по-прежнему отдают всю свою цепочку."""
     glossary = KnowledgeDocument(
         doc_kind=DocKind.GLOSSARY,
@@ -1126,14 +1148,34 @@ def test_glossary_referenced_tables_do_not_pollute_candidates() -> None:
         model_version="bge-m3",
         source_ref="few_shot:выручка-по-кампаниям",
     )
-    tables = PlanJoinsService._candidate_tables([glossary, few_shot], set(PERMISSIONS_ALL))
+    tables = PlanJoinsService._candidate_tables(
+        [glossary, few_shot],
+        set(PERMISSIONS_ALL),
+        glossary_refs=frozenset({"glossary:выручка"}),
+    )
     assert tables == ["orders", "campaigns"]
 
 
+def test_unmatched_glossary_does_not_contribute_candidates() -> None:
+    """S99043/D-048: несовпавший термин глоссария не даёт даже якорь-таблицу."""
+    unmatched = KnowledgeDocument(
+        doc_kind=DocKind.GLOSSARY,
+        table_name="order_items",
+        referenced_tables=["order_items", "products"],
+        content="позиция заказа",
+        model_version="bge-m3",
+        source_ref="glossary:позиция заказа",
+    )
+    ddl = _ddl_doc("orders")
+    tables = PlanJoinsService._candidate_tables([unmatched, ddl], set(PERMISSIONS_ALL))
+    assert tables == ["orders"]
+
+
 def test_short_path_missing_glossary_anchor_is_filtered() -> None:
-    """S99041 EXP5: вопрос про выручку требует таблицу-якорь orders (фильтр
-    orders.status из глоссария); короткий путь order_items↔products без orders
-    не попадает в ранжирование, даже если он короче."""
+    """S99041 EXP5 / S99043 R3: вопрос про выручку требует таблицу-якорь orders
+    (фильтр orders.status из глоссария); короткий путь order_items↔products без
+    orders не попадает в ранжирование, даже если он короче. Кандидаты
+    order_items/products приходят из DDL, а не из referenced_tables глоссария."""
     glossary = KnowledgeDocument(
         doc_kind=DocKind.GLOSSARY,
         table_name="orders",
@@ -1156,8 +1198,9 @@ def test_short_path_missing_glossary_anchor_is_filtered() -> None:
             ("order_items", "products"): [short],
         }
     )
+    docs = [glossary, _ddl_doc("order_items"), _ddl_doc("products")]
     llm = ScriptedLLM(results=[_tool_response({"ranking": [1, 0]})])
-    result = _service(llm, StaticVectorStore([glossary]), graph, RecordingProposals()).plan(
+    result = _service(llm, StaticVectorStore(docs), graph, RecordingProposals()).plan(
         "Показать выручку по периодам", ctx=CTX, permissions=PERMISSIONS_ALL
     )
     assert result.outcome is PlanOutcome.PLAN
@@ -1206,6 +1249,68 @@ def test_question_entity_table_is_required_in_path() -> None:
     assert result.plan is not None
     assert result.plan.tables == ["orders", "order_items", "products"]
     assert llm.complete_calls == []  # единственный покрывающий путь — без выбора моделью
+
+
+def test_q8_glossary_candidates_build_single_table_plan_without_llm() -> None:
+    """S99043/BL-99056 T1: retrieval q8 (глоссарий «выручка» + несовпавший
+    «позиция заказа» + few-shot + шум) не раздувает кандидатов: остаётся только
+    orders → однотабличный план без LLM и без fanout-JOIN order_items."""
+    glossary_revenue = KnowledgeDocument(
+        doc_kind=DocKind.GLOSSARY,
+        table_name="orders",
+        referenced_tables=["order_items", "orders", "products"],
+        content="Выручка — сумма orders.total по статусам paid/shipped",
+        model_version="bge-m3",
+        source_ref="glossary:выручка",
+        score=0.99,
+    )
+    glossary_unmatched = KnowledgeDocument(
+        doc_kind=DocKind.GLOSSARY,
+        table_name="order_items",
+        referenced_tables=["order_items", "products"],
+        content="Заказ состоит из позиций",
+        model_version="bge-m3",
+        source_ref="glossary:позиция заказа",
+        score=0.9,
+    )
+    few_shot = KnowledgeDocument(
+        doc_kind=DocKind.FEW_SHOT,
+        table_name="orders",
+        referenced_tables=["orders"],
+        content="Сколько всего заказов в базе? SELECT COUNT(*) FROM orders",
+        model_version="bge-m3",
+        source_ref="few_shot:всего-заказов",
+        score=0.8,
+    )
+    noise_docs = [
+        KnowledgeDocument(
+            doc_kind=DocKind.NOISE,
+            table_name=None,
+            referenced_tables=["order_items", "products"],
+            content=f"[шум: order_items, products] заметка {i}",
+            model_version="bge-m3",
+            source_ref=f"noise:{i:04d}",
+            score=0.7,
+        )
+        for i in range(5)
+    ]
+    store = StaticVectorStore([glossary_revenue, glossary_unmatched, few_shot, *noise_docs])
+    llm = ScriptedLLM()
+    result = _service(llm, store, ScriptedGraphStore({}), RecordingProposals()).plan(
+        "Выручка и число заказов по месяцам 2026 года",
+        ctx=CTX,
+        permissions=PERMISSIONS_ALL,
+    )
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["orders"]
+    assert result.plan.edges == []
+    assert result.candidate_tables == ["orders"]
+    assert result.entity_tables == ["orders"]
+    assert llm.complete_calls == []
+    assert store.search_kwargs == [{"top_k": 8}]
+    assert len(store.last_returned) == 8
+    assert sum(doc.doc_kind is DocKind.NOISE for doc in store.last_returned) == 5
 
 
 def test_q6_noise_in_top8_still_builds_four_table_plan() -> None:
