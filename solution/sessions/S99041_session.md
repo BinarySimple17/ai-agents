@@ -264,15 +264,6 @@ R2 (после снятия лимита reasoning) 5/12. q2 и q9 — лишн�
 - Шаг 3 (глоссарий): `docs/glossary.md` — формула выручки заменена на `SUM(CASE WHEN o.status IN ('paid', 'shipped') THEN o.total ELSE 0 END)` с пояснением «условие статуса — внутри агрегата, а не в WHERE»; `make index-knowledge` переиндексировал 324 документа.
 - Живая проверка q4: **5/5 PASS** подряд; SQL стабильно `SUM(CASE WHEN ... THEN ... ELSE 0 END)` без статусного фильтра в `WHERE`, в ответе все 6 кампаний включая `Autumn Promo`/`Winter Warmup`; стоимость ~0.13–0.15 ₽/прогон.
 - Тесты: `test_generate_sql.py` — 98 passed; `ruff check`/`format --check` — чисто.
-- Коммит q4: `fcce25c`.
-
-### 2026-12-15 — q6: шумовой корпус вытеснял реальные документы из top-8 планера
-
-- Проба `.harness/eval/q6_plan_probe.py` на `rewritten_question` HW-05 q6: в top-8 `plan_joins` 7 из 8 документов — `noise:*`; единственный реальный — `few_shot:заказы-из-РФ`. Поэтому `candidate_tables = ['orders', 'customers']`, а `products`/`order_items` не доходили до плана.
-- Решение: в порту `vector_store.py` добавлен `CANONICAL_DOC_KINDS` (все виды, кроме `DocKind.NOISE`); `plan_joins` и `clarify` передают его в `doc_kinds` поиска (рантайм-поиск не тратит слоты top-8 на дистрактор). Тесты: `test_noise_docs_do_not_consume_plan_retrieval_slots`, `test_retrieval_excludes_noise_kinds`; `test_plan_joins.py` 51 passed, `test_clarify.py` + `test_generate_sql.py` — 181 passed вместе.
-- Живой q6: уточнение теперь корректное (спрашивает дату периода, а не утверждает, что товаров нет); `plan_joins` — `candidate_tables=['orders','customers','order_items','products']`, план 4 таблицы; SQL с `products.name` и 30 строками; ответ — 30 товаров, 799 единиц, стоимость 0.1613 ₽, `retry_count=0`.
-- Полный HW-05 прогон шести сценариев переснят (`graph_version=241`, суммарно 0.8308 ₽); обновлены `hw-05/run-log.md`, `hw-05/README.md`; q4-сценарий u_logist теперь `done` с честным отказом после probe/retry (18 узлов, 7 вызовов), остальные без ретраев.
-- Полный mini-eval после фиксов: **12/12 (100%)**, 1.1291 ₽, 169.1 с; `hw-05/mini-eval.md` обновлён.
 
 ## Отчёт по сессии
 

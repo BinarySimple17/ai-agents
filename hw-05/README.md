@@ -15,9 +15,9 @@ uv run --env-file .env python -m apps.cli "Сколько заказов у кл
 generate_sql → validate_sql → check_cost → execute_sql → compact_result →
 interpret_result`, исход `done`, ответ «У клиентов из РФ оформлено 100 заказов».
 В шести живых прогонах [лога](run-log.md) (облачный шлюз, 2026-12-15) маршруты
-чистые: `retry_count=0` в q1/q2/q3/q5/q6, q4 проходит два уточнения и
-завершается `done` с честным отказом по недоступным премиям после одной пробы
-COUNT и ретрая. Ветвления, деградации и терминалы — в разделах ниже.
+чистые: `retry_count=0` в q1/q2/q3/q5/q6, q4 завершается терминалом уточнений
+(`clarification`) без обращения к БД. Ветвления, деградации и терминалы — в
+разделах ниже.
 
 Что сдаётся:
 
@@ -124,7 +124,7 @@ stateDiagram-v2
 |---|---|---|---|
 | `resolve_access` | проверяет токен, читает права и `graph_version`, кладёт `allowed_tables` в state | — | `identity_failed` → `rejected`, иначе `clarify` |
 | `clarify` | классифицирует вопрос на однозначность; при неоднозначности формулирует РОВНО ОДИН вопрос и встаёт на `interrupt()` | cheap | есть вопрос и раунды < 2 → само-ребро (пауза); получено 2 ответа → `clarification`; иначе `plan_joins` |
-| `plan_joins` | retrieval (dense+FTS по правам, без шумового корпуса) → таблицы-кандидаты → `find_join_paths` в графе → ранжирование путей → `JoinPlan` с `rel_id` | cheap | план → `build_skeleton`, равные кандидаты → `clarify`, нет пути → `degrade` |
+| `plan_joins` | retrieval (dense+FTS по правам) → таблицы-кандидаты → `find_join_paths` в графе → ранжирование путей → `JoinPlan` с `rel_id` | cheap | план → `build_skeleton`, равные кандидаты → `clarify`, нет пути → `degrade` |
 | `build_skeleton` | **код** собирает JOIN-скелет по плану: ключи, `join_type`, `skeleton_hash` | — | всегда `generate_sql` (T1 → `plan_query`, заглушка) |
 | `generate_sql` | модель наполняет скелет (5 полей: `select_list`/`where`/`group_by`/`having`/`order_by`), SQL собирает код; M1: попытка 2 — та же модель + ошибка, попытка 3 — сильнее | mid/strong | SQL → `validate_sql`, исчерпан fuse → `degrade` |
 | `validate_sql` | **код**: sqlglot AST + сверка со скелетом (`skeleton_hash`, джойны ⊆ `rel_id`), права, `LIMIT 1000` принудительно | — | ok → `check_cost`, галлюцинация → `diagnose_error`, вне прав → `degrade` |
@@ -199,7 +199,7 @@ stateDiagram-v2
 
 | Уровень | Что хранит | Где | Кто читает в прогоне |
 |---|---|---|---|
-| **Знания** (семантическая) | 324 документа корпуса: DDL таблиц, карточки связей, глоссарий, few-shot; шум 300 дистракторов (в рантайм-retrieval не входит — `CANONICAL_DOC_KINDS`) | `agent_knowledge`, pgvector + FTS (`content_tsv` + GIN), гибридный RRF α=0.5 | `clarify` (контекст), `plan_joins` (таблицы/рёбра), `generate_sql` (DDL скелета, глоссарий, примеры) |
+| **Знания** (семантическая) | 324 документа корпуса: DDL таблиц, карточки связей, глоссарий, few-shot; шум 300 дистракторов | `agent_knowledge`, pgvector + FTS (`content_tsv` + GIN), гибридный RRF α=0.5 | `plan_joins` (таблицы/рёбра), `generate_sql` (DDL скелета, глоссарий, примеры) |
 | **Связи** (структурная) | снапшот топологии Neo4j: 5 рёбер, `graph_version`; семантика — реестр `agent_relationships` (ключи, `join_type`, `meaning`, `usage_notes`) | Neo4j + PostgreSQL | `find_join_paths` по `allowed_tables`; `path_semantics` по `rel_id`; `usage_notes` уходят в ответ |
 | **Сессия** (рабочая) | `AgentState` прогона: план, скелет, SQL, счётчики капов, `visited_nodes` | LangGraph + [ValkeyCheckpointer](../src/text_to_sql_agent/infrastructure/cache/valkey_checkpointer.py), TTL 600 s | resume после `interrupt()`; тот же `thread_id`, капы персистятся |
 
@@ -225,12 +225,12 @@ stateDiagram-v2
 
 | Вопрос | Ветка | Узлов / вызовов | Исход |
 |---|---|---|---|
-| «Сколько позиций в каждом заказе?» | clarify → одна генерация → план `order_items + orders` | 11 / 4 | `done` |
-| «Сколько товаров продано клиентам из РФ за 2026 год?» | clarify → resume → ответ в план (D-044), план из 4 таблиц | 11 / 3 | `done` |
+| «Сколько позиций в каждом заказе?» | одна генерация → план `order_items + orders` | 10 / 4 | `done` |
+| «Сколько товаров продано клиентам из РФ за 2026 год?» | clarify → resume → ответ в план (D-044), план из 3 таблиц | 11 / 4 | `done` |
 | «Какая выручка по каждой рекламной кампании за 2026 год?» | одна генерация → план `orders + campaigns` | 10 / 4 | `done` |
 | «Сколько премий получили сотрудники в 2026 году?» (u_hr) | clarify → resume, одна генерация | 11 / 3 | `done` |
-| «Сколько премий получили сотрудники в 2026 году?» (u_logist) | вопрос вне прав: два уточнения → probe COUNT → ретрай → честный отказ | 18 / 7 | `done` |
-| «Какие товары покупали клиенты из РФ в 2026 году?» | clarify → план из 4 таблиц (`customers → orders → order_items → products`) | 11 / 3 | `done` |
+| «Сколько премий получили сотрудники в 2026 году?» (u_logist) | вопрос вне прав: два ответа, третий вопрос не задаётся | 7 / 1 | `clarification` |
+| «Какие товары покупали клиенты из РФ в 2026 году?» | clarify → план без `products` (retrieval miss) → честная оговорка | 11 / 4 | `done` |
 
 ## Ограничения стенда
 
@@ -247,12 +247,12 @@ stateDiagram-v2
    «планер → clarify», а не диалоговая сессия. Исчерпание — валидный терминал
    `clarification` с просьбой переформулировать вопрос; следующий вопрос
    пользователя начинает новый прогон.
-5. **Недетерминированность**: на снимке 2026-12-15 `retry_count=0` у q1/q2/q3/q5/q6
-   и `retry_count=1` у q4 (пустая заглушка → probe COUNT → `diagnose_error`), но
-   на прошлом локальном прогоне S99039 было 1–2 ретрая. q6 теперь получает
-   4-табличный план с `products`: шумовой корпус исключён из рантайм-поиска
-   `plan_joins`/`clarify`. Кап 10 и потолок попыток — верхняя граница, а не
-   ожидаемое число вызовов.
+5. **Недетерминированность и recall**: на снимке 2026-12-15 ретраев нет
+   (`retry_count=0`), но на прошлом локальном прогоне S99039 было 1–2 ретрая.
+   q6 упирается в recall retrieval: top-8 не принёс DDL `products`/`order_items`,
+   поэтому план `orders + customers`, а модель честно сообщает, что товаров в
+   выборке нет (не выдаёт неполный ответ за полный). Кап 10 и потолок попыток —
+   верхняя граница, а не ожидаемое число вызовов.
 
 ## Как воспроизвести
 
@@ -275,7 +275,7 @@ make mini-eval                                               # mini-eval на 12
 
 Полный верификационный контур — `make check` (uv sync + ruff + lint-imports +
 pytest + self-tests). Прогоны в [run-log.md](run-log.md) сняты 2026-12-15 из
-рабочего дерева `harness/q4-q6-quality` (после S99041 и фиксов q4/q6); стенд —
-облачный шлюз routerai.ru, локальный эмбеддер `text-embedding-bge-m3`, Valkey,
-PostgreSQL. Предыдущий локальный снимок S99039 и снимок «до» фиксов — в
-`.harness/v4-run/prev-s99040/` и `.harness/v4-run/before/`.
+рабочего дерева `milestone/v4` (`52ad86d`); стенд — облачный шлюз routerai.ru,
+локальный эмбеддер `text-embedding-bge-m3`, Valkey, PostgreSQL. Предыдущий
+локальный снимок S99039 и снимок «до» фиксов — в `.harness/v4-run/prev-s99040/`
+и `.harness/v4-run/before/`.

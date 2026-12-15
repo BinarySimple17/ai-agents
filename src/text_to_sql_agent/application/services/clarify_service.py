@@ -36,7 +36,6 @@ from text_to_sql_agent.application.ports.llm_provider import (
     Role,
 )
 from text_to_sql_agent.application.ports.vector_store import (
-    CANONICAL_DOC_KINDS,
     DocKind,
     KnowledgeDocument,
     VectorStore,
@@ -274,11 +273,7 @@ class ClarifyService:
         try:
             [query_embedding] = self._llm.embed([question])
             documents = self._vector_store.search(
-                question,
-                query_embedding,
-                ctx=ctx,
-                top_k=_RETRIEVAL_TOP_K,
-                doc_kinds=CANONICAL_DOC_KINDS,
+                question, query_embedding, ctx=ctx, top_k=_RETRIEVAL_TOP_K
             )
         except (LLMProviderError, VectorStoreError) as exc:
             return self._fail(f"retrieval недоступен: {exc}")

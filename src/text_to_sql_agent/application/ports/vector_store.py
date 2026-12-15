@@ -71,14 +71,6 @@ class DocKind(StrEnum):
     NOISE = "noise"  # шумовой корпус-дистрактор (генератор, фиксированный сид)
 
 
-# Канонические виды знаний (без шумового корпуса-дистрактора S26): рантайм-
-# retrieval (plan_joins/clarify) передаёт их в doc_kinds, чтобы 300 noise-доков
-# не занимали слоты top-k и не вытесняли реальные связи/глоссарий (S99041 q6).
-CANONICAL_DOC_KINDS: tuple[DocKind, ...] = tuple(
-    kind for kind in DocKind if kind is not DocKind.NOISE
-)
-
-
 class VectorStoreError(Exception):
     """Сбой векторной памяти (соединение/БД): человекочитаемое сообщение, не traceback."""
 
