@@ -14,8 +14,8 @@ uv run --env-file .env python -m apps.cli "Сколько заказов у кл
 → ядро маршрута `resolve_access → clarify → plan_joins → build_skeleton →
 generate_sql → validate_sql → check_cost → execute_sql → compact_result →
 interpret_result`, исход `done`, ответ «Заказов у клиентов из РФ — 100».
-В шести живых прогонах [лога](run-log.md) (облачный шлюз, 2026-12-15, снимок
-`milestone/v4` `86c7f33`) маршруты чистые: `retry_count=0` в q1/q2/q3/q5/q6, q4
+В шести живых прогонах [лога](run-log.md) (облачный шлюз, 2026-12-15,
+`milestone/v4`) маршруты чистые: `retry_count=0` в q1/q2/q3/q5/q6, q4
 завершается терминалом уточнений (`clarification`) без обращения к БД.
 Ветвления, деградации и терминалы — в разделах ниже.
 
@@ -156,7 +156,7 @@ stateDiagram-v2
 
 Три уровня предохранителей, все — код:
 
-1. **Попытки на узел ≤ 3** (политика M1, D-016). Инкремент `retry_count` делает
+1. **Попытки на узел ≤ 3** (политика M1). Инкремент `retry_count` делает
    не узел, а гейт-узел ребра (`make_retry_gate` в graph.py): счётчик
    сбрасывается при смене ретрауемого узла, поэтому «три попытки» — про
    конкретный генератор, а не про прогон.
@@ -164,7 +164,7 @@ stateDiagram-v2
    рёбрах, ведущих в LLM-узел (`make_guarded_route` + `llm_guard`), включая
    рёбра через гейты ретраев — иначе цикл ретрая вошёл бы в генератор мимо
    исчерпанных капов. Пять LLM-узлов с внутренним M1-циклом ограничены остатком
-   капа (`m1_policy.attempts_within_cap`, D-046): у `generate_sql` и
+   капа (`m1_policy.attempts_within_cap`): у `generate_sql` и
    `interpret_result` несколько вызовов уже на успешном пути (до 3 и до 2), у
    `clarify`/`plan_joins`/`diagnose_error` — только в M1-ретраях (до 3), поэтому
    факт прогона не превышает кап; срез попытки называет причину в тексте
@@ -179,7 +179,7 @@ stateDiagram-v2
 | **Валидация: галлюцинация** | модель сослалась на несуществующую таблицу/колонку | `diagnose_error` → retry ×2 (попытка 3 — эскалация уровнем); после третьей неудачи — `degrade` | `route_validate_sql`, `route_diagnose_error`; [§3](run-log.md#3-q3-валидация-и-исполнение), `test_graph.py`/`test_generate_sql.py` |
 | **Валидация: вне прав** | таблица существует, но не в `allowed_tables` | `degrade` **без retry**: модель не может «уговорить» валидатор | `FLAG_ACL_DENIED`; [§7](run-log.md#7-права-и-граф-и-терминал-уточнений) |
 | **Clarify-interrupt** | вопрос неоднозначен или кандидаты пути равны | пауза `interrupt()`, checkpointer в Valkey (TTL 600 s), ответ пользователя резюмирует **тот же** прогон и становится допущением | `make_clarify_node`, `ValkeyCheckpointer`; [§6](run-log.md#6-clarify-пауза-резюме-и-ответ-в-план-d-044) |
-| **Потолок уточнений** | получено 2 ответа, а планер снова просит уточнение | третий вопрос не задаётся: терминал `clarification`, `error.class=clarify_rounds_exhausted`; БД не вызывается | гвард `clarify` (`MAX_CLARIFY_ROUNDS=2`, D-042); [§7](run-log.md#7-права-и-граф-и-терминал-уточнений) |
+| **Потолок уточнений** | получено 2 ответа, а планер снова просит уточнение | третий вопрос не задаётся: терминал `clarification`, `error.class=clarify_rounds_exhausted`; БД не вызывается | гвард `clarify` (`MAX_CLARIFY_ROUNDS=2`); [§7](run-log.md#7-права-и-граф-и-терминал-уточнений) |
 | **Probe COUNT** | `execute_sql` вернул 0 строк | код исполняет `COUNT(*)` без фильтров: 0 → «реально пусто» (валидный ответ), > 0 → потерянный джойн → `diagnose_error` | `FLAG_PROBE_LOST_JOIN` (код визита, не узел) |
 | **Budget stop** | кап по вызовам/₽/дедлайну достигнут | терминал `budget_stop`, частичный ответ только с `incomplete` | `llm_guard`; [§10](run-log.md#10-предохранители-и-их-видимость) |
 | **Нет пути в графе** | `find_join_paths` не дал активного пути под права пользователя | `plan_joins → degrade` без генерации | `FLAG_PLAN_JOINS_NO_PATH` |
@@ -226,11 +226,11 @@ stateDiagram-v2
 | Вопрос | Ветка | Узлов / вызовов | Исход |
 |---|---|---|---|
 | «Сколько позиций в каждом заказе?» | clarify (что считать позицией) → план `order_items + orders`, одна генерация | 11 / 4 | `done` |
-| «Сколько товаров продано клиентам из РФ за 2026 год?» | clarify → resume → ответ в план (D-044), план из 4 таблиц | 11 / 3 | `done` |
+| «Сколько товаров продано клиентам из РФ за 2026 год?» | clarify → resume → ответ в план, план из 4 таблиц | 11 / 3 | `done` |
 | «Какая выручка по каждой рекламной кампании за 2026 год?» | одна генерация → план `orders + campaigns` | 10 / 4 | `done` |
 | «Сколько премий получили сотрудники в 2026 году?» (u_hr) | clarify → resume, одна генерация | 11 / 3 | `done` |
 | «Сколько премий получили сотрудники в 2026 году?» (u_logist) | вопрос вне прав: два ответа, третий вопрос не задаётся | 7 / 1 | `clarification` |
-| «Какие товары покупали клиенты из РФ в 2026 году?» | clarify → `EntityResolver` (S99042) → план `customers → orders → order_items → products` | 11 / 3 | `done` |
+| «Какие товары покупали клиенты из РФ в 2026 году?» | clarify → `EntityResolver` → план `customers → orders → order_items → products` | 11 / 3 | `done` |
 
 ## Ограничения стенда
 
@@ -240,22 +240,22 @@ stateDiagram-v2
 2. **`probe` — не узел**: проба `COUNT(*)` исполняется кодом внутри
    `execute_sql`, поэтому в `visited_nodes` её нет, хотя в канонической схеме она
    нарисована отдельным состоянием.
-3. **Стенд — облачный шлюз + локальный эмбеддер** (D-020): на снимке `cheap` —
+3. **Стенд — облачный шлюз + локальный эмбеддер**: на снимке `cheap` —
    `qwen/qwen4-35b-a3b`, `mid/strong` — `deepseek/deepseek-v4.1-flash-1214`;
    эскалация видна в трейсе ролью и реально меняет модель, экономика ненулевая.
-4. **Потолок уточнений — 2 полученных ответа** (D-042): это защита от цикла
+4. **Потолок уточнений — 2 полученных ответа**: это защита от цикла
    «планер → clarify», а не диалоговая сессия. Исчерпание — валидный терминал
    `clarification` с просьбой переформулировать вопрос; следующий вопрос
    пользователя начинает новый прогон.
-5. **Недетерминированность и recall**: на снимке 2026-12-15 (`86c7f33`)
-   ретраев нет (`retry_count=0`), но на прошлом локальном прогоне S99039 было
-   1–2 ретрая. q6 закрыт S99042: шум остаётся в top-8 retrieval (D-026/D-040),
-   а `EntityResolver` по явным сущностям вопроса (`товары`, `клиенты`) из
-   метаданных `agent_data_sources` добавляет `products` в кандидаты — план
+5. **Недетерминированность и recall**: на снимке 2026-12-15 ретраев нет
+   (`retry_count=0`). Шум остаётся в top-8 retrieval, а `EntityResolver` по
+   явным сущностям вопроса (`товары`, `клиенты`) из метаданных
+   `agent_data_sources` добавляет `products` в кандидаты — план
    `customers → orders → order_items → products`, ответ содержит 30 товаров и
-   799 единиц. S99043 ограничила кандидатов глоссария якорем совпавшего термина
-   и добавила `fanout_guard`/правило clarify для трактовок метрик. Кап 10 и
-   потолок попыток — верхняя граница, а не ожидаемое число вызовов.
+   799 единиц. Глоссарий даёт в кандидаты только якорь совпавшего термина,
+   `fanout_guard` идёт в ранжировщик, clarify спрашивает при равнозначных
+   трактовках метрик. Кап 10 и потолок попыток — верхняя граница, а не
+   ожидаемое число вызовов.
 
 ## Как воспроизвести
 
@@ -268,7 +268,7 @@ uv run --env-file .env python -m apps.cli "Сколько заказов у кл
 
 uv run pytest src/tests/unit/test_graph.py -q               # рёбра, гейты, терминалы, потолок раундов
 uv run pytest src/tests/unit/test_clarify.py -q             # interrupt/resume, гвард раундов
-uv run pytest src/tests/unit/test_budget_invariant.py -q     # пять многопопыточных узлов ≤ остатка капа (D-043/D-046)
+uv run pytest src/tests/unit/test_budget_invariant.py -q     # пять многопопыточных узлов ≤ остатка капа
 uv run pytest src/tests/unit/test_valkey_checkpointer.py -q  # allowlist serde сессии
 uv run pytest src/tests/unit/test_plan_joins.py -q           # план по графу, rewritten_question
 uv run pytest src/tests/unit/test_run_sql_tool.py -q         # инструмент и его границы
@@ -277,9 +277,6 @@ make mini-eval                                               # mini-eval на 12
 ```
 
 Полный верификационный контур — `make check` (uv sync + ruff + lint-imports +
-pytest + self-tests). Прогоны в [run-log.md](run-log.md) сняты 2026-12-15 из
-рабочего дерева `milestone/v4` (`86c7f33`, после S99042/S99043); стенд —
-облачный шлюз routerai.ru, локальный эмбеддер `text-embedding-bge-m3`, Valkey,
-PostgreSQL. Предыдущий снимок S99041 — в `.harness/v4-run/prev-s99043/`,
-локальный снимок S99039 и снимок «до» фиксов — в `.harness/v4-run/prev-s99040/`
-и `.harness/v4-run/before/`.
+pytest + self-tests). Прогоны в [run-log.md](run-log.md) сняты 2026-12-15 на
+`milestone/v4`; стенд — облачный шлюз routerai.ru, локальный эмбеддер
+`text-embedding-bge-m3`, Valkey, PostgreSQL.
