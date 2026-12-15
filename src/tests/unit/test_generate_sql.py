@@ -51,6 +51,7 @@ from text_to_sql_agent.application.services.generate_sql_node import (
 )
 from text_to_sql_agent.application.services.generate_sql_service import (
     _DDL_CONTEXT_MAX_CHARS,
+    _SNIPPET_CHARS,
     GenerateFailKind,
     GenerateSqlOutcome,
     GenerateSqlResult,
@@ -539,6 +540,21 @@ class TestGenerateSqlService:
         assert llm.calls[0][0] == "mid"  # матрица ADR-007 §4.2: generate_sql — mid
         assert llm.embed_calls == 1  # retrieval-нога вызвана
 
+    def test_prompt_keeps_metric_filter_inside_aggregate(self) -> None:
+        # S99041 q4: глоссарий задаёт формулу «SUM(total) WHERE status IN ...»;
+        # без явного правила модель иногда выносит фильтр в WHERE и теряет
+        # кампании с нулевой выручкой. Условие метрики — внутрь SUM(CASE ...).
+        llm = _ScriptedLLM([_tool_response(select="count(*)")])
+        _service(llm).generate(
+            skeleton=build_skeleton(_plan()),
+            question=QUESTION,
+            ctx=CTX,
+            permissions=PERMISSIONS,
+        )
+        system_text = llm.calls[0][1][0]["content"]
+        assert "не отсекай строки в where условием метрики" in system_text
+        assert "SUM(CASE WHEN ... THEN ... ELSE 0 END)" in system_text
+
     def test_having_field_assembled_for_aggregate_filter(self) -> None:
         llm = _ScriptedLLM(
             [
@@ -723,6 +739,55 @@ class TestGenerateSqlService:
         user_text = llm.calls[0][1][1]["content"]
         assert "[few_shot]" in user_text
         assert "SQL: SELECT count(*) FROM orders;" in user_text
+
+    def test_q4_few_shot_comment_survives_context_budget(self) -> None:
+        # S99041 q4: при сниппете 400 обрезался хвост few-shot про LEFT JOIN /
+        # нулевые кампании; модель теряла кампании с нулевой выручкой из-за
+        # статусного фильтра в WHERE. Полный пример (569) должен доходить.
+        few_shot = (
+            "## [few-shot: выручка-по-кампаниям] — таблицы orders, campaigns\n\n"
+            "Вопрос: Какая выручка по каждой рекламной кампании?\n"
+            "SQL: SELECT ca.name AS campaign,\n"
+            "            SUM(CASE WHEN o.status IN ('paid', 'shipped') "
+            "THEN o.total END) AS revenue\n"
+            "     FROM campaigns ca\n"
+            "     LEFT JOIN orders o ON o.campaign_id = ca.campaign_id\n"
+            "     GROUP BY ca.name\n"
+            "     ORDER BY revenue DESC;\n"
+            "Комментарий: выручка — по глоссарию «выручка» (paid + shipped, НЕ брутто по\n"
+            "всем статусам); LEFT JOIN, чтобы кампании без выручки не терялись —\n"
+            "cancelled-кампании покажут NULL, а не исчезнут из отчёта."
+        )
+        assert len(few_shot) > _SNIPPET_CHARS - 100
+        documents = [
+            self._doc(DocKind.GLOSSARY, "glossary:выручка", "Выручка = " + "x" * 300),
+            self._doc(DocKind.GLOSSARY, "glossary:кампании", "Кампании = " + "x" * 300),
+            self._doc(DocKind.RELATIONSHIP, "rel:e_campaigns_orders", "Связь " + "x" * 300),
+            self._doc(DocKind.DDL, "ddl:orders", "CREATE TABLE orders (order_id int);"),
+            self._doc(DocKind.DDL, "ddl:campaigns", "CREATE TABLE campaigns (campaign_id int);"),
+            self._doc(DocKind.FEW_SHOT, "few_shot:выручка-по-кампаниям", few_shot),
+        ]
+        plan = _plan(
+            tables=["orders", "campaigns"],
+            edges=[
+                JoinPlanEdge(
+                    rel_id="e_campaigns_orders",
+                    from_table="orders",
+                    to_table="campaigns",
+                    from_columns=("campaign_id",),
+                    to_columns=("campaign_id",),
+                    join_type="inner",
+                )
+            ],
+        )
+        llm = _ScriptedLLM([_tool_response(select="count(*)")])
+        _service(llm, documents).generate(
+            skeleton=build_skeleton(plan), question=QUESTION, ctx=CTX, permissions=PERMISSIONS
+        )
+        user_text = llm.calls[0][1][1]["content"]
+        assert "[few_shot]" in user_text
+        assert "LEFT JOIN, чтобы кампании без выручки не терялись" in user_text
+        assert "cancelled-кампании покажут NULL" in user_text
 
     def test_four_table_skeleton_gets_full_ddl(self) -> None:
         # IMP-1: документированный максимум плана — 4 таблицы (JoinPlan ≤ 4);

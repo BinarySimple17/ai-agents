@@ -255,6 +255,16 @@ R2 (после снятия лимита reasoning) 5/12. q2 и q9 — лишн�
 - q6: retrieval-нога не подняла `products`/`order_items` в top-8 → план `orders + customers` → `done` с честной оговоркой «товаров в выборке нет» (не `degrade` и не выдумка); ограничение recall/источника сущностей зафиксировано в `hw-05/run-log.md`.
 - Обновлены `hw-05/README.md` и `hw-05/run-log.md` под новый снимок (дата, модели, маршруты/числа, 1086 тестов); прежние локальные логи сохранены в `.harness/v4-run/prev-s99040/`.
 
+### 2026-12-15 — q4: кап контекста, правило в промпте и формула глоссария
+
+- Ветка `harness/q4-q6-quality` от `milestone/v4` (`14d1baa`).
+- Разбор q4 пробой `.harness/eval/q4_context_probe.py`: retrieval/DDL/план корректны (`orders + campaigns`, DDL полна), но при сниппете 400 симв. обрезался хвост few-shot «выручка-по-кампаниям» (569 симв.) с комментарием про `LEFT JOIN`/нулевые кампании; семантика ребра `campaigns → orders` не помещалась в бюджет 2000.
+- Шаг 1 (кап): `_SNIPPET_CHARS` 400 → 600, `_CONTEXT_MAX_CHARS` 2000 → 3000. Контекст q4 вырос 1887 → 2930 симв., в промпт дошли полный few-shot и отношение `campaigns → orders`, без потери DDL. Тест `test_q4_few_shot_comment_survives_context_budget`. Но q4 остался нестабилен: 3/4 PASS, 1 FAIL — модель копировала формулу глоссария `SUM(o.total) WHERE o.status IN (...)` в `WHERE`, отбрасывая кампании с нулевой выручкой.
+- Шаг 2 (промпт): правило «если вопрос требует перечислить сущности целиком, не отсекай строки в where условием метрики — применяй условие внутри агрегата `SUM(CASE WHEN ... THEN ... ELSE 0 END)`». Тест `test_prompt_keeps_metric_filter_inside_aggregate`. Без замены формулы глоссария q4 остался 3/4 PASS (1 FAIL из 4).
+- Шаг 3 (глоссарий): `docs/glossary.md` — формула выручки заменена на `SUM(CASE WHEN o.status IN ('paid', 'shipped') THEN o.total ELSE 0 END)` с пояснением «условие статуса — внутри агрегата, а не в WHERE»; `make index-knowledge` переиндексировал 324 документа.
+- Живая проверка q4: **5/5 PASS** подряд; SQL стабильно `SUM(CASE WHEN ... THEN ... ELSE 0 END)` без статусного фильтра в `WHERE`, в ответе все 6 кампаний включая `Autumn Promo`/`Winter Warmup`; стоимость ~0.13–0.15 ₽/прогон.
+- Тесты: `test_generate_sql.py` — 98 passed; `ruff check`/`format --check` — чисто.
+
 ## Отчёт по сессии
 
 - Сделано:
