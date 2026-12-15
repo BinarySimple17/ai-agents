@@ -119,6 +119,9 @@ def make_plan_joins_node(
                         "graph_version": result.graph_version,
                         "candidate_tables": result.candidate_tables,
                         "hit_edge_ids": result.hit_edge_ids,
+                        "entity_tables": result.entity_tables,
+                        "entity_ambiguous": result.entity_ambiguous,
+                        "entity_error": result.entity_error,
                     },
                 )
             )

@@ -92,6 +92,11 @@ def test_plan_joins_budget_shlew_wired_to_adapter(tmp_path) -> None:
     assert type(container.plan_joins_service).__name__ == "PlanJoinsService"
     assert container.plan_joins_service._budget_remaining_roubles is not None  # noqa: SLF001
     assert container.plan_joins_service._budget_remaining_roubles() == pytest.approx(2.0)  # noqa: SLF001
+    # S99042/R7: прод-сборка не выключает резолвер сущностей и источник метаданных
+    from text_to_sql_agent.application.services.entity_resolver import EntityResolver
+
+    assert isinstance(container.plan_joins_service._entity_resolver, EntityResolver)  # noqa: SLF001
+    assert container.plan_joins_service._table_metadata is not None  # noqa: SLF001
     assert container.edge_proposal_store is not None  # очередь заявок собрана (миграция 0009)
 
 
@@ -157,6 +162,9 @@ class _FakePermissionStore:
 
     def data_catalog(self) -> frozenset[str]:
         return frozenset({"orders", "order_items", "customers", "campaigns", "products"})
+
+    def table_metadata(self):
+        return {}
 
 
 def test_fsm_runner_wired_from_settings(tmp_path) -> None:

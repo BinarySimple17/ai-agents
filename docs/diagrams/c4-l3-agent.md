@@ -1,6 +1,6 @@
 # C4 Level 3 — Component (внутреннее устройство агента)
 
-- **Статус:** каноническая схема v1.6 (2026-11-18 — пост-приёмочный патч по отзыву (D-019): T2 approximate/matview — через `compact_result → interpret_result` с флагом `approximate`, async/отказ — терминал; ретрай шага декомпозиции явен. v1.5 — Reason = краткий план, трейс-минимум; v1.4 — синхронизация с hw-01 §2.1/§3.1 (build_skeleton/compact_result/probe, k путей, M1); v1.3 — валидация JoinPlan; v1.2 — Neo4j; v1.1 — ревизия 02)
+- **Статус:** каноническая схема v1.7 (2026-12-15 — S99042: `plan_joins` разрешает явные сущности вопроса через `EntityResolver` по метаданным `agent_data_sources` (`aliases`), не отключая шум retrieval, D-026/D-040). v1.6 (2026-11-18 — пост-приёмочный патч по отзыву (D-019): T2 approximate/matview — через `compact_result → interpret_result` с флагом `approximate`, async/отказ — терминал; ретрай шага декомпозиции явен. v1.5 — Reason = краткий план, трейс-минимум; v1.4 — синхронизация с hw-01 §2.1/§3.1 (build_skeleton/compact_result/probe, k путей, M1); v1.3 — валидация JoinPlan; v1.2 — Neo4j; v1.1 — ревизия 02)
 - **Требования prd.md:** FR-1…FR-11 (цикл, guardrails, RBAC, каскад), FR-12 (декомпозиция)
 - **Связанные:** ADR-002 (карта «кто что решает», recursion_limit), ADR-004 (цикл шагов, T2-исходы), ADR-005 (рубежи 1–5), ADR-006 (реестр-SoT, `edge_id`), ADR-007 (модель на узел, политика M1), ADR-008 (структурированные выходы); state-agent.md (та же машина в state-нотации), sequence-query.md (сквозной путь тяжёлого запроса)
 
@@ -13,7 +13,7 @@ graph TB
 
         CL["clarify — cheap (qwen)<br/>Reason: однозначен ли вопрос?<br/>→ один уточняющий вопрос (interrupt() + checkpointer, TTL 10 мин; до 2 раундов — D-042)<br/>ИЛИ явные допущения"]
 
-        PJ["plan_joins — код строит k взвешенных путей (find_join_paths),<br/>cheap (qwen) ранжирует топ-5; при равных — clarify<br/>Act: retrieval (pgvector, фильтр scope) + граф<br/>→ JoinPlan: edge_id рёбер<br/>валидация плана — код при парсинге (scope, рёбра графа, ≤ 4 таблиц)<br/>retry по M1: попытка 2 — та же модель + ошибка, попытка 3 — уровень вверх"]
+        PJ["plan_joins — код строит k взвешенных путей (find_join_paths),<br/>cheap (qwen) ранжирует топ-5; при равных — clarify<br/>Act: retrieval (pgvector, фильтр scope, шум не исключается) + граф;<br/>EntityResolver: явные сущности вопроса → разрешённые таблицы по aliases каталога<br/>→ JoinPlan: edge_id рёбер<br/>валидация плана — код при парсинге (scope, рёбра графа, ≤ 4 таблиц)<br/>retry по M1: попытка 2 — та же модель + ошибка, попытка 3 — уровень вверх"]
 
         SK["build_skeleton — код, без LLM<br/>JOIN-скелет из рёбер плана: ключи, тип, mandatory_predicates<br/>→ skeleton_hash (модель скелет не трогает)"]
 

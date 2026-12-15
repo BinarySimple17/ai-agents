@@ -35,6 +35,20 @@ class RightsUnavailableError(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class TableMetadata:
+    """Метаданные сущности каталога (S99042): имена для резолвера вопроса.
+
+    `aliases` — нормализованные основы (lowercase, ё→е), уже подготовленные
+    каталогом/seed-ом; резолвер не изобретает словарь в коде.
+    """
+
+    table_name: str
+    display_name: str | None = None
+    description: str | None = None
+    aliases: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class UserRights:
     """Снапшот прав пользователя: роли + карта таблиц + версии настроек (кэш R3).
 
@@ -71,4 +85,14 @@ class PermissionStore(Protocol):
         retry оправдан); в каталоге, но вне прав — «вне прав» (denied, degrade
         без retry). Грант SELECT agent_planner — миграция 0002:81; сбой чтения —
         `RightsUnavailableError` (fail-closed, не «пустой мир»)."""
+        ...
+
+    def table_metadata(self) -> Mapping[str, TableMetadata]:
+        """Метаданные сущностей каталога (S99042): table_name → TableMetadata.
+
+        Источник — `agent_data_sources` (display_name/description/aliases, та же
+        роль `agent_planner`, табличный SELECT-грант 0002). Сбой чтения —
+        `RightsUnavailableError`; для plan_joins это деградация подсказки, а не
+        расширение прав (ruling R2 ARCH-GATE S99042).
+        """
         ...

@@ -16,6 +16,7 @@ import psycopg
 from text_to_sql_agent.application.ports.permission_store import (
     RIGHTS_VERSION_KEYS,
     RightsUnavailableError,
+    TableMetadata,
     UserRights,
 )
 
@@ -34,6 +35,11 @@ _PERMISSIONS_SQL = (
 # SoT существования (BL-009): «что вообще есть в мире агента» — различение
 # «не существует» (hallucination) от «вне прав» (denied) в валидаторе S11
 _CATALOG_SQL = "SELECT table_name FROM agent_data_sources"
+# Метаданные сущностей каталога (S99042): те же таблицы/грант, что и каталог
+_METADATA_SQL = (
+    "SELECT table_name, display_name, description, aliases "
+    "FROM agent_data_sources ORDER BY table_name"
+)
 
 
 def _shorten(message: str) -> str:
@@ -79,6 +85,27 @@ def _read_versions(conn: psycopg.Connection) -> dict[str, int]:
         if name in versions:
             versions[name] = int(version)
     return versions
+
+
+def _metadata_from_rows(rows: list[tuple]) -> dict[str, TableMetadata]:
+    """Строки каталога → TableMetadata; алиасы нормализуются на границе."""
+    metadata: dict[str, TableMetadata] = {}
+    for table_name, display_name, description, aliases in rows:
+        name = str(table_name).strip().lower()
+        if not name:
+            continue
+        normalized_aliases = tuple(
+            cleaned
+            for alias in (aliases or ())
+            if alias is not None and (cleaned := str(alias).strip().casefold().replace("ё", "е"))
+        )
+        metadata[name] = TableMetadata(
+            table_name=name,
+            display_name=str(display_name).strip() if display_name else None,
+            description=str(description).strip() if description else None,
+            aliases=normalized_aliases,
+        )
+    return metadata
 
 
 class PgPermissionStore:
@@ -135,3 +162,18 @@ class PgPermissionStore:
             ) from exc
         names = {str(row[0]).strip().lower() for row in rows}
         return frozenset(name for name in names if name)
+
+    def table_metadata(self) -> dict[str, TableMetadata]:
+        """Метаданные сущностей каталога одним SELECT (S99042).
+
+        Алиасы нормализуются на границе (lowercase, ё→е) и очищаются от пустых;
+        отображение ключуется bare-именем таблицы, как `data_catalog`.
+        """
+        try:
+            with psycopg.connect(self._planner_dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn:
+                rows = conn.execute(_METADATA_SQL).fetchall()
+        except psycopg.Error as exc:
+            raise RightsUnavailableError(
+                f"метаданные agent_data_sources недоступны: {_shorten(exc)}"
+            ) from exc
+        return _metadata_from_rows(rows)

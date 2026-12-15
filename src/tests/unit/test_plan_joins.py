@@ -12,7 +12,7 @@ Q2 — маппинг left/right реестра ↔ направление об�
 """
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -25,6 +25,10 @@ from text_to_sql_agent.application.ports.llm_provider import (
     ToolCall,
     Usage,
 )
+from text_to_sql_agent.application.ports.permission_store import (
+    RightsUnavailableError,
+    TableMetadata,
+)
 from text_to_sql_agent.application.ports.schema_graph_store import (
     EdgeSemantics,
     JoinEdge,
@@ -36,6 +40,7 @@ from text_to_sql_agent.application.ports.vector_store import (
     KnowledgeDocument,
     VectorStoreError,
 )
+from text_to_sql_agent.application.services.entity_resolver import EntityResolver
 from text_to_sql_agent.application.services.plan_joins_node import make_plan_joins_node
 from text_to_sql_agent.application.services.plan_joins_service import (
     PathRanking,
@@ -62,6 +67,17 @@ PERMISSIONS_ALL = {
     "products": ["*"],
 }
 _QUESTION = "сводные показатели по рекламе"
+
+# S99042: метаданные каталога agent_data_sources (seed миграции 0011)
+_DEMO_METADATA: dict[str, TableMetadata] = {
+    "customers": TableMetadata("customers", aliases=("клиент", "покупател")),
+    "campaigns": TableMetadata("campaigns", aliases=("кампани",)),
+    "products": TableMetadata("products", aliases=("товар", "продукт")),
+    "orders": TableMetadata("orders", aliases=("заказ",)),
+    "order_items": TableMetadata("order_items", aliases=("позици",)),
+    "employees": TableMetadata("employees", aliases=("сотрудник",)),
+    "bonuses": TableMetadata("bonuses", aliases=("преми", "бонус")),
+}
 
 _FIRST_TOUCH_NOTE = (
     "«пришли из рекламы» = first-touch: первый заказ клиента из ads-кампании; "
@@ -177,11 +193,19 @@ class StaticVectorStore:
 
     def __init__(self, documents: list[KnowledgeDocument] | Exception) -> None:
         self._documents = documents
+        self.search_kwargs: list[dict[str, Any]] = []
 
     def search(
-        self, query: str, query_embedding: list[float], *, ctx: RunContext, top_k: int
+        self,
+        query: str,
+        query_embedding: list[float],
+        *,
+        ctx: RunContext,
+        top_k: int,
+        **kwargs: Any,
     ) -> list[KnowledgeDocument]:
         # Сигнатура гибрида S26: текст запроса (FTS-нога) + вектор (dense)
+        self.search_kwargs.append({"top_k": top_k, **kwargs})
         if isinstance(self._documents, Exception):
             raise self._documents
         return self._documents[:top_k]
@@ -264,6 +288,7 @@ def _service(
     graph_store: ScriptedGraphStore,
     proposals: RecordingProposals,
     budget: Callable[[], float] | None = None,
+    table_metadata: Callable[[], Mapping[str, TableMetadata]] | None = None,
 ) -> PlanJoinsService:
     return PlanJoinsService(
         llm=llm,
@@ -271,6 +296,8 @@ def _service(
         graph_store=graph_store,
         edge_proposals=proposals,
         budget_remaining_roubles=budget,
+        entity_resolver=EntityResolver(),
+        table_metadata=table_metadata or (lambda: _DEMO_METADATA),
     )
 
 
@@ -1139,8 +1166,9 @@ def test_short_path_missing_glossary_anchor_is_filtered() -> None:
 
 
 def test_question_entity_table_is_required_in_path() -> None:
-    """S99041 EXP6: сущность вопроса «товаров» требует products в пути (q6),
-    а глоссарий «выручка» — orders; короткий путь без обеих таблиц отсекается."""
+    """S99042 (заменяет EXP6): сущность вопроса «товаров» из каталога требует
+    products в пути (q6), а глоссарий «выручка» — orders; короткий путь без
+    обеих таблиц отсекается."""
     glossary = KnowledgeDocument(
         doc_kind=DocKind.GLOSSARY,
         table_name="orders",
@@ -1171,6 +1199,136 @@ def test_question_entity_table_is_required_in_path() -> None:
     assert result.plan is not None
     assert result.plan.tables == ["orders", "order_items", "products"]
     assert llm.complete_calls == []  # единственный покрывающий путь — без выбора моделью
+
+
+def test_q6_noise_in_top8_still_builds_four_table_plan() -> None:
+    """S99042 регрессия q6: шум в top-8 не исключается из search, а явные
+    сущности вопроса («товары», «клиенты») из каталога добавляют products в
+    кандидаты → граф строит customers → orders → order_items → products."""
+    few_shot = KnowledgeDocument(
+        doc_kind=DocKind.FEW_SHOT,
+        table_name="orders",
+        referenced_tables=["orders", "customers"],
+        content="заказы клиентов из РФ",
+        model_version="bge-m3",
+        source_ref="few_shot:заказы-из-РФ",
+        score=0.99,
+    )
+    noise_docs = [
+        KnowledgeDocument(
+            doc_kind=DocKind.NOISE,
+            table_name=None,
+            referenced_tables=["products", "order_items", "customers"],
+            content=f"[шум: заказы клиентов товар] дистрактор {i}",
+            model_version="bge-m3",
+            source_ref=f"noise:{i:04d}",
+            score=0.9,
+        )
+        for i in range(7)
+    ]
+    store = StaticVectorStore([few_shot, *noise_docs])
+    orders_customers = _path(("e_customers_orders", "orders", "customers", 1.0), total=1.0)
+    orders_products = _path(
+        ("e_orders_items", "orders", "order_items", 1.0),
+        ("e_products_items", "order_items", "products", 1.0),
+        total=2.0,
+    )
+    customers_products = _path(
+        ("e_customers_orders", "customers", "orders", 1.0),
+        ("e_orders_items", "orders", "order_items", 1.0),
+        ("e_products_items", "order_items", "products", 1.0),
+        total=3.0,
+    )
+    graph = ScriptedGraphStore(
+        {
+            ("orders", "customers"): [orders_customers],
+            ("orders", "products"): [orders_products],
+            ("customers", "products"): [customers_products],
+        }
+    )
+    result = _service(ScriptedLLM(), store, graph, RecordingProposals()).plan(
+        "Какие товары покупали клиенты из РФ в 2026 году?",
+        ctx=CTX,
+        permissions=PERMISSIONS_ALL,
+    )
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["customers", "orders", "order_items", "products"]
+    assert result.entity_tables == ["customers", "products"]
+    assert "products" in result.candidate_tables and "order_items" not in result.candidate_tables
+    # Шум остался в выдаче search и не отфильтрован через doc_kinds (D-026/D-040)
+    assert store.search_kwargs == [{"top_k": 8}]
+    assert "doc_kinds" not in store.search_kwargs[0]
+
+
+def test_resolved_table_displaces_tail_when_candidate_cap_full() -> None:
+    """R1: resolved-таблица обязательна в кандидатах даже при полном капе (6)."""
+    tables = ["campaigns", "customers", "orders", "order_items", "products", "employees"]
+    permissions = {table: ["*"] for table in (*tables, "bonuses")}
+    docs = [_ddl_doc(table) for table in tables]
+    result = _service(
+        ScriptedLLM(),
+        StaticVectorStore(docs),
+        ScriptedGraphStore({}),
+        RecordingProposals(),
+    ).plan("Какие премии получили?", ctx=CTX, permissions=permissions)
+    assert result.candidate_tables == [
+        "campaigns",
+        "customers",
+        "orders",
+        "order_items",
+        "products",
+        "bonuses",
+    ]
+    assert result.entity_tables == ["bonuses"]
+    assert "employees" not in result.candidate_tables
+
+
+def test_ambiguous_entity_resolution_does_not_inject_tables() -> None:
+    metadata = {
+        "products": TableMetadata("products", aliases=("товар",)),
+        "bonuses": TableMetadata("bonuses", aliases=("товар",)),
+    }
+    permissions = {
+        "orders": ["*"],
+        "campaigns": ["*"],
+        "customers": ["*"],
+        "products": ["*"],
+        "bonuses": ["*"],
+    }
+    result = _service(
+        ScriptedLLM(),
+        StaticVectorStore(_demo_docs()),
+        ScriptedGraphStore({}),
+        RecordingProposals(),
+        table_metadata=lambda: metadata,
+    ).plan("Какие товары?", ctx=CTX, permissions=permissions)
+    assert result.entity_ambiguous is True
+    assert result.entity_tables == []
+    assert "bonuses" not in result.candidate_tables
+    assert "products" not in result.candidate_tables
+
+
+def test_metadata_error_degrades_to_retrieval_plan() -> None:
+    """R2: сбой table_metadata — деградация подсказки, план по retrieval-кандидатам."""
+
+    def broken() -> Mapping[str, TableMetadata]:
+        raise RightsUnavailableError("каталог недоступен")
+
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0]})])
+    graph = ScriptedGraphStore({("campaigns", "customers"): [_DEMO_PATH]})
+    result = _service(
+        llm,
+        StaticVectorStore(_demo_docs()),
+        graph,
+        RecordingProposals(),
+        table_metadata=broken,
+    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.entity_tables == []
+    assert result.entity_error is not None
+    assert "table_metadata" in result.entity_error
 
 
 def test_proposals_capped_per_run() -> None:

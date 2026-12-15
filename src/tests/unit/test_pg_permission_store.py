@@ -8,9 +8,13 @@ CSV-парсинга и слияния ролей в рантайм-контур
 
 import pytest
 
-from text_to_sql_agent.application.ports.permission_store import RightsUnavailableError
+from text_to_sql_agent.application.ports.permission_store import (
+    RightsUnavailableError,
+    TableMetadata,
+)
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import (
     _merge_columns,
+    _metadata_from_rows,
     _normalize_columns,
 )
 
@@ -79,3 +83,35 @@ class TestMergeColumns:
         _merge_columns(acc, "orders", ("*",))
         _merge_columns(acc, "orders", ("total",))
         assert acc["orders"] == ("*",)
+
+
+class TestMetadataFromRows:
+    def test_normalizes_name_and_aliases(self) -> None:
+        rows = [
+            (
+                " Products ",
+                " Товары ",
+                " Каталог ",
+                [" ТОВАР ", "Продукт", "  ", None],
+            )
+        ]
+        metadata = _metadata_from_rows(rows)
+        assert metadata == {
+            "products": TableMetadata(
+                table_name="products",
+                display_name="Товары",
+                description="Каталог",
+                aliases=("товар", "продукт"),
+            )
+        }
+
+    def test_yo_becomes_e(self) -> None:
+        rows = [("customers", None, None, ["Покупатель", "Ёлка"])]
+        assert _metadata_from_rows(rows)["customers"].aliases == ("покупатель", "елка")
+
+    def test_empty_table_name_skipped(self) -> None:
+        rows = [("  ", "x", "y", ["z"]), ("orders", "", "", [])]
+        metadata = _metadata_from_rows(rows)
+        assert list(metadata) == ["orders"]
+        assert metadata["orders"].display_name is None
+        assert metadata["orders"].aliases == ()

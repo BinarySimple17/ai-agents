@@ -42,6 +42,10 @@ from text_to_sql_agent.application.ports.llm_provider import (
     LLMResponse,
     Role,
 )
+from text_to_sql_agent.application.ports.permission_store import (
+    RightsUnavailableError,
+    TableMetadata,
+)
 from text_to_sql_agent.application.ports.schema_graph_store import (
     EdgeSemantics,
     JoinEdge,
@@ -56,6 +60,10 @@ from text_to_sql_agent.application.ports.vector_store import (
     VectorStore,
     VectorStoreError,
 )
+from text_to_sql_agent.application.services.entity_resolver import (
+    EntityResolution,
+    EntityResolver,
+)
 from text_to_sql_agent.application.services.m1_policy import (
     ESCALATION_ATTEMPT,
     ESCALATION_RESERVE_ROUBLES,
@@ -64,6 +72,7 @@ from text_to_sql_agent.application.services.m1_policy import (
     clamp_visit_limit,
     visit_limit_note,
 )
+from text_to_sql_agent.application.services.text_matching import normalize_matching_text
 from text_to_sql_agent.domain.entities import RunContext
 from text_to_sql_agent.domain.join_plan import (
     MAX_JOIN_PLAN_TABLES,
@@ -99,20 +108,6 @@ _PAYLOAD_WEIGHT_PRECISION = 4
 # окончания без морфологического словаря (AGENTS.md: KISS).
 _GLOSSARY_SOURCE_REF_PREFIX = "glossary:"
 _GLOSSARY_TERM_STEM_CHARS = 5
-# S99041 EXP6: сущность вопроса → обязательная таблица пути. Демо-схема хранит
-# имена таблиц по-английски, а вопросы — по-русски; словарь основ для демо-таблиц
-# (KISS: без морфологического словаря и LLM-вызова). Таблица вне прав
-# пользователя игнорируется — deny-by-default на границе.
-_QUESTION_ENTITY_ALIASES: dict[str, tuple[str, ...]] = {
-    "customers": ("клиент", "покупател"),
-    "campaigns": ("кампани",),
-    "products": ("товар", "продукт"),
-    "orders": ("заказ",),
-    "order_items": ("позици",),
-    "employees": ("сотрудник",),
-    "bonuses": ("преми", "бонус"),
-}
-
 # Роль попытки 1 — матрица ADR-007 §4: план_joins = дешёвая модель (ранжирование
 # готовых кандидатов — классификационная задача, ошибка дёшево исправима ретраем)
 _RANKING_ROLE_START: Role = "cheap"
@@ -206,6 +201,10 @@ class PlanJoinsResult(BaseModel):
     error: str | None = None
     candidate_tables: list[str] = Field(default_factory=list)
     hit_edge_ids: list[str] = Field(default_factory=list)
+    # S99042: диагностика EntityResolver — что добавили, была ли неоднозначность/сбой
+    entity_tables: list[str] = Field(default_factory=list)
+    entity_ambiguous: bool = False
+    entity_error: str | None = None
     # Учёт прогона для state.budget_used (гвард капов ≤ 10 — routing.llm_guard;
     # S10/ruling R6 ARCH-GATE: честный расход при подключении узла к FSM —
     # прецедент ClarifyResult.llm_calls)
@@ -251,6 +250,8 @@ class PlanJoinsService:
         graph_store: SchemaGraphStore,
         edge_proposals: EdgeProposalStore,
         budget_remaining_roubles: Callable[[], float] | None = None,
+        entity_resolver: EntityResolver | None = None,
+        table_metadata: Callable[[], Mapping[str, TableMetadata]] | None = None,
     ) -> None:
         # budget_remaining_roubles — шов бюджета (ruling Q7 ARCH-GATE S09):
         # composition подключает к резидентному аккумулятору адаптера
@@ -261,6 +262,8 @@ class PlanJoinsService:
         self._graph_store = graph_store
         self._edge_proposals = edge_proposals
         self._budget_remaining_roubles = budget_remaining_roubles
+        self._entity_resolver = entity_resolver
+        self._table_metadata = table_metadata
 
     def plan(
         self,
@@ -299,12 +302,17 @@ class PlanJoinsService:
         candidate_tables = self._candidate_tables(
             documents, allowed, glossary_refs=matched_glossary_refs
         )
-        # Сущность вопроса обязательна, только если retrieval её нашёл: пустой
-        # контекст остаётся честным уточнением, а не одно-табличным планом.
-        entity_tables = self._question_entity_tables(question, allowed) & frozenset(
-            candidate_tables
+        # S99042: сущности вопроса из каталога agent_data_sources. Резолвер
+        # вызывается только при непустом retrieval (пустой контекст остаётся
+        # честным уточнением); шум из поиска не исключается (D-026/D-040).
+        resolution, entity_error = self._resolve_entities(
+            question, allowed=allowed, candidate_tables=candidate_tables
         )
-        required_tables = required_tables | entity_tables
+        entity_tables = list(resolution.tables)
+        entity_ambiguous = resolution.ambiguous
+        if entity_tables:
+            candidate_tables = self._merge_entity_tables(candidate_tables, entity_tables)
+            required_tables = required_tables | frozenset(entity_tables)
         hit_edge_ids = self._hit_edge_ids(documents)
         if len(candidate_tables) < 2:
             # Одиночная таблица — валидный одно-табличный план без JOIN (S99041);
@@ -330,6 +338,9 @@ class PlanJoinsService:
                     graph_version=graph_version,
                     candidate_tables=candidate_tables,
                     hit_edge_ids=hit_edge_ids,
+                    entity_tables=entity_tables,
+                    entity_ambiguous=entity_ambiguous,
+                    entity_error=entity_error,
                 )
             return PlanJoinsResult(
                 outcome=PlanOutcome.CLARIFY,
@@ -339,6 +350,9 @@ class PlanJoinsService:
                 ),
                 candidate_tables=candidate_tables,
                 hit_edge_ids=hit_edge_ids,
+                entity_tables=entity_tables,
+                entity_ambiguous=entity_ambiguous,
+                entity_error=entity_error,
             )
 
         # --- Нога 2: граф (кандидаты путей строит код; сбой снапшота → fail
@@ -376,6 +390,9 @@ class PlanJoinsService:
                 disconnected_pairs,
                 ctx=ctx,
                 graph_version=graph_version,
+                entity_tables=entity_tables,
+                entity_ambiguous=entity_ambiguous,
+                entity_error=entity_error,
             )
 
         # --- Семантика рёбер: fail-closed на дрейф граф↔реестр (S07) ---
@@ -477,6 +494,9 @@ class PlanJoinsService:
                     candidate_tables=candidate_tables,
                     hit_edge_ids=hit_edge_ids,
                     llm_calls=llm_calls,
+                    entity_tables=entity_tables,
+                    entity_ambiguous=entity_ambiguous,
+                    entity_error=entity_error,
                 )
             winner = rank_options[ranking.ranking[0]]
 
@@ -503,19 +523,50 @@ class PlanJoinsService:
             candidate_tables=candidate_tables,
             hit_edge_ids=hit_edge_ids,
             llm_calls=llm_calls,
+            entity_tables=entity_tables,
+            entity_ambiguous=entity_ambiguous,
+            entity_error=entity_error,
         )
 
     # --- Ноги узла ---
 
-    @staticmethod
-    def _question_entity_tables(question: str, allowed: set[str]) -> frozenset[str]:
-        """S99041 EXP6: таблицы сущностей, явно упомянутых в вопросе."""
-        folded = question.casefold()
-        return frozenset(
-            table
-            for table, stems in _QUESTION_ENTITY_ALIASES.items()
-            if table in allowed and any(stem in folded for stem in stems)
+    def _resolve_entities(
+        self,
+        question: str,
+        *,
+        allowed: set[str],
+        candidate_tables: Sequence[str],
+    ) -> tuple[EntityResolution, str | None]:
+        """S99042: резолв сущностей с деградацией при сбое метаданных (R2)."""
+        empty = EntityResolution(tables=(), matched_terms=())
+        if not candidate_tables or self._entity_resolver is None or self._table_metadata is None:
+            return empty, None
+        try:
+            metadata = self._table_metadata()
+        except RightsUnavailableError as exc:
+            return empty, f"table_metadata недоступны: {exc}"
+        return (
+            self._entity_resolver.resolve(
+                question,
+                allowed_tables=frozenset(allowed),
+                metadata=metadata,
+            ),
+            None,
         )
+
+    @staticmethod
+    def _merge_entity_tables(
+        candidate_tables: Sequence[str], entity_tables: Sequence[str]
+    ) -> list[str]:
+        """R1: resolved-таблица всегда кандидат; при полном капе вытесняет хвост."""
+        merged = list(candidate_tables)
+        for table in entity_tables:
+            if table in merged:
+                continue
+            if len(merged) >= _MAX_CANDIDATE_TABLES:
+                merged.pop()
+            merged.append(table)
+        return merged
 
     @staticmethod
     def _glossary_requirements(
@@ -527,7 +578,7 @@ class PlanJoinsService:
         Термин ищется по первому слову (основы 5 букв) в вопросе — так «выручка»
         в «Топ-5 товаров по выручке» требует путь с orders (фильтр статуса).
         """
-        question_folded = question.casefold()
+        question_folded = normalize_matching_text(question)
         matched_refs: set[str] = set()
         required: set[str] = set()
         for doc in documents:
@@ -535,7 +586,9 @@ class PlanJoinsService:
                 continue
             if not doc.source_ref.startswith(_GLOSSARY_SOURCE_REF_PREFIX):
                 continue
-            term = doc.source_ref[len(_GLOSSARY_SOURCE_REF_PREFIX) :].strip().casefold()
+            term = normalize_matching_text(
+                doc.source_ref[len(_GLOSSARY_SOURCE_REF_PREFIX) :].strip()
+            )
             words = term.split()
             if not words:
                 continue
@@ -771,6 +824,9 @@ class PlanJoinsService:
         *,
         ctx: RunContext,
         graph_version: int,
+        entity_tables: list[str] | None = None,
+        entity_ambiguous: bool = False,
+        entity_error: str | None = None,
     ) -> PlanJoinsResult:
         """Чистое «нет активного пути» → degrade + заявка владельцу (Task 4, BL-003 п.2).
 
@@ -819,6 +875,9 @@ class PlanJoinsService:
             error=detail,
             clarifying_question=question_text,
             candidate_tables=candidate_tables,
+            entity_tables=list(entity_tables or []),
+            entity_ambiguous=entity_ambiguous,
+            entity_error=entity_error,
         )
 
     @staticmethod

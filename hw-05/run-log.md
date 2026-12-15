@@ -234,6 +234,30 @@ ORDER BY orders.order_date, orders.order_id LIMIT 1000
 уже включил её в кандидаты. Переносимый источник сущностей из clarify/DDL —
 отдельная задача (вне текущего ДЗ).
 
+## 5а. q6 после S99042: EntityResolver и план из 4 таблиц
+
+Снимок после S99042 (ветка `harness/entity-resolver`, миграция 0011 + метаданные
+каталога `agent_data_sources`). Шум в top-8 не исключается (D-026/D-040):
+`search` вызывается без `doc_kinds`, а `_candidate_tables` по-прежнему не
+считает шумовые документы знанием. `EntityResolver` сопоставляет явные
+сущности вопроса («товары», «клиенты») с `aliases` каталога и добавляет
+`customers`/`products` в кандидаты; граф достраивает путь.
+
+```text
+plan_joins.verdict: {"outcome": "plan", "graph_version": 247,
+  "candidate_tables": ["orders", "customers", "products"], "hit_edge_ids": [],
+  "entity_tables": ["customers", "products"], "entity_ambiguous": false, "entity_error": null}
+generate_sql.verdict: {"outcome": "sql", "llm_calls": 1, "escalated": false, "degradations": 0, "tables": 4}
+validate_sql.verdict: {"outcome": "ok", "issues_count": 0, "enforced_limit": 1000}
+interpret.verdict: {"outcome": "answer", "incomplete": false, "llm_calls": 1, "row_count": 30, "cost_rub": 0.156936}
+```
+
+SQL — соединение `customers → orders → order_items → products` с фильтром
+`country = 'RU'` и 2026 год; ответ перечисляет 30 товаров с
+`SUM(order_items.quantity)` (799 единиц, усечения нет). Старый снимок q6 из
+§5 сохранён как история предыдущего состояния retrieval; мини-eval q6 также
+прошёл (`done`).
+
 ## 6. Clarify: пауза, резюме и ответ в план (D-044)
 
 Пауза (`q5`): вопрос про премии → `interrupt()` → сессия в Valkey
@@ -447,5 +471,5 @@ uv run pytest src/tests/unit/test_mini_eval.py -q           # парсер/ск�
 
 Живые прогоны выше дополняют юнит-уровень: тесты проверяют рёбра по флагам,
 прогоны — что флаги реально выставляются моделью и граф доходит до терминала.
-Полный контур — `make check`: на этом дереве **1086 тестов зелёные** (S99041 +
+Полный контур — `make check`: на этом дереве **1104 теста зелёные** (S99042 +
 mini-eval), плюс self-tests ритуальных скриптов (29 passed).

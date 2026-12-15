@@ -1,6 +1,6 @@
 # S99042 — EntityResolver: сущности вопроса из agent_data_sources
 
-Этап: качество планирования HW-05 (q6) | Владелец: агент | Зависимости: S99040 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: качество планирования HW-05 (q6) | Владелец: агент | Зависимости: S99040, S99041 | Оценка: 1.5 | Статус: ◐ в работе
 Фичи: — (сессия без фичи, states не меняются)
 Роль по фиче: — (сессия без фичи, states не меняются)
 
@@ -53,12 +53,43 @@
    `ё→е`), например `товар` покрывает «товары»; демо-значения задаются seed-ом
    миграции, а не словарём в коде.
 
+### Rulings ARCH-GATE (до первого код-коммита)
+
+- **R1 (кап кандидатов):** resolved-таблица всегда попадает в
+  `candidate_tables`; при полном капе она вытесняет последний
+  retrieval-кандидат. Инвариант `required_tables ⊆ candidate_tables`;
+  юнит-тест «кап полон».
+- **R2 (сбой метаданных):** `RightsUnavailableError` от `table_metadata()` —
+  не отказ всего `plan_joins`, а деградация: резолвер пропускается,
+  диагностика пишется в трейс (`entity_resolution_error`), план строится по
+  retrieval-кандидатам. Пустая карта метаданных = нет подсказок.
+- **R3 (зависимость и база):** S99041 указан в зависимостях S99042; база
+  ветки включает 25a216a (откат noise-фильтра), EXP6
+  `_QUESTION_ENTITY_ALIASES` в S99042 считается superseded.
+- **R4 (документы одним коммитом):** обновить ER (v1.12: новые поля
+  каталога), ADR-011 §5 (каталог + `display_name`/`description`/`aliases`,
+  потребитель — EntityResolver), `docs/diagrams/c4-l3-agent.md`,
+  `docs/ARCHITECTURE.md`, `docs/observability.md` (+`entity_tables`,
+  `ambiguous`), `docs/quality-document.md`, запись в `DECISIONS.md`.
+  Новый ADR не нужен: новой границы/зависимости/хранилища нет.
+- **R5 (шум):** скип `DocKind.NOISE` в `_candidate_tables` остаётся; не
+  фильтруется только вызов `vector_store.search` (без `doc_kinds`).
+  Регрессия q6 проверяет оба факта.
+- **R6 (порядок резолва):** сначала ACL (`allowed_tables`), затем
+  неоднозначность среди разрешённых таблиц. Seed-guard тест: основы алиасов
+  не дублируются между таблицами. Общий хелпер нормализации
+  (casefold, `ё→е`, снятие U+0301) — один для резолвера и глоссария.
+- **R7 (wiring):** `EntityResolver` в прод-сборке не `None`: wiring-тест
+  проверяет продуктивную сборку контейнера, не только фейк. Тест адаптера
+  `PgPermissionStore.table_metadata()` обязателен; корректные пути тестов —
+  `test_resolve_access_node.py`, `test_pg_permission_store.py`.
+
 ## Предусловия
 
-- [ ] S99040 закрыта: `test -f solution/sessions/archive/S99040_session.md` → exit 0
-- [ ] `make check` зелёный на старте (ориентир: 1088 passed)
-- [ ] Фичи-зависимости отсутствуют (сессия без фичи); активных фич в WIP нет
-- [ ] Сессия СТАРТУЕТ: статус в шапке → «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ или обоснованный N/A) — старт-гейт `scripts/guard-subagents.sh --phase start` проверяет только ◐
+- [x] S99040 закрыта: `test -f solution/sessions/archive/S99040_session.md` → exit 0
+- [x] `make check` зелёный на старте (1088 passed)
+- [x] Фичи-зависимости отсутствуют (сессия без фичи); активных фич в WIP нет
+- [x] Сессия СТАРТУЕТ: статус в шапке → «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ или обоснованный N/A) — старт-гейт `scripts/guard-subagents.sh --phase start` проверяет только ◐
 
 ## Задачи
 
@@ -278,7 +309,7 @@ RUN_SLUGS=q6_four_table_try uv run --env-file .env python .harness/v4-run/run_pr
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [ ] не заполнено — сессия не начата; при старте: canon-check architect по плану (миграция agent_data_sources + порт/резолвер + plan_joins)
+- ARCH-GATE: ✅ canon-check architect (2026-12-15, retry) — вердикт needs-decision → rulings R1–R7 зафиксированы выше до кода; нарушений канона нет (границы слоёв, табличный GRANT agent_planner, D-026/D-040 соблюдены)
 - REVIEW-GATE: [ ] не заполнено — сессия не начата
 
 ## Отчёт по сессии (заполняется по факту)

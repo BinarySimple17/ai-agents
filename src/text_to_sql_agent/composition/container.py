@@ -23,6 +23,7 @@ from text_to_sql_agent.application.services.degrade_node import make_degrade_nod
 from text_to_sql_agent.application.services.degrade_service import DegradeService
 from text_to_sql_agent.application.services.diagnose_error_node import make_diagnose_error_node
 from text_to_sql_agent.application.services.diagnose_error_service import DiagnoseService
+from text_to_sql_agent.application.services.entity_resolver import EntityResolver
 from text_to_sql_agent.application.services.execute_sql_node import make_execute_sql_node
 from text_to_sql_agent.application.services.generate_sql_node import make_generate_sql_node
 from text_to_sql_agent.application.services.generate_sql_service import GenerateSqlService
@@ -173,9 +174,15 @@ def build_container(
     # (миграция 0009, ruling Q1 ARCH-GATE S09); append-only через отсутствие
     # UPDATE/DELETE/SELECT-грантов.
     edge_proposal_store = PgEdgeProposalStore(settings.agent_planner_dsn)
+    # Права и identity (S05/feat-005): чтение настроек — agent_planner (гранты
+    # SELECT 0002:80-83, ruling R1 ARCH-GATE S05); инъекция фейка — юнит-тесты
+    # wiring (прецедент rrf_alpha_dense). Identity — DevTokenAuth из Settings
+    # (ruling R4: verify в точке входа, сырой user_id не проходит).
+    permission_store = permission_store or PgPermissionStore(settings.agent_planner_dsn)
     # Узел plan_joins (S09 сервис, подключение к FSM — S10/feat-010): retrieval +
     # граф + ранжирование. Шов бюджета (ruling Q7 S09) переведён на порт
     # BudgetGuard (S15/BL-015): тот же Callable, источник — снапшот прогона.
+    # S99042: EntityResolver получает метаданные каталога через тот же порт прав.
     if plan_joins_service is None:
         plan_joins_service = PlanJoinsService(
             llm=llm,
@@ -183,6 +190,8 @@ def build_container(
             graph_store=graph_store,
             edge_proposals=edge_proposal_store,
             budget_remaining_roubles=budget_guard.remaining_rub,
+            entity_resolver=EntityResolver(),
+            table_metadata=permission_store.table_metadata,
         )
     # Узел generate_sql (S10/feat-010): наполнение скелета deepseek/mid; ретраи
     # M1 с эскалацией mid→strong при остатке с резервом (ruling R7 ARCH-GATE —
@@ -197,11 +206,6 @@ def build_container(
             budget_remaining_roubles=budget_guard.remaining_rub,
             reranker=reranker,
         )
-    # Права и identity (S05/feat-005): чтение настроек — agent_planner (гранты
-    # SELECT 0002:80-83, ruling R1 ARCH-GATE S05); инъекция фейка — юнит-тесты
-    # wiring (прецедент rrf_alpha_dense). Identity — DevTokenAuth из Settings
-    # (ruling R4: verify в точке входа, сырой user_id не проходит).
-    permission_store = permission_store or PgPermissionStore(settings.agent_planner_dsn)
     resolve_access_service = ResolveAccessService(permission_store)
     auth_provider: AuthProvider = DevTokenAuth(settings.dev_token_map)
     # Рубеж безопасности (S11/feat-011): валидация детерминированная (БЕЗ LLM);

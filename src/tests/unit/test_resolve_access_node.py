@@ -58,6 +58,9 @@ class _FakeStore:
         self.versions_calls += 1
         return dict(self.versions)
 
+    def table_metadata(self):
+        return {}
+
     def fetch_rights(self, user_id: str) -> UserRights:
         self.fetch_calls += 1
         if self.broken:
