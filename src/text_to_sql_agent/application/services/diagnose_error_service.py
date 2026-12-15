@@ -51,6 +51,8 @@ from text_to_sql_agent.application.services.m1_policy import (
     ESCALATION_RESERVE_ROUBLES,
     MAX_ATTEMPTS,
     ROLE_UP,
+    clamp_visit_limit,
+    visit_limit_note,
 )
 from text_to_sql_agent.domain.sql_validation import has_star_grant
 
@@ -421,7 +423,7 @@ class DiagnoseResult(BaseModel):
 
     ``verdict is None`` — шлюз недоступен/невалидные выходы M1 исчерпаны: узел
     НЕ назначает ретрай (деградация — валидный исход, S00-8), деталь — S9-трейс.
-    ``llm_calls`` — учёт прогона для state.budget_used (гвард капов ≤ 8 —
+    ``llm_calls`` — учёт прогона для state.budget_used (гвард капов ≤ 10 —
     routing.llm_guard; единый источник расхода, как в generate_sql_service).
     """
 
@@ -504,6 +506,7 @@ class DiagnoseService:
         error_detail: str | None = None,
         plan_tables: frozenset[str] | None = None,
         permissions: Mapping[str, Sequence[str]] | None = None,
+        max_llm_calls: int = MAX_ATTEMPTS,
     ) -> DiagnoseResult:
         """Разобрать сбой: futile/semantics — без LLM, иначе cheap-LLM с ретраями M1.
 
@@ -518,6 +521,8 @@ class DiagnoseService:
         ``permissions`` — права пользователя (гранты таблицы → колонки, ревью
         S33 I-1: раздел «доступные колонки» строится только из грантов —
         ловушка 1, колонки вне гранта во внешний LLM не отдаются).
+        ``max_llm_calls`` — потолок LLM-вызовов этого визита (остаток глобального
+        капа, D-053); futile-классы его не расходуют.
         """
         mapped = _DETERMINISTIC_MAP.get(error_class)
         if mapped in _FUTILE_CLASSES:
@@ -553,7 +558,8 @@ class DiagnoseService:
         role: Role = _DIAG_ROLE_START
         error_text: str | None = error_message
         calls = 0
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        call_limit = clamp_visit_limit(max_llm_calls)
+        for attempt in range(1, call_limit + 1):
             if attempt == ESCALATION_ATTEMPT and role != ROLE_UP[role]:
                 if (
                     self._budget_remaining_roubles is not None
@@ -600,8 +606,13 @@ class DiagnoseService:
                 ),
                 llm_calls=calls,
             )
+        # Срез остатком капа называем явно (D-053): «N из 3» — факт лимита визита
         return DiagnoseResult(
-            error=f"разбор не удался (M1): последняя ошибка: {error_text}",
+            error=(
+                "разбор не удался: исчерпан лимит вызовов визита "
+                f"(M1, {call_limit} из {MAX_ATTEMPTS}{visit_limit_note(call_limit)}): "
+                f"последняя ошибка: {error_text}"
+            ),
             llm_calls=calls,
         )
 

@@ -13,9 +13,11 @@ from pydantic import SecretStr
 from tests.unit.fakes import FakeExecutor
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
 from text_to_sql_agent.application.ports.permission_store import UserRights
+from text_to_sql_agent.application.ports.reranker import Reranker
 from text_to_sql_agent.application.ports.vector_store import DocKind, KnowledgeDocument
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.config.settings import Settings
+from text_to_sql_agent.infrastructure.rerank.noop import NoopReranker
 
 _DOC = KnowledgeDocument(doc_kind=DocKind.DDL, content="x", model_version="m", source_ref="s")
 _VEC = [0.01] * 1024
@@ -58,6 +60,15 @@ def _settings(tmp_path) -> Settings:
     )
 
 
+def test_build_container_wires_noop_reranker(tmp_path) -> None:
+    # D-026 доп. 6: заглушка реранкера собирается в composition и доходит до сервиса
+    # генерации; поведение — no-op, порт реализован структурно (runtime_checkable)
+    container = build_container(_settings(tmp_path))
+    assert isinstance(container.reranker, NoopReranker)
+    assert isinstance(container.reranker, Reranker)
+    assert container.generate_sql_service._reranker is container.reranker  # noqa: SLF001
+
+
 def test_default_container_cannot_write_knowledge(tmp_path) -> None:
     # Runtime-контур (CLI/FSM) не держит сервисный DSN записи в память знаний
     container = build_container(_settings(tmp_path), checkpointer=_mem_ckpt())
@@ -82,6 +93,11 @@ def test_plan_joins_budget_shlew_wired_to_adapter(tmp_path) -> None:
     assert type(container.plan_joins_service).__name__ == "PlanJoinsService"
     assert container.plan_joins_service._budget_remaining_roubles is not None  # noqa: SLF001
     assert container.plan_joins_service._budget_remaining_roubles() == pytest.approx(2.0)  # noqa: SLF001
+    # S99042/R7: прод-сборка не выключает резолвер сущностей и источник метаданных
+    from text_to_sql_agent.application.services.entity_resolver import EntityResolver
+
+    assert isinstance(container.plan_joins_service._entity_resolver, EntityResolver)  # noqa: SLF001
+    assert container.plan_joins_service._table_metadata is not None  # noqa: SLF001
     assert container.edge_proposal_store is not None  # очередь заявок собрана (миграция 0009)
 
 
@@ -155,6 +171,9 @@ class _FakePermissionStore:
             for table in tables
         }
 
+    def table_metadata(self):
+        return {}
+
 
 def test_fsm_runner_wired_from_settings(tmp_path) -> None:
     # S04/feat-004: FSM-каркас собирается в composition, раннер соответствует
@@ -169,7 +188,7 @@ def test_fsm_runner_wired_from_settings(tmp_path) -> None:
 
 
 def test_fsm_runner_honors_caps_and_completes(tmp_path) -> None:
-    # Гвард глобальных капов — из Settings (≤ 8 вызовов / ≤ 2 ₽), не моделью:
+    # Гвард глобальных капов — из Settings (≤ 10 вызовов / ≤ 2 ₽), не моделью:
     # исчерпанный счётчик вызовов → budget_stop ДО первого LLM-узла.
     # user_id обязателен (S05): узел resolve_access fail-closed на пустой
     # identity → rejected сработал бы раньше гварда (решение ребра первично).
@@ -191,12 +210,20 @@ def test_fsm_runner_honors_caps_and_completes(tmp_path) -> None:
     from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
 
     class _ScriptedClarify:
-        def clarify(self, question: str, *, ctx: object, permissions: object) -> ClarifyResult:
+        def clarify(
+            self, question: str, *, ctx: object, permissions: object, **_kwargs: object
+        ) -> ClarifyResult:
             return ClarifyResult(outcome=ClarifyOutcome.UNAMBIGUOUS)
 
     class _ScriptedPlanJoins:
         def plan(
-            self, question: str, *, ctx: object, permissions: object, retry_context: object = None
+            self,
+            question: str,
+            *,
+            ctx: object,
+            permissions: object,
+            retry_context: object = None,
+            **_kwargs: object,
         ) -> PlanJoinsResult:
             return PlanJoinsResult(
                 outcome=PlanOutcome.PLAN,
@@ -326,11 +353,11 @@ def test_full_happy_path_yields_final_answer(tmp_path) -> None:
     from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
 
     class _Clarify:
-        def clarify(self, question, *, ctx, permissions):
+        def clarify(self, question, *, ctx, permissions, **_kwargs):
             return ClarifyResult(outcome=ClarifyOutcome.UNAMBIGUOUS)
 
     class _PlanJoins:
-        def plan(self, question, *, ctx, permissions, retry_context=None):
+        def plan(self, question, *, ctx, permissions, retry_context=None, **_kwargs):
             return PlanJoinsResult(
                 outcome=PlanOutcome.PLAN,
                 plan=JoinPlan(
@@ -406,11 +433,11 @@ def test_acl_denied_ends_in_degrade_with_final_answer(tmp_path) -> None:
     from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
 
     class _Clarify:
-        def clarify(self, question, *, ctx, permissions):
+        def clarify(self, question, *, ctx, permissions, **_kwargs):
             return ClarifyResult(outcome=ClarifyOutcome.UNAMBIGUOUS)
 
     class _PlanJoins:
-        def plan(self, question, *, ctx, permissions, retry_context=None):
+        def plan(self, question, *, ctx, permissions, retry_context=None, **_kwargs):
             return PlanJoinsResult(
                 outcome=PlanOutcome.PLAN,
                 plan=JoinPlan(
@@ -488,3 +515,41 @@ def test_jwt_provider_without_public_key_is_a_build_error(tmp_path) -> None:
     )
     with pytest.raises(ValueError, match="AUTH_JWT_PUBLIC_KEY_PATH"):
         _build_auth_provider(settings)
+
+
+def test_fsm_llm_cap_wired_into_multi_call_nodes(tmp_path, monkeypatch) -> None:
+    # D-050/D-053: composition передаёт fsm_max_llm_calls во все узлы с несколькими
+    # вызовами на визит. Без этой проверки тесты узлов остаются зелёными, даже если
+    # проводка llm_cap потеряна, — и перерасход капа возвращается молча.
+    from text_to_sql_agent.composition import container as container_module
+
+    captured: dict[str, int | None] = {}
+    factories = {
+        "generate": container_module.make_generate_sql_node,
+        "interpret": container_module.make_interpret_result_node,
+        "clarify": container_module.make_clarify_node,
+        "plan_joins": container_module.make_plan_joins_node,
+        "diagnose": container_module.make_diagnose_error_node,
+    }
+
+    def spy(name: str):
+        real = factories[name]
+
+        def wrapper(*args, **kwargs):
+            captured[name] = kwargs.get("llm_cap")
+            return real(*args, **kwargs)
+
+        return wrapper
+
+    for name, factory in factories.items():
+        monkeypatch.setattr(container_module, factory.__name__, spy(name))
+
+    settings = _settings(tmp_path).model_copy(update={"fsm_max_llm_calls": 7})
+    build_container(settings, checkpointer=_mem_ckpt())
+    assert captured == {
+        "generate": 7,
+        "interpret": 7,
+        "clarify": 7,
+        "plan_joins": 7,
+        "diagnose": 7,
+    }

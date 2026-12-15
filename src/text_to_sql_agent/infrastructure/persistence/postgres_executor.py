@@ -67,7 +67,8 @@ from text_to_sql_agent.application.ports.sql_executor import (
 )
 from text_to_sql_agent.domain.entities import RunContext
 
-_DB_ERROR_MESSAGE_MAX_CHARS = 300  # Observation диагностики — не простыня psycopg-хинтов
+_DB_ERROR_MESSAGE_MAX_CHARS = 1200  # 300 резало LINE-контекст запроса и подсказку БД
+# (q10 EXP6a: обрыв на «WHERE (SUM(CASE W…» — diagnose не видел хвост ошибки)
 
 
 def _classify(exc: psycopg.Error) -> SQLFailureClass:

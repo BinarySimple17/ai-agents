@@ -185,7 +185,7 @@ graph TB
   `composition` (DI-сборка) над двумя НЕЗАВИСИМЫМИ ногами — `orchestration` (только рёбра
   графа LangGraph) и `infrastructure` (адаптеры: провайдер LLM, pgvector, neo4j, sqlglot,
   Valkey, DevToken/JWT; единственный вместе с composition читает `config`) — обе внутрь:
-  `application` (сервисы узлов + порты `LLMProvider`, `VectorStore`, `SchemaGraphStore`,
+  `application` (сервисы узлов + порты `LLMProvider`, `VectorStore`, `Reranker`, `SchemaGraphStore`,
   `SQLExecutor`, `SemanticCache` (целевой, S16 — порт не создан), `AuthProvider`, `PermissionStore`, `EdgeProposalStore`,
   `Tracer`, `BudgetGuard`, `GraphRunner`, `InterruptGate`, `CatalogRevision`)
   → `domain` (AgentState, JoinPlan, JoinEdge, QueryPlan, QueryStep, ResultCompact).

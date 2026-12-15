@@ -3,7 +3,7 @@
 «Код строит джойны, модель пишет остальное» (hw-01 §2.1): скелет — НЕИЗМЕНЯЕМЫЙ
 текст FROM/JOIN/ON + обязательные предикаты из рёбер JoinPlan; модель наполняет
 только SELECT-список/WHERE/GROUP BY/ORDER BY (ruling R1 ARCH-GATE S10 — тул с
-4 полями, финальный SQL собирает ``assemble_sql``). «Галлюцинация связи исчезает
+5 полями (с having), финальный SQL собирает ``assemble_sql``). «Галлюцинация связи исчезает
 как класс» (ADR-007 §4.2): модель физически не пишет джойны.
 
 Текст модели — НЕ доверенный (AGENTS.md): лексический барьер ``validate_fill_text``
@@ -44,7 +44,7 @@ class Skeleton(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    tables: tuple[str, ...] = Field(min_length=2)  # порядок FROM/JOIN (первая — FROM)
+    tables: tuple[str, ...] = Field(min_length=1)  # порядок FROM/JOIN (первая — FROM)
     from_table: str = Field(min_length=1)
     join_sections: tuple[str, ...]
     mandatory_predicates: tuple[str, ...] = Field(default_factory=())
@@ -64,6 +64,18 @@ def build_skeleton(plan: JoinPlan) -> Skeleton:
     без квалификации (``"mandt"``) — SAP-ключ, на ОБЕ таблицы ребра
     (ADR-006 §4.7: MANDT/языковой ключ фильтруют каждую сторону).
     """
+    if not plan.edges:
+        if len(plan.tables) != 1:
+            raise ValueError(
+                f"план из {len(plan.tables)} таблиц без рёбер — скелет не может быть построен"
+            )
+        return Skeleton(
+            tables=(plan.tables[0],),
+            from_table=plan.tables[0],
+            join_sections=(),
+            mandatory_predicates=(),
+            skeleton_hash=skeleton_digest((), ()),
+        )
     if plan.edges[0].from_table != plan.tables[0]:
         raise ValueError(
             f"первая таблица плана {plan.tables[0]} не совпадает с началом первого "
@@ -147,11 +159,13 @@ def assemble_sql(
     select_list: str,
     where: str | None = None,
     group_by: str | None = None,
+    having: str | None = None,
     order_by: str | None = None,
 ) -> str:
-    """Финальный SELECT: скелет кода + наполнение модели (ruling R1 ARCH-GATE S10).
+    """Финальный SELECT: скелет кода + наполнение модели (ruling R1 ARCH-GATE S10,
+    расширено S99041: поле having для фильтра по агрегату).
 
-    Модельные поля — только 4 (select_list/where/group_by/order_by); JOIN-секции
+    Модельные поля — 5 (select_list/where/group_by/having/order_by); JOIN-секции
     и обязательные предикаты входят из скелета дословно. Пользовательский WHERE
     берётся в скобки (модель может вернуть OR — не должен разорвать обязательные
     предикаты). LIMIT к внешнему запросу добавляет validate_sql (S11) — здесь
@@ -162,6 +176,7 @@ def assemble_sql(
         "select_list": select_list,
         "where": where or "",
         "group_by": group_by or "",
+        "having": having or "",
         "order_by": order_by or "",
     }
     for field, text in fields.items():
@@ -177,6 +192,9 @@ def assemble_sql(
     group = (group_by or "").strip()
     if group:
         lines.append(f"GROUP BY {group}")
+    having_clause = (having or "").strip()
+    if having_clause:
+        lines.append(f"HAVING {having_clause}")
     order = (order_by or "").strip()
     if order:
         lines.append(f"ORDER BY {order}")

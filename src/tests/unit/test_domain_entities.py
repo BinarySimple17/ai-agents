@@ -22,6 +22,7 @@ CONTRACT_1_FIELDS = {
     "rewritten_question",
     "assumptions",  # list[Assumption] — VO с провенансом (R5 ARCH-GATE S08)
     "clarify_question",  # вопрос пользователю — interrupt-механика (R1/R2 S08)
+    "clarify_rounds",  # завершённые раунды уточнения — гвард D-049
     "permissions",
     "graph_version",
     "join_plan",

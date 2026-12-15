@@ -1,8 +1,11 @@
 """Порт `VectorStore` — контракт векторной памяти знаний (S00 стык; ADR-003 §4).
 
 Поиск — **гибридный** (S26, feat-021; канон D-026 с дополнениями, BL-007):
-(A) dense — pgvector cosine; (B) ключевая нога — PostgreSQL FTS (ts_rank по
-generated-колонке content_tsv) по тексту запроса. Слияние — взвешенный RRF
+(A) dense — pgvector cosine; (B) нога идентификаторов — PostgreSQL FTS
+(ts_rank по generated-колонке content_tsv) по тексту запроса; обе ноги
+влияют на порядок: FTS поднимает документы по именам таблиц/колонок,
+dense отвечает за смысл. Слияние —
+взвешенный RRF
 внутри адаптера; порт абстрагирует способ поиска (сигнатура несёт оба входа:
 `query` — текст для FTS-ноги, `query_embedding` — вектор для dense; прецедент
 расширения сигнатуры — N1/S06, синк строки порта в S00 тем же коммитом).
@@ -26,6 +29,7 @@ source_ref переиндексируемых неймспейсов (префи
 DTO стыка — pydantic и живут здесь (прецедент: `sql_executor.py`).
 """
 
+from collections.abc import Collection
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
@@ -37,6 +41,16 @@ from text_to_sql_agent.domain.entities import RunContext
 # другое пространство векторов — вся таблица пересобирается; model_version в
 # документе фиксирует, каким эмбеддером он построен.
 EMBEDDING_DIM = 1024
+
+# α_dense измерительного dense-only режима (bench_retrieval): FTS-нога не
+# должна влиять на выдачу, иначе dense-базлайн завышается и сравнение теряет
+# смысл. В порту — чтобы бенч (apps) не импортировал адаптер (границы S30)
+DENSE_ONLY_ALPHA = 1.0
+
+# Префикс source_ref у DDL-документов индексатора: «ddl:{table}». Единый
+# источник для индексатора и консьюмеров (kind-fetch/ролевой контекст):
+# переименование в одном месте не теряет схему молча (прецедент RELATIONSHIP_*)
+DDL_SOURCE_REF_PREFIX = "ddl:"
 
 # Префикс source_ref у RELATIONSHIP-документов индексатора (knowledge_sources):
 # «rel:{edge_id}» — единственный маппинг «документ поиска → ребро реестра»;
@@ -107,6 +121,17 @@ class VectorStore(Protocol):
     быть короче top_k при top_k > 2×MAX_LEG_DEPTH; канонные вызовы top_k ≤ 8
     (S24). `score`: RRF-оценка для dense/FTS, `1.0` для лексического хита —
     потребители используют порядок, не шкалу.
+
+    `doc_kinds` (D-026 доп. 6) — фильтр видов в ОБЕИХ ногах до слияния: `None` —
+    текущее поведение (весь корпус), пустая коллекция — ValueError (fail-open
+    фильтра правд не бывает; канон deny-by-default). Нужен ролевой сборке
+    контекста: глоссарий/связи/примеры не должны конкурировать с шумом и DDL.
+
+    `get_by_kind` (D-026 доп. 6) — детерминированная выборка ВСЕХ доступных
+    документов вида (DDL-схема для контекста): ACL и model_version — в SQL,
+    сортировка по source_ref, без эмбеддинга и без score (это не ранжирование;
+    полнота важнее порядка). Права — тот же фильтр по referenced_tables, что у
+    search: прямой доступ к `ddl:<table>` без него был бы обходом NFR-4.
     """
 
     def upsert(self, documents: list[KnowledgeDocument], embeddings: list[list[float]]) -> int: ...
@@ -118,4 +143,12 @@ class VectorStore(Protocol):
         *,
         ctx: RunContext,
         top_k: int,
+        doc_kinds: Collection[DocKind] | None = None,
+    ) -> list[KnowledgeDocument]: ...
+
+    def get_by_kind(
+        self,
+        doc_kind: DocKind,
+        *,
+        ctx: RunContext,
     ) -> list[KnowledgeDocument]: ...

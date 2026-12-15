@@ -33,7 +33,11 @@ from text_to_sql_agent.application.ports.llm_provider import (
     LLMResponse,
     Role,
 )
-from text_to_sql_agent.application.services.m1_policy import MAX_ATTEMPTS
+from text_to_sql_agent.application.services.m1_policy import (
+    MAX_ATTEMPTS,
+    clamp_visit_limit,
+    visit_limit_note,
+)
 
 # --- Тул structured output (ADR-008 слой 2) ---
 
@@ -181,6 +185,7 @@ class InterpretService:
         truncated: bool,
         approximate: bool,
         incomplete: bool,
+        max_llm_calls: int = MAX_ATTEMPTS,
     ) -> InterpretResult:
         """Объяснить компакт: ANSWER (текст) или INCOMPLETE (честный отказ).
 
@@ -188,10 +193,13 @@ class InterpretService:
         ``usage_notes`` — замечания рёбер из state.join_plan (S10) — оба списка
         входят в промпт и в финальный payload (код склеивает — модель не
         редактирует список допущений, только объясняет).
+        ``max_llm_calls`` — потолок LLM-вызовов этого визита (остаток глобального
+        капа, D-050): интерпретатор не выходит за кап прогона.
         """
         calls = 0
         error_text: str | None = None
-        for _attempt in range(1, MAX_ATTEMPTS + 1):
+        call_limit = clamp_visit_limit(max_llm_calls)
+        for _attempt in range(1, call_limit + 1):
             try:
                 response = self._llm.complete(
                     _INTERPRET_ROLE,
@@ -237,7 +245,11 @@ class InterpretService:
             )
         return InterpretResult(
             outcome=InterpretOutcome.INCOMPLETE,
-            error=f"объяснение не удалось (M1): последняя ошибка: {error_text}",
+            error=(
+                "объяснение не удалось: исчерпан лимит вызовов визита "
+                f"(M1, {call_limit} из {MAX_ATTEMPTS}{visit_limit_note(call_limit)}): "
+                f"последняя ошибка: {error_text}"
+            ),
             llm_calls=calls,
         )
 

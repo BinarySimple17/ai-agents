@@ -92,7 +92,9 @@ class _ScriptedClarify(_EventEmitter):
     def __init__(self, outcome: ClarifyOutcome) -> None:
         self.outcome = outcome
 
-    def clarify(self, question: str, *, ctx: object, permissions: object) -> ClarifyResult:
+    def clarify(
+        self, question: str, *, ctx: object, permissions: object, **_kwargs: object
+    ) -> ClarifyResult:
         self._emit()
         if self.outcome is ClarifyOutcome.CLARIFY:
             return ClarifyResult(outcome=self.outcome, question=_CLARIFY_QUESTION)
@@ -100,7 +102,15 @@ class _ScriptedClarify(_EventEmitter):
 
 
 class _ScriptedPlanJoins(_EventEmitter):
-    def plan(self, question: str, *, ctx: object, permissions: object, retry_context=None):
+    def plan(
+        self,
+        question: str,
+        *,
+        ctx: object,
+        permissions: object,
+        retry_context=None,
+        **_kwargs: object,
+    ):
         self._emit()
         return PlanJoinsResult(
             outcome=PlanOutcome.PLAN,

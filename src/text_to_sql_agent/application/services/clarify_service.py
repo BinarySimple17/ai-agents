@@ -51,6 +51,8 @@ from text_to_sql_agent.application.services.m1_policy import (
     ESCALATION_RESERVE_ROUBLES,
     MAX_ATTEMPTS,
     ROLE_UP,
+    clamp_visit_limit,
+    visit_limit_note,
 )
 from text_to_sql_agent.domain.entities import Assumption, RunContext
 
@@ -128,7 +130,11 @@ _CLARIFY_SYSTEM_PROMPT = (
     "уточняющий вопрос пользователю в clarifying_question. Пользователь — "
     "бизнес-аналитик, схему БД он не знает: уточняй только период, показатель "
     "(метрику) и фильтры — НИКОГДА не спрашивай имена таблиц, колонок или полей. "
-    "Не выдумывай таблицы и колонки; не раскрывай внутреннее устройство базы."
+    "Если для метрики или фильтра возможны равнозначные трактовки, меняющие числовой "
+    "результат (например, применять ли фильтр статуса к числу заказов рядом с "
+    "выручкой), — это ambiguous: задай уточняющий вопрос, не фиксируй такой выбор "
+    "молчаливым допущением. Не выдумывай таблицы и колонки; не раскрывай внутреннее "
+    "устройство базы."
 )
 
 
@@ -180,7 +186,7 @@ class ClarifyVerdict(BaseModel):
 class ClarifyResult(BaseModel):
     """Результат узла clarify: вердикт + допущения (VO с провенансом — ruling R5).
 
-    ``llm_calls`` — учёт прогона для state.budget_used (гвард капов ≤ 8 —
+    ``llm_calls`` — учёт прогона для state.budget_used (гвард капов ≤ 10 —
     routing.llm_guard); ₽-аккумулятор — резидент адаптера (S03), в state —
     BudgetGuard (S15), как в каркасе S04.
     """
@@ -266,12 +272,16 @@ class ClarifyService:
         *,
         ctx: RunContext,
         permissions: dict[str, object] | None = None,
+        max_llm_calls: int = MAX_ATTEMPTS,
     ) -> ClarifyResult:
         """Классифицировать вопрос под правами пользователя (S00 контракт 3).
 
         permissions — карта прав из state (фильтр retrieval живёт в самом
         поиске, NFR-4 ACL-leak=0); ключи карты — идентификаторы мира, по ним
         валидируется текст уточнения (Q4 S60: схемные вопросы запрещены).
+
+        ``max_llm_calls`` — потолок LLM-вызовов этого визита (остаток глобального
+        капа, D-053): M1-цикл обрывается, не исчерпав кап прогона.
         """
         identifiers = world_identifiers(permissions)
         # --- Нога 1: retrieval (контекст БЗ; сбой → FAIL: классификация без
@@ -294,7 +304,8 @@ class ClarifyService:
         last_output: str | None = None
         role: Role = _CLASSIFIER_ROLE_START
         calls = 0
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        call_limit = clamp_visit_limit(max_llm_calls)
+        for attempt in range(1, call_limit + 1):
             if attempt == ESCALATION_ATTEMPT:
                 if (
                     self._budget_remaining_roubles is not None
@@ -356,8 +367,11 @@ class ClarifyService:
                 question=verdict.clarifying_question,
                 llm_calls=calls,
             )
+        # Срез остатком капа называем явно: «3 из 3» — штатный M1, меньше —
+        # визит вошёл на исходе глобального капа (D-053), а не модель «не смогла»
         return self._fail(
-            f"классификация не удалась за {MAX_ATTEMPTS} попытки (M1): "
+            f"классификация не удалась: исчерпан лимит вызовов визита "
+            f"(M1, {call_limit} из {MAX_ATTEMPTS}{visit_limit_note(call_limit)}): "
             f"последняя ошибка: {error_text}",
             llm_calls=calls,
         )

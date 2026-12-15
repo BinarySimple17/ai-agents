@@ -1,6 +1,6 @@
 # ER Diagram — модель данных
 
-- **Статус:** каноническая схема v1.14 (2026-12-04 — S56: S55/feat-032, миграция 0015 — `v_eval_runs` в аналитическом слое (не-PII подмножество `query_trace`: `trace_id`, `status`, `latency_ms`, `ttft_ms`, `cost_rub`, `truncated`), `GRANT SELECT` — только `agent_analytics`; базовая таблица гранта не получает). v1.13 (2026-12-03 — S53/feat-030, BL-047 этап 3: схема `auth` — `AUTH_USERS` (`user_id`, `password_hash`, `is_active`; владелец `auth_owner`, миграция 0014); агентным ролям грантов нет, AST-валидатор пропускает только `public` — пароли вне агента (ADR-005). v1.12 (2026-12-02 — S35: RLS на всех 7 бизнес-таблицах по списку `app.allowed_tables` + `app.user_id` (миграция 0011, политика 0004 заменена; список — проверенные права identity, не таблицы SQL); `agent_planner` на бизнес-таблицах — 0 строк default-deny RLS, `columns_catalog` через `information_schema` жив — ADR-005 §4 v1.6). v1.11 (2026-11-27 — S39/BL-050c: контракт поля `join_operator` ребра — v1: только `'='`; ≠ `'='` отклоняется fail-closed в считывателе семантики рёбер и не подлежит активации — ADR-006 §4.2; CHECK — в ближайшей миграции). (2026-11-21 — S26 feat-021: гибридная память — `agent_knowledge.content_tsv` tsvector GENERATED (to_tsvector('russian') STORED) + GIN, CHECK `doc_kind` + `'noise'` (шумовой корпус-дистрактор), миграция 0010, D-026/BL-007; replace-семантика upsert — BL-009 M3). v1.9 (2026-11-21 — S09 feat-009: runtime-запись заявок — `agent_planner` получил INSERT на `agent_edge_proposals` + USAGE на sequence (миграция 0009, ruling Q1 ARCH-GATE S09, D-030); append-only — UPDATE/DELETE/SELECT не выданы, приватность «чужих вопросов» из 0002 не задета). v1.8 (2026-11-21 — S07 feat-007: ревизия v2 демо-ребра `e_campaigns_orders` — допущение first-touch в `usage_notes`, миграция 008, data-правка реестра без смены DDL). v1.7 (2026-11-20 — S06 fix-волна ревью: `referenced_tables` — права по всем таблицам документа, миграция 006, guard индексатора; кросс-табличные доки скрыты целиком). v1.6 (2026-11-20 — S06 feat-006: +`agent_knowledge` — векторная память знаний, dense-only (D-026 доп. 2), retrieval под ролью `agent_planner` (ruling W1 ARCH-GATE S06, c4-l2 v1.8), запись — только офлайн-индексация под сервисным DSN). v1.5 (2026-11-18 — синхронизация с ревью-03 R1/S8/N3: полный DDL-контракт ребра `agent_relationships` (единственный источник для миграций — ADR-006 §4.1); +`agent_edge_proposals` (заявки владельцу); `graph_version` в трейсе; +`agent_audit` (поля S8, append-only, отдельно от трейсов); pydantic-контракты `JoinPlan`/`QueryPlan`/`ResultCompact` и состав `AgentState` (N3). v1.4 — Neo4j вместо AGE; v1.3 — +`agent_data_sources`; v1.2 — канал `agent_trace`, счётчики `settings_version`)
+- **Статус:** каноническая схема v1.15 (2026-12-15 — S99042/D-054: метаданные сущностей в `agent_data_sources` — `display_name`, `description`, `aliases text[]` (нормализованные основы, seed демо-таблиц), аддитивная миграция **0016** (после v5-цепи 0011–0015); потребитель — детерминированный `EntityResolver` в `plan_joins`, шум retrieval не исключается, D-026/D-040; новый ADR не нужен — ADR-011 §5). v1.14 (2026-12-04 — S56: S55/feat-032, миграция 0015 — `v_eval_runs` в аналитическом слое (не-PII подмножество `query_trace`: `trace_id`, `status`, `latency_ms`, `ttft_ms`, `cost_rub`, `truncated`), `GRANT SELECT` — только `agent_analytics`; базовая таблица гранта не получает). v1.13 (2026-12-03 — S53/feat-030, BL-047 этап 3: схема `auth` — `AUTH_USERS` (`user_id`, `password_hash`, `is_active`; владелец `auth_owner`, миграция 0014); агентным ролям грантов нет, AST-валидатор пропускает только `public` — пароли вне агента (ADR-005). v1.12 (2026-12-02 — S35: RLS на всех 7 бизнес-таблицах по списку `app.allowed_tables` + `app.user_id` (миграция 0011, политика 0004 заменена; список — проверенные права identity, не таблицы SQL); `agent_planner` на бизнес-таблицах — 0 строк default-deny RLS, `columns_catalog` через `information_schema` жив — ADR-005 §4 v1.6). v1.11 (2026-11-27 — S39/BL-050c: контракт поля `join_operator` ребра — v1: только `'='`; ≠ `'='` отклоняется fail-closed в считывателе семантики рёбер и не подлежит активации — ADR-006 §4.2; CHECK — в ближайшей миграции). (2026-11-21 — S26 feat-021: гибридная память — `agent_knowledge.content_tsv` tsvector GENERATED (to_tsvector('russian') STORED) + GIN, CHECK `doc_kind` + `'noise'` (шумовой корпус-дистрактор), миграция 0010, D-026/BL-007; replace-семантика upsert — BL-009 M3). v1.9 (2026-11-21 — S09 feat-009: runtime-запись заявок — `agent_planner` получил INSERT на `agent_edge_proposals` + USAGE на sequence (миграция 0009, ruling Q1 ARCH-GATE S09, D-030); append-only — UPDATE/DELETE/SELECT не выданы, приватность «чужих вопросов» из 0002 не задета). v1.8 (2026-11-21 — S07 feat-007: ревизия v2 демо-ребра `e_campaigns_orders` — допущение first-touch в `usage_notes`, миграция 008, data-правка реестра без смены DDL). v1.7 (2026-11-20 — S06 fix-волна ревью: `referenced_tables` — права по всем таблицам документа, миграция 006, guard индексатора; кросс-табличные доки скрыты целиком). v1.6 (2026-11-20 — S06 feat-006: +`agent_knowledge` — векторная память знаний, dense-only (D-026 доп. 2), retrieval под ролью `agent_planner` (ruling W1 ARCH-GATE S06, c4-l2 v1.8), запись — только офлайн-индексация под сервисным DSN). v1.5 (2026-11-18 — синхронизация с ревью-03 R1/S8/N3: полный DDL-контракт ребра `agent_relationships` (единственный источник для миграций — ADR-006 §4.1); +`agent_edge_proposals` (заявки владельцу); `graph_version` в трейсе; +`agent_audit` (поля S8, append-only, отдельно от трейсов); pydantic-контракты `JoinPlan`/`QueryPlan`/`ResultCompact` и состав `AgentState` (N3). v1.4 — Neo4j вместо AGE; v1.3 — +`agent_data_sources`; v1.2 — канал `agent_trace`, счётчики `settings_version`)
 - **Требования prd.md:** FR-2 (граф связей), FR-6 (RBAC как настройки), FR-7 (семантика связей), FR-11 (трейс + аудит)
 - **Связанные:** ADR-003 (PG — истина, граф — снапшот), ADR-004 (декомпозиция), ADR-005 (права как данные), ADR-006 (реестр — единственный SoT, DDL §4.1), ADR-009 (кэш — вне этой схемы, Valkey), ADR-011 (agent_data_sources — каталог источников)
 
@@ -113,6 +113,9 @@ erDiagram
         string table_name PK "таблица → источник (ADR-011)"
         string ds_id "'pg' | 'sap'"
         string protocol "sql | spec — форма запроса к источнику"
+        string display_name "человекочитаемое имя сущности (S99042)"
+        string description "краткое курируемое описание таблицы"
+        string[] aliases "нормализованные основы (lowercase, ё→е); seed демо-таблиц"
     }
     QUERY_TRACE {
         uuid trace_id PK
@@ -255,10 +258,15 @@ erDiagram
   `agent_planner` — INSERT-only (UPDATE/DELETE/SELECT не выданы — append-only через
   гранты, приватность «question_sample — чужие вопросы» из 0002 не задета); `hits`
   агент не инкрементит — частота = COUNT(*) строк для владельца (ruling Q1, D-030).
-- **`agent_data_sources` (v1.3):** каталог источников (ADR-011) — таблица → `ds_id` +
-  `protocol` (`sql` — PG-путь: текст + sqlglot; `spec` — QuerySpec для внешних ручек);
-источник вычисляет код, LLM о нём не знает. В v1 — 7 строк `pg/sql` (по строке на бизнес-таблицу); таблицу создаёт
-первая миграция (feat-002), SAP добавляется после ДЗ-06 без правки схемы.
+- **`agent_data_sources` (v1.3; v1.12 — метаданные сущностей, S99042):** каталог источников
+  (ADR-011) — таблица → `ds_id` + `protocol` (`sql` — PG-путь: текст + sqlglot; `spec` —
+  QuerySpec для внешних ручек), плюс `display_name text`, `description text`,
+  `aliases text[] NOT NULL DEFAULT '{}'` (нормализованные основы: lowercase, `ё→е`;
+  seed демо-таблиц миграцией 0016, основы не дублируются между таблицами). Источник
+  вычисляет код, LLM о нём не знает; `aliases` — подсказка `EntityResolver` для
+  явных сущностей вопроса (ACL поверх прав, кап 3 таблицы, неоднозначность → без
+  инъекции). В v1 — 7 строк `pg/sql` (по строке на бизнес-таблицу); таблицу создаёт
+  первая миграция (feat-002), SAP добавляется после ДЗ-06 без правки схемы.
 - **`columns` семантика:** `'*'` — все колонки; список — только перечисленные
   (`employees.salary` по умолчанию недоступен никому, кроме `hr_viewer`).
 - **`status` — полная коллекция терминалов FSM** (state-agent.md): `rejected`
@@ -284,11 +292,15 @@ erDiagram
   реальными, в промпт не попадает; `table_name NULL`, `referenced_tables` — по
   упоминаниям, ruling N2 ARCH-GATE S26 — guard прав универсален); автонаполнение
   кураторских знаний запрещено. Поиск — гибрид dense+FTS (D-026, S26/BL-007):
-  dense — HNSW по cosine; ключевая нога — `content_tsv tsvector GENERATED ALWAYS AS
+  dense — HNSW по cosine; нога идентификаторов — `content_tsv tsvector GENERATED ALWAYS AS
   (to_tsvector('russian', content)) STORED` + GIN (миграция 0010; конфиг литералом —
-  immutable; нормализация U+0301/ё→е — хелпером ДО записи); слияние — взвешенный RRF
-  α_dense=0.9 в адаптере, кап глубины ноги; фильтр `model_version` (смена эмбеддера —
-  BL-009 M3). **Фильтр прав — джойн в SQL ОБЕИХ ног по ВСЕМ таблицам документа ДО
+  immutable; нормализация U+0301/ё→е — хелпером ДО записи; запрос с латинским
+  токеном — identifier-gated OR, русский — plainto-AND); слияние — взвешенный RRF
+  α_dense=0.5 (D-026 доп. 6) в адаптере, кап глубины ноги, rescue-квоты нет;
+  kind-фильтр ролей (`doc_kinds`) применяется в ОБЕИХ ногах ДО RRF; фильтр
+  `model_version` (смена эмбеддера —
+  BL-009 M3). Карточки рёбер несут `intent_tags` и колонки джойна (V6).
+  **Фильтр прав — джойн в SQL ОБЕИХ ног по ВСЕМ таблицам документа ДО
   слияния** (`referenced_tables`, миграции 006+007 — инвариант ревью S06 Critical-1:
   кросс-табличный few-shot «orders+campaigns» скрыт от пользователя без прав на
   campaigns; ADR-005 «граница знаний = граница прав», NFR-4 ACL-leak = 0);
@@ -307,4 +319,4 @@ erDiagram
 
 ## Трассировка
 
-Ревизии: v1.12 (S35: RLS по списку прав) · v1.11 (S39/BL-050c: join_operator — контракт v1, только '=') · v1.10 (S26: гибридная память — content_tsv+GIN, CHECK doc_kind + 'noise', миграция 0010, D-026/BL-007; replace-семантика upsert — BL-009 M3) · v1.9 (S09: agent_planner — INSERT-only на agent_edge_proposals, миграция 0009, ruling Q1/D-030) · v1.8 (S07: ревизия v2 демо-ребра e_campaigns_orders — first-touch в usage_notes, миграция 008) · v1.7 (S06 fix-волна: referenced_tables — инвариант прав по всем таблицам, миграции 006+007 — content-based backfill 0007 закрывает окно апгрейда) · v1.6 (S06: agent_knowledge — векторная память, dense-only, ruling W1) · v1.5 (контракт ребра R1, agent_edge_proposals, graph_version, аудит S8, pydantic N3) · Связанные ADR: ADR-003, ADR-004, ADR-005, ADR-006, ADR-007, ADR-009, ADR-011 · Канон: hw-01/README.md §3.3, §3.5
+Ревизии: v1.15 (S99042: agent_data_sources — display_name/description/aliases, миграция 0016, EntityResolver D-054; ADR-011 §5) · v1.14 (S55: v_eval_runs, миграция 0015) · v1.13 (S53: auth/AUTH_USERS, миграция 0014) · v1.12 (S35: RLS по списку прав) · v1.11 (S39/BL-050c: join_operator — контракт v1, только '=') · v1.10 (S26: гибридная память — content_tsv+GIN, CHECK doc_kind + 'noise', миграция 0010, D-026/BL-007; replace-семантика upsert — BL-009 M3) · v1.9 (S09: agent_planner — INSERT-only на agent_edge_proposals, миграция 0009, ruling Q1/D-030) · v1.8 (S07: ревизия v2 демо-ребра e_campaigns_orders — first-touch в usage_notes, миграция 008) · v1.7 (S06 fix-волна: referenced_tables — инвариант прав по всем таблицам, миграции 006+007 — content-based backfill 0007 закрывает окно апгрейда) · v1.6 (S06: agent_knowledge — векторная память, dense-only, ruling W1) · v1.5 (контракт ребра R1, agent_edge_proposals, graph_version, аудит S8, pydantic N3) · Связанные ADR: ADR-003, ADR-004, ADR-005, ADR-006, ADR-007, ADR-009, ADR-011 · Канон: hw-01/README.md §3.3, §3.5

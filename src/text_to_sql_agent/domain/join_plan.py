@@ -67,8 +67,8 @@ class JoinPlan(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    tables: list[str] = Field(min_length=2, max_length=MAX_JOIN_PLAN_TABLES)
-    edges: list[JoinPlanEdge] = Field(min_length=1)
+    tables: list[str] = Field(min_length=1, max_length=MAX_JOIN_PLAN_TABLES)
+    edges: list[JoinPlanEdge] = Field(default_factory=list)
     graph_version: int = Field(ge=0)
     assumptions: list[str] = Field(default_factory=list)
     mandatory_predicates: dict[str, dict[str, Any]] = Field(default_factory=dict)
@@ -133,6 +133,11 @@ def validate_join_plan(
             f"план соединяет {len(plan.tables)} таблиц — лимит {MAX_JOIN_PLAN_TABLES}; "
             "такой вопрос — задача декомпозиции, а не джойн-план"
         )
+    if len(plan.tables) > 1 and not plan.edges:
+        issues.append(
+            f"план из {len(plan.tables)} таблиц без рёбер — нужен хотя бы один JOIN; "
+            "без JOIN допустим только одно-табличный план"
+        )
     if len(set(plan.tables)) != len(plan.tables):
         dupes = sorted({t for t in plan.tables if plan.tables.count(t) > 1})
         issues.append(
@@ -148,9 +153,12 @@ def validate_join_plan(
                 f"ребро {edge.rel_id} ({edge.from_table}→{edge.to_table}) — выдуманный "
                 "джойн: его нет среди активных рёбер снапшота реестра"
             )
-    dangling = sorted(set(plan.tables) - edge_tables)
-    if dangling:
-        issues.append(f"таблицы {dangling} заявлены в плане, но не задействованы ни в одном ребре")
+    if plan.edges or len(plan.tables) > 1:
+        dangling = sorted(set(plan.tables) - edge_tables)
+        if dangling:
+            issues.append(
+                f"таблицы {dangling} заявлены в плане, но не задействованы ни в одном ребре"
+            )
     phantom = sorted(edge_tables - set(plan.tables))
     if phantom:
         issues.append(f"рёбра ссылаются на таблицы вне списка плана: {phantom}")

@@ -5,7 +5,7 @@
   месте, skeleton_hash стабилен (детерминизм) и чувствителен к реальным
   изменениям (Ловушка 4: нормализация глушит пробел/регистр, не смысл);
   assemble_sql собирает финальный SELECT кодом (ruling R1: модель не пишет джойны);
-- Task 2 — сервис: тул fill_skeleton (4 поля), reasoning-only → ретрай (D-021),
+- Task 2 — сервис: тул fill_skeleton (5 полей, включая having), reasoning-only → ретрай (D-021),
   выдуманная таблица → ретрай (ruling R5), LLMProviderError → честный отказ;
 - Task 3 — ретраи M1: попытка 2 — mid + текст ошибки (в контексте ТОЛЬКО
   последний выход, контракт 2 S00); попытка 3 — strong при остатке бюджета
@@ -27,6 +27,7 @@ from text_to_sql_agent.application.ports.llm_provider import (
     Usage,
 )
 from text_to_sql_agent.application.ports.tracer import (
+    EVENT_AGENT_DEGRADE,
     EVENT_GENERATE_SQL_UNAVAILABLE,
     EVENT_GENERATE_SQL_VERDICT,
     EVENT_PLAN_JOINS_UNAVAILABLE,
@@ -50,6 +51,8 @@ from text_to_sql_agent.application.services.generate_sql_node import (
     make_generate_sql_node,
 )
 from text_to_sql_agent.application.services.generate_sql_service import (
+    _DDL_CONTEXT_MAX_CHARS,
+    _SNIPPET_CHARS,
     GenerateFailKind,
     GenerateSqlOutcome,
     GenerateSqlResult,
@@ -431,7 +434,26 @@ class TestAssembleSql:
         sql = assemble_sql(skeleton, select_list="count(*)")
         assert "WHERE" not in sql
         assert "GROUP BY" not in sql
+        assert "HAVING" not in sql
         assert "ORDER BY" not in sql
+
+    def test_having_placed_after_group_by_and_before_order_by(self) -> None:
+        skeleton = build_skeleton(_plan())
+        sql = assemble_sql(
+            skeleton,
+            select_list="orders.customer_id, count(*) AS cnt",
+            group_by="orders.customer_id",
+            having="COUNT(*) > 1",
+            order_by="orders.customer_id",
+        )
+        lines = sql.splitlines()
+        assert lines.index("GROUP BY orders.customer_id") < lines.index("HAVING COUNT(*) > 1")
+        assert lines.index("HAVING COUNT(*) > 1") < lines.index("ORDER BY orders.customer_id")
+
+    def test_having_hostile_fragment_rejected(self) -> None:
+        skeleton = build_skeleton(_plan())
+        with pytest.raises(ValueError, match="комментарий"):
+            assemble_sql(skeleton, select_list="count(*)", having="COUNT(*) > 1 -- x")
 
 
 # ===================== Tasks 2–3: сервис generate_sql =====================
@@ -471,6 +493,9 @@ class _EmptyVectorStore:
     def search(self, *args: Any, **kwargs: Any) -> list[KnowledgeDocument]:
         return self._documents
 
+    def get_by_kind(self, doc_kind: DocKind, *, ctx: Any) -> list[KnowledgeDocument]:
+        return [doc for doc in self._documents if doc.doc_kind is doc_kind]
+
 
 def _tool_response(*, select: str, where: str | None = None, **extra: str) -> LLMResponse:
     arguments: dict[str, Any] = {"select_list": select}
@@ -499,7 +524,7 @@ def _service(
 class TestGenerateSqlService:
     def test_happy_path_assembles_sql_from_tool_fields(self) -> None:
         # Behavior: «по скелету и вопросу модель возвращает один валидный по
-        # форме SELECT» — модель даёт 4 поля, SQL собирает КОД (ruling R1)
+        # форме SELECT» — модель даёт 5 полей, SQL собирает КОД (ruling R1 + S99041 having)
         llm = _ScriptedLLM([_tool_response(select="order_id, count(*)", where="o.x > 1")])
         result = _service(llm).generate(
             skeleton=build_skeleton(_plan()),
@@ -515,6 +540,94 @@ class TestGenerateSqlService:
         assert result.escalated is False
         assert llm.calls[0][0] == "mid"  # матрица ADR-007 §4.2: generate_sql — mid
         assert llm.embed_calls == 1  # retrieval-нога вызвана
+
+    def test_prompt_keeps_metric_filter_inside_aggregate(self) -> None:
+        # S99041 q4: глоссарий задаёт формулу «SUM(total) WHERE status IN ...»;
+        # без явного правила модель иногда выносит фильтр в WHERE и теряет
+        # кампании с нулевой выручкой. Условие метрики — внутрь SUM(CASE ...).
+        llm = _ScriptedLLM([_tool_response(select="count(*)")])
+        _service(llm).generate(
+            skeleton=build_skeleton(_plan()),
+            question=QUESTION,
+            ctx=CTX,
+            permissions=PERMISSIONS,
+        )
+        system_text = llm.calls[0][1][0]["content"]
+        assert "не отсекай строки в where условием метрики" in system_text
+        assert "SUM(CASE WHEN ... THEN ... ELSE 0 END)" in system_text
+
+    def test_having_field_assembled_for_aggregate_filter(self) -> None:
+        llm = _ScriptedLLM(
+            [
+                _tool_response(
+                    select="orders.customer_id, count(*) AS cnt",
+                    group_by="orders.customer_id",
+                    having="COUNT(*) > 1",
+                    order_by="orders.customer_id",
+                )
+            ]
+        )
+        result = _service(llm).generate(
+            skeleton=build_skeleton(_plan()),
+            question=QUESTION,
+            ctx=CTX,
+            permissions=PERMISSIONS,
+        )
+        assert result.outcome == GenerateSqlOutcome.SQL
+        assert result.sql is not None
+        lines = result.sql.splitlines()
+        assert lines.index("GROUP BY orders.customer_id") < lines.index("HAVING COUNT(*) > 1")
+        assert lines.index("HAVING COUNT(*) > 1") < lines.index("ORDER BY orders.customer_id")
+
+    def test_having_foreign_table_is_rejected(self) -> None:
+        hostile = _tool_response(select="count(*)", having="customers.customer_id = 1")
+        llm = _ScriptedLLM([hostile, hostile, hostile])
+        result = _service(llm).generate(
+            skeleton=build_skeleton(_plan()),
+            question=QUESTION,
+            ctx=CTX,
+            permissions=PERMISSIONS,
+        )
+        assert result.outcome == GenerateSqlOutcome.FAIL
+        assert "нет в скелете" in (result.error or "")
+
+    def test_max_llm_calls_caps_internal_m1_retries(self) -> None:
+        # D-050: остаток глобального капа ограничивает M1-цикл визита —
+        # жадный мок не превращает один визит в три вызова
+        llm = _ScriptedLLM(
+            [
+                LLMResponse(text="битый 1", usage=Usage(), model="mid"),
+                LLMResponse(text="битый 2", usage=Usage(), model="mid"),
+            ]
+        )
+        result = _service(llm).generate(
+            skeleton=build_skeleton(_plan()),
+            question=QUESTION,
+            ctx=CTX,
+            permissions=PERMISSIONS,
+            max_llm_calls=1,
+        )
+        assert len(llm.calls) == 1
+        assert result.outcome == GenerateSqlOutcome.FAIL
+        assert result.llm_calls == 1
+        # D-053: срез лимита визита называет фактическое число и причину
+        assert "1 из 3" in (result.error or "")
+        assert "остаток глобального капа" in (result.error or "")
+
+    def test_max_llm_calls_is_calls_not_attempt_number(self) -> None:
+        # D-050: лимит вызовов ≠ номер попытки; FSM-ретрай-визит (start=2)
+        # при остатке 1 вызов исполняется, а не отбрасывается как «исчерпано»
+        llm = _ScriptedLLM([_tool_response(select="order_id")])
+        result = _service(llm).generate(
+            skeleton=build_skeleton(_plan()),
+            question=QUESTION,
+            ctx=CTX,
+            permissions=PERMISSIONS,
+            start_attempt=2,
+            max_llm_calls=1,
+        )
+        assert result.outcome == GenerateSqlOutcome.SQL
+        assert len(llm.calls) == 1
 
     def test_context_block_in_prompt_and_noise_filtered(self) -> None:
         doc = KnowledgeDocument(
@@ -536,6 +649,232 @@ class TestGenerateSqlService:
         user_text = llm.calls[0][1][1]["content"]
         assert "CREATE TABLE orders" in user_text
         assert "дистрактор" not in user_text  # NOISE в промпт не идёт (S26)
+
+    @staticmethod
+    def _doc(kind: DocKind, ref: str, content: str) -> KnowledgeDocument:
+        return KnowledgeDocument(doc_kind=kind, content=content, model_version="m", source_ref=ref)
+
+    def test_prompt_contains_full_ddl_of_skeleton_tables(self) -> None:
+        # Регресс C-1 (ревью V4): знания ролей не вытесняют схему — DDL таблиц
+        # скелета идёт отдельным приоритетным бюджетом и полным текстом. На
+        # плоском бюджете пять ~400-символьных сниппетов ролей исчерпывали кап
+        # и DDL в промпт не попадал вовсе (или попадала одна алфавитная таблица).
+        padding = "семантика " * 40
+        documents = [
+            self._doc(
+                DocKind.GLOSSARY, "glossary:выручка", "Выручка = SUM(orders.total) " + padding
+            ),
+            self._doc(DocKind.GLOSSARY, "glossary:клиент", "Клиент — " + padding),
+            self._doc(DocKind.RELATIONSHIP, "rel:e1", "Смысл ребра 1 " + padding),
+            self._doc(DocKind.RELATIONSHIP, "rel:e2", "Смысл ребра 2 " + padding),
+            self._doc(DocKind.RELATIONSHIP, "rel:e3", "Смысл ребра 3 " + padding),
+            self._doc(
+                DocKind.DDL,
+                "ddl:orders",
+                "DDL " + padding + "\nCREATE TABLE orders (order_id int);",
+            ),
+            self._doc(
+                DocKind.DDL,
+                "ddl:order_items",
+                "DDL " + padding + "\nCREATE TABLE order_items (order_id int);",
+            ),
+        ]
+        llm = _ScriptedLLM([_tool_response(select="count(*)")])
+        result = _service(llm, documents).generate(
+            skeleton=build_skeleton(_plan()), question=QUESTION, ctx=CTX
+        )
+        user_text = llm.calls[0][1][1]["content"]
+        assert "CREATE TABLE orders (order_id int);" in user_text  # DDL не срезан
+        assert "CREATE TABLE order_items (order_id int);" in user_text
+        assert result.degradations == ()
+
+    def test_few_shot_has_reserved_budget_under_dense_knowledge(self) -> None:
+        # C-1: примеры не должны «не доходить никогда» — под few-shot резерв
+        # остатка, иначе пять знаний съедают бюджет и пример не попадает в промпт
+        padding = "семантика " * 40
+        documents = [
+            self._doc(DocKind.GLOSSARY, "glossary:1", "Определение 1 " + padding),
+            self._doc(DocKind.GLOSSARY, "glossary:2", "Определение 2 " + padding),
+            self._doc(DocKind.RELATIONSHIP, "rel:e1", "Смысл ребра 1 " + padding),
+            self._doc(DocKind.RELATIONSHIP, "rel:e2", "Смысл ребра 2 " + padding),
+            self._doc(DocKind.RELATIONSHIP, "rel:e3", "Смысл ребра 3 " + padding),
+            self._doc(DocKind.DDL, "ddl:orders", "CREATE TABLE orders (order_id int);"),
+            self._doc(DocKind.DDL, "ddl:order_items", "CREATE TABLE order_items (order_id int);"),
+            self._doc(
+                DocKind.FEW_SHOT,
+                "few_shot:позиции",
+                "Вопрос: позиции заказа → SQL: SELECT count(*) FROM order_items",
+            ),
+        ]
+        llm = _ScriptedLLM([_tool_response(select="count(*)")])
+        _service(llm, documents).generate(
+            skeleton=build_skeleton(_plan()), question=QUESTION, ctx=CTX
+        )
+        user_text = llm.calls[0][1][1]["content"]
+        assert "[few_shot]" in user_text
+        assert "CREATE TABLE orders (order_id int);" in user_text
+
+    def test_long_few_shot_example_fits_reserved_budget(self) -> None:
+        # IMP-2: резерв few-shot производный от сниппет-капа — реальный пример
+        # корпуса (~500+ символов) доходит хотя бы одним полным сниппетом;
+        # при резерве 300 он выбрасывался целиком
+        padding = "семантика " * 40
+        documents = [
+            self._doc(DocKind.GLOSSARY, "glossary:1", "Определение 1 " + padding),
+            self._doc(DocKind.GLOSSARY, "glossary:2", "Определение 2 " + padding),
+            self._doc(DocKind.RELATIONSHIP, "rel:e1", "Смысл ребра 1 " + padding),
+            self._doc(DocKind.RELATIONSHIP, "rel:e2", "Смысл ребра 2 " + padding),
+            self._doc(DocKind.RELATIONSHIP, "rel:e3", "Смысл ребра 3 " + padding),
+            self._doc(DocKind.DDL, "ddl:orders", "CREATE TABLE orders (order_id int);"),
+            self._doc(DocKind.DDL, "ddl:order_items", "CREATE TABLE order_items (order_id int);"),
+            self._doc(
+                DocKind.FEW_SHOT,
+                "few_shot:выручка-по-кампаниям",
+                "Вопрос: выручка по кампаниям → SQL: SELECT count(*) FROM orders; " + "y" * 460,
+            ),
+        ]
+        llm = _ScriptedLLM([_tool_response(select="count(*)")])
+        _service(llm, documents).generate(
+            skeleton=build_skeleton(_plan()), question=QUESTION, ctx=CTX
+        )
+        user_text = llm.calls[0][1][1]["content"]
+        assert "[few_shot]" in user_text
+        assert "SQL: SELECT count(*) FROM orders;" in user_text
+
+    def test_q4_few_shot_comment_survives_context_budget(self) -> None:
+        # S99041 q4: при сниппете 400 обрезался хвост few-shot про LEFT JOIN /
+        # нулевые кампании; модель теряла кампании с нулевой выручкой из-за
+        # статусного фильтра в WHERE. Полный пример (569) должен доходить.
+        few_shot = (
+            "## [few-shot: выручка-по-кампаниям] — таблицы orders, campaigns\n\n"
+            "Вопрос: Какая выручка по каждой рекламной кампании?\n"
+            "SQL: SELECT ca.name AS campaign,\n"
+            "            SUM(CASE WHEN o.status IN ('paid', 'shipped') "
+            "THEN o.total END) AS revenue\n"
+            "     FROM campaigns ca\n"
+            "     LEFT JOIN orders o ON o.campaign_id = ca.campaign_id\n"
+            "     GROUP BY ca.name\n"
+            "     ORDER BY revenue DESC;\n"
+            "Комментарий: выручка — по глоссарию «выручка» (paid + shipped, НЕ брутто по\n"
+            "всем статусам); LEFT JOIN, чтобы кампании без выручки не терялись —\n"
+            "cancelled-кампании покажут NULL, а не исчезнут из отчёта."
+        )
+        assert len(few_shot) > _SNIPPET_CHARS - 100
+        documents = [
+            self._doc(DocKind.GLOSSARY, "glossary:выручка", "Выручка = " + "x" * 300),
+            self._doc(DocKind.GLOSSARY, "glossary:кампании", "Кампании = " + "x" * 300),
+            self._doc(DocKind.RELATIONSHIP, "rel:e_campaigns_orders", "Связь " + "x" * 300),
+            self._doc(DocKind.DDL, "ddl:orders", "CREATE TABLE orders (order_id int);"),
+            self._doc(DocKind.DDL, "ddl:campaigns", "CREATE TABLE campaigns (campaign_id int);"),
+            self._doc(DocKind.FEW_SHOT, "few_shot:выручка-по-кампаниям", few_shot),
+        ]
+        plan = _plan(
+            tables=["orders", "campaigns"],
+            edges=[
+                JoinPlanEdge(
+                    rel_id="e_campaigns_orders",
+                    from_table="orders",
+                    to_table="campaigns",
+                    from_columns=("campaign_id",),
+                    to_columns=("campaign_id",),
+                    join_type="inner",
+                )
+            ],
+        )
+        llm = _ScriptedLLM([_tool_response(select="count(*)")])
+        _service(llm, documents).generate(
+            skeleton=build_skeleton(plan), question=QUESTION, ctx=CTX, permissions=PERMISSIONS
+        )
+        user_text = llm.calls[0][1][1]["content"]
+        assert "[few_shot]" in user_text
+        assert "LEFT JOIN, чтобы кампании без выручки не терялись" in user_text
+        assert "cancelled-кампании покажут NULL" in user_text
+
+    def test_four_table_skeleton_gets_full_ddl(self) -> None:
+        # IMP-1: документированный максимум плана — 4 таблицы (JoinPlan ≤ 4);
+        # DDL-бюджет покрывает цепочку целиком, без молчаливой потери схемы
+        plan = JoinPlan(
+            tables=["customers", "orders", "order_items", "products"],
+            edges=[
+                JoinPlanEdge(
+                    rel_id="e1",
+                    from_table="customers",
+                    to_table="orders",
+                    from_columns=("customer_id",),
+                    to_columns=("customer_id",),
+                    join_type="inner",
+                ),
+                JoinPlanEdge(
+                    rel_id="e2",
+                    from_table="orders",
+                    to_table="order_items",
+                    from_columns=("order_id",),
+                    to_columns=("order_id",),
+                    join_type="inner",
+                ),
+                JoinPlanEdge(
+                    rel_id="e3",
+                    from_table="order_items",
+                    to_table="products",
+                    from_columns=("product_id",),
+                    to_columns=("product_id",),
+                    join_type="inner",
+                ),
+            ],
+            graph_version=3,
+        )
+        padding = "x" * 300  # 4 таблицы × ~333 симв. > прежнего капа 1200, < 1500
+        documents = [
+            self._doc(DocKind.DDL, f"ddl:{table}", f"CREATE TABLE {table} ({padding});")
+            for table in plan.tables
+        ]
+        llm = _ScriptedLLM([_tool_response(select="count(*)")])
+        result = _service(llm, documents).generate(
+            skeleton=build_skeleton(plan),
+            question=QUESTION,
+            ctx=CTX,
+            permissions={table: ["*"] for table in plan.tables},
+        )
+        user_text = llm.calls[0][1][1]["content"]
+        for table in plan.tables:
+            assert f"CREATE TABLE {table} (" in user_text
+        assert result.degradations == ()
+
+    def test_dropped_ddl_is_reported_in_degradations(self) -> None:
+        # DDL-бюджет исчерпан первой таблицей: вторая не влезла — «схема либо
+        # полна, либо помечена»: потеря уходит наружу, не теряется молча
+        huge = self._doc(
+            DocKind.DDL,
+            "ddl:orders",
+            "CREATE TABLE orders (" + "x" * (_DDL_CONTEXT_MAX_CHARS - 40) + ");",
+        )
+        second = self._doc(
+            DocKind.DDL, "ddl:order_items", "CREATE TABLE order_items (order_id int);"
+        )
+        llm = _ScriptedLLM([_tool_response(select="count(*)")])
+        result = _service(llm, [huge, second]).generate(
+            skeleton=build_skeleton(_plan()), question=QUESTION, ctx=CTX
+        )
+        user_text = llm.calls[0][1][1]["content"]
+        assert "CREATE TABLE orders" in user_text
+        assert "CREATE TABLE order_items" not in user_text
+        assert any("ddl:order_items" in reason for reason in result.degradations)
+
+    def test_missing_skeleton_table_ddl_is_reported(self) -> None:
+        documents = [self._doc(DocKind.DDL, "ddl:orders", "CREATE TABLE orders (order_id int);")]
+        llm = _ScriptedLLM([_tool_response(select="count(*)")])
+        result = _service(llm, documents).generate(
+            skeleton=build_skeleton(_plan()), question=QUESTION, ctx=CTX
+        )
+        assert any("order_items" in reason for reason in result.degradations)
+
+    def test_empty_role_context_reports_degradations(self) -> None:
+        llm = _ScriptedLLM([_tool_response(select="count(*)")])
+        result = _service(llm).generate(
+            skeleton=build_skeleton(_plan()), question=QUESTION, ctx=CTX
+        )
+        assert "схема без DDL: доступных DDL-документов нет" in result.degradations
+        assert any("orders" in reason for reason in result.degradations)
 
     def test_assumptions_from_clarify_are_in_prompt(self) -> None:
         llm = _ScriptedLLM([_tool_response(select="count(*)")])
@@ -724,9 +1063,16 @@ class TestGenerateSqlService:
             last_sql="SELECT broken",
             last_error="колонка broken не существует",
             start_attempt=2,
+            max_llm_calls=2,  # остаток капа 2: причина всё равно ретрай-визит
         )
         assert visit2.outcome == GenerateSqlOutcome.FAIL  # битый выход — fail визита
         assert visit2.llm_calls == 1  # БЕЗ внутривизитного ретрая на попытку 3
+        # D-053: текст исчерпания называет ФАКТ (1 вызов), а не «3 из 3»;
+        # причина — ретрай-визит, а не срез остатком капа
+        assert "1 из 3" in (visit2.error or "")
+        assert "3 из 3" not in (visit2.error or "")
+        assert "визит FSM-ретрая" in (visit2.error or "")
+        assert "остаток глобального капа" not in (visit2.error or "")
         visit3 = service.generate(
             skeleton=build_skeleton(_plan()), question=QUESTION, ctx=CTX, start_attempt=3
         )
@@ -885,7 +1231,13 @@ class _ScriptedPlanJoins:
         self.seen: list[dict[str, Any]] = []
 
     def plan(
-        self, question: str, *, ctx: Any, permissions: Any, retry_context: Any = None
+        self,
+        question: str,
+        *,
+        ctx: Any,
+        permissions: Any,
+        retry_context: Any = None,
+        **_kwargs: Any,
     ) -> PlanJoinsResult:
         self.called += 1
         self.seen.append(
@@ -929,6 +1281,7 @@ class TestPlanJoinsNode:
             }
         )
         assert updated["join_plan"]["tables"] == ["orders", "order_items"]
+        assert updated["graph_version"] == 3  # ADR-006 §4.3: реальный пин в state
         assert updated["route_flags"]["plan_joins_invalid"] is False
         assert updated["route_flags"]["plan_joins_no_path"] is False
         assert updated["error"] is None
@@ -1081,6 +1434,30 @@ class TestGenerateSqlNode:
         assert verdict[0].payload["outcome"] == "sql"
         assert verdict[0].payload["escalated"] is False
 
+    def test_retrieval_degradations_emit_agent_degrade(self) -> None:
+        # I-2 (ревью V4): fail-open ролевой сборки обязан быть виден в трейсе —
+        # сбой реранка/DDL/бюджет не должен оставаться «тихим no-op»
+        tracer = _RecordingTracer()
+        service = self._service_result(
+            GenerateSqlOutcome.SQL,
+            sql="SELECT count(*)\nFROM orders",
+            llm_calls=1,
+            degradations=("схема без DDL: доступных DDL-документов нет",),
+        )
+        updated = make_generate_sql_node(service, tracer=tracer)(
+            {
+                "question": QUESTION,
+                "user_id": "u_analyst",
+                "skeleton": build_skeleton(_plan()).model_dump(),
+            }
+        )
+        events = [t for t in tracer.records if t.event == EVENT_AGENT_DEGRADE]
+        assert len(events) == 1
+        assert "без DDL" in events[0].payload["reason"]
+        assert updated["sql"] is not None  # деградация не отменяет исход
+        verdict = [t for t in tracer.records if t.event == EVENT_GENERATE_SQL_VERDICT]
+        assert verdict[0].payload["degradations"] == 1
+
     def test_fail_outcome_flags_degrade_branch(self) -> None:
         # Ruling R2: отказ генератора → FLAG_GENERATE_SQL_FAILED → degrade
         tracer = _RecordingTracer()
@@ -1097,6 +1474,7 @@ class TestGenerateSqlNode:
         assert updated["sql"] is None
         assert updated["route_flags"][GENERATE_SQL_FAILED_FLAG] is True
         assert updated["error"]["class"] == "generate_sql_unavailable"
+        assert updated["error"]["detail"] == "наполнение не удалось"
         assert updated["budget_used"]["llm_calls"] == 3
         events = [t for t in tracer.records if t.event == EVENT_GENERATE_SQL_UNAVAILABLE]
         assert len(events) == 1
@@ -1176,6 +1554,59 @@ class TestGenerateSqlNode:
         seen = service.seen[0]
         assert "does not exist" in seen["last_error"]  # факт — сырой канал
         assert "данных не нашлось" not in seen["last_error"]  # message не сеется
+
+    def test_retry_context_keeps_internal_detail_and_validation_issues(self) -> None:
+        """S99041: FSM-ретрай получает внутренний detail прошлой ошибки генерации
+        и точные нарушения валидатора, а не только пользовательскую заглушку."""
+        service = self._service_result(GenerateSqlOutcome.SQL, sql="SELECT 1")
+        make_generate_sql_node(service)(
+            {
+                "question": QUESTION,
+                "user_id": "u_analyst",
+                "skeleton": build_skeleton(_plan()).model_dump(),
+                "permissions": PERMISSIONS,
+                "retry_count": 2,
+                "route_flags": {RETRY_TARGET_FLAG: "generate_sql"},
+                "sql": "SELECT 1",
+                "error": {
+                    "class": "generate_sql_unavailable",
+                    "message": "не удалось подготовить запрос",
+                    "detail": "поле where — не валидный SQL-фрагмент: HAVING SUM(...)",
+                },
+                "diagnosis": {"hint": "перенеси условие агрегата в HAVING"},
+            }
+        )
+        seen = service.seen[0]
+        assert "HAVING SUM" in seen["last_error"]  # detail приоритетнее заглушки
+        assert "не удалось подготовить запрос" not in seen["last_error"]
+        assert "перенеси условие" in seen["last_error"]
+
+    def test_validation_issues_reach_retry_context(self) -> None:
+        service = self._service_result(GenerateSqlOutcome.SQL, sql="SELECT 1")
+        make_generate_sql_node(service)(
+            {
+                "question": QUESTION,
+                "user_id": "u_analyst",
+                "skeleton": build_skeleton(_plan()).model_dump(),
+                "permissions": PERMISSIONS,
+                "retry_count": 1,
+                "route_flags": {RETRY_TARGET_FLAG: "generate_sql"},
+                "sql": "SELECT bad FROM orders",
+                "error": {
+                    "class": "validate_hallucination",
+                    "message": "часть данных по этому вопросу вам недоступна",
+                },
+                "validation": {
+                    "outcome": "hallucination",
+                    "issues": ["колонка bad не существует в таблице orders"],
+                },
+                "diagnosis": {"hint": "используй orders.total"},
+            }
+        )
+        seen = service.seen[0]
+        assert "колонка bad не существует" in seen["last_error"]
+        assert "используй orders.total" in seen["last_error"]
+        assert seen["last_sql"] == "SELECT bad FROM orders"
 
     def test_retry_counter_of_other_node_does_not_seed(self) -> None:
         # Счётчик валиден только для активного ретрая (routing.attempts_used):

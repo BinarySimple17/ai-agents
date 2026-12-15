@@ -1,7 +1,7 @@
 """Узел generate_sql для FSM (feat-010, S10) — glue сервис ↔ state (прецедент формы:
 clarify_node S08, plan_joins_node S10).
 
-Сервис наполняет скелет (тул fill_skeleton — 4 поля, финальный SQL собирает код,
+Сервис наполняет скелет (тул fill_skeleton — 5 полей, включая having; финальный SQL собирает код,
 ruling R1 ARCH-GATE) — узел кладёт его в state.sql (карта владения: sql —
 generate_sql/generate_step_sql) и гасит флаг отказа; FAIL после внутреннего M1 →
 FLAG_GENERATE_SQL_FAILED → узел degrade (ruling R2: носитель отказа генератора
@@ -21,6 +21,7 @@ from pydantic import ValidationError
 
 from text_to_sql_agent.application.ports.budget_guard import BudgetGuard
 from text_to_sql_agent.application.ports.tracer import (
+    EVENT_AGENT_DEGRADE,
     EVENT_GENERATE_SQL_UNAVAILABLE,
     EVENT_GENERATE_SQL_VERDICT,
     Tracer,
@@ -30,6 +31,7 @@ from text_to_sql_agent.application.services.generate_sql_service import (
     GenerateSqlOutcome,
     GenerateSqlService,
 )
+from text_to_sql_agent.application.services.m1_policy import attempts_within_cap
 from text_to_sql_agent.domain.entities import RunContext, Trace
 from text_to_sql_agent.domain.skeleton import Skeleton
 
@@ -62,8 +64,14 @@ def make_generate_sql_node(
     *,
     budget_guard: BudgetGuard | None = None,
     tracer: Tracer | None = None,
+    llm_cap: int | None = None,
 ) -> Any:
-    """Фабрика узла generate_sql: сервис наполнения + ₽-снапшот (BL-082) + трейс."""
+    """Фабрика узла generate_sql: сервис наполнения + ₽-снапшот (BL-082) + трейс.
+
+    ``llm_cap`` — глобальный кап LLM-вызовов прогона (D-050): узел передаёт
+    сервису лимит вызовов этого визита = остаток капа. None — кап не подключён
+    (прямые вызовы узла в юнит-тестах) → M1-лимит.
+    """
 
     def node(state: State) -> dict[str, Any]:
         flags = dict(state.get("route_flags") or {})
@@ -115,12 +123,36 @@ def make_generate_sql_node(
         # пользовательский текст, модели его больше не отдаём
         last_error = None
         if on_fsm_retry:
-            error_dict = state.get("error") or {}
-            raw_error = error_dict.get("detail") or error_dict.get("message")
+            raw = state.get("error") or {}
+            # S99041: внутренний detail (битый выход генератора) не заменяем
+            # пользовательской заглушкой — иначе следующий визит не знает, что
+            # именно не так с прошлой попыткой (q10 EXP6a: потерян текст
+            # sqlglot-ошибки поля where).
+            base_error = raw.get("detail") or raw.get("message")
+            parts: list[str] = []
+            if base_error:
+                parts.append(str(base_error))
+            validation = state.get("validation")
+            if (
+                raw.get("class") == "validate_hallucination"
+                and isinstance(validation, dict)
+                and validation.get("outcome") == "hallucination"
+            ):
+                issues = validation.get("issues") or []
+                if issues:
+                    parts.append("Нарушения валидатора: " + "; ".join(str(i) for i in issues))
             hint = (state.get("diagnosis") or {}).get("hint")
-            last_error = raw_error
-            if raw_error and hint:
-                last_error = f"{raw_error}\nПодсказка регенерации: {hint}"
+            if hint:
+                parts.append(f"Подсказка регенерации: {hint}")
+            last_error = "\n".join(parts) or None
+        # D-050: лимит вызовов этого визита — остаток глобального капа. Гвард на
+        # ребре проверяет только вход в узел, поэтому многопопыточный узел
+        # ограничивает себя сам: факт прогона не превышает кап.
+        # Контракт входа: llm_guard не пропускает узел при used >= cap, поэтому
+        # остаток здесь >= 1; max(1, ...) сохраняет одну попытку при прямом
+        # вызове мимо ребра — это нарушение контракта вызывающего, не штатный ноль.
+        used_calls = (state.get("budget_used") or {}).get("llm_calls") or 0
+        max_llm_calls = attempts_within_cap(llm_cap, used_calls)
         result = service.generate(
             skeleton=skeleton,
             question=question,
@@ -130,8 +162,18 @@ def make_generate_sql_node(
             last_sql=state.get("sql") if on_fsm_retry else None,
             last_error=last_error,
             start_attempt=start_attempt,
+            max_llm_calls=max_llm_calls,
         )
         if tracer is not None:
+            # Retrieval-деградации (реранк/DDL/бюджет) — до вердикта: fail-open
+            # без события был бы «тихим no-op» (canon-check (D-026 доп. 6), ревью V4 I-2)
+            for reason in result.degradations:
+                tracer.record(
+                    Trace(
+                        event=EVENT_AGENT_DEGRADE,
+                        payload={"user_id": user_id, "reason": reason},
+                    )
+                )
             tracer.record(
                 Trace(
                     event=EVENT_GENERATE_SQL_VERDICT,
@@ -140,6 +182,7 @@ def make_generate_sql_node(
                         "outcome": result.outcome.value,
                         "llm_calls": result.llm_calls,
                         "escalated": result.escalated,
+                        "degradations": len(result.degradations),
                         "tables": len(skeleton.tables),
                     },
                 )
@@ -182,7 +225,14 @@ def make_generate_sql_node(
             and result.outcome == GenerateSqlOutcome.FAIL
             and result.fail_kind == GenerateFailKind.GENERATION
         )
-        return _fail(flags, "generate_sql_unavailable", message, budget, retryable=retryable)
+        return _fail(
+            flags,
+            "generate_sql_unavailable",
+            message,
+            budget,
+            retryable=retryable,
+            detail=result.error,
+        )
 
     return node
 
@@ -194,6 +244,7 @@ def _fail(
     budget: dict[str, Any] | None = None,
     *,
     retryable: bool = False,
+    detail: str | None = None,
 ) -> dict[str, Any]:
     """Отказ генератора: FLAG_GENERATE_SQL_FAILED → degrade (ruling R2 ARCH-GATE).
 
@@ -205,10 +256,13 @@ def _fail(
     out_flags = {**flags, GENERATE_SQL_FAILED_FLAG: True}
     if retryable:
         out_flags[GENERATE_SQL_RETRYABLE_FLAG] = True
+    error: dict[str, Any] = {"class": error_class, "message": message}
+    if detail:
+        error["detail"] = detail  # внутренний ключ для ретрая/трейса (S9: CLI печатает message)
     update: dict[str, Any] = {
         "sql": None,
         "route_flags": out_flags,
-        "error": {"class": error_class, "message": message},
+        "error": error,
     }
     if budget is not None:
         update["budget_used"] = budget

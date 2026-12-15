@@ -35,7 +35,9 @@ class _ScriptedClarify:
     def __init__(self) -> None:
         self.classifications = 0
 
-    def clarify(self, question: str, *, ctx: object, permissions: object) -> ClarifyResult:
+    def clarify(
+        self, question: str, *, ctx: object, permissions: object, **_kwargs: object
+    ) -> ClarifyResult:
         self.classifications += 1
         return ClarifyResult(outcome=ClarifyOutcome.CLARIFY, question=_SCRIPTED_QUESTION)
 
@@ -45,7 +47,13 @@ class _ScriptedPlanJoins:
     планера (S00-7) — PLAN-исход с планом из активных рёбер сидов."""
 
     def plan(
-        self, question: str, *, ctx: object, permissions: object, retry_context: object = None
+        self,
+        question: str,
+        *,
+        ctx: object,
+        permissions: object,
+        retry_context: object = None,
+        **_kwargs: object,
     ) -> object:
         from text_to_sql_agent.application.services.plan_joins_service import (
             PlanJoinsResult,

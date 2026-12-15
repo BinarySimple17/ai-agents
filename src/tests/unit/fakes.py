@@ -4,6 +4,7 @@ from collections.abc import Mapping
 
 from text_to_sql_agent.application.ports.permission_store import (
     RightsUnavailableError,
+    TableMetadata,
     UserRights,
 )
 from text_to_sql_agent.application.ports.sql_executor import (
@@ -66,6 +67,7 @@ class FakePermissionStore:
         *,
         catalog: frozenset[str] | None = None,
         columns: Mapping[str, tuple[str, ...]] | None = None,
+        metadata: Mapping[str, TableMetadata] | None = None,
         known: bool = True,
         error: Exception | None = None,
     ) -> None:
@@ -78,6 +80,7 @@ class FakePermissionStore:
             if columns is not None
             else {"orders": ("id", "customer_id", "total"), "customers": ("id", "name")}
         )
+        self._metadata = dict(metadata) if metadata is not None else {}
         self._known = known
         self._error = error
         self.calls: list[str] = []
@@ -102,6 +105,11 @@ class FakePermissionStore:
         if isinstance(self._error, RightsUnavailableError):
             raise self._error
         return self._catalog
+
+    def table_metadata(self) -> Mapping[str, TableMetadata]:
+        if isinstance(self._error, RightsUnavailableError):
+            raise self._error
+        return self._metadata
 
     def columns_catalog(self, tables: frozenset[str]) -> dict[str, frozenset[str]]:
         self.columns_calls.append(frozenset(tables))

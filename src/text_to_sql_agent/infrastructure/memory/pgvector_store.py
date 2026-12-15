@@ -8,20 +8,31 @@ DSN (`write_dsn`; тот же уровень доверия, что миграц
 собирается без write_dsn, writer — явный флаг).
 
 Поиск — гибрид dense+FTS (канон D-026 с дополнениями, BL-007; S26 Task 3):
-(A) dense — cosine `<=>` по HNSW-индексу; (B) ключевая нога — PostgreSQL FTS,
-ts_rank по generated-колонке content_tsv (миграция 0010) с GIN, tsquery по
-нормализованному тексту запроса (plainto_tsquery('russian', …); латинские
-имена таблиц/колонок совпадают точным термом — ровно слабое место dense,
-ради которого нога добавлялась). Слияние — взвешенный RRF:
+(A) dense — cosine `<=>` по HNSW-индексу; (B) нога идентификаторов — PostgreSQL
+FTS, ts_rank по generated-колонке content_tsv (миграция 0010) с GIN. tsquery
+строится по нормализованному тексту запроса: если в нём есть латинский токен
+(имя таблицы/колонки — ровно слабое место dense, ради которого нога
+добавлялась), то `(OR латинских лексем) & (OR всех лексем)` — документ обязан
+совпасть хотя бы с одним идентификатором, а русские слова вопроса дают буст
+релевантным кураторским документам. Чисто русский вопрос остаётся на
+plainto-AND: OR для него приносил шум в позиции 2–5 и менял ответы CLI
+(отчёт docs/retrieval-fusion-investigation.md, §11.1). AND-склейка plainto для
+вопросов с идентификатором непригодна: «Что такое unit_price?» требует в
+документе и «так», и «unit», и «price» — на живом корпусе нога возвращала
+0 строк для 10 из 14 вопросов бенча (§3). Слияние — взвешенный RRF:
 
     score = α_dense/(RRF_K + rank_dense) + (1−α_dense)/(RRF_K + rank_fts)
 
-α_dense = 0.9 — число-якорь D-026 доп. 1(1): невзвешенный RRF измеримо
-проигрывает чистому dense (BEIR ArguAna nDCG@10 0.560 vs 0.642 — слабая нога
-диктует порядок), их α*=0.90 дал гибрид ≥ dense; 0.9 — старт без тюнинга,
-перекалибровка по hit@5-базлайну (bench_retrieval). Каждая нога берёт
-LIMIT MAX_LEG_DEPTH, срез top_k — ПОСЛЕ слияния (ruling N3 ARCH-GATE S26:
-RRF-ранги считаются по глубине ноги, короткие ноги ломают ранжирование).
+α_dense = 0.5: при α=0.9 документ, найденный только FTS-ногой, не может войти
+в top-8 ни при каком k (0.1/(k+1) < 0.9/(k+8)) — нога была мертва без
+rescue-квоты. Замер свипа α (0.4–1.0) на 30 вопросах с идентификаторами:
+α=0.5 даёт 16/16 hit@5, MRR@8 0.797, nDCG@8 0.840 (α=0.9 + квота: 14/16,
+0.614, 0.669); core-14 не меняется (14/14, MRR 0.827, nDCG 0.853). Порог
+входа FTS-only документа в top-8 — α < (RRF_K+8)/(2·RRF_K+9) ≈ 0.527, поэтому
+0.5 — минимальный вес, при котором сильная FTS-нога работает сама.
+Каждая нога берёт LIMIT MAX_LEG_DEPTH, срез top_k — ПОСЛЕ слияния (ruling N3
+ARCH-GATE S26: RRF-ранги считаются по глубине ноги, короткие ноги ломают
+ранжирование).
 
 Фильтр прав — deny-by-default (ADR-005 «граница знаний = граница прав», NFR-4
 ACL-leak = 0): **джойн в самом SQL ОБЕИХ ног ДО слияния** (D-026/Ловушки-2:
@@ -59,6 +70,8 @@ S26): upsert всех переданных + транзакционное уда
 сильный сигнал), остаток top_k добирается RRF-слиянием ног A/B.
 """
 
+from collections.abc import Collection
+
 import psycopg
 from psycopg.rows import dict_row
 
@@ -77,17 +90,18 @@ from text_to_sql_agent.infrastructure.memory.errors import shorten_error_message
 from text_to_sql_agent.infrastructure.memory.lexical_entities import matches_glossary_content
 from text_to_sql_agent.infrastructure.memory.text_normalizer import normalize_text
 
-# --- Числа-якоря взвешенного RRF (D-026 доп. 1(1); Ловушки-6: именованные, не в SQL) ---
-# α_dense: вес dense-ноги. 0.9 — старт без тюнинга: невзвешенный RRF (0.5) проигрывает
-# чистому dense (BEIR: ArguAna 0.560 vs 0.642, FiQA 0.338 vs 0.423 — документ слабой
-# ноги на ранге 1 получает 1/61 и бьёт dense-ранг 2); α*=0.90 дал гибрид ≥ dense на
-# обоих корпусах родственного проекта. Перекалибровка — по hit@5-базлайну bench_retrieval.
-RRF_ALPHA_DENSE = 0.9
+# --- Числа-якоря взвешенного RRF (Ловушки-6: именованные, не в SQL) ---
+# α_dense: вес dense-ноги. 0.5 — по замеру свипа на 30 вопросах (core-14 +
+# identifier-16): при 0.9 FTS-only документ не входит в top-8 ни при каком k, и
+# нога жила только rescue-квотой; при 0.5 сильная FTS-нога работает сама, а
+# identifier-16 даёт 16/16, MRR@8 0.797, nDCG@8 0.840 (α=0.9 + квота: 14/16,
+# 0.614, 0.669). Порог входа FTS-only в top-8 — α < (RRF_K+8)/(2·RRF_K+9) ≈ 0.527.
+RRF_ALPHA_DENSE = 0.5
 # RRF_K: каноническая константа Reciprocal Rank Fusion (Cormack et al., 2009).
 RRF_K = 60
 # Глубина ноги: сколько строк берёт каждая нога до слияния. На ~350 документах не
 # срабатывает (корпус меньше), страхует рост: длинный запрос одним термом без капа
-# затаскивает тысячи документов в ранжирование (D-026 доп. 1(1)); ≥ top_k (8, S24).
+# затаскивает тысячи документов в ранжирование; ≥ top_k (8, S24).
 MAX_LEG_DEPTH = 50
 
 # Оценка лексической ноги: сравнение идёт по порядку, но KnowledgeDocument.score —
@@ -119,28 +133,68 @@ _RIGHTS_FILTER_SQL = """(
 # шаблона ноги (до ORDER BY/LIMIT), не доклейкой
 _MODEL_FILTER_SQL = "\n    AND model_version = %s"
 
+# Фильтр вида документа (D-026 доп. 6): ролевые запросы (глоссарий/связи/примеры)
+# отдают только свой вид — шум и DDL не участвуют в семантической лотерее
+# ролей. В ОБЕИХ ногах ДО слияния: фильтр после RRF пропустил бы чужие виды в
+# ранги и сдвинул бы порядок. Пустой фильтр — ValueError (см. `_kind_values`),
+# `None` — без фильтра (глобальный поиск plan_joins и bench).
+_KIND_FILTER_SQL = "\n    AND doc_kind = ANY(%s)"
+
 # Нога A — dense (pgvector cosine); LIMIT MAX_LEG_DEPTH — ранги RRF по глубине ноги
 _DENSE_LEG_SQL_TEMPLATE = """
 SELECT id, doc_kind, table_name, referenced_tables, content, model_version, source_ref,
        1 - (embedding <=> %s::vector) AS leg_score
 FROM agent_knowledge
-WHERE {rights}{model}
+WHERE {rights}{model}{kinds}
 ORDER BY embedding <=> %s::vector, id
 LIMIT {depth}
 """
 
 # Нога B — FTS (ts_rank по content_tsv, миграция 0010): tsquery считается один раз
 # в CTE (SELECT и WHERE используют один и тот же лексический разбор); текст запроса
-# нормализуется ДО plainto_tsquery (text_normalizer: U+0301 режет термы пополам)
+# нормализуется ДО to_tsvector (text_normalizer: U+0301 режет термы пополам).
+#
+# Гейт по идентификатору (ревизия D-026 по отчёту retrieval-fusion): OR по лексемам
+# включается, только если в запросе есть ЛАТИНСКИЙ токен — нога добавлена ради
+# имён таблиц/колонок (D-026 Context), а не ради русских слов. Чисто русский
+# вопрос остаётся на plainto-AND — прежнее поведение dense-ведомого контура
+# (русские вопросы бенча dense закрывает сам; OR для них приносил шум и менял
+# ответы CLI, отчёт §11.1). Гейт — в SQL (COALESCE), чтобы не зависеть от того,
+# совпадает ли Python-регекс с разбором to_tsvector. Лексема идентификатора
+# начинается с латинской БУКВЫ: числовой токен («2024») — не имя таблицы/колонки
+# и не должен включать OR (иначе «выручка за 2024» уходил бы в OR-ветку).
+# Вынесено отдельной константой: integration-тест исполняет ЭТОТ ЖЕ tsquery,
+# чтобы числовой гейт проверялся поведением, а не совпадением строки SQL.
+_FTS_TSQUERY_SQL = """COALESCE(
+        (SELECT to_tsquery('russian',
+            '(' || string_agg(DISTINCT quote_literal(lexeme), ' | ')
+                  FILTER (WHERE lexeme ~ '^[a-z][a-z0-9-]*$')
+            || ') & (' || string_agg(DISTINCT quote_literal(lexeme), ' | ') || ')')
+         FROM unnest(to_tsvector('russian', %s)) AS lexeme),
+        plainto_tsquery('russian', %s))"""
 _FTS_LEG_SQL_TEMPLATE = """
-WITH q AS (SELECT plainto_tsquery('russian', %s) AS tsq)
+WITH q AS (
+    SELECT {tsquery} AS tsq
+)
 SELECT k.id, k.doc_kind, k.table_name, k.referenced_tables, k.content, k.model_version,
        k.source_ref, ts_rank(k.content_tsv, q.tsq) AS leg_score
 FROM agent_knowledge k, q
 WHERE k.content_tsv @@ q.tsq
-  AND {rights}{model}
+  AND {rights}{model}{kinds}
 ORDER BY leg_score DESC, k.id
 LIMIT {depth}
+"""
+
+# Kind-fetch (D-026 доп. 6): детерминированная выборка ВСЕХ доступных документов вида
+# (DDL-схема контекста) — без эмбеддинга и score, порядок по source_ref.
+# ACL и model_version — в SQL, не пост-фильтр: `ddl:<table>` без предиката прав
+# был бы обходом NFR-4 (та же граница прав, что у search).
+_KIND_FETCH_SQL_TEMPLATE = """
+SELECT id, doc_kind, table_name, referenced_tables, content, model_version, source_ref
+FROM agent_knowledge
+WHERE doc_kind = %s
+  AND {rights}{model}
+ORDER BY source_ref
 """
 
 # Замена устаревших source_ref (BL-009 M3, ruling N1): только неймспейсы
@@ -184,20 +238,48 @@ SET doc_kind = EXCLUDED.doc_kind,
 """
 
 
-def _dense_leg_sql(*, model_filter: bool) -> str:
+def _dense_leg_sql(*, model_filter: bool, kind_filter: bool) -> str:
     return _DENSE_LEG_SQL_TEMPLATE.format(
         rights=_RIGHTS_FILTER_SQL,
         model=_MODEL_FILTER_SQL if model_filter else "",
+        kinds=_KIND_FILTER_SQL if kind_filter else "",
         depth=MAX_LEG_DEPTH,
     )
 
 
-def _fts_leg_sql(*, model_filter: bool) -> str:
+def _fts_leg_sql(*, model_filter: bool, kind_filter: bool) -> str:
     # Права-фрагмент квалифицируется алиасом k (запрос FTS-ноги алиасит
     # agent_knowledge): resolve без двусмысленностей с agent_permissions.table_name
     rights = _RIGHTS_FILTER_SQL.replace("referenced_tables", "k.referenced_tables")
     model = _MODEL_FILTER_SQL.replace("model_version", "k.model_version") if model_filter else ""
-    return _FTS_LEG_SQL_TEMPLATE.format(rights=rights, model=model, depth=MAX_LEG_DEPTH)
+    kinds = _KIND_FILTER_SQL.replace("doc_kind", "k.doc_kind") if kind_filter else ""
+    return _FTS_LEG_SQL_TEMPLATE.format(
+        tsquery=_FTS_TSQUERY_SQL, rights=rights, model=model, kinds=kinds, depth=MAX_LEG_DEPTH
+    )
+
+
+def _kind_fetch_sql(*, model_filter: bool) -> str:
+    """SQL kind-fetch: вид + ACL + (опц.) model_version + детерминированный порядок."""
+    return _KIND_FETCH_SQL_TEMPLATE.format(
+        rights=_RIGHTS_FILTER_SQL,
+        model=_MODEL_FILTER_SQL if model_filter else "",
+    )
+
+
+def _kind_values(doc_kinds: Collection[DocKind] | None) -> list[str] | None:
+    """Фильтр видов → значения для SQL; `None` — без фильтра.
+
+    Пустая коллекция — ValueError, а не «без фильтра»: забытый фильтр не должен
+    молча расширять выдачу до всего корпуса (fail-closed, прецедент top_k/query).
+    """
+    if doc_kinds is None:
+        return None
+    values = list(doc_kinds)
+    if not values:
+        raise ValueError("doc_kinds пуст — пустой фильтр видов бессмысленен; None = без фильтра")
+    if any(not isinstance(kind, DocKind) for kind in values):
+        raise ValueError(f"doc_kinds принимает DocKind, получено {values!r}")
+    return [kind.value for kind in values]
 
 
 def _lexical_leg_sql(*, model_filter: bool) -> str:
@@ -213,7 +295,7 @@ def _rrf_merge(
     *,
     alpha_dense: float,
 ) -> list[KnowledgeDocument]:
-    """Взвешенный RRF (D-026 доп. 1(1)) — чистая функция, тестируется без БД.
+    """Взвешенный RRF (D-026 доп. 6(в)) — чистая функция, тестируется без БД.
 
     Ранги 1-based по каждой ноге; нога, не нашедшая документ, не вносит вклад
     (документ «найден только одной ногой»). Итоговый score — RRF-оценка, она
@@ -248,6 +330,8 @@ def _check_dim(vector: list[float], *, what: str) -> None:
 
 
 def _doc_from_row(row: dict) -> KnowledgeDocument:
+    # score есть только у поисковых ног (leg_score); kind-fetch — не ранжирование
+    score = row.get("leg_score")
     return KnowledgeDocument(
         doc_kind=row["doc_kind"],
         table_name=row["table_name"],
@@ -255,7 +339,7 @@ def _doc_from_row(row: dict) -> KnowledgeDocument:
         content=row["content"],
         model_version=row["model_version"],
         source_ref=row["source_ref"],
-        score=float(row["leg_score"]),
+        score=float(score) if score is not None else None,
     )
 
 
@@ -274,7 +358,7 @@ class PgVectorStore:
         if not 0.0 <= rrf_alpha_dense <= 1.0:
             raise ValueError(
                 f"rrf_alpha_dense={rrf_alpha_dense} вне [0, 1] — вес dense-ноги RRF "
-                "(0 — только FTS, 1 — только dense; канон D-026: 0.9)"
+                "(0 — только FTS, 1 — только dense; канон D-026 доп. 6: 0.5)"
             )
         self._search_dsn = search_dsn
         self._write_dsn = write_dsn
@@ -288,6 +372,7 @@ class PgVectorStore:
         *,
         ctx: RunContext,
         top_k: int,
+        doc_kinds: Collection[DocKind] | None = None,
     ) -> list[KnowledgeDocument]:
         _check_dim(query_embedding, what="вектор запроса")
         if top_k <= 0:
@@ -297,10 +382,14 @@ class PgVectorStore:
                 "query пуст — гибридному поиску нужен текст запроса FTS-ноги "
                 "(сигнатура S26: search(query, query_embedding, *, ctx, top_k))"
             )
+        kind_values = _kind_values(doc_kinds)
         normalized_query = normalize_text(query)
         vector_literal = _to_pgvector(query_embedding)
         model_filter = self._expected_model_version is not None
         model_param = [self._expected_model_version] if model_filter else []
+        # doc_kinds — ОДИН bind-параметр-массив (`= ANY(%s)`), не набор скаляров:
+        # вставляем списком, чтобы `*kind_param` не развернул значения по местам
+        kind_param = [kind_values] if kind_values is not None else []
         try:
             with psycopg.connect(
                 self._search_dsn,
@@ -310,28 +399,50 @@ class PgVectorStore:
                 conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT_S}s'")
                 # Три ноги — одна транзакция одного соединения: окно рассогласования
                 # между ногами минимально (READ COMMITTED: снапшот на statement)
-                dense_params = [vector_literal, ctx.user_id, *model_param, vector_literal]
+                # Порядок bind-параметров = порядок плейсхолдеров шаблона:
+                # rights.user_id → model_version → doc_kinds (D-026 доп. 6).
+                dense_params = [
+                    vector_literal,
+                    ctx.user_id,
+                    *model_param,
+                    *kind_param,
+                    vector_literal,
+                ]
                 # Без prepare=True: соединение одноразовое, Parse не переиспользуется;
                 # SQL — статические шаблоны, multi-command стеки невозможны (в отличие
                 # от postgres_executor, где prepare — защита C1)
                 dense_rows = conn.execute(
-                    _dense_leg_sql(model_filter=model_filter), dense_params
+                    _dense_leg_sql(model_filter=model_filter, kind_filter=kind_values is not None),
+                    dense_params,
                 ).fetchall()
-                fts_params = [normalized_query, ctx.user_id, *model_param]
-                fts_rows = conn.execute(
-                    _fts_leg_sql(model_filter=model_filter), fts_params
-                ).fetchall()
-                # Лексическая нога: тот же фильтр прав/модели ДО сравнения — документ
-                # вне прав пользователя в выдачу не попадает (оракула нет, R1 S61)
-                lexical_params = [
-                    _LEXICAL_LEG_SCORE,
-                    DocKind.GLOSSARY.value,
+                # Текст запроса — дважды: гейт-ветка (латинские + все лексемы) и
+                # fallback plainto-AND для чисто русских вопросов
+                fts_params = [
+                    normalized_query,
+                    normalized_query,
                     ctx.user_id,
                     *model_param,
+                    *kind_param,
                 ]
-                lexical_rows = conn.execute(
-                    _lexical_leg_sql(model_filter=model_filter), lexical_params
+                fts_rows = conn.execute(
+                    _fts_leg_sql(model_filter=model_filter, kind_filter=kind_values is not None),
+                    fts_params,
                 ).fetchall()
+                # Лексическая нога: тот же фильтр прав/модели ДО сравнения — документ
+                # вне прав пользователя в выдачу не попадает (оракула нет, R1 S61).
+                # Вид-фильтр ролей применяется и к ней: если запрошены только
+                # не-глоссарийные виды — нога не идёт в БД (D-026 доп. 6).
+                lexical_rows = []
+                if kind_values is None or DocKind.GLOSSARY.value in kind_values:
+                    lexical_params = [
+                        _LEXICAL_LEG_SCORE,
+                        DocKind.GLOSSARY.value,
+                        ctx.user_id,
+                        *model_param,
+                    ]
+                    lexical_rows = conn.execute(
+                        _lexical_leg_sql(model_filter=model_filter), lexical_params
+                    ).fetchall()
         except psycopg.Error as exc:
             raise VectorStoreError(
                 f"векторная память недоступна: {shorten_error_message(str(exc))}"
@@ -350,6 +461,34 @@ class PgVectorStore:
         return [*lexical_docs, *(doc for doc in merged if doc.source_ref not in lexical_refs)][
             :top_k
         ]
+
+    def get_by_kind(self, doc_kind: DocKind, *, ctx: RunContext) -> list[KnowledgeDocument]:
+        """Все доступные документы вида, детерминированно (по source_ref).
+
+        DDL-схема ролевой сборки (D-026 доп. 6): без эмбеддинга и score, ACL и
+        model_version — в SQL (общие фрагменты с search), не пост-фильтром:
+        `ddl:<table>` для недоступной таблицы не существует в мире агента
+        (NFR-4 ACL-leak = 0). Полнота важнее порядка — LIMIT нет (DDL-доков
+        единицы; statement_timeout страхует).
+        """
+        if not isinstance(doc_kind, DocKind):
+            raise ValueError(f"doc_kind должен быть DocKind, получено {doc_kind!r}")
+        model_filter = self._expected_model_version is not None
+        model_param = [self._expected_model_version] if model_filter else []
+        params = [doc_kind.value, ctx.user_id, *model_param]
+        try:
+            with psycopg.connect(
+                self._search_dsn,
+                row_factory=dict_row,
+                connect_timeout=CONNECT_TIMEOUT_S,
+            ) as conn:
+                conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT_S}s'")
+                rows = conn.execute(_kind_fetch_sql(model_filter=model_filter), params).fetchall()
+        except psycopg.Error as exc:
+            raise VectorStoreError(
+                f"векторная память недоступна: {shorten_error_message(str(exc))}"
+            ) from exc
+        return [_doc_from_row(row) for row in rows]
 
     def upsert(self, documents: list[KnowledgeDocument], embeddings: list[list[float]]) -> int:
         if len(documents) != len(embeddings):

@@ -161,6 +161,21 @@ class TestPermissionStoreIntegration:
                 )
             admin_conn.commit()
 
+    def test_table_metadata_reads_seeded_aliases_under_planner(self, planner_dsn) -> None:
+        metadata = PgPermissionStore(planner_dsn).table_metadata()
+        assert set(metadata) == {
+            "customers",
+            "campaigns",
+            "products",
+            "orders",
+            "order_items",
+            "employees",
+            "bonuses",
+        }
+        assert metadata["products"].display_name == "Товары"
+        assert metadata["products"].aliases == ("товар", "продукт")
+        assert metadata["customers"].aliases == ("клиент", "покупател")
+
 
 class TestRightsFreshness:
     """Правка строк настроек действует со следующего запроса (behavior feat-005)."""
@@ -273,7 +288,9 @@ class TestRightsFreshness:
 class _ScriptedClarify:
     """Сессия S05 тестирует resolve_access, не clarify (S08): вердикт — мок (S00-7)."""
 
-    def clarify(self, question: str, *, ctx: object, permissions: object) -> object:
+    def clarify(
+        self, question: str, *, ctx: object, permissions: object, **_kwargs: object
+    ) -> object:
         from text_to_sql_agent.application.services.clarify_service import (
             ClarifyOutcome,
             ClarifyResult,
@@ -287,7 +304,13 @@ class _ScriptedPlanJoins:
     (S00-7) — PLAN-исход с планом из активных рёбер сидов (orders ↔ order_items)."""
 
     def plan(
-        self, question: str, *, ctx: object, permissions: object, retry_context: object = None
+        self,
+        question: str,
+        *,
+        ctx: object,
+        permissions: object,
+        retry_context: object = None,
+        **_kwargs: object,
     ) -> object:
         from text_to_sql_agent.application.services.plan_joins_service import (
             PlanJoinsResult,

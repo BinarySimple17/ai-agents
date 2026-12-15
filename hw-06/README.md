@@ -65,14 +65,14 @@ runs by status, LLM calls/latency, validator rejects, rate limited, breaker, cac
 | Ограничение | Значение | Где |
 |---|---|---|
 | Попытки на узел (M1) | ≤ 3 (2-я — та же модель + ошибка, 3-я — уровень вверх) | `application/services/m1_policy.py:24` |
-| LLM-вызовов на прогон | ≤ 8 | `FSM_MAX_LLM_CALLS` (`settings.py:158`) |
+| LLM-вызовов на прогон | ≤ 10 | `FSM_MAX_LLM_CALLS` (`settings.py:159`) |
 | Бюджет ₽ на запрос | ≤ `BUDGET_PER_REQUEST_RUB` (2 ₽ в `.env`) | `settings.py:150`, адаптер `openai_provider` |
-| Дедлайн прогона | 90 s | `FSM_DEADLINE_S` (`settings.py:162`) |
+| Дедлайн прогона | 90 s | `FSM_DEADLINE_S` (`settings.py:163`) |
 | SQL-канал | `LIMIT 1000`, `statement_timeout` 30 s, read-only транзакция | `application/ports/sql_executor.py:26-27`, `infrastructure/persistence/postgres_executor.py` |
 | Circuit breaker | 5 подряд сбоев шлюза → открыт 60 s | `infrastructure/llm/openai_provider.py:87-88` |
 | Retry шлюза | backoff 1→2→4 s с jitter (≤ 4 попытки SDK-цикла); SDK-ретраи выключены (`max_retries=0`) | `infrastructure/llm/openai_provider.py:85-89,116` |
-| Rate limit /ask | 10 запросов/мин на пользователя, токен-бакет в процессе | `RATE_LIMIT_USER` (`settings.py:263`) |
-| Вход | ≤ 8 000 код-поинтов после санитайзера | `GUARD_MAX_INPUT_CHARS` (`settings.py:258`) |
+| Rate limit /ask | 10 запросов/мин на пользователя, токен-бакет в процессе | `RATE_LIMIT_USER` (`settings.py:269`) |
+| Вход | ≤ 8 000 код-поинтов после санитайзера | `GUARD_MAX_INPUT_CHARS` (`settings.py:264`) |
 
 Гвард капов стоит на **каждом ребре, ведущем в LLM-узел** (`orchestration/routing.py:llm_guard`):
 сработавший кап — терминал `budget_stop` с флагом `incomplete=true` (частичный ответ не
