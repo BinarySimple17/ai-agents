@@ -1,6 +1,6 @@
 # S99042 — EntityResolver: сущности вопроса из agent_data_sources
 
-Этап: качество планирования HW-05 (q6) | Владелец: агент | Зависимости: S99040, S99041 | Оценка: 1.5 | Статус: ◐ в работе
+Этап: качество планирования HW-05 (q6) | Владелец: агент | Зависимости: S99040, S99041 | Оценка: 1.5 | Статус: ✅ 2026-12-15
 Фичи: — (сессия без фичи, states не меняются)
 Роль по фиче: — (сессия без фичи, states не меняются)
 
@@ -279,19 +279,20 @@ RUN_SLUGS=q6_four_table_try uv run --env-file .env python .harness/v4-run/run_pr
 
 ## Критерии приёмки
 
-- [ ] Миграция additive-only применена, `agent_data_sources` содержит
+- [x] Миграция additive-only применена, `agent_data_sources` содержит
   `display_name`/`description`/`aliases`, демо-алиасы засеяны, ER-документ
   синхронизирован
-- [ ] `EntityResolver` покрыт unit-тестами (основы, `ё→е`, ACL, неоднозначность,
+- [x] `EntityResolver` покрыт unit-тестами (основы, `ё→е`, ACL, неоднозначность,
   кап, короткие алиасы) и не использует LLM/vector search
-- [ ] `plan_joins` при шуме в top-8 строит для q6 план `customers → orders →
+- [x] `plan_joins` при шуме в top-8 строит для q6 план `customers → orders →
   order_items → products`; `search` вызывается без `doc_kinds`, `NOISE` не
   исключается
-- [ ] `make check` зелёный, `lint-imports` без нарушений; живой q6 и mini-eval
-  подтверждают результат
-- [ ] Документы (`er-data-model.md`, `quality-document.md`, при необходимости
+- [x] `make check` зелёный (1110 passed), `lint-imports` без нарушений; живой q6
+  (4 таблицы, 30 товаров) и mini-eval q6 подтверждают результат; полный
+  mini-eval 11/12 — q8 FAIL вне плана путей вынесен в BL-99056
+- [x] Документы (`er-data-model.md`, `quality-document.md`, при необходимости
   `hw-05/*`) синхронизированы в том же коммите/сессии
-- [ ] Фичи закрыты или переданы: сессия без фичи — states не меняются,
+- [x] Фичи закрыты или переданы: сессия без фичи — states не меняются,
   продолжение зафиксировано в отчёте/`progress.md` при необходимости
 
 ## Ловушки
@@ -317,13 +318,21 @@ RUN_SLUGS=q6_four_table_try uv run --env-file .env python .harness/v4-run/run_pr
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ canon-check architect (2026-12-15, retry) — вердикт needs-decision → rulings R1–R7 зафиксированы выше до кода; нарушений канона нет (границы слоёв, табличный GRANT agent_planner, D-026/D-040 соблюдены)
-- REVIEW-GATE: [ ] не заполнено — сессия не начата
+- REVIEW-GATE: ✅ «Ready to merge: Yes» (0C/0I/2M; Minor → BL-99056 q8-нестабильность генерации, BL-99057 теоретический выход за кап) — диапазон `0c16092..baa1e5e`, scoped re-review дельты фиксов `7201a1d..baa1e5e`
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - — (заполняется при закрытии)
+  - Миграция `20261215_0011_table_metadata.py` (additive: `display_name`/`description`/`aliases`, seed 7 демо-таблиц; downgrade только добавленное), ER v1.12; порт `PermissionStore.table_metadata` + `TableMetadata`, адаптер `PgPermissionStore` (SELECT под `agent_planner`, `RightsUnavailableError`, общий нормализатор `domain/text_matching`), фейки и wiring-тесты обновлены.
+  - Чистый `EntityResolver` (основы/`ё→е`, ACL → неоднозначность, `MAX_ENTITY_TABLES=3`, короткие алиасы игнорируются) и подключение в `PlanJoinsService`/`composition`: resolved-таблицы попадают в кандидаты и `required_tables`, при полном капе вытесняется только retrieval-хвост вне protected, сбой метаданных — деградация в трейс (`entity_tables`/`ambiguous`/`entity_resolution_error`). `_QUESTION_ENTITY_ALIASES` удалён.
+  - Шум retrieval сохранён: `search` без `doc_kinds`, q6-регрессия подтверждает 7 noise-документов в top-8 и скип `NOISE` только в `_candidate_tables`; `make bench-retrieval` без изменений (dense 14/14, hybrid 14/14; identifier dense 13/16 vs hybrid 16/16, MRR/nDCG 0.797/0.840).
+  - Проверки: `make check` **1110 passed**, 10 lint-контрактов kept/0 broken; живой q6 — план `customers → orders → order_items → products`, 30 товаров, 0.120206 ₽, шум в top-8; изолированный mini-eval q6 — PASS (0.1647 ₽, 21.1 с); полный mini-eval 11/12 (q8 FAIL зафиксирован в `hw-05/mini-eval.md`, BL-99056).
+  - Документы: D-047, ADR-011 v1.3, ER v1.12, c4-l3 v1.7, ARCHITECTURE, observability, quality-document, `hw-05/{README,run-log,mini-eval}.md`, `solution/sessions.md`, S99041 (EXP6 superseded), `progress.md`.
+  - Ревью: исходное «With fixes» (1C/2I/3m) → фикс-волна `baa1e5e` с регрессиями (protected eviction, адаптер/интеграционные тесты, имена трейса, нормализатор в domain, `StaticVectorStore` учитывает `doc_kinds`, кап 3) → scoped re-review «Ready to merge: Yes» 0C/0I/2M.
 - Отклонения от плана:
-  - — (заполняется при закрытии)
+  - `MAX_ENTITY_TABLES` поднят 2 → 3 по факту mini-eval q6: уточнение явно называет три таблицы (`orders`/`order_items`/`products`), все три должны попадать в `required_tables` (R8); JoinPlan ≤ 4 по-прежнему ограничивает план.
+  - Имена полей трейса приведены к рулингам (`ambiguous`, `entity_resolution_error`) вместо промежуточных `entity_ambiguous`/`entity_error`; нормализатор перенесён в `domain/text_matching` по замечанию ревью.
+  - Полный mini-eval после финальных фиксов — 11/12 (q8), а не 12/12: q8 нестабилен в генерации SQL (дубль `SUM` из-за join `order_items` в полном прогоне; `COUNT(*)` без статусного фильтра в изолированном повторе), маршрут плана путей S99042 его не затрагивает; вынесено в BL-99056.
 - Перенесено в другие сессии:
-  - — (заполняется при закрытии)
+  - BL-99056 (P2): нестабильность генерации SQL q8 mini-eval (fanout SUM / COUNT без статуса из уточнения).
+  - BL-99057 (P3): теоретический выход `_merge_entity_tables` за `_MAX_CANDIDATE_TABLES` при 6 защищённых кандидатах (Minor ревью).
