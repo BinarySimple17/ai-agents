@@ -19,6 +19,7 @@ from text_to_sql_agent.application.ports.permission_store import (
     TableMetadata,
     UserRights,
 )
+from text_to_sql_agent.domain.text_matching import normalize_matching_text
 
 _CONNECT_TIMEOUT_S = 10  # slow-фейл узла лучше висячего соединения (S00 правило 9)
 
@@ -97,7 +98,7 @@ def _metadata_from_rows(rows: list[tuple]) -> dict[str, TableMetadata]:
         normalized_aliases = tuple(
             cleaned
             for alias in (aliases or ())
-            if alias is not None and (cleaned := str(alias).strip().casefold().replace("ё", "е"))
+            if alias is not None and (cleaned := normalize_matching_text(str(alias)).strip())
         )
         metadata[name] = TableMetadata(
             table_name=name,

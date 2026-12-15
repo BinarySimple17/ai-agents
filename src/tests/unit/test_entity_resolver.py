@@ -65,10 +65,20 @@ def test_shared_alias_is_ambiguous_among_allowed() -> None:
     assert result.tables == ()
 
 
+def test_three_explicit_entities_allowed() -> None:
+    # q6 mini-eval: ответ на уточнение называет orders/order_items/products —
+    # 3 явные сущности в пределах капа не считаются неоднозначностью.
+    result = _resolve(
+        "Топ-5 товаров по выручке; уточнение: сумму позиций по заказам paid и shipped"
+    )
+    assert result.tables == ("order_items", "orders", "products")
+    assert result.ambiguous is False
+
+
 def test_more_than_cap_is_ambiguous() -> None:
     question = "товары клиентов из заказов и позиций"
-    # 4 сущности — больше MAX_ENTITY_TABLES.
-    assert MAX_ENTITY_TABLES == 2
+    # 4 сущности — больше MAX_ENTITY_TABLES (3).
+    assert MAX_ENTITY_TABLES == 3
     result = _resolve(question)
     assert result.ambiguous is True
     assert result.tables == ()

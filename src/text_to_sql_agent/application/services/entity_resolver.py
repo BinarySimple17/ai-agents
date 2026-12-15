@@ -14,11 +14,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from text_to_sql_agent.application.ports.permission_store import TableMetadata
-from text_to_sql_agent.application.services.text_matching import normalize_matching_text
+from text_to_sql_agent.domain.text_matching import normalize_matching_text
 
-# Кап таблиц-сущностей: план ≤ 4 таблицы; 2 сущности оставляют место промежуточным
-# таблицам пути (q6: customers + products → order_items/orders).
-MAX_ENTITY_TABLES = 2
+# Кап таблиц-сущностей: план ≤ 4 таблицы; 3 сущности оставляют место одной
+# промежуточной таблице (q6 clarify называет orders/order_items/products).
+MAX_ENTITY_TABLES = 3
 # Основы короче 3 символов дают ложные подстроки — игнорируются.
 _MIN_ALIAS_CHARS = 3
 

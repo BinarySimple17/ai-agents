@@ -6,6 +6,7 @@ CSV-парсинга и слияния ролей в рантайм-контур
 списка; дедупликация с сохранением порядка. Без БД — чистые функции адаптера.
 """
 
+import psycopg
 import pytest
 
 from text_to_sql_agent.application.ports.permission_store import (
@@ -13,6 +14,7 @@ from text_to_sql_agent.application.ports.permission_store import (
     TableMetadata,
 )
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import (
+    PgPermissionStore,
     _merge_columns,
     _metadata_from_rows,
     _normalize_columns,
@@ -115,3 +117,52 @@ class TestMetadataFromRows:
         assert list(metadata) == ["orders"]
         assert metadata["orders"].display_name is None
         assert metadata["orders"].aliases == ()
+
+
+class _FakeMetadataResult:
+    def __init__(self, rows) -> None:
+        self._rows = rows
+
+    def fetchall(self):
+        return self._rows
+
+
+class _FakeMetadataConn:
+    def __init__(self, rows) -> None:
+        self._rows = rows
+
+    def __enter__(self) -> "_FakeMetadataConn":
+        return self
+
+    def __exit__(self, *_args) -> bool:
+        return False
+
+    def execute(self, _sql):
+        return _FakeMetadataResult(self._rows)
+
+
+class TestTableMetadataAdapter:
+    def test_reads_and_normalizes_rows(self, monkeypatch) -> None:
+        rows = [("Products ", " Товары ", "Каталог", ["ТОВАР", "Продукт"])]
+        monkeypatch.setattr(
+            "text_to_sql_agent.infrastructure.persistence.pg_permission_store.psycopg.connect",
+            lambda dsn, connect_timeout: _FakeMetadataConn(rows),
+        )
+        metadata = PgPermissionStore("postgresql://planner").table_metadata()
+        assert metadata["products"] == TableMetadata(
+            table_name="products",
+            display_name="Товары",
+            description="Каталог",
+            aliases=("товар", "продукт"),
+        )
+
+    def test_psycopg_error_wrapped_as_rights_unavailable(self, monkeypatch) -> None:
+        def fail_connect(dsn, connect_timeout):
+            raise psycopg.OperationalError("db down")
+
+        monkeypatch.setattr(
+            "text_to_sql_agent.infrastructure.persistence.pg_permission_store.psycopg.connect",
+            fail_connect,
+        )
+        with pytest.raises(RightsUnavailableError, match="метаданные"):
+            PgPermissionStore("postgresql://planner").table_metadata()

@@ -194,6 +194,7 @@ class StaticVectorStore:
     def __init__(self, documents: list[KnowledgeDocument] | Exception) -> None:
         self._documents = documents
         self.search_kwargs: list[dict[str, Any]] = []
+        self.last_returned: list[KnowledgeDocument] = []
 
     def search(
         self,
@@ -208,7 +209,13 @@ class StaticVectorStore:
         self.search_kwargs.append({"top_k": top_k, **kwargs})
         if isinstance(self._documents, Exception):
             raise self._documents
-        return self._documents[:top_k]
+        documents = list(self._documents)
+        # Как реальный порт: если передан doc_kinds, выдача фильтруется (шум/кураторы)
+        doc_kinds = kwargs.get("doc_kinds")
+        if doc_kinds is not None:
+            documents = [doc for doc in documents if doc.doc_kind in doc_kinds]
+        self.last_returned = documents[:top_k]
+        return self.last_returned
 
 
 class ScriptedGraphStore:
@@ -1259,6 +1266,8 @@ def test_q6_noise_in_top8_still_builds_four_table_plan() -> None:
     # Шум остался в выдаче search и не отфильтрован через doc_kinds (D-026/D-040)
     assert store.search_kwargs == [{"top_k": 8}]
     assert "doc_kinds" not in store.search_kwargs[0]
+    assert len(store.last_returned) == 8
+    assert sum(doc.doc_kind is DocKind.NOISE for doc in store.last_returned) == 7
 
 
 def test_resolved_table_displaces_tail_when_candidate_cap_full() -> None:
@@ -1284,6 +1293,35 @@ def test_resolved_table_displaces_tail_when_candidate_cap_full() -> None:
     assert "employees" not in result.candidate_tables
 
 
+def test_two_resolved_tables_both_survive_at_full_cap() -> None:
+    """Critical ревью: при 5 retrieval-кандидатах и 2 resolved вторая не
+    вытесняет первую; хвост retrieval вытесняется, обе сущности в кандидатах."""
+    tables = ["campaigns", "orders", "order_items", "products", "employees"]
+    permissions = {table: ["*"] for table in (*tables, "customers", "bonuses")}
+    docs = [_ddl_doc(table) for table in tables]
+    result = _service(
+        ScriptedLLM(),
+        StaticVectorStore(docs),
+        ScriptedGraphStore({}),
+        RecordingProposals(),
+    ).plan("Покупки клиентов и премии", ctx=CTX, permissions=permissions)
+    assert result.entity_tables == ["bonuses", "customers"]
+    assert len(result.candidate_tables) == 6
+    assert {"bonuses", "customers"} <= set(result.candidate_tables)
+    assert result.candidate_tables[-2:] == ["bonuses", "customers"]
+
+
+def test_merge_entity_tables_never_evicts_required_anchor() -> None:
+    merged = PlanJoinsService._merge_entity_tables(
+        ["a", "b", "c", "d", "e"],
+        ["x", "y"],
+        required_tables=frozenset({"e"}),
+    )
+    assert merged == ["a", "b", "c", "e", "x", "y"]
+    assert {"e", "x", "y"} <= set(merged)
+    assert "d" not in merged
+
+
 def test_ambiguous_entity_resolution_does_not_inject_tables() -> None:
     metadata = {
         "products": TableMetadata("products", aliases=("товар",)),
@@ -1303,7 +1341,7 @@ def test_ambiguous_entity_resolution_does_not_inject_tables() -> None:
         RecordingProposals(),
         table_metadata=lambda: metadata,
     ).plan("Какие товары?", ctx=CTX, permissions=permissions)
-    assert result.entity_ambiguous is True
+    assert result.ambiguous is True
     assert result.entity_tables == []
     assert "bonuses" not in result.candidate_tables
     assert "products" not in result.candidate_tables
@@ -1327,8 +1365,8 @@ def test_metadata_error_degrades_to_retrieval_plan() -> None:
     assert result.outcome is PlanOutcome.PLAN
     assert result.plan is not None
     assert result.entity_tables == []
-    assert result.entity_error is not None
-    assert "table_metadata" in result.entity_error
+    assert result.entity_resolution_error is not None
+    assert "table_metadata" in result.entity_resolution_error
 
 
 def test_proposals_capped_per_run() -> None:

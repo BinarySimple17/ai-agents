@@ -114,6 +114,21 @@ class TestPermissionStoreIntegration:
         versions = PgPermissionStore(planner_dsn).settings_versions()
         assert set(versions) == {"permissions", "user_roles"}  # ruling R3: ОБА счётчика
 
+    def test_table_metadata_reads_seeded_aliases_under_planner(self, planner_dsn) -> None:
+        metadata = PgPermissionStore(planner_dsn).table_metadata()
+        assert set(metadata) == {
+            "customers",
+            "campaigns",
+            "products",
+            "orders",
+            "order_items",
+            "employees",
+            "bonuses",
+        }
+        assert metadata["products"].display_name == "Товары"
+        assert metadata["products"].aliases == ("товар", "продукт")
+        assert metadata["customers"].aliases == ("клиент", "покупател")
+
 
 class TestRightsFreshness:
     """Правка строк настроек действует со следующего запроса (behavior feat-005)."""

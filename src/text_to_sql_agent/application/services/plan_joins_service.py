@@ -72,7 +72,6 @@ from text_to_sql_agent.application.services.m1_policy import (
     clamp_visit_limit,
     visit_limit_note,
 )
-from text_to_sql_agent.application.services.text_matching import normalize_matching_text
 from text_to_sql_agent.domain.entities import RunContext
 from text_to_sql_agent.domain.join_plan import (
     MAX_JOIN_PLAN_TABLES,
@@ -80,6 +79,7 @@ from text_to_sql_agent.domain.join_plan import (
     JoinPlanEdge,
     validate_join_plan,
 )
+from text_to_sql_agent.domain.text_matching import normalize_matching_text
 
 # --- Константы (AGENTS.md: магические числа — именованные, с «почему») ---
 
@@ -203,8 +203,8 @@ class PlanJoinsResult(BaseModel):
     hit_edge_ids: list[str] = Field(default_factory=list)
     # S99042: диагностика EntityResolver — что добавили, была ли неоднозначность/сбой
     entity_tables: list[str] = Field(default_factory=list)
-    entity_ambiguous: bool = False
-    entity_error: str | None = None
+    ambiguous: bool = False
+    entity_resolution_error: str | None = None
     # Учёт прогона для state.budget_used (гвард капов ≤ 10 — routing.llm_guard;
     # S10/ruling R6 ARCH-GATE: честный расход при подключении узла к FSM —
     # прецедент ClarifyResult.llm_calls)
@@ -305,14 +305,18 @@ class PlanJoinsService:
         # S99042: сущности вопроса из каталога agent_data_sources. Резолвер
         # вызывается только при непустом retrieval (пустой контекст остаётся
         # честным уточнением); шум из поиска не исключается (D-026/D-040).
-        resolution, entity_error = self._resolve_entities(
+        resolution, entity_resolution_error = self._resolve_entities(
             question, allowed=allowed, candidate_tables=candidate_tables
         )
         entity_tables = list(resolution.tables)
-        entity_ambiguous = resolution.ambiguous
+        ambiguous = resolution.ambiguous
         if entity_tables:
-            candidate_tables = self._merge_entity_tables(candidate_tables, entity_tables)
             required_tables = required_tables | frozenset(entity_tables)
+            candidate_tables = self._merge_entity_tables(
+                candidate_tables,
+                entity_tables,
+                required_tables=required_tables,
+            )
         hit_edge_ids = self._hit_edge_ids(documents)
         if len(candidate_tables) < 2:
             # Одиночная таблица — валидный одно-табличный план без JOIN (S99041);
@@ -339,8 +343,8 @@ class PlanJoinsService:
                     candidate_tables=candidate_tables,
                     hit_edge_ids=hit_edge_ids,
                     entity_tables=entity_tables,
-                    entity_ambiguous=entity_ambiguous,
-                    entity_error=entity_error,
+                    ambiguous=ambiguous,
+                    entity_resolution_error=entity_resolution_error,
                 )
             return PlanJoinsResult(
                 outcome=PlanOutcome.CLARIFY,
@@ -351,8 +355,8 @@ class PlanJoinsService:
                 candidate_tables=candidate_tables,
                 hit_edge_ids=hit_edge_ids,
                 entity_tables=entity_tables,
-                entity_ambiguous=entity_ambiguous,
-                entity_error=entity_error,
+                ambiguous=ambiguous,
+                entity_resolution_error=entity_resolution_error,
             )
 
         # --- Нога 2: граф (кандидаты путей строит код; сбой снапшота → fail
@@ -391,8 +395,8 @@ class PlanJoinsService:
                 ctx=ctx,
                 graph_version=graph_version,
                 entity_tables=entity_tables,
-                entity_ambiguous=entity_ambiguous,
-                entity_error=entity_error,
+                ambiguous=ambiguous,
+                entity_resolution_error=entity_resolution_error,
             )
 
         # --- Семантика рёбер: fail-closed на дрейф граф↔реестр (S07) ---
@@ -495,8 +499,8 @@ class PlanJoinsService:
                     hit_edge_ids=hit_edge_ids,
                     llm_calls=llm_calls,
                     entity_tables=entity_tables,
-                    entity_ambiguous=entity_ambiguous,
-                    entity_error=entity_error,
+                    ambiguous=ambiguous,
+                    entity_resolution_error=entity_resolution_error,
                 )
             winner = rank_options[ranking.ranking[0]]
 
@@ -524,8 +528,8 @@ class PlanJoinsService:
             hit_edge_ids=hit_edge_ids,
             llm_calls=llm_calls,
             entity_tables=entity_tables,
-            entity_ambiguous=entity_ambiguous,
-            entity_error=entity_error,
+            ambiguous=ambiguous,
+            entity_resolution_error=entity_resolution_error,
         )
 
     # --- Ноги узла ---
@@ -556,16 +560,29 @@ class PlanJoinsService:
 
     @staticmethod
     def _merge_entity_tables(
-        candidate_tables: Sequence[str], entity_tables: Sequence[str]
+        candidate_tables: Sequence[str],
+        entity_tables: Sequence[str],
+        *,
+        required_tables: frozenset[str] = frozenset(),
     ) -> list[str]:
-        """R1: resolved-таблица всегда кандидат; при полном капе вытесняет хвост."""
+        """R1: resolved-таблицы и required всегда в кандидатах (кап 6).
+
+        При полном капе вытесняется только retrieval-хвост вне
+        required/entity; resolved добавляются одним extend — одна не вытесняет
+        другую (Critical ревью S99042).
+        """
         merged = list(candidate_tables)
-        for table in entity_tables:
-            if table in merged:
-                continue
-            if len(merged) >= _MAX_CANDIDATE_TABLES:
-                merged.pop()
-            merged.append(table)
+        to_add = [table for table in dict.fromkeys(entity_tables) if table not in merged]
+        protected = set(required_tables) | set(entity_tables)
+        while len(merged) + len(to_add) > _MAX_CANDIDATE_TABLES:
+            victim = next(
+                (i for i in range(len(merged) - 1, -1, -1) if merged[i] not in protected),
+                None,
+            )
+            if victim is None:
+                break
+            del merged[victim]
+        merged.extend(to_add)
         return merged
 
     @staticmethod
@@ -825,8 +842,8 @@ class PlanJoinsService:
         ctx: RunContext,
         graph_version: int,
         entity_tables: list[str] | None = None,
-        entity_ambiguous: bool = False,
-        entity_error: str | None = None,
+        ambiguous: bool = False,
+        entity_resolution_error: str | None = None,
     ) -> PlanJoinsResult:
         """Чистое «нет активного пути» → degrade + заявка владельцу (Task 4, BL-003 п.2).
 
@@ -876,8 +893,8 @@ class PlanJoinsService:
             clarifying_question=question_text,
             candidate_tables=candidate_tables,
             entity_tables=list(entity_tables or []),
-            entity_ambiguous=entity_ambiguous,
-            entity_error=entity_error,
+            ambiguous=ambiguous,
+            entity_resolution_error=entity_resolution_error,
         )
 
     @staticmethod

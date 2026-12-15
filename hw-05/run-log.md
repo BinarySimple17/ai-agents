@@ -246,7 +246,7 @@ ORDER BY orders.order_date, orders.order_id LIMIT 1000
 ```text
 plan_joins.verdict: {"outcome": "plan", "graph_version": 247,
   "candidate_tables": ["orders", "customers", "products"], "hit_edge_ids": [],
-  "entity_tables": ["customers", "products"], "entity_ambiguous": false, "entity_error": null}
+  "entity_tables": ["customers", "products"], "ambiguous": false, "entity_resolution_error": null}
 generate_sql.verdict: {"outcome": "sql", "llm_calls": 1, "escalated": false, "degradations": 0, "tables": 4}
 validate_sql.verdict: {"outcome": "ok", "issues_count": 0, "enforced_limit": 1000}
 interpret.verdict: {"outcome": "answer", "incomplete": false, "llm_calls": 1, "row_count": 30, "cost_rub": 0.156936}
@@ -471,5 +471,5 @@ uv run pytest src/tests/unit/test_mini_eval.py -q           # парсер/ск�
 
 Живые прогоны выше дополняют юнит-уровень: тесты проверяют рёбра по флагам,
 прогоны — что флаги реально выставляются моделью и граф доходит до терминала.
-Полный контур — `make check`: на этом дереве **1104 теста зелёные** (S99042 +
+Полный контур — `make check`: на этом дереве **1110 тестов зелёные** (S99042 +
 mini-eval), плюс self-tests ритуальных скриптов (29 passed).
