@@ -1773,7 +1773,7 @@ class TestRankingPayloadFanout:
         assert edge_payload["cardinality"] == "1:n"
 
 
-# --- S60/feat-034: покрытие якорей вопроса (canon-check Q2/Q3/F2) ---
+# --- S34: перепланирование и срез кандидатов ---
 
 
 def _ddl_docs(*tables: str) -> list[KnowledgeDocument]:

@@ -460,16 +460,18 @@ class TestAssembleSql:
 
 
 class _ScriptedLLM:
-    """Фейковый шлюз: скрипт ответов по вызовам + запись (role, messages)."""
+    """Фейковый шлюз: скрипт ответов по вызовам + запись (role, messages, tools)."""
 
     def __init__(self, responses: list[Any], *, fail_after: int | None = None) -> None:
         self._responses = list(responses)
         self._fail_after = fail_after
         self.calls: list[tuple[str, list[dict[str, str]]]] = []
+        self.tools: list[Any] = []
         self.embed_calls = 0
 
     def complete(self, role: Any, messages: Any, *, tools: Any = None) -> LLMResponse:
         self.calls.append((role, [dict(m) for m in messages]))
+        self.tools.append(tools)
         if self._fail_after is not None and len(self.calls) > self._fail_after:
             raise LLMRequestError("шлюз не ответил")
         response = self._responses.pop(0)
@@ -887,17 +889,21 @@ class TestGenerateSqlService:
         assert "период — 2026" in llm.calls[0][1][1]["content"]
 
     def test_system_prompt_carries_abstract_fanout_example(self) -> None:
-        # S62 (BL-086): правило «сторона «n», полные имена» подкреплено примером
+        # S62 (BL-086): правило стороны «n» и полных имён подкреплено примером
         # на абстрактных ролях (не демо-таблицы) — текст модели не единственный
         # носитель правила
         llm = _ScriptedLLM([_tool_response(select="count(*)")])
         _service(llm).generate(skeleton=build_skeleton(_plan()), question=QUESTION, ctx=CTX)
         system = llm.calls[0][1][0]["content"]
+        tools_json = json.dumps(llm.tools[0], ensure_ascii=False)
         assert "«n»" in system and "«1»" in system
         assert "SUM(" in system
-        # Правило полных имён/запрета алиасов — один раз, в системном промпте
-        assert "table.column" in system
-        assert "полным именам" not in system
+        # Правило полных имён/запрета псевдонимов — ровно один раз, только в промпте
+        # (дубль в описании полей fill_skeleton запрещён — регресс D-056)
+        assert system.count("table.column") == 1
+        assert "table.column" not in tools_json
+        assert "псевдоним" not in tools_json
+        assert "EXTRACT" in system and "date_trunc" in system
         assert "позиц" in system  # пример пары «родитель–позиция» переносим на fan-out
         # глоссарий определяет «выручку» через сумму родителя — промпт объясняет
         # пересчёт на уровень позиций (конфликт БЗ ↔ fan-out, q09 live S62)
