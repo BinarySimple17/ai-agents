@@ -26,8 +26,9 @@ Neo4j. Дверь — Envoy `127.0.0.1:8088` → `agent-api`. Сценарии `
   `DENIED`.
 - **Eval-сет 29 вопросов** на этом же стенде после включения ответов на
   уточнения (`clarify_answers` в бизнес-терминах) и приведения gold выручки к
-  глоссарию: success 1.0, execution accuracy 1.0, join-correctness 0.9375,
-  p95 13.6 s, ₽/вопрос 0.1045, ACL-leak 0; health 0.0, headline опубликован.
+  глоссарию (ревизия `78d65f7`, чистое дерево): success 1.0, execution accuracy 1.0,
+  join-correctness 0.9375, p95 16.8 s, ₽/вопрос 0.1071, ACL-leak 0; health 0.0,
+  headline опубликован.
   Сводка — `metrics.txt`, полный отчёт — `eval-report.md`.
 
 ## 1. Сводка: маршрут, исход и стоимость
