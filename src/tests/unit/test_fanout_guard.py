@@ -256,6 +256,16 @@ class TestAllowed:
         )
         assert result.verdict.outcome is ValidationOutcome.OK
 
+    def test_sum_case_condition_one_side_with_n_side_measure_ok(self):
+        # статус стороны «1» в условии CASE — не мера агрегата; мера — позиции
+        # стороны «n» (q24: SUM(CASE WHEN orders.status ... THEN oi.quantity*oi.amount))
+        result = _validate(
+            "SELECT SUM(CASE WHEN o.status IN ('paid','shipped') "
+            "THEN oi.quantity * oi.amount ELSE 0 END) FROM orders o "
+            "INNER JOIN order_items oi ON o.order_id = oi.order_id"
+        )
+        assert result.verdict.outcome is ValidationOutcome.OK
+
     def test_sum_n_side_ok(self):
         # «сумма по заказу» — легальный few-shot паттерн (ловушка 2):
         # агрегат над стороной «n», GROUP BY по ключу стороны «1»

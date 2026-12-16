@@ -204,7 +204,11 @@ class SqlAggregate(BaseModel):
     резолюция, что у ``columns``; рекурсивно сквозь выражения — CASE/fen —
     ruling R2 ARCH-GATE S32; скоупы подзапросов не входят — «агрегат целиком
     внутри подзапроса» остаётся заботой своего скоупа и политикой fan-out не
-    проверяется). ``distinct`` — аргумент дистинктен (COUNT(DISTINCT …)/
+    проверяется). ``measure_columns`` — только колонки-меры (THEN/ELSE CASE, а
+    не условие WHEN): fan-out guard смотрит на них, чтобы
+    ``SUM(CASE WHEN orders.status ... THEN order_items.quantity END)`` не
+    считался агрегатом стороны «1»; ``None`` — совпадает с ``columns``
+    (обычный агрегат без CASE-предиката). ``distinct`` — аргумент дистинктен (COUNT(DISTINCT …)/
     SUM(DISTINCT …)). Пустой ``columns`` = агрегат без колонки (COUNT(*),
     ловушка 3 плана S32 — вне правила fan-out).
     ``window`` — агрегат является функцией окна (непосредственно обёрнут
@@ -218,6 +222,7 @@ class SqlAggregate(BaseModel):
 
     func: str = Field(min_length=1)
     columns: tuple[SqlColumn, ...] = ()
+    measure_columns: tuple[SqlColumn, ...] | None = None
     distinct: bool = False
     window: bool = False
 
@@ -713,10 +718,15 @@ def _check_fanout(
                     issues.append(message)
             continue
         for aggregate in audit.aggregates:
+            measure_columns = (
+                aggregate.columns
+                if aggregate.measure_columns is None
+                else aggregate.measure_columns
+            )
             one_side_column = next(
                 (
                     column
-                    for column in aggregate.columns
+                    for column in measure_columns
                     if any(c.kind == "table" and c.name == one_side for c in column.candidates)
                 ),
                 None,

@@ -767,6 +767,40 @@ def _column_ir(
     return SqlColumn(name=name_lower, candidates=sources, whole_row=whole_row)
 
 
+def _aggregate_measure_columns(node: exp.Expression) -> list[exp.Column]:
+    """Колонки-меры аргумента агрегата без условий CASE/FILTER-подобных предикатов.
+
+    Для fan-out guard показатель — выражение, которое агрегируется (THEN/ELSE
+    CASE), а не условие WHEN: ``SUM(CASE WHEN orders.status IN (...) THEN
+    order_items.quantity * order_items.unit_price ELSE 0 END)`` — мера стороны
+    «n», статус лишь фильтрует вклад, но не делает агрегат агрегатом стороны
+    «1». Иначе валидатор ложно отклоняет корректную выручку по позициям
+    (q24, глоссарий «выручка»).
+    """
+    columns: list[exp.Column] = []
+
+    def walk(expr: exp.Expression) -> None:
+        if isinstance(expr, exp.Case):
+            for branch in expr.args.get("ifs") or ():
+                true_expr = branch.args.get("true")
+                if true_expr is not None:
+                    walk(true_expr)
+            default = expr.args.get("default")
+            if default is not None:
+                walk(default)
+            return
+        if isinstance(expr, exp.Column):
+            if not isinstance(expr.this, exp.Star):
+                columns.append(expr)
+            return
+        for child in expr.iter_expressions():
+            walk(child)
+
+    for child in node.iter_expressions():
+        walk(child)
+    return columns
+
+
 def _collect_aggregates(
     root_select: exp.Select | None,
     maps: list[dict[str, _Source]],
@@ -794,10 +828,16 @@ def _collect_aggregates(
             for column in node.find_all(exp.Column)
             if not isinstance(column.this, exp.Star) and not _inside_nested(column, node, nested)
         )
+        measure_columns = tuple(
+            _column_ir(column, maps, local_sources, local_refs)
+            for column in _aggregate_measure_columns(node)
+            if not _inside_nested(column, node, nested)
+        )
         aggregates.append(
             SqlAggregate(
                 func=node.sql_name().lower(),
                 columns=columns,
+                measure_columns=measure_columns if measure_columns != columns else None,
                 # sqlglot 30.x: DISTINCT-аргумент — this=exp.Distinct(expressions)
                 # (не arg «distinct»); колонки внутри Distinct доходит find_all сам
                 distinct=isinstance(node.this, exp.Distinct),
