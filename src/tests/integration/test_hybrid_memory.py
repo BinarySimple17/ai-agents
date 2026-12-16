@@ -21,7 +21,11 @@ from apps.cli import format_retrieval_block
 from text_to_sql_agent.application.ports.vector_store import DocKind, KnowledgeDocument
 from text_to_sql_agent.config.settings import load_settings
 from text_to_sql_agent.domain.entities import RunContext
-from text_to_sql_agent.infrastructure.memory.pgvector_store import PgVectorStore
+from text_to_sql_agent.infrastructure.memory.pgvector_store import (
+    _FTS_TSQUERY_SQL,
+    MAX_LEG_DEPTH,
+    PgVectorStore,
+)
 
 _REF_PREFIX = "it-hybrid:"
 _DIM = 1024
@@ -92,12 +96,19 @@ def _seed_docs() -> tuple[list[KnowledgeDocument], list[list[float]]]:
             "few-shot-kampanii",
             V_CAMPAIGNS,
         ),
-        # знание HR-таблиц (u_analyst недоступно)
+        # знание HR-таблиц (u_analyst недоступно) — glossary + DDL для kind-fetch
         _doc(
             DocKind.GLOSSARY,
             ["bonuses"],
             "[термин: премии-test] премии сотрудников bonuses.amount",
             "glossary-premii",
+            V_BONUSES,
+        ),
+        _doc(
+            DocKind.DDL,
+            ["bonuses"],
+            "[таблица: bonuses] DDL: bonuses(bonus_id, employee_id, amount)",
+            "ddl-bonuses",
             V_BONUSES,
         ),
         # дистракторы: ДЕЛЯТ признак с целью (та же таблица/лексика), doc_kind noise
@@ -127,9 +138,18 @@ def _seed_docs() -> tuple[list[KnowledgeDocument], list[list[float]]]:
     return list(docs), list(vectors)
 
 
+# Все неймспейсы интеграционных тестов памяти: прерванный прогон не должен
+# оставлять строки в живом корпусе (находка рецензии F10: утечка it-hybrid-fts
+# пережила прогон и попала в замер корпуса 324 → 325)
+_TEST_NAMESPACES = ("it-hybrid", "it-hybrid-fts", "it-hybrid-norm", "it-hybrid-or")
+
+
 def _cleanup(dsn: str) -> None:
     with psycopg.connect(dsn) as conn:
-        conn.execute("DELETE FROM agent_knowledge WHERE source_ref LIKE %s", (f"{_REF_PREFIX}%",))
+        conn.execute(
+            "DELETE FROM agent_knowledge WHERE split_part(source_ref, ':', 1) = ANY(%s)",
+            (list(_TEST_NAMESPACES),),
+        )
 
 
 @pytest.fixture()
@@ -163,8 +183,42 @@ def test_fts_leg_filters_rights_exact_text_match(store, seeded) -> None:
     assert f"{_REF_PREFIX}noise-002" not in _refs(analyst_docs)  # шум тоже отфильтрован
     assert "bonuses" not in {t for d in analyst_docs for t in d.referenced_tables}
     # Позитивный контроль: u_hr с правами на bonuses видит тот же текстовый матч
-    hr_docs = store.search("премии bonuses amount", V_BONUSES, ctx=CTX_HR, top_k=5)
+    # на канонном top_k=8 в своей роли (kind-фильтр глоссария — как ролевая
+    # сборка): проверяем доступность документа потребителю, не позицию в шуме
+    hr_docs = store.search(
+        "премии bonuses amount", V_BONUSES, ctx=CTX_HR, top_k=8, doc_kinds=[DocKind.GLOSSARY]
+    )
     assert f"{_REF_PREFIX}glossary-premii" in _refs(hr_docs)
+    # ACL держится и на полном top_k: FTS-нога не обходит границу прав
+    analyst_top8 = store.search("премии bonuses amount", V_ORDERS, ctx=CTX_ANALYST, top_k=8)
+    assert "bonuses" not in {t for d in analyst_top8 for t in d.referenced_tables}
+
+
+def test_search_kind_filter_excludes_other_kinds_and_noise(store, seeded) -> None:
+    """D-026 доп. 6: ролевой фильтр вида — в обеих ногах; шум и чужие виды не попадают."""
+    docs = store.search(
+        "выручка по заказам", V_ORDERS, ctx=CTX_ANALYST, top_k=8, doc_kinds=[DocKind.GLOSSARY]
+    )
+    assert docs, "глоссарий по вопросу должен найтись"
+    assert {d.doc_kind for d in docs} == {DocKind.GLOSSARY}
+    assert all(d.doc_kind is not DocKind.NOISE for d in docs)
+
+
+def test_get_by_kind_applies_acl_and_returns_all_ddl(store, seeded) -> None:
+    """(a) Kind-fetch DDL (D-026 доп. 6): все доступные DDL, ACL в SQL; u_analyst не
+    видит ddl:bonuses (HR), u_hr не видит ddl:orders — deny-by-default."""
+    analyst_ddl = store.get_by_kind(DocKind.DDL, ctx=CTX_ANALYST)
+    analyst_refs = _refs(analyst_ddl)
+    assert f"{_REF_PREFIX}ddl-orders" in analyst_refs
+    assert f"{_REF_PREFIX}ddl-bonuses" not in analyst_refs
+    assert all(d.score is None for d in analyst_ddl)  # не ранжирование
+    # Детерминированный порядок по source_ref (полнота, не топ-k)
+    assert [d.source_ref for d in analyst_ddl] == sorted(analyst_refs)
+
+    hr_ddl = store.get_by_kind(DocKind.DDL, ctx=CTX_HR)
+    hr_refs = _refs(hr_ddl)
+    assert f"{_REF_PREFIX}ddl-bonuses" in hr_refs
+    assert f"{_REF_PREFIX}ddl-orders" not in hr_refs  # u_hr без прав на orders
 
 
 def test_noise_ranks_but_never_enters_prompt(store, seeded) -> None:
@@ -186,7 +240,7 @@ def test_hybrid_hits_at_least_dense_on_fixed_questions(store, seeded) -> None:
 
     Синтетический корпус (реальный шлюз в тестах не вызывается — S00 правило 7);
     настоящий замер и baseline — make bench-retrieval (layer-3, model-card §1).
-    Инвариант D-026 доп. 1(1): взвешенный RRF (α=0.9) не теряет хиты dense.
+    Инвариант D-026 доп. 6(в): взвешенный RRF (α=0.5) не теряет хиты dense.
     """
     settings = load_settings()
     store_dense = PgVectorStore(  # α=1.0: вклад FTS-ноги нулевой — порядок = dense
@@ -321,10 +375,95 @@ def test_pure_fts_leg_works_and_filters_rights(store, seeded) -> None:
         assert fts_ref not in _refs(analyst_docs)
     finally:
         with psycopg.connect(service_dsn) as conn:
-            # Утечка сида (живой CI 2026-11-25): удалялся it-hybrid:glossary-fts-only,
-            # а сеялся it-hybrid-fts:... — строка жила вечно и ломала guard живого
-            # корпуса у test_vector_memory (свежая БД CI: count > 0 при пустом поиске)
-            conn.execute("DELETE FROM agent_knowledge WHERE source_ref = %s", (fts_ref,))
+            # V4-фикс (живой CI 2026-11-25): удалять реальный fts_ref, а не
+            # литерал it-hybrid:... — иначе строка it-hybrid-fts живёт вечно
+            conn.execute(
+                "DELETE FROM agent_knowledge WHERE source_ref = %s",
+                (fts_ref,),
+            )
+
+
+def test_identifier_question_with_filler_words_reaches_doc(store) -> None:
+    """OR-семантика FTS: вопрос с «мусорными» словами находит документ по
+    идентификатору, хотя plainto-AND вернул бы 0 строк.
+
+    Вектор документов антипараллелен запросу — dense их не вытащит; документ
+    попадает в выдачу весом FTS-ноги (α=0.5, без rescue-квоты).
+    Русскоязычный документ без идентификатора в выдачу не попадает: гейт OR
+    требует латинскую лексему (на отклонённом OR-all он всплыл бы — регресс).
+    Собственный неймспейс: replace-upsert не подрезает сид фикстуры.
+    """
+    settings = load_settings()
+    service_dsn = settings.postgres_dsn.get_secret_value()
+    with psycopg.connect(service_dsn) as conn:
+        corpus_size = conn.execute("SELECT count(*) FROM agent_knowledge").fetchone()[0]
+    if corpus_size <= MAX_LEG_DEPTH:
+        pytest.skip(
+            "корпус не больше глубины dense-ноги — тестовый документ попадёт в dense "
+            "top-50; выполните make index-knowledge"
+        )
+    ref = "it-hybrid-or:glossary-identifier"
+    russian_ref = "it-hybrid-or:glossary-russian-only"
+    # Вектор антипараллелен запросу (cosine −1): гарантированно вне dense top-50,
+    # поэтому в выдачу документ попадает только весом FTS-ноги
+    far_vector = [-1.0 if j == 0 else 0.0 for j in range(_DIM)]
+    doc = KnowledgeDocument(
+        doc_kind=DocKind.GLOSSARY,
+        table_name="orders",
+        referenced_tables=["orders"],
+        content="[термин: or-тест] zzprobe_identifier unit_price price",
+        model_version=_MODEL,
+        source_ref=ref,
+    )
+    russian_only = KnowledgeDocument(
+        doc_kind=DocKind.GLOSSARY,
+        table_name="orders",
+        referenced_tables=["orders"],
+        content="[термин: or-тест] чем отличается",
+        model_version=_MODEL,
+        source_ref=russian_ref,
+    )
+    try:
+        assert store.upsert([doc, russian_only], [far_vector, far_vector]) == 2
+        docs = store.search(
+            "Чем zzprobe_identifier отличается от price?",
+            V_ORDERS,
+            ctx=CTX_ANALYST,
+            top_k=8,
+        )
+        refs = [d.source_ref for d in docs]
+        assert ref in refs, "OR-tsquery обязан найти документ по идентификатору"
+        assert russian_ref not in refs, "без латинской лексемы OR-гейт не срабатывает"
+    finally:
+        _cleanup(service_dsn)
+
+
+def test_numeric_token_does_not_enable_or_gate(store) -> None:
+    """Гейт OR — только латинская лексема: «выручка за 2024» падает в plainto-AND.
+
+    Числовой токен — не имя таблицы/колонки; иначе OR-ветка включалась бы на
+    русских вопросах с числами (латентный регресс ответов CLI). Тест исполняет
+    ту же константу tsquery, что и production-нога, — поведением, не строкой.
+    """
+    settings = load_settings()
+    with psycopg.connect(settings.postgres_dsn.get_secret_value()) as conn:
+        numeric_q = "выручка за 2024"
+        gated_numeric = conn.execute(
+            f"SELECT ({_FTS_TSQUERY_SQL})::text", (numeric_q, numeric_q)
+        ).fetchone()[0]
+        fallback_numeric = conn.execute(
+            "SELECT plainto_tsquery('russian', %s)::text", (numeric_q,)
+        ).fetchone()[0]
+        identifier_q = "Что такое unit_price?"
+        gated_identifier = conn.execute(
+            f"SELECT ({_FTS_TSQUERY_SQL})::text", (identifier_q, identifier_q)
+        ).fetchone()[0]
+        fallback_identifier = conn.execute(
+            "SELECT plainto_tsquery('russian', %s)::text", (identifier_q,)
+        ).fetchone()[0]
+    assert gated_numeric == fallback_numeric, "число не включает идентификаторный OR"
+    assert gated_identifier != fallback_identifier, "латинский токен включает гейт"
+    assert " & " in gated_identifier and " | " in gated_identifier
 
 
 def test_live_corpus_noise_participates_and_never_in_prompt(store) -> None:

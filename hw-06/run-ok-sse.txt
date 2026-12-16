@@ -1,51 +1,136 @@
 # Прогон «ok» — вопрос закрыт полностью (outcome=done). Дверь: Envoy 127.0.0.1:8088 → agent-api.
 # Пользователь: u_logist (RS256-JWT в cookie auth_token, POST /auth/login).
-# Ниже — HTTP-ответ двери и SSE-поток целиком: status-события узлов FSM и терминальный result.
+# Ниже — SSE-поток двери целиком: status/step-события узлов FSM и терминальный result.
 # Вопрос: «Сколько всего заказов в базе?»
+# Модель: qwen3.8-9b-heretic (локальный LM Studio, все роли), температура 0.0; ревизия 7e559c8.
 
 HTTP/1.1 200 OK
-date: Fri, 04 Dec 2026 12:57:57 GMT
 server: text-to-sql-gateway
 cache-control: no-cache
 x-accel-buffering: no
 content-type: text/event-stream; charset=utf-8
-x-envoy-upstream-service-time: 12
 transfer-encoding: chunked
 
 event: status
 data: {"type": "status", "node": "resolve_access"}
 
+event: step
+data: {"type": "step", "node": "resolve_access", "phase": "enter"}
+
+event: step
+data: {"type": "step", "node": "resolve_access", "phase": "exit", "duration_ms": 8, "attempt": 0, "verdict": "ok"}
+
 event: status
 data: {"type": "status", "node": "clarify"}
 
-: keep-alive
+event: step
+data: {"type": "step", "node": "clarify", "phase": "enter"}
 
-: keep-alive
+event: step
+data: {"type": "step", "cost_rub": 0.0}
+
+event: step
+data: {"type": "step", "node": "clarify", "phase": "exit", "duration_ms": 7962, "attempt": 0, "verdict": "ok"}
 
 event: status
 data: {"type": "status", "node": "plan_joins"}
 
+event: step
+data: {"type": "step", "node": "plan_joins", "phase": "enter"}
+
+event: step
+data: {"type": "step", "cost_rub": 0.0}
+
+event: step
+data: {"type": "step", "node": "plan_joins", "verdict": "plan", "tables": [{"name": "orders", "rows": null}, {"name": "customers", "rows": null}]}
+
+event: step
+data: {"type": "step", "node": "plan_joins", "phase": "exit", "duration_ms": 7147, "attempt": 0, "verdict": "ok"}
+
 event: status
 data: {"type": "status", "node": "build_skeleton"}
+
+event: step
+data: {"type": "step", "node": "build_skeleton", "phase": "enter"}
+
+event: step
+data: {"type": "step", "node": "build_skeleton", "tables": [{"name": "orders", "rows": null}]}
+
+event: step
+data: {"type": "step", "node": "build_skeleton", "phase": "exit", "duration_ms": 4, "attempt": 0, "verdict": "ok"}
 
 event: status
 data: {"type": "status", "node": "generate_sql"}
 
+event: step
+data: {"type": "step", "node": "generate_sql", "phase": "enter"}
+
+event: step
+data: {"type": "step", "cost_rub": 0.0}
+
+event: step
+data: {"type": "step", "cost_rub": 0.0}
+
+event: step
+data: {"type": "step", "node": "generate_sql", "verdict": "sql"}
+
+event: step
+data: {"type": "step", "node": "generate_sql", "phase": "exit", "duration_ms": 9530, "attempt": 0, "verdict": "ok"}
+
 event: status
 data: {"type": "status", "node": "validate_sql"}
+
+event: step
+data: {"type": "step", "node": "validate_sql", "phase": "enter"}
+
+event: step
+data: {"type": "step", "node": "validate_sql", "verdict": "ok"}
+
+event: step
+data: {"type": "step", "node": "validate_sql", "phase": "exit", "duration_ms": 21, "attempt": 0, "verdict": "ok"}
 
 event: status
 data: {"type": "status", "node": "check_cost"}
 
+event: step
+data: {"type": "step", "node": "check_cost", "phase": "enter"}
+
+event: step
+data: {"type": "step", "node": "check_cost", "phase": "exit", "duration_ms": 2, "attempt": 0, "verdict": "ok"}
+
 event: status
 data: {"type": "status", "node": "execute_sql"}
+
+event: step
+data: {"type": "step", "node": "execute_sql", "phase": "enter"}
+
+event: step
+data: {"type": "step", "node": "execute_sql", "phase": "exit", "duration_ms": 10, "attempt": 0, "verdict": "ok"}
 
 event: status
 data: {"type": "status", "node": "compact_result"}
 
+event: step
+data: {"type": "step", "node": "compact_result", "phase": "enter"}
+
+event: step
+data: {"type": "step", "node": "compact_result", "phase": "exit", "duration_ms": 3, "attempt": 0, "verdict": "ok"}
+
 event: status
 data: {"type": "status", "node": "interpret_result"}
 
+event: step
+data: {"type": "step", "node": "interpret_result", "phase": "enter"}
+
+event: step
+data: {"type": "step", "cost_rub": 0.0}
+
+event: step
+data: {"type": "step", "cost_rub": 0.0}
+
+event: step
+data: {"type": "step", "node": "interpret_result", "phase": "exit", "duration_ms": 2196, "attempt": 0, "verdict": "ok"}
+
 event: result
-data: {"type": "result", "outcome": "done", "thread_id": "fdc4e8dfefaa496d832f7dc5cb3ce4c4", "trace_id": "c7c7791fd305463196f8aba241fba8c2", "route": ["resolve_access", "clarify", "plan_joins", "build_skeleton", "generate_sql", "validate_sql", "check_cost", "execute_sql", "compact_result", "interpret_result"], "answer": {"text": "В базе всего 400 заказов. Данные получены точно (без усечения и приближённых вычислений), так как выборка не была обрезана и результат был получен полностью.", "sql": "SELECT COUNT(*) AS orders_count FROM orders INNER JOIN customers ON orders.customer_id = customers.customer_id LIMIT 1000", "assumptions": [], "usage_notes": ["customers.created_at — критерий «новый клиент» (по created_at)"], "row_count": 1, "truncated": false, "approximate": false, "incomplete": false, "cost_rub": 0.0, "cause": null, "has_variant": null}, "error": null}
+data: {"type": "result", "outcome": "done", "thread_id": "2be6a1bff1bd4f9c861ea2b57f9d6bc9", "trace_id": "4c91201172044c9d9c1335e0cc56e10e", "route": ["resolve_access", "clarify", "plan_joins", "build_skeleton", "generate_sql", "validate_sql", "check_cost", "execute_sql", "compact_result", "interpret_result"], "answer": {"text": "В базе всего 400 заказов. Это точное число, так как запрос не был усечён и данные получены полностью.", "sql": "SELECT COUNT(*) AS orders_count FROM orders LIMIT 1000", "assumptions": [], "usage_notes": ["Не все сущности вопроса вошли в план расчёта — результат может быть неполным"], "row_count": 1, "truncated": false, "approximate": false, "incomplete": false, "cost_rub": 0.0, "cause": null, "has_variant": null}, "error": null}
 

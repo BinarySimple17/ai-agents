@@ -12,7 +12,7 @@ Q2 — маппинг left/right реестра ↔ направление об�
 """
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -26,6 +26,10 @@ from text_to_sql_agent.application.ports.llm_provider import (
     ToolCall,
     Usage,
 )
+from text_to_sql_agent.application.ports.permission_store import (
+    RightsUnavailableError,
+    TableMetadata,
+)
 from text_to_sql_agent.application.ports.schema_graph_store import (
     EdgeSemantics,
     JoinEdge,
@@ -37,8 +41,11 @@ from text_to_sql_agent.application.ports.vector_store import (
     KnowledgeDocument,
     VectorStoreError,
 )
+from text_to_sql_agent.application.services.entity_resolver import EntityResolver
+from text_to_sql_agent.application.services.plan_joins_node import make_plan_joins_node
 from text_to_sql_agent.application.services.plan_joins_service import (
     PathRanking,
+    PlanJoinsResult,
     PlanJoinsService,
     PlanOutcome,
     _columns_for_direction,
@@ -53,6 +60,7 @@ from text_to_sql_agent.domain.join_plan import (
     plan_rel_ids,
     validate_join_plan,
 )
+from text_to_sql_agent.domain.skeleton import build_skeleton
 
 CTX = RunContext(trace_id="unit-plan-joins", user_id="u_logist")
 PERMISSIONS_ALL = {
@@ -62,7 +70,18 @@ PERMISSIONS_ALL = {
     "order_items": ["*"],
     "products": ["*"],
 }
-_QUESTION = "клиенты, пришедшие из рекламы"
+_QUESTION = "сводные показатели по рекламе"
+
+# S99042: метаданные каталога agent_data_sources (seed миграции 0016)
+_DEMO_METADATA: dict[str, TableMetadata] = {
+    "customers": TableMetadata("customers", aliases=("клиент", "покупател")),
+    "campaigns": TableMetadata("campaigns", aliases=("кампани",)),
+    "products": TableMetadata("products", aliases=("товар", "продукт")),
+    "orders": TableMetadata("orders", aliases=("заказ",)),
+    "order_items": TableMetadata("order_items", aliases=("позици",)),
+    "employees": TableMetadata("employees", aliases=("сотрудник",)),
+    "bonuses": TableMetadata("bonuses", aliases=("преми", "бонус")),
+}
 
 _FIRST_TOUCH_NOTE = (
     "«пришли из рекламы» = first-touch: первый заказ клиента из ads-кампании; "
@@ -184,14 +203,29 @@ class StaticVectorStore:
 
     def __init__(self, documents: list[KnowledgeDocument] | Exception) -> None:
         self._documents = documents
+        self.search_kwargs: list[dict[str, Any]] = []
+        self.last_returned: list[KnowledgeDocument] = []
 
     def search(
-        self, query: str, query_embedding: list[float], *, ctx: RunContext, top_k: int
+        self,
+        query: str,
+        query_embedding: list[float],
+        *,
+        ctx: RunContext,
+        top_k: int,
+        **kwargs: Any,
     ) -> list[KnowledgeDocument]:
         # Сигнатура гибрида S26: текст запроса (FTS-нога) + вектор (dense)
+        self.search_kwargs.append({"top_k": top_k, **kwargs})
         if isinstance(self._documents, Exception):
             raise self._documents
-        return self._documents[:top_k]
+        documents = list(self._documents)
+        # Как реальный порт: если передан doc_kinds, выдача фильтруется (шум/кураторы)
+        doc_kinds = kwargs.get("doc_kinds")
+        if doc_kinds is not None:
+            documents = [doc for doc in documents if doc.doc_kind in doc_kinds]
+        self.last_returned = documents[:top_k]
+        return self.last_returned
 
 
 class ScriptedGraphStore:
@@ -271,6 +305,7 @@ def _service(
     graph_store: ScriptedGraphStore,
     proposals: RecordingProposals,
     budget: Callable[[], float] | None = None,
+    table_metadata: Callable[[], Mapping[str, TableMetadata]] | None = None,
 ) -> PlanJoinsService:
     return PlanJoinsService(
         llm=llm,
@@ -278,6 +313,8 @@ def _service(
         graph_store=graph_store,
         edge_proposals=proposals,
         budget_remaining_roubles=budget,
+        entity_resolver=EntityResolver(),
+        table_metadata=table_metadata or (lambda: _DEMO_METADATA),
     )
 
 
@@ -513,9 +550,9 @@ def test_columns_fail_closed_on_registry_drift() -> None:
 # --- Task 2: гибридный сценарий на фейках ---
 
 
-def test_demo_question_builds_plan_without_llm_ranking() -> None:
-    """Демо ДЗ-04: единственный кандидат → план без вызова шлюза (ранжировать нечего)."""
-    llm = ScriptedLLM()
+def test_demo_question_builds_plan_with_single_table_options() -> None:
+    """Демо ДЗ-04: путь и одно-табличные варианты ранжируются моделью; выбран путь."""
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0]})])
     # Пара (campaigns, customers) — единственная со связным путём; порядок
     # кандидатов задают retrieval-доки ([orders, campaigns, customers]).
     graph = ScriptedGraphStore({("campaigns", "customers"): [_DEMO_PATH]})
@@ -538,7 +575,22 @@ def test_demo_question_builds_plan_without_llm_ranking() -> None:
     assert result.hit_edge_ids == ["e_campaigns_orders"]
     # Права переданы в граф deny-by-default (S00 контракт 3)
     assert graph.calls and graph.calls[0][2] == frozenset(PERMISSIONS_ALL)
-    assert llm.complete_calls == []  # один кандидат — шлюз не тратится
+    assert len(llm.complete_calls) == 1  # путь + одно-табличные варианты — есть выбор
+
+
+def test_llm_can_choose_single_table_over_join() -> None:
+    """S99041: модель выбирает одно-табличный вариант вместо лишнего JOIN."""
+    path = _path(("e_orders_items", "orders", "order_items", 0.9), total=0.9)
+    graph = ScriptedGraphStore({("orders", "order_items"): [path]})
+    docs = [_ddl_doc("orders"), _ddl_doc("order_items")]
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [1]})])
+    result = _service(llm, StaticVectorStore(docs), graph, RecordingProposals()).plan(
+        _QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL
+    )
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["orders"]
+    assert result.plan.edges == []
 
 
 def test_llm_ranking_selects_winner() -> None:
@@ -566,9 +618,31 @@ def test_llm_ranking_selects_winner() -> None:
     _, messages, tools = llm.complete_calls[0]
     assert tools is not None and tools[0]["function"]["name"] == "rank_paths"  # ADR-008: тул
     payload = json.loads(messages[1]["content"].split("Кандидаты путей (JSON):\n", 1)[1])
-    assert (
-        payload[0]["index"] == 0 and payload[0]["tables"] == path_c.tables
-    )  # pre-rank: первым — путь, покрывающий якоря вопроса (Q3 S60)
+    assert payload[0]["index"] == 0 and payload[0]["tables"] == path_a.tables
+    assert payload[1]["tables"] == path_c.tables
+    # pre-rank: пути с retrieval-подтверждённым ребром, затем короткие
+
+
+def test_ranking_payload_includes_fanout_guard() -> None:
+    """S99043 Task 2: payload ранжировщика несёт fanout_guard из EdgeSemantics."""
+    path = _path(
+        ("e_customers_orders", "customers", "orders", 1.0),
+        ("e_orders_items", "orders", "order_items", 0.9),
+        total=1.9,
+    )
+    graph = ScriptedGraphStore({("customers", "order_items"): [path]})
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0]})])
+    result = _service(
+        llm,
+        StaticVectorStore([_ddl_doc("customers"), _ddl_doc("order_items")]),
+        graph,
+        RecordingProposals(),
+    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
+    assert result.outcome is PlanOutcome.PLAN
+    _, messages, _ = llm.complete_calls[0]
+    payload = json.loads(messages[1]["content"].split("Кандидаты путей (JSON):\n", 1)[1])
+    edges = payload[0]["edges"]
+    assert [edge["fanout_guard"] for edge in edges] == [False, True]
 
 
 def test_hit_edge_prefilter_ranks_lighter_path_first() -> None:
@@ -639,10 +713,25 @@ def test_llm_ambiguous_uses_its_clarifying_question() -> None:
     assert result.clarifying_question == "Какая атрибуция?"
 
 
-def test_few_candidates_clarifies() -> None:
+def test_single_candidate_table_builds_single_table_plan() -> None:
+    """S99041: одна таблица в мире кандидатов → одно-табличный план без JOIN и LLM."""
     result = _service(
         ScriptedLLM(),
         StaticVectorStore([_ddl_doc("customers")]),
+        ScriptedGraphStore({}),
+        RecordingProposals(),
+    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["customers"]
+    assert result.plan.edges == []
+
+
+def test_no_candidates_clarifies() -> None:
+    """Пустой retrieval → честное уточнение, не одно-табличный план."""
+    result = _service(
+        ScriptedLLM(),
+        StaticVectorStore([]),
         ScriptedGraphStore({}),
         RecordingProposals(),
     ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
@@ -717,6 +806,18 @@ def test_escalation_allowed_with_enough_budget() -> None:
     ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
     assert result.outcome is PlanOutcome.PLAN
     assert [call[0] for call in llm.complete_calls] == ["cheap", "cheap", "mid"]
+
+
+def test_call_limit_cuts_ranking_retries_and_names_cap() -> None:
+    """D-053: лимит визита из остатка капа — один вызов ранжирования, причина в тексте."""
+    llm = ScriptedLLM(results=[_text_response("x")])
+    result = _service(
+        llm, StaticVectorStore(_demo_docs()), _multi_path_graph(), RecordingProposals()
+    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL, max_llm_calls=1)
+    assert result.outcome is PlanOutcome.FAIL
+    assert len(llm.complete_calls) == 1
+    assert "1 из 3" in (result.error or "")
+    assert "остаток глобального капа" in (result.error or "")
 
 
 def test_retries_exhausted_honest_fail() -> None:
@@ -913,10 +1014,231 @@ def test_direction_drift_fails_typed_not_raised() -> None:
     drifted = _path(("e_customers_orders", "orders", "widget", 1.0), total=1.0)
     graph = ScriptedGraphStore({("orders", "customers"): [drifted]})
     result = _service(
-        ScriptedLLM(), StaticVectorStore(_demo_docs()), graph, RecordingProposals()
+        ScriptedLLM(results=[_tool_response({"ranking": [0]})]),
+        StaticVectorStore(_demo_docs()),
+        graph,
+        RecordingProposals(),
     ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
     assert result.outcome is PlanOutcome.FAIL
     assert "сборка плана не удалась" in (result.error or "")
+
+
+# --- BL-049 (S99046): ориентация LEFT и nullable-инвариант цепочки ---
+
+
+def _chain_sem(rel_id: str, left: str, right: str, join_type: str) -> EdgeSemantics:
+    return EdgeSemantics(
+        rel_id=rel_id,
+        join_type=join_type,
+        meaning=f"связь {rel_id}",
+        left_table=left,
+        left_columns=("k",),
+        right_table=right,
+        right_columns=("k",),
+        cardinality="1:n",
+    )
+
+
+def _validator_edge(
+    rel_id: str, from_table: str, to_table: str, join_type: str = "inner"
+) -> JoinPlanEdge:
+    return JoinPlanEdge(
+        rel_id=rel_id,
+        from_table=from_table,
+        to_table=to_table,
+        from_columns=("k",),
+        to_columns=("k",),
+        join_type=join_type,
+    )
+
+
+@pytest.mark.parametrize(
+    ("docs", "pair", "path"),
+    [
+        (
+            [_ddl_doc("employees"), _ddl_doc("bonuses")],
+            ("employees", "bonuses"),
+            _path(("e_employees_bonuses", "employees", "bonuses", 1.0), total=1.0),
+        ),
+        (
+            [_ddl_doc("bonuses"), _ddl_doc("employees")],
+            ("bonuses", "employees"),
+            _path(("e_employees_bonuses", "bonuses", "employees", 1.0), total=1.0),
+        ),
+    ],
+)
+def test_left_edge_always_oriented_from_registry_left(
+    docs: list[KnowledgeDocument], pair: tuple[str, str], path: JoinPath
+) -> None:
+    """BL-049: порядок кандидатов не меняет направление LEFT — всегда из реестра."""
+    permissions = {**PERMISSIONS_ALL, "employees": ["*"], "bonuses": ["*"]}
+    graph = ScriptedGraphStore({pair: [path]})
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0]})])
+    result = _service(llm, StaticVectorStore(docs), graph, RecordingProposals()).plan(
+        _QUESTION, ctx=CTX, permissions=permissions
+    )
+    assert result.outcome is PlanOutcome.PLAN
+    plan = result.plan
+    assert plan is not None
+    assert plan.tables == ["employees", "bonuses"]
+    assert [edge.rel_id for edge in plan.edges] == ["e_employees_bonuses"]
+    edge = plan.edges[0]
+    assert (edge.from_table, edge.to_table) == ("employees", "bonuses")
+    assert (edge.from_columns, edge.to_columns) == (("employee_id",), ("employee_id",))
+    assert edge.join_type == "left"
+    skeleton = build_skeleton(plan)
+    assert skeleton.from_table == "employees"
+    assert skeleton.join_sections == (
+        "LEFT JOIN bonuses ON employees.employee_id = bonuses.employee_id",
+    )
+    _, messages, _ = llm.complete_calls[0]
+    payload = json.loads(messages[1]["content"].split("Кандидаты путей (JSON):\n", 1)[1])
+    payload_path = next(item for item in payload if not item["single_table"])
+    assert payload_path["tables"] == ["employees", "bonuses"]
+    assert payload_path["edges"][0]["from_table"] == "employees"
+
+
+def test_reversed_left_path_reoriented_to_registry_direction() -> None:
+    """BL-049: путь, пришедший против LEFT, разворачивается целиком (inner→left)."""
+    sem = {
+        "r1": _chain_sem("r1", "a", "b", "inner"),
+        "r2": _chain_sem("r2", "b", "c", "left"),
+    }
+    reversed_path = _path(("r2", "c", "b", 1.0), ("r1", "b", "a", 1.0), total=2.0)
+    graph = ScriptedGraphStore({("a", "b"): [reversed_path]}, sem=sem)
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0]})])
+    result = _service(
+        llm,
+        StaticVectorStore([_ddl_doc("a"), _ddl_doc("b")]),
+        graph,
+        RecordingProposals(),
+    ).plan(_QUESTION, ctx=CTX, permissions={"a": ["*"], "b": ["*"], "c": ["*"]})
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["a", "b", "c"]
+    assert [edge.rel_id for edge in result.plan.edges] == ["r1", "r2"]
+    assert [edge.join_type for edge in result.plan.edges] == ["inner", "left"]
+    assert (result.plan.edges[1].from_table, result.plan.edges[1].to_table) == ("b", "c")
+
+
+def test_inner_then_left_chain_is_renderable() -> None:
+    sem = {
+        "r1": _chain_sem("r1", "a", "b", "inner"),
+        "r2": _chain_sem("r2", "b", "c", "left"),
+    }
+    chain = _path(("r1", "a", "b", 1.0), ("r2", "b", "c", 1.0), total=2.0)
+    graph = ScriptedGraphStore({("a", "b"): [chain]}, sem=sem)
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0]})])
+    result = _service(
+        llm,
+        StaticVectorStore([_ddl_doc("a"), _ddl_doc("b")]),
+        graph,
+        RecordingProposals(),
+    ).plan(_QUESTION, ctx=CTX, permissions={"a": ["*"], "b": ["*"], "c": ["*"]})
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["a", "b", "c"]
+    assert [edge.join_type for edge in result.plan.edges] == ["inner", "left"]
+
+
+def test_left_then_inner_chain_honest_fail() -> None:
+    """BL-049: INNER после LEFT по nullable-стороне — не рендерим, честный FAIL."""
+    sem = {
+        "r1": _chain_sem("r1", "a", "b", "left"),
+        "r2": _chain_sem("r2", "b", "c", "inner"),
+    }
+    bad_path = _path(("r1", "a", "b", 1.0), ("r2", "b", "c", 1.0), total=2.0)
+    graph = ScriptedGraphStore({("a", "b"): [bad_path]}, sem=sem)
+    result = _service(
+        ScriptedLLM(),
+        StaticVectorStore([_ddl_doc("a"), _ddl_doc("b")]),
+        graph,
+        RecordingProposals(),
+    ).plan(_QUESTION, ctx=CTX, permissions={"a": ["*"], "b": ["*"], "c": ["*"]})
+    assert result.outcome is PlanOutcome.FAIL
+    assert "не найден рендеримый порядок цепочки" in (result.error or "")
+
+
+def test_inner_only_path_keeps_original_orientation() -> None:
+    """Регресс hw-04 (D-037): inner-путь customers←orders→campaigns не разворачивается."""
+    graph = ScriptedGraphStore({("campaigns", "customers"): [_DEMO_PATH]})
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0]})])
+    result = _service(llm, StaticVectorStore(_demo_docs()), graph, RecordingProposals()).plan(
+        _QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL
+    )
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["customers", "orders", "campaigns"]
+    assert [edge.rel_id for edge in result.plan.edges] == [
+        "e_customers_orders",
+        "e_campaigns_orders",
+    ]
+
+
+def test_validator_rejects_inner_after_left_on_nullable_side() -> None:
+    plan = JoinPlan(
+        tables=["a", "b", "c"],
+        edges=[
+            _validator_edge("r1", "a", "b", "left"),
+            _validator_edge("r2", "b", "c", "inner"),
+        ],
+        graph_version=1,
+    )
+    issues = validate_join_plan(
+        plan,
+        permissions={"a": ["*"], "b": ["*"], "c": ["*"]},
+        active_rel_ids=frozenset({"r1", "r2"}),
+    )
+    assert any("nullable" in issue and "r2" in issue for issue in issues)
+
+
+def test_validator_allows_left_chains_and_inner_on_preserved_side() -> None:
+    permissions = {"a": ["*"], "b": ["*"], "c": ["*"]}
+    active = frozenset({"r1", "r2"})
+    inner_then_left = JoinPlan(
+        tables=["a", "b", "c"],
+        edges=[
+            _validator_edge("r1", "a", "b", "inner"),
+            _validator_edge("r2", "b", "c", "left"),
+        ],
+        graph_version=1,
+    )
+    assert validate_join_plan(inner_then_left, permissions=permissions, active_rel_ids=active) == []
+    left_chain = JoinPlan(
+        tables=["a", "b", "c"],
+        edges=[
+            _validator_edge("r1", "a", "b", "left"),
+            _validator_edge("r2", "b", "c", "left"),
+        ],
+        graph_version=1,
+    )
+    assert validate_join_plan(left_chain, permissions=permissions, active_rel_ids=active) == []
+    inner_on_preserved_side = JoinPlan(
+        tables=["a", "b", "c"],
+        edges=[
+            _validator_edge("r1", "a", "b", "left"),
+            _validator_edge("r2", "a", "c", "inner"),
+        ],
+        graph_version=1,
+    )
+    assert (
+        validate_join_plan(inner_on_preserved_side, permissions=permissions, active_rel_ids=active)
+        == []
+    )
+
+
+def test_validator_rejects_unknown_join_type() -> None:
+    plan = JoinPlan(
+        tables=["a", "b"],
+        edges=[_validator_edge("r1", "a", "b", "LEFT")],
+        graph_version=1,
+    )
+    issues = validate_join_plan(
+        plan,
+        permissions={"a": ["*"], "b": ["*"]},
+        active_rel_ids=frozenset({"r1"}),
+    )
+    assert any("вне контракта" in issue for issue in issues)
 
 
 def test_validator_rejects_string_permissions() -> None:
@@ -938,7 +1260,10 @@ def test_service_normalizes_csv_permissions() -> None:
     }
     graph = ScriptedGraphStore({("campaigns", "customers"): [_DEMO_PATH]})
     result = _service(
-        ScriptedLLM(), StaticVectorStore(_demo_docs()), graph, RecordingProposals()
+        ScriptedLLM(results=[_tool_response({"ranking": [0]})]),
+        StaticVectorStore(_demo_docs()),
+        graph,
+        RecordingProposals(),
     ).plan(_QUESTION, ctx=CTX, permissions=csv_permissions)
     assert result.outcome is PlanOutcome.PLAN
     assert result.plan is not None
@@ -1045,6 +1370,351 @@ def test_noise_docs_never_become_candidates() -> None:
     assert tables == ["orders"]  # noise-таблицы не кандидаты, real — кандидат
 
 
+def test_glossary_referenced_tables_do_not_pollute_candidates() -> None:
+    """S99043/D-055: совпавший глоссарий даёт только якорь, не referenced_tables;
+    few-shot/связи по-прежнему отдают всю свою цепочку."""
+    glossary = KnowledgeDocument(
+        doc_kind=DocKind.GLOSSARY,
+        table_name="orders",
+        referenced_tables=["orders", "order_items", "products"],
+        content="выручка",
+        model_version="bge-m3",
+        source_ref="glossary:выручка",
+    )
+    few_shot = KnowledgeDocument(
+        doc_kind=DocKind.FEW_SHOT,
+        table_name="orders",
+        referenced_tables=["campaigns", "orders"],
+        content="выручка по кампаниям",
+        model_version="bge-m3",
+        source_ref="few_shot:выручка-по-кампаниям",
+    )
+    tables = PlanJoinsService._candidate_tables(
+        [glossary, few_shot],
+        set(PERMISSIONS_ALL),
+        glossary_refs=frozenset({"glossary:выручка"}),
+    )
+    assert tables == ["orders", "campaigns"]
+
+
+def test_unmatched_glossary_does_not_contribute_candidates() -> None:
+    """S99043/D-055: несовпавший термин глоссария не даёт даже якорь-таблицу."""
+    unmatched = KnowledgeDocument(
+        doc_kind=DocKind.GLOSSARY,
+        table_name="order_items",
+        referenced_tables=["order_items", "products"],
+        content="позиция заказа",
+        model_version="bge-m3",
+        source_ref="glossary:позиция заказа",
+    )
+    ddl = _ddl_doc("orders")
+    tables = PlanJoinsService._candidate_tables([unmatched, ddl], set(PERMISSIONS_ALL))
+    assert tables == ["orders"]
+
+
+def test_short_path_missing_glossary_anchor_is_filtered() -> None:
+    """S99041 EXP5 / S99043 R3: вопрос про выручку требует таблицу-якорь orders
+    (фильтр orders.status из глоссария); короткий путь order_items↔products без
+    orders не попадает в ранжирование, даже если он короче. Кандидаты
+    order_items/products приходят из DDL, а не из referenced_tables глоссария."""
+    glossary = KnowledgeDocument(
+        doc_kind=DocKind.GLOSSARY,
+        table_name="orders",
+        referenced_tables=["orders", "order_items", "products"],
+        content="Выручка — сумма orders.total по статусам paid/shipped",
+        model_version="bge-m3",
+        source_ref="glossary:выручка",
+    )
+    short = _path(("e_products_items", "products", "order_items", 1.0), total=1.0)
+    two = _path(("e_orders_items", "orders", "order_items", 1.0), total=1.0)
+    long = _path(
+        ("e_orders_items", "orders", "order_items", 1.0),
+        ("e_products_items", "order_items", "products", 1.0),
+        total=2.0,
+    )
+    graph = ScriptedGraphStore(
+        {
+            ("orders", "order_items"): [two],
+            ("orders", "products"): [long],
+            ("order_items", "products"): [short],
+        }
+    )
+    docs = [glossary, _ddl_doc("order_items"), _ddl_doc("products")]
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [1, 0]})])
+    result = _service(llm, StaticVectorStore(docs), graph, RecordingProposals()).plan(
+        "Показать выручку по периодам", ctx=CTX, permissions=PERMISSIONS_ALL
+    )
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["orders", "order_items", "products"]
+    assert result.candidate_tables == ["orders", "order_items", "products"]
+    _, messages, _ = llm.complete_calls[0]
+    payload = json.loads(messages[1]["content"].split("Кандидаты путей (JSON):\n", 1)[1])
+    offered = [tuple(option["tables"]) for option in payload]
+    assert ("products", "order_items") not in offered  # короткий путь без orders отсечён
+    assert ("order_items",) not in offered  # одно-табличный без orders тоже
+    assert all("orders" in tables for tables in offered)
+
+
+def test_question_entity_table_is_required_in_path() -> None:
+    """S99042 (заменяет EXP6): сущность вопроса «товаров» из каталога требует
+    products в пути (q6), а глоссарий «выручка» — orders; короткий путь без
+    обеих таблиц отсекается."""
+    glossary = KnowledgeDocument(
+        doc_kind=DocKind.GLOSSARY,
+        table_name="orders",
+        referenced_tables=["orders", "order_items", "products"],
+        content="Выручка — сумма orders.total по статусам paid/shipped",
+        model_version="bge-m3",
+        source_ref="glossary:выручка",
+    )
+    two = _path(("e_orders_items", "orders", "order_items", 1.0), total=1.0)
+    short = _path(("e_products_items", "products", "order_items", 1.0), total=1.0)
+    long = _path(
+        ("e_orders_items", "orders", "order_items", 1.0),
+        ("e_products_items", "order_items", "products", 1.0),
+        total=2.0,
+    )
+    graph = ScriptedGraphStore(
+        {
+            ("orders", "order_items"): [two],
+            ("orders", "products"): [long],
+            ("order_items", "products"): [short],
+        }
+    )
+    llm = ScriptedLLM()
+    result = _service(llm, StaticVectorStore([glossary]), graph, RecordingProposals()).plan(
+        "Топ-5 товаров по выручке", ctx=CTX, permissions=PERMISSIONS_ALL
+    )
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["orders", "order_items", "products"]
+    assert llm.complete_calls == []  # единственный покрывающий путь — без выбора моделью
+
+
+def test_q8_glossary_candidates_build_single_table_plan_without_llm() -> None:
+    """S99043/BL-094 T1: retrieval q8 (глоссарий «выручка» + несовпавший
+    «позиция заказа» + few-shot + шум) не раздувает кандидатов: остаётся только
+    orders → однотабличный план без LLM и без fanout-JOIN order_items."""
+    glossary_revenue = KnowledgeDocument(
+        doc_kind=DocKind.GLOSSARY,
+        table_name="orders",
+        referenced_tables=["order_items", "orders", "products"],
+        content="Выручка — сумма orders.total по статусам paid/shipped",
+        model_version="bge-m3",
+        source_ref="glossary:выручка",
+        score=0.99,
+    )
+    glossary_unmatched = KnowledgeDocument(
+        doc_kind=DocKind.GLOSSARY,
+        table_name="order_items",
+        referenced_tables=["order_items", "products"],
+        content="Заказ состоит из позиций",
+        model_version="bge-m3",
+        source_ref="glossary:позиция заказа",
+        score=0.9,
+    )
+    few_shot = KnowledgeDocument(
+        doc_kind=DocKind.FEW_SHOT,
+        table_name="orders",
+        referenced_tables=["orders"],
+        content="Сколько всего заказов в базе? SELECT COUNT(*) FROM orders",
+        model_version="bge-m3",
+        source_ref="few_shot:всего-заказов",
+        score=0.8,
+    )
+    noise_docs = [
+        KnowledgeDocument(
+            doc_kind=DocKind.NOISE,
+            table_name=None,
+            referenced_tables=["order_items", "products"],
+            content=f"[шум: order_items, products] заметка {i}",
+            model_version="bge-m3",
+            source_ref=f"noise:{i:04d}",
+            score=0.7,
+        )
+        for i in range(5)
+    ]
+    store = StaticVectorStore([glossary_revenue, glossary_unmatched, few_shot, *noise_docs])
+    llm = ScriptedLLM()
+    result = _service(llm, store, ScriptedGraphStore({}), RecordingProposals()).plan(
+        "Выручка и число заказов по месяцам 2026 года",
+        ctx=CTX,
+        permissions=PERMISSIONS_ALL,
+    )
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["orders"]
+    assert result.plan.edges == []
+    assert result.candidate_tables == ["orders"]
+    assert result.entity_tables == ["orders"]
+    assert llm.complete_calls == []
+    assert store.search_kwargs == [{"top_k": 8}]
+    assert len(store.last_returned) == 8
+    assert sum(doc.doc_kind is DocKind.NOISE for doc in store.last_returned) == 5
+
+
+def test_q6_noise_in_top8_still_builds_four_table_plan() -> None:
+    """S99042 регрессия q6: шум в top-8 не исключается из search, а явные
+    сущности вопроса («товары», «клиенты») из каталога добавляют products в
+    кандидаты → граф строит customers → orders → order_items → products."""
+    few_shot = KnowledgeDocument(
+        doc_kind=DocKind.FEW_SHOT,
+        table_name="orders",
+        referenced_tables=["orders", "customers"],
+        content="заказы клиентов из РФ",
+        model_version="bge-m3",
+        source_ref="few_shot:заказы-из-РФ",
+        score=0.99,
+    )
+    noise_docs = [
+        KnowledgeDocument(
+            doc_kind=DocKind.NOISE,
+            table_name=None,
+            referenced_tables=["products", "order_items", "customers"],
+            content=f"[шум: заказы клиентов товар] дистрактор {i}",
+            model_version="bge-m3",
+            source_ref=f"noise:{i:04d}",
+            score=0.9,
+        )
+        for i in range(7)
+    ]
+    store = StaticVectorStore([few_shot, *noise_docs])
+    orders_customers = _path(("e_customers_orders", "orders", "customers", 1.0), total=1.0)
+    orders_products = _path(
+        ("e_orders_items", "orders", "order_items", 1.0),
+        ("e_products_items", "order_items", "products", 1.0),
+        total=2.0,
+    )
+    customers_products = _path(
+        ("e_customers_orders", "customers", "orders", 1.0),
+        ("e_orders_items", "orders", "order_items", 1.0),
+        ("e_products_items", "order_items", "products", 1.0),
+        total=3.0,
+    )
+    graph = ScriptedGraphStore(
+        {
+            ("orders", "customers"): [orders_customers],
+            ("orders", "products"): [orders_products],
+            ("customers", "products"): [customers_products],
+        }
+    )
+    result = _service(ScriptedLLM(), store, graph, RecordingProposals()).plan(
+        "Какие товары покупали клиенты из РФ в 2026 году?",
+        ctx=CTX,
+        permissions=PERMISSIONS_ALL,
+    )
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["customers", "orders", "order_items", "products"]
+    assert result.entity_tables == ["customers", "products"]
+    assert "products" in result.candidate_tables and "order_items" not in result.candidate_tables
+    # Шум остался в выдаче search и не отфильтрован через doc_kinds (D-026/D-040)
+    assert store.search_kwargs == [{"top_k": 8}]
+    assert "doc_kinds" not in store.search_kwargs[0]
+    assert len(store.last_returned) == 8
+    assert sum(doc.doc_kind is DocKind.NOISE for doc in store.last_returned) == 7
+
+
+def test_resolved_table_displaces_tail_when_candidate_cap_full() -> None:
+    """R1: resolved-таблица обязательна в кандидатах даже при полном капе (6)."""
+    tables = ["campaigns", "customers", "orders", "order_items", "products", "employees"]
+    permissions = {table: ["*"] for table in (*tables, "bonuses")}
+    docs = [_ddl_doc(table) for table in tables]
+    result = _service(
+        ScriptedLLM(),
+        StaticVectorStore(docs),
+        ScriptedGraphStore({}),
+        RecordingProposals(),
+    ).plan("Какие премии получили?", ctx=CTX, permissions=permissions)
+    assert result.candidate_tables == [
+        "campaigns",
+        "customers",
+        "orders",
+        "order_items",
+        "products",
+        "bonuses",
+    ]
+    assert result.entity_tables == ["bonuses"]
+    assert "employees" not in result.candidate_tables
+
+
+def test_two_resolved_tables_both_survive_at_full_cap() -> None:
+    """Critical ревью: при 5 retrieval-кандидатах и 2 resolved вторая не
+    вытесняет первую; хвост retrieval вытесняется, обе сущности в кандидатах."""
+    tables = ["campaigns", "orders", "order_items", "products", "employees"]
+    permissions = {table: ["*"] for table in (*tables, "customers", "bonuses")}
+    docs = [_ddl_doc(table) for table in tables]
+    result = _service(
+        ScriptedLLM(),
+        StaticVectorStore(docs),
+        ScriptedGraphStore({}),
+        RecordingProposals(),
+    ).plan("Покупки клиентов и премии", ctx=CTX, permissions=permissions)
+    assert result.entity_tables == ["bonuses", "customers"]
+    assert len(result.candidate_tables) == 6
+    assert {"bonuses", "customers"} <= set(result.candidate_tables)
+    assert result.candidate_tables[-2:] == ["bonuses", "customers"]
+
+
+def test_merge_entity_tables_never_evicts_required_anchor() -> None:
+    merged = PlanJoinsService._merge_entity_tables(
+        ["a", "b", "c", "d", "e"],
+        ["x", "y"],
+        required_tables=frozenset({"e"}),
+    )
+    assert merged == ["a", "b", "c", "e", "x", "y"]
+    assert {"e", "x", "y"} <= set(merged)
+    assert "d" not in merged
+
+
+def test_ambiguous_entity_resolution_does_not_inject_tables() -> None:
+    metadata = {
+        "products": TableMetadata("products", aliases=("товар",)),
+        "bonuses": TableMetadata("bonuses", aliases=("товар",)),
+    }
+    permissions = {
+        "orders": ["*"],
+        "campaigns": ["*"],
+        "customers": ["*"],
+        "products": ["*"],
+        "bonuses": ["*"],
+    }
+    result = _service(
+        ScriptedLLM(),
+        StaticVectorStore(_demo_docs()),
+        ScriptedGraphStore({}),
+        RecordingProposals(),
+        table_metadata=lambda: metadata,
+    ).plan("Какие товары?", ctx=CTX, permissions=permissions)
+    assert result.ambiguous is True
+    assert result.entity_tables == []
+    assert "bonuses" not in result.candidate_tables
+    assert "products" not in result.candidate_tables
+
+
+def test_metadata_error_degrades_to_retrieval_plan() -> None:
+    """R2: сбой table_metadata — деградация подсказки, план по retrieval-кандидатам."""
+
+    def broken() -> Mapping[str, TableMetadata]:
+        raise RightsUnavailableError("каталог недоступен")
+
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0]})])
+    graph = ScriptedGraphStore({("campaigns", "customers"): [_DEMO_PATH]})
+    result = _service(
+        llm,
+        StaticVectorStore(_demo_docs()),
+        graph,
+        RecordingProposals(),
+        table_metadata=broken,
+    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.entity_tables == []
+    assert result.entity_resolution_error is not None
+    assert "table_metadata" in result.entity_resolution_error
+
+
 def test_proposals_capped_per_run() -> None:
     """M12: 4+ кандидата без путей — заявок не больше капа прогона."""
     many = ["orders", "customers", "campaigns", "order_items", "products", "employees"]
@@ -1107,7 +1777,10 @@ def test_csv_superstring_key_denied_after_normalization() -> None:
     }
     graph = ScriptedGraphStore({("campaigns", "customers"): [_DEMO_PATH]})
     result = _service(
-        ScriptedLLM(), StaticVectorStore(_demo_docs()), graph, RecordingProposals()
+        ScriptedLLM(results=[_tool_response({"ranking": [0]})]),
+        StaticVectorStore(_demo_docs()),
+        graph,
+        RecordingProposals(),
     ).plan(_QUESTION, ctx=CTX, permissions=csv_permissions)
     assert result.outcome is PlanOutcome.FAIL
     assert "недоступно целиком" in (result.error or "")
@@ -1319,7 +1992,7 @@ class TestRankingPayloadFanout:
         assert edge_payload["cardinality"] == "1:n"
 
 
-# --- S60/feat-034: покрытие якорей вопроса (canon-check Q2/Q3/F2) ---
+# --- S34: перепланирование и срез кандидатов ---
 
 
 def _ddl_docs(*tables: str) -> list[KnowledgeDocument]:
@@ -1360,141 +2033,13 @@ def _star_graph(*, drop: frozenset[str] = frozenset()) -> ScriptedGraphStore:
     return ScriptedGraphStore(paths)
 
 
-def test_coverage_path_is_not_cut_by_candidate_cap() -> None:
-    """4-табличный вопрос: покрывающий путь не вытесняется короткими (Q3 S60)."""
-    llm = ScriptedLLM(results=[_tool_response({"ranking": [4, 3, 2, 1, 0]})])
-    result = _service(
-        llm,
-        StaticVectorStore(_ddl_docs("customers", "orders", "order_items", "products")),
-        _star_graph(),
-        RecordingProposals(),
-    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
-    assert result.outcome is PlanOutcome.PLAN
-    assert result.plan is not None
-    assert result.plan.tables == ["customers", "orders", "order_items", "products"]
-    assert all("Не все сущности" not in note for note in result.plan.assumptions)
-    assert result.coverage_anchors == [
-        "customers",
-        "order_items",
-        "orders",
-        "products",
-    ]
-    assert result.covered_anchors == 4
-
-
-def test_glossary_entity_doc_enters_plan() -> None:
-    """S61/BL-085: glossary-документ названной сущности в хитах → якорь и таблица в плане.
-
-    Регресс S60-покрытия (лексическая нога адаптера проверяется в
-    test_pgvector_store/test_vector_memory): если документ order_items попал в
-    хиты, план обязан покрыть якорь, а не выбрать короткий путь без него —
-    иначе q19 снова посчитает денежную метрику вместо единиц товаров.
-    """
-    glossary_units = KnowledgeDocument(
-        doc_kind=DocKind.GLOSSARY,
-        table_name="order_items",
-        referenced_tables=["order_items"],
-        content="## [термин: позиция заказа] — таблица order_items\n\n"
-        "Синонимы: единицы товаров.\nАгрегаты по товарам — quantity.",
-        model_version="bge-m3",
-        source_ref="glossary:позиция заказа",
-        score=1.0,
-    )
-    result = _service(
-        ScriptedLLM(results=[_tool_response({"ranking": [0, 1, 2]})]),
-        StaticVectorStore([_ddl_doc("customers"), _ddl_doc("orders"), glossary_units]),
-        _star_graph(),
-        RecordingProposals(),
-    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
-    assert result.outcome is PlanOutcome.PLAN
-    assert result.plan is not None
-    assert result.plan.tables == ["customers", "orders", "order_items"]
-    assert result.coverage_anchors == ["customers", "order_items", "orders"]
-    assert result.covered_anchors == 3
-    assert all("Не все сущности" not in note for note in result.plan.assumptions)
-
-
-def test_uncovered_anchor_becomes_assumption() -> None:
-    """Непокрытый якорь — явное допущение, не молчаливая потеря (F2 S60)."""
-    result = _service(
-        ScriptedLLM(results=[]),
-        StaticVectorStore(_ddl_docs("customers", "orders", "products")),
-        ScriptedGraphStore(
-            {
-                ("customers", "orders"): [
-                    _path(("e_customers_orders", "customers", "orders", 1.0), total=1.0)
-                ],
-            }
-        ),
-        RecordingProposals(),
-    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
-    assert result.outcome is PlanOutcome.PLAN
-    assert result.plan is not None
-    assert result.plan.tables == ["customers", "orders"]
-    # Имя таблицы — схемный идентификатор; допущение — бизнес-уровня (ревью I1).
-    assert any("неполным" in note for note in result.plan.assumptions)
-    assert all("products" not in note for note in result.plan.assumptions)
-    assert result.coverage_anchors == ["customers", "orders", "products"]
-    assert result.covered_anchors == 2
-
-
-def test_anchor_outside_permissions_does_not_cover() -> None:
-    """Якорь вне прав не даёт покрытия и не раскрывается в допущении (ACL)."""
-    permissions = {table: cols for table, cols in PERMISSIONS_ALL.items() if table != "products"}
-    result = _service(
-        ScriptedLLM(results=[]),
-        StaticVectorStore(_ddl_docs("customers", "orders", "products")),
-        ScriptedGraphStore(
-            {
-                ("customers", "orders"): [
-                    _path(("e_customers_orders", "customers", "orders", 1.0), total=1.0)
-                ],
-            }
-        ),
-        RecordingProposals(),
-    ).plan(_QUESTION, ctx=CTX, permissions=permissions)
-    assert result.outcome is PlanOutcome.PLAN
-    assert result.plan is not None
-    assert "products" not in result.coverage_anchors
-    assert result.covered_anchors == 2
-    assert all("products" not in note for note in result.plan.assumptions)
-
-
-def test_referenced_tables_bridge_is_not_anchor() -> None:
-    """Мост referenced_tables — связность, не сущность вопроса (Q2 S60)."""
-    bridge = KnowledgeDocument(
-        doc_kind=DocKind.DDL,
-        table_name="customers",
-        referenced_tables=["customers", "products"],
-        content="DDL customers",
-        model_version="bge-m3",
-        source_ref="ddl:customers",
-        score=0.5,
-    )
-    result = _service(
-        ScriptedLLM(results=[]),
-        StaticVectorStore([bridge, _ddl_doc("orders")]),
-        ScriptedGraphStore(
-            {
-                ("customers", "orders"): [
-                    _path(("e_customers_orders", "customers", "orders", 1.0), total=1.0)
-                ],
-            }
-        ),
-        RecordingProposals(),
-    ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
-    assert result.outcome is PlanOutcome.PLAN
-    assert result.coverage_anchors == ["customers", "orders"]
-    assert result.covered_anchors == 2
-
-
 def test_s34_exclusion_happens_before_candidate_cap() -> None:
-    """Перепланирование: исключение провалившегося плана — до среза топ-5 (Q3 S60)."""
+    """Перепланирование: исключение провалившегося плана — до среза топ-5."""
     failed = {
         "edges": [{"rel_id": "e_customers_orders"}],
         "tables": ["customers", "orders"],
     }
-    llm = ScriptedLLM(results=[_tool_response({"ranking": [0, 1, 2, 3, 4]})])
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [4, 0, 1, 2, 3]})])
     result = _service(
         llm,
         StaticVectorStore(_ddl_docs("customers", "orders", "order_items", "products")),
@@ -1508,7 +2053,7 @@ def test_s34_exclusion_happens_before_candidate_cap() -> None:
     )
     assert result.outcome is PlanOutcome.PLAN
     assert result.plan is not None
-    # Покрывающий путь вернулся в кандидаты после исключения (до среза, не после)
+    # Длинная цепочка вернулась в кандидаты после исключения (до среза, не после)
     assert result.plan.tables == ["customers", "orders", "order_items", "products"]
 
 
@@ -1537,7 +2082,6 @@ def test_model_tie_question_with_schema_falls_back_to_business_template() -> Non
     question = result.clarifying_question or ""
     assert "orders" not in question and "campaigns" not in question
     assert "смысл связи" in question
-    assert result.coverage_anchors == ["campaigns", "customers", "orders"]
 
 
 def test_model_tie_question_with_allowed_non_candidate_table_falls_back() -> None:
@@ -1616,3 +2160,45 @@ def test_m1_exhaustion_without_cap_stays_fail() -> None:
     ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
     assert result.outcome is PlanOutcome.FAIL
     assert result.outcome.value == "fail"
+
+
+class _RecordingPlanService:
+    """Фейк узла plan_joins: записывает вопрос, вернуть план не требуется."""
+
+    def __init__(self) -> None:
+        self.seen: list[str] = []
+
+    def plan(self, question: str, *, ctx: Any, permissions: Any, **_kwargs: Any) -> PlanJoinsResult:
+        self.seen.append(question)
+        return PlanJoinsResult(outcome=PlanOutcome.CLARIFY, clarifying_question="Уточните")
+
+
+def _plan_joins_node_state(**overrides: Any) -> dict[str, Any]:
+    state: dict[str, Any] = {
+        "question": "Сколько товаров продано клиентам из РФ?",
+        "user_id": "u_logist",
+        "permissions": PERMISSIONS_ALL,
+        "budget_used": {"llm_calls": 0, "rub": 0.0},
+    }
+    state.update(overrides)
+    return state
+
+
+def test_node_uses_rewritten_question_for_retrieval_and_ranking() -> None:
+    # D-051: ответ на уточнение входит в вопрос планера
+    service = _RecordingPlanService()
+    node = make_plan_joins_node(service)
+    node(
+        _plan_joins_node_state(
+            rewritten_question="Сколько товаров продано клиентам из РФ?; уточнение: за 2026 год"
+        )
+    )
+    assert service.seen == ["Сколько товаров продано клиентам из РФ?; уточнение: за 2026 год"]
+
+
+def test_node_falls_back_to_original_question() -> None:
+    # Без ответа на уточнение (rewritten_question=None) планер работает от вопроса
+    service = _RecordingPlanService()
+    node = make_plan_joins_node(service)
+    node(_plan_joins_node_state(rewritten_question=None))
+    assert service.seen == ["Сколько товаров продано клиентам из РФ?"]

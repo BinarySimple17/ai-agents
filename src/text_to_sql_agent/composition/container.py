@@ -15,6 +15,7 @@ from text_to_sql_agent.application.ports.budget_guard import BudgetGuard
 from text_to_sql_agent.application.ports.eval_metrics import EvalMetricsReader
 from text_to_sql_agent.application.ports.llm_provider import LLMProvider
 from text_to_sql_agent.application.ports.permission_store import PermissionStore
+from text_to_sql_agent.application.ports.reranker import Reranker
 from text_to_sql_agent.application.ports.sql_executor import SQLExecutor
 from text_to_sql_agent.application.ports.tracer import Tracer
 from text_to_sql_agent.application.services.build_skeleton_node import make_build_skeleton_node
@@ -25,6 +26,7 @@ from text_to_sql_agent.application.services.degrade_node import make_degrade_nod
 from text_to_sql_agent.application.services.degrade_service import DegradeService
 from text_to_sql_agent.application.services.diagnose_error_node import make_diagnose_error_node
 from text_to_sql_agent.application.services.diagnose_error_service import DiagnoseService
+from text_to_sql_agent.application.services.entity_resolver import EntityResolver
 from text_to_sql_agent.application.services.execute_sql_node import make_execute_sql_node
 from text_to_sql_agent.application.services.generate_sql_node import make_generate_sql_node
 from text_to_sql_agent.application.services.generate_sql_service import GenerateSqlService
@@ -60,6 +62,7 @@ from text_to_sql_agent.infrastructure.persistence.dev_token_auth import DevToken
 from text_to_sql_agent.infrastructure.persistence.edge_proposal_store import PgEdgeProposalStore
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
 from text_to_sql_agent.infrastructure.persistence.postgres_executor import PostgresExecutor
+from text_to_sql_agent.infrastructure.rerank.noop import NoopReranker
 from text_to_sql_agent.infrastructure.token_budget import TokenBudgetGuard
 from text_to_sql_agent.orchestration.interrupt_gate import LangGraphInterruptGate
 from text_to_sql_agent.orchestration.routing import FSMGuardCaps
@@ -76,6 +79,9 @@ class Container:
     budget_guard: BudgetGuard
     executor: SQLExecutor
     vector_store: PgVectorStore
+    # Реранкер (D-026 доп. 6): заглушка сохраняет порядок; реальный адаптер — отдельное
+    # решение владельца (внешний вызов только через LLM-шлюз, бюджет ADR-007)
+    reranker: Reranker
     graph_store: Neo4jGraphStore
     edge_proposal_store: PgEdgeProposalStore
     plan_joins_service: PlanJoinsService
@@ -148,6 +154,7 @@ def build_container(
     console_trace: bool = False,
     knowledge_writer: bool = False,
     rrf_alpha_dense: float | None = None,
+    reranker: Reranker | None = None,
     permission_store: PermissionStore | None = None,
     checkpointer: object | None = None,
     clarify_service: ClarifyService | None = None,
@@ -231,7 +238,7 @@ def build_container(
     # make index-knowledge; runtime-роли в память знаний не пишут (ruling W1).
     # expected_model_version (BL-009 M3): смена эмбеддера до пересборки — строки
     # чужого векторного пространства не смешиваются с текущим (Task 5 S26).
-    # rrf_alpha_dense — вес dense-ноги RRF: None = канон D-026 (0.9); явное
+    # rrf_alpha_dense — вес dense-ноги RRF: None = канон D-026 доп. 6 (0.5); явное
     # значение — для измерительных контуров (bench: α=1.0 = pure dense, I3 ревью —
     # адаптер собирается ТОЛЬКО здесь, не в apps)
     vector_store_kwargs = (
@@ -261,9 +268,15 @@ def build_container(
     # (миграция 0009, ruling Q1 ARCH-GATE S09); append-only через отсутствие
     # UPDATE/DELETE/SELECT-грантов.
     edge_proposal_store = PgEdgeProposalStore(settings.agent_planner_dsn)
+    # Права и identity (S05/feat-005): чтение настроек — agent_planner (гранты
+    # SELECT 0002:80-83, ruling R1 ARCH-GATE S05); инъекция фейка — юнит-тесты
+    # wiring (прецедент rrf_alpha_dense). Identity — DevTokenAuth из Settings
+    # (ruling R4: verify в точке входа, сырой user_id не проходит).
+    permission_store = permission_store or PgPermissionStore(settings.agent_planner_dsn)
     # Узел plan_joins (S09 сервис, подключение к FSM — S10/feat-010): retrieval +
     # граф + ранжирование. Шов бюджета (ruling Q7 S09) переведён на порт
     # BudgetGuard (S15/BL-015): тот же Callable, источник — снапшот прогона.
+    # S99042: EntityResolver получает метаданные каталога через тот же порт прав.
     if plan_joins_service is None:
         plan_joins_service = PlanJoinsService(
             llm=llm,
@@ -271,21 +284,22 @@ def build_container(
             graph_store=graph_store,
             edge_proposals=edge_proposal_store,
             budget_remaining_roubles=budget_guard.remaining_rub,
+            entity_resolver=EntityResolver(),
+            table_metadata=permission_store.table_metadata,
         )
     # Узел generate_sql (S10/feat-010): наполнение скелета deepseek/mid; ретраи
     # M1 с эскалацией mid→strong при остатке с резервом (ruling R7 ARCH-GATE —
     # тот же шов бюджета, что у plan_joins/clarify)
+    # Реранкер (D-026 доп. 6): заглушка NoopReranker — порядок поиска сохраняется;
+    # реальный адаптер включается заменой реализации в этой сборке
+    reranker = reranker or NoopReranker()
     if generate_sql_service is None:
         generate_sql_service = GenerateSqlService(
             llm=llm,
             vector_store=vector_store,
             budget_remaining_roubles=budget_guard.remaining_rub,
+            reranker=reranker,
         )
-    # Права и identity (S05/feat-005): чтение настроек — agent_planner (гранты
-    # SELECT 0002:80-83, ruling R1 ARCH-GATE S05); инъекция фейка — юнит-тесты
-    # wiring (прецедент rrf_alpha_dense). Identity — DevTokenAuth из Settings
-    # (ruling R4: verify в точке входа, сырой user_id не проходит).
-    permission_store = permission_store or PgPermissionStore(settings.agent_planner_dsn)
     resolve_access_service = ResolveAccessService(permission_store)
     # Identity (S05 + S53): адаптер выбирается настройкой AUTH_PROVIDER; jwt без
     # публичного ключа — отказ сборки, тихого отката в dev нет (R3/R5 S53).
@@ -327,7 +341,7 @@ def build_container(
     # FSM-каркас (S04/feat-004): граф на заглушках-транзитах; содержательные
     # сервисы подменяются в последующих сессиях вехи V4 (S05/S08/S10/S11/S14/S15)
     # — сборка остаётся здесь (composition — единственное место сборки). Гвард
-    # глобальных капов — из Settings (≤ 8 вызовов / ≤ 2 ₽), дедлайн и
+    # глобальных капов — из Settings (≤ 10 вызовов / ≤ 2 ₽), дедлайн и
     # recursion_limit раннер берёт из Settings (комментарии «почему» — там же).
     fsm_runner = build_fsm_runner(
         tracer=tracer,
@@ -346,17 +360,27 @@ def build_container(
         # заглушки остаются для юнит-тестов каркаса (test_graph строит граф сам)
         node_overrides={
             "resolve_access": make_resolve_access_node(resolve_access_service, tracer=tracer),
-            # BL-082 (R6 S15): ₽-снапшот — во всех LLM-узлах: llm_guard ребра
-            # видит кап, сработавший внутри узла, и даёт terminal_budget_stop
+            # BL-082 (R6 S15) + D-053: LLM-узлы получают ₽-снапшот и тот же
+            # llm_cap (остаток капа = лимит вызовов визита)
             "clarify": make_clarify_node(
-                clarify_service, LangGraphInterruptGate(), budget_guard=budget_guard, tracer=tracer
+                clarify_service,
+                LangGraphInterruptGate(),
+                budget_guard=budget_guard,
+                tracer=tracer,
+                llm_cap=settings.fsm_max_llm_calls,
             ),
             "plan_joins": make_plan_joins_node(
-                plan_joins_service, budget_guard=budget_guard, tracer=tracer
+                plan_joins_service,
+                budget_guard=budget_guard,
+                tracer=tracer,
+                llm_cap=settings.fsm_max_llm_calls,
             ),
             "build_skeleton": make_build_skeleton_node(tracer=tracer),
             "generate_sql": make_generate_sql_node(
-                generate_sql_service, budget_guard=budget_guard, tracer=tracer
+                generate_sql_service,
+                budget_guard=budget_guard,
+                tracer=tracer,
+                llm_cap=settings.fsm_max_llm_calls,
             ),
             # S14/feat-014: execute_sql — исполнение S13 + probe COUNT при 0 строк
             # (маршрут — routing.route_execute_sql: дефект → degrade, ошибка →
@@ -366,14 +390,20 @@ def build_container(
             # (диагноз qwen/cheap; futile-классы — код без LLM; замыкает цикл
             # самокоррекции ADR-002 §4: generate → validate → execute → diagnose → generate)
             "diagnose_error": make_diagnose_error_node(
-                diagnose_service, budget_guard=budget_guard, tracer=tracer
+                diagnose_service,
+                budget_guard=budget_guard,
+                tracer=tracer,
+                llm_cap=settings.fsm_max_llm_calls,
             ),
             # S15/feat-015: компакт (код) → объяснение (strong) → done; отказ
             # правами — degrade (формулировка mid + шаблон-fallback) → degrade-
             # терминал; ₽-снапшот budget_guard (R6) в обоих узлах
             "compact_result": make_compact_result_node(tracer=tracer),
             "interpret_result": make_interpret_result_node(
-                interpret_service, budget_guard=budget_guard, tracer=tracer
+                interpret_service,
+                budget_guard=budget_guard,
+                tracer=tracer,
+                llm_cap=settings.fsm_max_llm_calls,
             ),
             "degrade": make_degrade_node(degrade_service, budget_guard=budget_guard, tracer=tracer),
             "validate_sql": make_validate_sql_node(
@@ -410,6 +440,7 @@ def build_container(
         budget_guard=budget_guard,
         executor=executor,
         vector_store=vector_store,
+        reranker=reranker,
         graph_store=graph_store,
         edge_proposal_store=edge_proposal_store,
         plan_joins_service=plan_joins_service,

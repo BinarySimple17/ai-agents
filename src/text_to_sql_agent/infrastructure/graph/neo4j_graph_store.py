@@ -137,9 +137,10 @@ def _validate_weights(rows: list[dict[str, Any]]) -> None:
 
 
 def _build_path(nodes: list[Any], rels: list[Any]) -> JoinPath | None:
-    """Рёбра пути в порядке обхода; обход против направления связи
-    разворачивает from/to (джойн физически симметричен). Чистая функция
-    над SDK-объектами Neo4j (mapping-интерфейсы) — юнит-тесты без Neo4j."""
+    """Рёбра пути в порядке обхода; обход против направления связи разворачивает
+    from/to (для inner джойн симметричен; left ориентируется в plan_joins до плана —
+    BL-049, ADR-006 v1.15). Чистая функция над SDK-объектами Neo4j (mapping-
+    интерфейсы) — юнит-тесты без Neo4j."""
     edges: list[JoinEdge] = []
     current = nodes[0]["name"]
     for rel in rels:

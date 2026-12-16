@@ -27,6 +27,7 @@ from psycopg.rows import dict_row
 
 from text_to_sql_agent.application.ports.sql_executor import CONNECT_TIMEOUT_S, STATEMENT_TIMEOUT_S
 from text_to_sql_agent.application.ports.vector_store import (
+    DDL_SOURCE_REF_PREFIX,
     RELATIONSHIP_SOURCE_REF_PREFIX,
     DocKind,
     KnowledgeDocument,
@@ -67,7 +68,7 @@ _CREATE_TABLE_RE = re.compile(r"CREATE TABLE (\w+) \(\n(.*?)\n\);", re.DOTALL)
 
 # Заголовок раздела glossary/few_shot: `## [термин: X] — таблица Y` (одна) или
 # `## [термин: X] — таблицы Y, Z` (кросс-табличный контент — ревью S06 C1)
-SECTION_RE = re.compile(
+_SECTION_RE = re.compile(
     r"^## \[(?:термин|few-shot): ([^\]]+)\] — таблиц[ыа] (.+?)\s*$", re.MULTILINE
 )
 
@@ -161,7 +162,7 @@ def ddl_documents(
                 content,
                 table_name=table,
                 referenced_tables=[table],
-                source_ref=f"ddl:{table}",
+                source_ref=f"{DDL_SOURCE_REF_PREFIX}{table}",
                 model_version=model_version,
             )
         )
@@ -180,10 +181,10 @@ def relationship_documents(dsn: str, *, model_version: str) -> list[KnowledgeDoc
     таблицу ребро не видит (NFR-4 ACL-leak = 0, ревью S06 Critical-1).
     """
     query = (
-        "SELECT edge_id, left_table, right_table, join_type, cardinality, meaning, usage_notes "
+        "SELECT edge_id, left_table, right_table, join_type, cardinality, meaning, usage_notes, "
+        "intent_tags, left_columns, right_columns "
         "FROM agent_relationships_active ORDER BY edge_id"
     )
-    docs = []
     try:
         with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=CONNECT_TIMEOUT_S) as conn:
             conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT_S}s'")  # правило 9
@@ -193,25 +194,44 @@ def relationship_documents(dsn: str, *, model_version: str) -> list[KnowledgeDoc
         raise VectorStoreError(
             f"реестр связей недоступен: {shorten_error_message(str(exc))}"
         ) from exc
-    for row in rows:
-        lines = [
-            f"[связь: {row['left_table']} → {row['right_table']}] "
-            f"join_type={row['join_type']}, cardinality={row['cardinality']}",
-            f"Смысл: {row['meaning']}",
-        ]
-        if row["usage_notes"]:
-            lines.append(f"Заметки: {row['usage_notes']}")
-        docs.append(
-            _doc(
-                DocKind.RELATIONSHIP,
-                "\n".join(lines),
-                table_name=row["left_table"],  # якорь-таблица (для отладки/аудита)
-                referenced_tables=[row["left_table"], row["right_table"]],
-                source_ref=f"{RELATIONSHIP_SOURCE_REF_PREFIX}{row['edge_id']}",
-                model_version=model_version,
-            )
+    return [_relationship_doc(row, model_version=model_version) for row in rows]
+
+
+def _relationship_doc(row: dict, *, model_version: str) -> KnowledgeDocument:
+    """Карточка ребра из строки вьюхи `agent_relationships_active`.
+
+    V6 (D-026 доп. 6): в индексируемый контент добавлены `intent_tags` и колонки
+    джойна — поля реестра уже были, но эмбеддер видел только `meaning`, и ребро
+    проигрывало шумовым карточкам на вопросах про атрибуцию («клиенты из
+    рекламы»). Пустые теги/колонки строку не добавляют: не плодим шум в
+    карточке. Обе таблицы ребра объявлены в referenced_tables — guard
+    `check_declared_references` строку `Джойн: A(col) = B(col)` пропускает.
+    """
+    lines = [
+        f"[связь: {row['left_table']} → {row['right_table']}] "
+        f"join_type={row['join_type']}, cardinality={row['cardinality']}",
+        f"Смысл: {row['meaning']}",
+    ]
+    tags = row.get("intent_tags") or []
+    if tags:
+        lines.append("Теги: " + ", ".join(tags))
+    left_columns = row.get("left_columns") or []
+    right_columns = row.get("right_columns") or []
+    if left_columns and right_columns:
+        lines.append(
+            f"Джойн: {row['left_table']}({', '.join(left_columns)}) = "
+            f"{row['right_table']}({', '.join(right_columns)})"
         )
-    return docs
+    if row["usage_notes"]:
+        lines.append(f"Заметки: {row['usage_notes']}")
+    return _doc(
+        DocKind.RELATIONSHIP,
+        "\n".join(lines),
+        table_name=row["left_table"],  # якорь-таблица (для отладки/аудита)
+        referenced_tables=[row["left_table"], row["right_table"]],
+        source_ref=f"{RELATIONSHIP_SOURCE_REF_PREFIX}{row['edge_id']}",
+        model_version=model_version,
+    )
 
 
 def markdown_documents(
@@ -231,7 +251,7 @@ def markdown_documents(
             f"markdown-разделы индексируются только как glossary/few_shot, получен {doc_kind}"
         )
     text = path.read_text(encoding="utf-8")
-    matches = list(SECTION_RE.finditer(text))
+    matches = list(_SECTION_RE.finditer(text))
     if not matches:
         raise ValueError(
             f"{path.name}: не найдено ни одного раздела '## [термин|few-shot: …] — таблица …'"

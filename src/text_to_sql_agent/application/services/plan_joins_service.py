@@ -26,6 +26,7 @@ state.permissions/graph_version в state, interrupt() — V4/S04, S08.
 
 import json
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
@@ -42,6 +43,10 @@ from text_to_sql_agent.application.ports.llm_provider import (
     LLMResponse,
     Role,
 )
+from text_to_sql_agent.application.ports.permission_store import (
+    RightsUnavailableError,
+    TableMetadata,
+)
 from text_to_sql_agent.application.ports.schema_graph_store import (
     EdgeSemantics,
     JoinEdge,
@@ -57,20 +62,30 @@ from text_to_sql_agent.application.ports.vector_store import (
     VectorStoreError,
 )
 from text_to_sql_agent.application.services.clarify_text_guard import find_schema_mentions
+from text_to_sql_agent.application.services.entity_resolver import (
+    EntityResolution,
+    EntityResolver,
+)
 from text_to_sql_agent.application.services.m1_policy import (
     ESCALATION_ATTEMPT,
     ESCALATION_RESERVE_ROUBLES,
     MAX_ATTEMPTS,
     ROLE_UP,
+    clamp_visit_limit,
+    visit_limit_note,
 )
 from text_to_sql_agent.domain.entities import RunContext
 from text_to_sql_agent.domain.join_plan import (
+    JOIN_LEFT,
     MAX_JOIN_PLAN_TABLES,
+    JoinChainStep,
     JoinPlan,
     JoinPlanEdge,
+    join_chain_issues,
     plan_rel_ids,
     validate_join_plan,
 )
+from text_to_sql_agent.domain.text_matching import normalize_matching_text
 
 # --- Константы (AGENTS.md: магические числа — именованные, с «почему») ---
 
@@ -93,7 +108,12 @@ _MAX_PROPOSALS_PER_RUN = 3
 # Точность веса в payload промпта: NUMERIC реестра несёт лишние знаки,
 # 4 достаточно для сопоставимости кандидатов (ревью M6 — именованная константа)
 _PAYLOAD_WEIGHT_PRECISION = 4
-
+# S99041 EXP5: термин глоссария, встречающийся в вопросе, задаёт таблицу-якорь,
+# без которой путь не покроет фильтр из определения (q6: «выручка» → orders.status).
+# Совпадение по первому слову термина и основе 5 букв — компромисс под русские
+# окончания без морфологического словаря (AGENTS.md: KISS).
+_GLOSSARY_SOURCE_REF_PREFIX = "glossary:"
+_GLOSSARY_TERM_STEM_CHARS = 5
 # Роль попытки 1 — матрица ADR-007 §4: план_joins = дешёвая модель (ранжирование
 # готовых кандидатов — классификационная задача, ошибка дёшево исправима ретраем)
 _RANKING_ROLE_START: Role = "cheap"
@@ -107,8 +127,9 @@ _RANK_TOOL_SPEC: dict[str, Any] = {
     "function": {
         "name": _RANK_TOOL_NAME,
         "description": (
-            "Ранжирование кандидатов путей джойна по релевантности вопросу. "
-            "Пути построены кодом — джойны выдумывать нельзя, ранжируйте только "
+            "Ранжирование кандидатов плана по релевантности вопросу: пути джойна "
+            "и одно-табличные варианты без JOIN (single_table=true). Кандидаты "
+            "построены кодом — джойны выдумывать нельзя, ранжируйте только "
             "существующие индексы."
         ),
         "parameters": {
@@ -135,12 +156,18 @@ _RANK_TOOL_SPEC: dict[str, Any] = {
 }
 
 _RANKING_SYSTEM_PROMPT = (
-    "Ты — планировщик SQL-джойнов в аналитическом агенте. Тебе дают вопрос пользователя "
-    "и кандидатов путей: каждый путь — цепочка активных рёбер реестра связей с бизнес-"
-    "семантикой (meaning — что связь значит, usage_notes — ловушки, intent_tags — intent "
-    "ребра). Вызови тул rank_paths ровно один раз: ranking — индексы кандидатов в порядке "
-    "убывания релевантности вопросу (учитывай meaning/intent_tags/usage_notes и то, какие "
-    "сущности упомянуты в вопросе). Если кандидаты равнозначны для вопроса — поставь "
+    "Ты — планировщик SQL-запроса в аналитическом агенте. Тебе дают вопрос пользователя "
+    "и кандидатов: пути джойнов по активным рёбрам реестра с бизнес-семантикой "
+    "(meaning — что связь значит, usage_notes — ловушки, intent_tags — intent ребра) и "
+    "одно-табличные варианты без JOIN (edges пусто, single_table=true). Вызови тул "
+    "rank_paths ровно один раз: ranking — индексы кандидатов в порядке убывания "
+    "релевантности вопросу (учитывай meaning/intent_tags/usage_notes, сущности вопроса и "
+    "то, какие колонки нужны для ответа). Если вопрос закрывается одной таблицей — "
+    "выбирай single_table-кандидата; JOIN добавляй только когда без второй таблицы не "
+    "получить нужные данные. Не выбирай путь с fanout_guard=true (агрегация поверх "
+    "ребра 1:n размножает строки), если вопрос закрывается однотабличным вариантом; "
+    "fanout-путь допустим, только когда нужные метрика или измерение действительно "
+    "находятся на стороне «многие». Если кандидаты равнозначны для вопроса — поставь "
     "ambiguous=true и предложи один уточняющий вопрос. Не выдумывай пути и джойны."
 )
 
@@ -189,11 +216,11 @@ class PlanJoinsResult(BaseModel):
     error: str | None = None
     candidate_tables: list[str] = Field(default_factory=list)
     hit_edge_ids: list[str] = Field(default_factory=list)
-    # Покрытие якорей вопроса (S60/Q3): диагностика выбора плана в трейсе
-    # (observability: plan_joins.verdict) — якоря вопроса и сколько из них покрыто.
-    coverage_anchors: list[str] = Field(default_factory=list)
-    covered_anchors: int = Field(ge=0, default=0)
-    # Учёт прогона для state.budget_used (гвард капов ≤ 8 — routing.llm_guard;
+    # S99042: диагностика EntityResolver — что добавили, была ли неоднозначность/сбой
+    entity_tables: list[str] = Field(default_factory=list)
+    ambiguous: bool = False
+    entity_resolution_error: str | None = None
+    # Учёт прогона для state.budget_used (гвард капов ≤ 10 — routing.llm_guard;
     # S10/ruling R6 ARCH-GATE: честный расход при подключении узла к FSM —
     # прецедент ClarifyResult.llm_calls)
     llm_calls: int = Field(ge=0, default=0)
@@ -233,6 +260,19 @@ def _replan_hint(retry_context: Mapping[str, Any] | None) -> str | None:
     return str(hint) if hint else None
 
 
+@dataclass(frozen=True)
+class _RankOption:
+    """Кандидат ранжирования: путь джойнов или одно-табличный план без JOIN."""
+
+    tables: tuple[str, ...]
+    edges: tuple[JoinEdge, ...]
+    total_weight: float
+
+    @property
+    def is_single_table(self) -> bool:
+        return not self.edges
+
+
 class PlanJoinsService:
     """Узел plan_joins: retrieval-нога + графовая + ранжирование + валидация."""
 
@@ -244,6 +284,8 @@ class PlanJoinsService:
         graph_store: SchemaGraphStore,
         edge_proposals: EdgeProposalStore,
         budget_remaining_roubles: Callable[[], float] | None = None,
+        entity_resolver: EntityResolver | None = None,
+        table_metadata: Callable[[], Mapping[str, TableMetadata]] | None = None,
     ) -> None:
         # budget_remaining_roubles — шов бюджета (ruling Q7 ARCH-GATE S09):
         # composition подключает к резидентному аккумулятору адаптера
@@ -254,6 +296,8 @@ class PlanJoinsService:
         self._graph_store = graph_store
         self._edge_proposals = edge_proposals
         self._budget_remaining_roubles = budget_remaining_roubles
+        self._entity_resolver = entity_resolver
+        self._table_metadata = table_metadata
 
     def plan(
         self,
@@ -262,6 +306,7 @@ class PlanJoinsService:
         ctx: RunContext,
         permissions: Mapping[str, Sequence[str]],
         retry_context: Mapping[str, Any] | None = None,
+        max_llm_calls: int = MAX_ATTEMPTS,
     ) -> PlanJoinsResult:
         """План джойнов для вопроса под правами пользователя (S00 контракт 3).
 
@@ -271,6 +316,9 @@ class PlanJoinsService:
         ``retry_context`` (S34) — контекст перепланирования {"failed_plan": dict,
         "hint": str | None}: провалившийся rel_id-набор исключается из кандидатов,
         пока есть альтернативы; подсказка диагностики идёт в промпт ранжирования.
+
+        ``max_llm_calls`` — потолок LLM-вызовов этого визита (остаток глобального
+        капа, D-053): M1-цикл ранжирования обрывается, не исчерпав кап прогона.
         """
         permissions = _normalize_permissions(permissions)
         allowed = set(permissions)
@@ -289,11 +337,56 @@ class PlanJoinsService:
         except (LLMProviderError, VectorStoreError) as exc:
             return self._fail(f"retrieval недоступен: {exc}")
 
-        candidate_tables = self._candidate_tables(documents, allowed)
+        matched_glossary_refs, required_tables = self._glossary_requirements(
+            documents, question, allowed
+        )
+        candidate_tables = self._candidate_tables(
+            documents, allowed, glossary_refs=matched_glossary_refs
+        )
+        # S99042: сущности вопроса из каталога agent_data_sources. Резолвер
+        # вызывается только при непустом retrieval (пустой контекст остаётся
+        # честным уточнением); шум из поиска не исключается (D-026/D-040).
+        resolution, entity_resolution_error = self._resolve_entities(
+            question, allowed=allowed, candidate_tables=candidate_tables
+        )
+        entity_tables = list(resolution.tables)
+        ambiguous = resolution.ambiguous
+        if entity_tables:
+            required_tables = required_tables | frozenset(entity_tables)
+            candidate_tables = self._merge_entity_tables(
+                candidate_tables,
+                entity_tables,
+                required_tables=required_tables,
+            )
         hit_edge_ids = self._hit_edge_ids(documents)
         if len(candidate_tables) < 2:
-            # Джойн строится минимум из двух таблиц; retrieval не дал контекста —
-            # спрашиваем пользователя (уточнение контентом узла, не interrupt)
+            # Одиночная таблица — валидный одно-табличный план без JOIN (S99041);
+            # пустой retrieval — честное уточнение (уточнение контентом узла)
+            if len(candidate_tables) == 1:
+                try:
+                    graph_version = self._graph_store.graph_version()
+                except SchemaGraphError as exc:
+                    return self._fail(str(exc))
+                if graph_version == 0:
+                    return self._fail(
+                        "снапшот графа не загружен (graph_version=0) — выполните make sync-graph"
+                    )
+                plan = JoinPlan(tables=[candidate_tables[0]], edges=[], graph_version=graph_version)
+                issues = validate_join_plan(
+                    plan, permissions=permissions, active_rel_ids=frozenset()
+                )
+                if issues:
+                    return self._fail("план не прошёл валидацию: " + "; ".join(issues))
+                return PlanJoinsResult(
+                    outcome=PlanOutcome.PLAN,
+                    plan=plan,
+                    graph_version=graph_version,
+                    candidate_tables=candidate_tables,
+                    hit_edge_ids=hit_edge_ids,
+                    entity_tables=entity_tables,
+                    ambiguous=ambiguous,
+                    entity_resolution_error=entity_resolution_error,
+                )
             return PlanJoinsResult(
                 outcome=PlanOutcome.CLARIFY,
                 clarifying_question=(
@@ -302,6 +395,9 @@ class PlanJoinsService:
                 ),
                 candidate_tables=candidate_tables,
                 hit_edge_ids=hit_edge_ids,
+                entity_tables=entity_tables,
+                ambiguous=ambiguous,
+                entity_resolution_error=entity_resolution_error,
             )
 
         # --- Нога 2: граф (кандидаты путей строит код; сбой снапшота → fail
@@ -339,6 +435,9 @@ class PlanJoinsService:
                 disconnected_pairs,
                 ctx=ctx,
                 graph_version=graph_version,
+                entity_tables=entity_tables,
+                ambiguous=ambiguous,
+                entity_resolution_error=entity_resolution_error,
             )
 
         # --- Семантика рёбер: fail-closed на дрейф граф↔реестр (S07) ---
@@ -361,25 +460,37 @@ class PlanJoinsService:
         except SchemaGraphError as exc:
             return self._fail(str(exc))
         sem_by_rel = {s.rel_id: s for s in semantics}
-        # Якоря покрытия (Q2 canon-check S60): не-noise table_name хитов + концы
-        # подтверждённых retrieval-ом рёбер. referenced_tables — мосты связности,
-        # в покрытие не входят (иначе план требует лишние таблицы).
-        anchors = self._coverage_anchors(documents, paths_by_rel_ids, hit_edge_ids, allowed)
 
         # --- Кандидаты на ранжирование: код pre-rank, кап топ-5 ---
-        # Фильтры/ключи — КОДОМ (Task 2 п.4, Q3 S60): (0) ПОКРЫТИЕ якорей вопроса —
-        # первым ключом: путь, покрывающий упомянутые сущности, не вытесняется
-        # коротким (ADR-006:66 — «кратчайший путь не годится как решающее
-        # правило»); (1) intent — рёбра с retrieval-подтверждением идут вперёд;
-        # (2) temporal — пути БЕЗ временных рёбер вперёд: date-чувствительность =
-        # допущение, которое вопрос не просил; (3) МИНИМАЛЬНЫЙ план среди
-        # одинаково покрывающих — лишние таблицы раздувают скелет и бюджет;
+        # Фильтры/ключи — КОДОМ (Task 2 п.4): (1) intent — рёбра с retrieval-
+        # подтверждением идут вперёд; (2) temporal — пути БЕЗ временных рёбер
+        # вперёд: date-чувствительность = допущение, которое вопрос не просил;
+        # (3) МИНИМАЛЬНЫЙ план — лишние таблицы раздувают скелет и бюджет;
         # затем вес реестра (ранжирует параллельные рёбра ОДНОЙ пары, ADR-003 §4)
         # и rel_id-тайбрейк. Ключ тотальный — порядок детерминирован.
-        pool = [p for p in paths_by_rel_ids.values() if len(p.tables) <= MAX_JOIN_PLAN_TABLES]
+        # BL-049 (S99046): путь графа не ориентирован, а left-ребро семантично
+        # (сохраняемая сторона реестра + запрет inner по nullable). Нормализация
+        # кодом ДО pre-rank/капа/промпта: модель видит только рендеримые цепочки.
+        # Сначала отсекаем длинные (лимит JoinPlan), затем ориентируем.
+        length_ok_paths = [
+            p for p in paths_by_rel_ids.values() if len(p.tables) <= MAX_JOIN_PLAN_TABLES
+        ]
+        oriented_paths = [
+            oriented
+            for path in length_ok_paths
+            if (oriented := _orient_chain(path, sem_by_rel)) is not None
+        ]
+        pool = oriented_paths
+        if required_tables:
+            # S99041 EXP5: короткий путь без таблицы-якоря из определения
+            # глоссария не должен побеждать (q6: order_items↔products без
+            # orders.status считал cancelled выручкой).
+            covering = [p for p in pool if required_tables.issubset(p.tables)]
+            if covering:
+                pool = covering
         # Перепланирование (S34): провалившийся rel_id-набор исключается, пока
-        # есть альтернативы. Исключение — ДО среза топ-5 (Q3 S60): иначе
-        # альтернатива теряется после капа и перепланирование вырождается.
+        # есть альтернативы. Исключение — ДО среза топ-5: иначе альтернатива
+        # теряется после капа и перепланирование вырождается.
         failed_rel_ids = _failed_rel_ids(retry_context)
         if failed_rel_ids:
             alternatives = [
@@ -388,6 +499,13 @@ class PlanJoinsService:
             if alternatives:
                 pool = alternatives
         if not pool:
+            if length_ok_paths:
+                # BL-049: все найденные цепочки невыразимы (left против реестра
+                # или inner после left по nullable) — честный отказ, не угадываем
+                return self._fail(
+                    "не найден рендеримый порядок цепочки: в путях LEFT-рёбра "
+                    "развёрнуты против реестра или INNER идёт по nullable-стороне"
+                )
             # Все найденные пути длиннее лимита JoinPlan (ревью I3: порт не
             # ограничивает хопы — константа хопа живёт в реализации Neo4j,
             # замена хранилища по D-015 может вернуть больше)
@@ -395,10 +513,9 @@ class PlanJoinsService:
                 f"связные пути длиннее лимита {MAX_JOIN_PLAN_TABLES} таблиц — "
                 "такой вопрос подлежит декомпозиции, а не джойн-плану"
             )
-        candidates = sorted(
+        ranked_paths = sorted(
             pool,
             key=lambda p: (
-                -self._coverage(p, anchors),
                 not any(e.rel_id in hit_edge_ids for e in p.edges),
                 any(sem_by_rel[e.rel_id].temporal for e in p.edges),
                 len(p.edges),
@@ -407,24 +524,43 @@ class PlanJoinsService:
             ),
         )[:_MAX_RANK_CANDIDATES]
 
-        winner = candidates[0]
+        # S99041: к путям добавляются одно-табличные кандидаты (без JOIN).
+        # Индексы путей сохраняются первыми — модель ранжирует и выбирает
+        # «джойн не нужен», когда вопрос закрывается одной таблицей.
+        rank_options = [
+            _RankOption(
+                tables=tuple(path.tables), edges=tuple(path.edges), total_weight=path.total_weight
+            )
+            for path in ranked_paths
+        ] + [_RankOption(tables=(table,), edges=(), total_weight=0.0) for table in candidate_tables]
+        if required_tables:
+            required_options = [
+                option for option in rank_options if required_tables.issubset(option.tables)
+            ]
+            if required_options:
+                rank_options = required_options
+
+        winner = rank_options[0]
         llm_calls = 0
-        if len(candidates) > 1:
+        if len(rank_options) > 1:
             verdict, ranking, llm_calls = self._rank_by_llm(
-                question, candidates, sem_by_rel, replan_hint=_replan_hint(retry_context)
+                question,
+                rank_options,
+                sem_by_rel,
+                replan_hint=_replan_hint(retry_context),
+                max_llm_calls=max_llm_calls,
             )
             if verdict is not None:  # FAIL — честный исход без плана (llm_calls внутри)
                 return verdict
-            # Тай-брейк — только среди одинаково покрывающих: разные покрытия
-            # не равнозначны, это решает код, а не вес рёбер (Q3 S60).
-            tie = self._coverage(candidates[0], anchors) == self._coverage(
-                candidates[1], anchors
-            ) and (
-                abs(candidates[0].total_weight - candidates[1].total_weight) <= _WEIGHT_TIE_EPSILON
+            tie = (
+                bool(rank_options[0].edges)
+                and bool(rank_options[1].edges)
+                and abs(rank_options[0].total_weight - rank_options[1].total_weight)
+                <= _WEIGHT_TIE_EPSILON
             )
             if ranking.ambiguous or tie:
                 chains = " / ".join(
-                    self._chain_meaning(candidates[i], sem_by_rel) for i in ranking.ranking[:2]
+                    self._chain_meaning(rank_options[i], sem_by_rel) for i in ranking.ranking[:2]
                 )
                 model_question = ranking.clarifying_question
                 if find_schema_mentions(model_question, allowed):
@@ -438,29 +574,22 @@ class PlanJoinsService:
                     or _CLARIFY_TIE_QUESTION.format(chains=chains),
                     candidate_tables=candidate_tables,
                     hit_edge_ids=hit_edge_ids,
-                    coverage_anchors=sorted(anchors),
                     llm_calls=llm_calls,
+                    entity_tables=entity_tables,
+                    ambiguous=ambiguous,
+                    entity_resolution_error=entity_resolution_error,
                 )
-            # Победитель — лучший по покрытию среди ранжированных моделью:
-            # модель выбирает смысл связи, покрытие сущностей держит код.
-            winner = self._ranked_winner(candidates, ranking, anchors)
-        # Один кандидат: ранжировать нечего — вызов шлюза не тратим (экономия
-        # бюджета; модель подключается там, где есть выбор)
+            winner = rank_options[ranking.ranking[0]]
 
         try:
-            plan = self._build_plan(winner, sem_by_rel, graph_version)
+            if winner.edges:
+                plan = self._build_plan(winner, sem_by_rel, graph_version)
+            else:
+                plan = JoinPlan(tables=[winner.tables[0]], edges=[], graph_version=graph_version)
         except ValueError as exc:
             # Дрейф граф↔реестр (направление ≠ left/right) или брак сборки —
             # типизированный честный FAIL, не сырой вылет (ревью I3)
             return self._fail(f"сборка плана не удалась: {exc}")
-        # Непокрытые якоря (F2 S60): молчаливая потеря сущности дала бы неверную
-        # цифру (ADR-003:95) — раскрываем допущением в ответе (usage_notes).
-        uncovered = sorted(anchors.difference(winner.tables))
-        if uncovered:
-            extra = ["Не все сущности вопроса вошли в план расчёта — результат может быть неполным"]
-            plan = plan.model_copy(
-                update={"assumptions": [*dict.fromkeys([*plan.assumptions, *extra])]}
-            )
         # Defense-in-depth: план собран кодом из активного снапшота, но инвариант
         # «план проверяет код» — валидатор отсекает любой брак до ретраев/SQL
         issues = validate_join_plan(
@@ -474,19 +603,112 @@ class PlanJoinsService:
             graph_version=graph_version,
             candidate_tables=candidate_tables,
             hit_edge_ids=hit_edge_ids,
-            coverage_anchors=sorted(anchors),
-            covered_anchors=self._coverage(winner, anchors),
             llm_calls=llm_calls,
+            entity_tables=entity_tables,
+            ambiguous=ambiguous,
+            entity_resolution_error=entity_resolution_error,
         )
 
     # --- Ноги узла ---
 
+    def _resolve_entities(
+        self,
+        question: str,
+        *,
+        allowed: set[str],
+        candidate_tables: Sequence[str],
+    ) -> tuple[EntityResolution, str | None]:
+        """S99042: резолв сущностей с деградацией при сбое метаданных (R2)."""
+        empty = EntityResolution(tables=(), matched_terms=())
+        if not candidate_tables or self._entity_resolver is None or self._table_metadata is None:
+            return empty, None
+        try:
+            metadata = self._table_metadata()
+        except RightsUnavailableError as exc:
+            return empty, f"table_metadata недоступны: {exc}"
+        return (
+            self._entity_resolver.resolve(
+                question,
+                allowed_tables=frozenset(allowed),
+                metadata=metadata,
+            ),
+            None,
+        )
+
     @staticmethod
-    def _candidate_tables(documents: Sequence[KnowledgeDocument], allowed: set[str]) -> list[str]:
+    def _merge_entity_tables(
+        candidate_tables: Sequence[str],
+        entity_tables: Sequence[str],
+        *,
+        required_tables: frozenset[str] = frozenset(),
+    ) -> list[str]:
+        """R1: resolved-таблицы и required всегда в кандидатах (кап 6).
+
+        При полном капе вытесняется только retrieval-хвост вне
+        required/entity; resolved добавляются одним extend — одна не вытесняет
+        другую (Critical ревью S99042).
+        """
+        merged = list(candidate_tables)
+        to_add = [table for table in dict.fromkeys(entity_tables) if table not in merged]
+        protected = set(required_tables) | set(entity_tables)
+        while len(merged) + len(to_add) > _MAX_CANDIDATE_TABLES:
+            victim = next(
+                (i for i in range(len(merged) - 1, -1, -1) if merged[i] not in protected),
+                None,
+            )
+            if victim is None:
+                break
+            del merged[victim]
+        merged.extend(to_add)
+        return merged
+
+    @staticmethod
+    def _glossary_requirements(
+        documents: Sequence[KnowledgeDocument], question: str, allowed: set[str]
+    ) -> tuple[frozenset[str], frozenset[str]]:
+        """S99041 EXP5 (уточнено S99043/D-055): якоря упомянутых терминов.
+
+        Возвращает (source_ref совпавших глоссариев, обязательные таблицы-якоря).
+        Термин ищется по первому слову (основы 5 букв) в вопросе — так «выручка»
+        в «Топ-5 товаров по выручке» требует путь с orders (фильтр статуса).
+        Совпавшие source_ref используются `_candidate_tables` только как фильтр
+        релевантности глоссария: его referenced_tables — ACL-декларация, а не
+        кандидаты запроса.
+        """
+        question_folded = normalize_matching_text(question)
+        matched_refs: set[str] = set()
+        required: set[str] = set()
+        for doc in documents:
+            if doc.doc_kind is not DocKind.GLOSSARY:
+                continue
+            if not doc.source_ref.startswith(_GLOSSARY_SOURCE_REF_PREFIX):
+                continue
+            term = normalize_matching_text(
+                doc.source_ref[len(_GLOSSARY_SOURCE_REF_PREFIX) :].strip()
+            )
+            words = term.split()
+            if not words:
+                continue
+            stem = words[0][:_GLOSSARY_TERM_STEM_CHARS]
+            if len(stem) < _GLOSSARY_TERM_STEM_CHARS or stem not in question_folded:
+                continue
+            matched_refs.add(doc.source_ref)
+            if doc.table_name in allowed:
+                required.add(doc.table_name)
+        return frozenset(matched_refs), frozenset(required)
+
+    @staticmethod
+    def _candidate_tables(
+        documents: Sequence[KnowledgeDocument],
+        allowed: set[str],
+        *,
+        glossary_refs: frozenset[str] = frozenset(),
+    ) -> list[str]:
         """Кандидаты-таблицы из retrieval-хитов ∩ права (deny-by-default).
 
-        Порядок = релевантность поиска (score убывает); якорь + все
-        referenced_tables документа; кап константой (BL-011 caller-side).
+        Порядок = релевантность поиска (score убывает); для few-shot/связей/DDL —
+        якорь + все referenced_tables, для глоссария — только якорь совпавшего
+        термина (S99043/D-055); кап константой (BL-011 caller-side).
         Шумовой корпус (doc_kind='noise', S26/D-026) — дистрактор замера,
         не знание: таблицы шумового документа не становятся кандидатами
         (measurement-инфраструктура не должна подмешиваться в план джойнов).
@@ -496,7 +718,21 @@ class PlanJoinsService:
         for doc in documents:
             if doc.doc_kind is DocKind.NOISE:
                 continue
-            for table in (doc.table_name, *doc.referenced_tables):
+            # S99043/D-055: у глоссария referenced_tables — ACL-декларация таблиц,
+            # упомянутых в теле, а не запросные кандидаты. Совпавший термин даёт
+            # только якорь doc.table_name (required-таблица); несовпавший термин
+            # не даёт ничего — иначе «позиция заказа» из top-8 подмешивала
+            # order_items в вопрос только про выручку (q8) и плодила лишние
+            # fanout-пути. Явные сущности вопроса поставляет EntityResolver
+            # (S99042), промежуточные таблицы пути — граф. Few-shot/связи/DDL
+            # по-прежнему дают всю цепочку своих таблиц.
+            if doc.doc_kind is DocKind.GLOSSARY:
+                if doc.source_ref not in glossary_refs:
+                    continue
+                refs: Sequence[str] = ()
+            else:
+                refs = doc.referenced_tables
+            for table in (doc.table_name, *refs):
                 if table and table in allowed and table not in seen:
                     seen.add(table)
                     tables.append(table)
@@ -518,58 +754,6 @@ class PlanJoinsService:
             for doc in documents
             if doc.doc_kind is DocKind.RELATIONSHIP and doc.source_ref.startswith(prefix)
         )
-
-    @staticmethod
-    def _coverage_anchors(
-        documents: Sequence[KnowledgeDocument],
-        paths_by_rel_ids: Mapping[tuple[str, ...], JoinPath],
-        hit_edge_ids: Sequence[str],
-        allowed: set[str],
-    ) -> frozenset[str]:
-        """Якоря покрытия (Q2 canon-check S60): якорь-таблица хитов + концы hit-рёбер.
-
-        referenced_tables документа — мосты связности, не якоря: иначе план
-        требовал бы таблицы, о которых вопрос не говорил, и «минимальный план»
-        перестал бы работать. Шумовой корпус — дистрактор, не знание.
-        """
-        anchors = {
-            doc.table_name
-            for doc in documents
-            if doc.doc_kind is not DocKind.NOISE
-            and doc.table_name is not None
-            and doc.table_name in allowed
-        }
-        hit = set(hit_edge_ids)
-        for path in paths_by_rel_ids.values():
-            for edge in path.edges:
-                if edge.rel_id in hit:
-                    for table in (edge.from_table, edge.to_table):
-                        if table in allowed:
-                            anchors.add(table)
-        return frozenset(anchors)
-
-    @staticmethod
-    def _coverage(path: JoinPath, anchors: frozenset[str]) -> int:
-        """Сколько якорей вопроса покрывает путь — первый ключ пре-ранка (Q3 S60)."""
-        return len(anchors.intersection(path.tables))
-
-    @classmethod
-    def _ranked_winner(
-        cls,
-        candidates: Sequence[JoinPath],
-        ranking: "PathRanking",
-        anchors: frozenset[str],
-    ) -> JoinPath:
-        """Победитель — лучший по покрытию среди ранжированных моделью (Q3 S60).
-
-        Модель выбирает смысл связи, покрытие сущностей держит код: среди
-        кандидатов максимального покрытия берётся первый по рангу модели.
-        """
-        best = max(cls._coverage(path, anchors) for path in candidates)
-        for index in ranking.ranking:
-            if cls._coverage(candidates[index], anchors) == best:
-                return candidates[index]
-        return next(path for path in candidates if cls._coverage(path, anchors) == best)
 
     def _graph_leg(
         self,
@@ -600,10 +784,11 @@ class PlanJoinsService:
     def _rank_by_llm(
         self,
         question: str,
-        candidates: list[JoinPath],
+        candidates: Sequence[_RankOption],
         sem_by_rel: dict[str, EdgeSemantics],
         *,
         replan_hint: str | None = None,
+        max_llm_calls: int = MAX_ATTEMPTS,
     ) -> tuple[PlanJoinsResult | None, PathRanking | None, int]:
         """Ранжирование моделью с ретраями M1 (Task 3).
 
@@ -619,7 +804,8 @@ class PlanJoinsService:
         last_output: str | None = None
         role: Role = _RANKING_ROLE_START
         calls = 0
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        call_limit = clamp_visit_limit(max_llm_calls)
+        for attempt in range(1, call_limit + 1):
             if attempt == ESCALATION_ATTEMPT:
                 if (
                     self._budget_remaining_roubles is not None
@@ -666,9 +852,12 @@ class PlanJoinsService:
                 last_output = _last_output_text(response)
                 continue
             return None, ranking, calls
+        # Срез остатком капа называем явно (D-053): «N из 3» — факт лимита визита,
+        # а не «модель не справилась»
         return (
             self._fail(
-                f"ранжирование не удалось за {MAX_ATTEMPTS} попытки (M1): "
+                f"ранжирование не удалось: исчерпан лимит вызовов визита "
+                f"(M1, {call_limit} из {MAX_ATTEMPTS}{visit_limit_note(call_limit)}): "
                 f"последняя ошибка: {error_text}",
                 llm_calls=calls,
             ),
@@ -678,7 +867,7 @@ class PlanJoinsService:
 
     @staticmethod
     def _ranking_payload(
-        candidates: list[JoinPath], sem_by_rel: dict[str, EdgeSemantics]
+        candidates: Sequence[_RankOption], sem_by_rel: dict[str, EdgeSemantics]
     ) -> list[dict[str, Any]]:
         """Кандидаты для промпта: таблицы/вес/рёбра с семантикой (KISS-JSON)."""
         payload: list[dict[str, Any]] = []
@@ -697,8 +886,6 @@ class PlanJoinsService:
                         "usage_notes": sem.usage_notes,
                         "intent_tags": sem.intent_tags,
                         "cardinality": sem.cardinality,
-                        # feat-023 (rule 6 плана S32): guard-ребро рядом с
-                        # cardinality — модель видит цену агрегации поверх пути
                         "fanout_guard": sem.fanout_guard,
                         "temporal": sem.temporal,
                     }
@@ -709,6 +896,7 @@ class PlanJoinsService:
                     "tables": list(path.tables),
                     "total_weight": round(path.total_weight, _PAYLOAD_WEIGHT_PRECISION),
                     "edges": edges,
+                    "single_table": not path.edges,
                 }
             )
         return payload
@@ -760,6 +948,9 @@ class PlanJoinsService:
         *,
         ctx: RunContext,
         graph_version: int,
+        entity_tables: list[str] | None = None,
+        ambiguous: bool = False,
+        entity_resolution_error: str | None = None,
     ) -> PlanJoinsResult:
         """Чистое «нет активного пути» → degrade + заявка владельцу (Task 4, BL-003 п.2).
 
@@ -808,16 +999,20 @@ class PlanJoinsService:
             error=detail,
             clarifying_question=question_text,
             candidate_tables=candidate_tables,
+            entity_tables=list(entity_tables or []),
+            ambiguous=ambiguous,
+            entity_resolution_error=entity_resolution_error,
         )
 
     @staticmethod
     def _build_plan(
-        winner: JoinPath, sem_by_rel: dict[str, EdgeSemantics], graph_version: int
+        winner: _RankOption, sem_by_rel: dict[str, EdgeSemantics], graph_version: int
     ) -> JoinPlan:
         """Сборка JoinPlan кодом из победившего пути (модель план не строит).
 
-        Ключи следуют своей таблице: обход против left/right реестра — разворот
-        (ruling Q2, юнит-тест маппинга). assumptions — usage_notes рёбер +
+        Ключи следуют своей таблице: для inner обход против left/right реестра —
+        разворот (ruling Q2, юнит-тест маппинга); left-рёбра ориентируются
+        нормализацией до плана (BL-049). assumptions — usage_notes рёбер +
         temporal-замечания; mandatory_predicates — skeleton-якоря S10.
         """
         edges: list[JoinPlanEdge] = []
@@ -874,7 +1069,7 @@ class PlanJoinsService:
         )
 
     @staticmethod
-    def _chain_meaning(path: JoinPath, sem_by_rel: Mapping[str, EdgeSemantics]) -> str:
+    def _chain_meaning(path: _RankOption, sem_by_rel: Mapping[str, EdgeSemantics]) -> str:
         """Бизнес-смысл пути для уточнения: meaning рёбер, не имена таблиц (Q4 S60)."""
         meanings = [
             sem_by_rel[edge.rel_id].meaning
@@ -882,6 +1077,53 @@ class PlanJoinsService:
             if sem_by_rel[edge.rel_id].meaning
         ]
         return " → ".join(meanings) if meanings else "вариант расчёта"
+
+
+def _orient_chain(path: JoinPath, sem_by_rel: Mapping[str, EdgeSemantics]) -> JoinPath | None:
+    """Ориентировать линейную цепочку пути под семантику LEFT (BL-049, S99046).
+
+    Путь графа — неориентированная последовательность рёбер: для inner
+    направление обхода безразлично (ключи разворачивает ``_columns_for_direction``),
+    для left — нет: реестр задаёт сохраняемую сторону ``left_table``, а INNER
+    после LEFT по nullable-стороне отсекает строки. Пробуем прямое и обратное
+    прохождение; исходное предпочитается (inner-пути не разворачиваются).
+    None — цепочка не рендерима; звёзды/деревья с >=2 left не сводятся к одному
+    из двух обходов и остаются residual шага 2 BL-049 (ADR-006 v1.15).
+    """
+    if _is_renderable(path.edges, sem_by_rel):
+        return path
+    reversed_edges = [
+        JoinEdge(
+            rel_id=edge.rel_id,
+            from_table=edge.to_table,
+            to_table=edge.from_table,
+            weight=edge.weight,
+        )
+        for edge in reversed(path.edges)
+    ]
+    if _is_renderable(reversed_edges, sem_by_rel):
+        return JoinPath(edges=reversed_edges, total_weight=path.total_weight)
+    return None
+
+
+def _is_renderable(edges: Sequence[JoinEdge], sem_by_rel: Mapping[str, EdgeSemantics]) -> bool:
+    """Ориентация рендерима: left по реестру + nullable-инвариант цепочки."""
+    steps: list[JoinChainStep] = []
+    for edge in edges:
+        sem = sem_by_rel[edge.rel_id]
+        if sem.join_type == JOIN_LEFT and (
+            edge.from_table != sem.left_table or edge.to_table != sem.right_table
+        ):
+            return False
+        steps.append(
+            JoinChainStep(
+                rel_id=edge.rel_id,
+                from_table=edge.from_table,
+                to_table=edge.to_table,
+                join_type=sem.join_type,
+            )
+        )
+    return not join_chain_issues(steps)
 
 
 def _normalize_permissions(
@@ -927,9 +1169,10 @@ def _columns_for_direction(
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Ключи джойна по направлению обхода: from_columns принадлежат from_table.
 
-    Направление пути может быть развёрнуто против left/right реестра (джойн
-    физически симметричен); расхождение таблиц пути и семантики — дрейф,
-    fail-closed ValueError (семантика только что прочитана из реестра).
+    Для inner направление обхода может быть развёрнуто против left/right реестра
+    (джойн физически симметричен); left-рёбра нормализуются до плана (BL-049).
+    Расхождение таблиц пути и семантики — дрейф, fail-closed ValueError
+    (семантика только что прочитана из реестра).
     """
     if edge.from_table == sem.left_table and edge.to_table == sem.right_table:
         return sem.left_columns, sem.right_columns

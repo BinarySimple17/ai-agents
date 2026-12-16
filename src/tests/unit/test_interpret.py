@@ -257,6 +257,34 @@ class TestInterpretService:
         assert result.llm_calls == 1
         assert result.incomplete is False
 
+    def test_decimal_and_date_compact_serialized(self) -> None:
+        # Находка живого прогона V4: SUM/AVG дают Decimal, даты — date/datetime;
+        # json.dumps без default падал TypeError и блокировал done
+        from datetime import date
+        from decimal import Decimal
+
+        compact = compact_rows(
+            [{"revenue": Decimal("123.45"), "day": date(2026, 1, 1)}],
+            truncated=False,
+            approximate=False,
+        ).model_dump()
+        service, llm = self._service([_tool_answer("Выручка 123.45.")])
+        result = service.interpret(
+            question="Какая выручка?",
+            sql="SELECT sum(total) AS revenue FROM orders LIMIT 1000",
+            compact=compact,
+            assumptions=[],
+            usage_notes=[],
+            cost_rub=0.0,
+            truncated=False,
+            approximate=False,
+            incomplete=False,
+        )
+        assert result.outcome is InterpretOutcome.ANSWER
+        prompt = llm.calls[0][1][1]["content"]  # type: ignore[index]
+        assert "123.45" in prompt
+        assert "2026-01-01" in prompt
+
     def test_role_is_strong_on_every_attempt(self) -> None:
         # interpret — вершина каскада: ретраи M1 остаются strong, эскалации нет
         service, llm = self._service(

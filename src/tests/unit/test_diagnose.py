@@ -376,6 +376,18 @@ def test_m1_exhaustion_is_honest_unavailable() -> None:
     assert result.llm_calls == 3
 
 
+def test_call_limit_cuts_retries_and_names_cap() -> None:
+    """D-053: лимит визита из остатка капа — один вызов разбора, причина в тексте."""
+    llm = ScriptedLLM([LLMResponse(text="мусор", model="m")])
+    result = DiagnoseService(llm=llm).diagnose(
+        error_class="syntax", error_message="битый SQL", max_llm_calls=1
+    )
+    assert result.verdict is None
+    assert result.llm_calls == 1
+    assert "1 из 3" in (result.error or "")
+    assert "остаток глобального капа" in (result.error or "")
+
+
 def test_escalation_attempt3_checks_budget_seam() -> None:
     """Попытка 3 — уровень вверх (cheap→mid) только при остатке выше резерва 0,6 ₽."""
 

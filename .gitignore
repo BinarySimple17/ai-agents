@@ -12,6 +12,8 @@
 .env
 .env.local
 # Ключи JWT сервиса auth (S53): пара генерируется `make auth-keys` вне git
+# .env.single — локальный одноразовый env для живых проб (секреты, не коммитится)
+.env.single
 .secrets/
 
 # Python / uv
@@ -40,7 +42,11 @@ dist/
 *.rej
 
 # Рантайм-артефакты наблюдаемости (не исходники): JSONL-трейс FR-11,
-# отчёт eval-сета ДЗ-06 (S55): Markdown + JSON вне git
+# отчёт eval-сета ДЗ-06 (S55): Markdown + JSON вне git; локальные прогоны
+# и eval-отчёты (канон — в docs/, сюда не коммитятся).
+# arch-rules.json — исключение: promotion архитектурных правил (AGENTS.md).
+.harness/*
+!.harness/arch-rules.json
 .harness/traces/
 .harness/eval/
 

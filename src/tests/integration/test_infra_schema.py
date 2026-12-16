@@ -156,6 +156,37 @@ def test_catalog_matches_schema_migration(admin_conn):
     )
 
 
+def test_catalog_entity_metadata_seeded(admin_conn):
+    """S99042: метаданные сущностей в каталоге + seed-guard основ алиасов.
+
+    Миграция 0016 additive: новые колонки покрыты табличным GRANT agent_planner;
+    основы алиасов не дублируются между таблицами (ruling R6 ARCH-GATE S99042),
+    иначе резолвер сущностей неоднозначен на уровне каталога.
+    """
+    with admin_conn.cursor() as cur:
+        cur.execute(
+            "SELECT table_name, display_name, description, aliases "
+            "FROM agent_data_sources ORDER BY table_name"
+        )
+        rows = cur.fetchall()
+    by_table = {
+        name: (display, description, aliases) for name, display, description, aliases in rows
+    }
+    assert set(by_table) == set(_business_tables_from_migration())
+    for name, (display_name, description, aliases) in by_table.items():
+        assert display_name, f"{name}: display_name не засеян"
+        assert description, f"{name}: description не засеян"
+        assert aliases, f"{name}: aliases не засеяны"
+        for alias in aliases:
+            assert alias == alias.casefold() and "ё" not in alias, (
+                f"{name}: алиас {alias!r} не нормализован (lowercase, ё→е)"
+            )
+            assert len(alias) >= 3, f"{name}: слишком короткий алиас {alias!r}"
+    flat = [alias for _, _, aliases in by_table.values() for alias in aliases]
+    assert len(flat) == len(set(flat)), f"основы алиасов дублируются между таблицами: {flat}"
+    assert {"товар", "клиент"} <= set(flat)
+
+
 def test_active_view_exists(admin_conn):
     """Вьюха agent_relationships_active отдаёт только active-рёбра (ADR-006 §4.2)."""
     with admin_conn.cursor() as cur:

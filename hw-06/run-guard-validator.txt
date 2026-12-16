@@ -31,4 +31,4 @@ SQL: SELECT COUNT(*) FROM orders INNER JOIN customers ON orders.customer_id = cu
   final_sql='SELECT COUNT(*) FROM orders INNER JOIN customers ON orders.customer_id = customers.id LIMIT 1000'
 
 ....                                                                     [100%]
-4 passed, 145 deselected in 0.11s
+4 passed, 187 deselected in 0.12s

@@ -65,7 +65,7 @@ def _bump_llm_calls(state: State) -> dict[str, Any]:
     Заглушки узлов из LLM_NODES «платят» по вызову за вход (карта владения
     AgentState: «учёт узлов с LLM; заглушки имитируют») — глобальный гвард капов
     (routing.llm_guard) работает end-to-end уже в каркасе: цикл ретраев
-    упирается в ≤ 8 вызовов, а не только в пер-узловый fuse. Содержательные
+    упирается в ≤ 10 вызовов, а не только в пер-узловый fuse. Содержательные
     сервисы (S05+) заменят имитацию учётом фактического usage провайдера.
     """
     budget = dict(state.get("budget_used") or {})
@@ -180,7 +180,7 @@ def validate_sql_stub(state: State) -> dict[str, Any]:
 def check_cost_stub(state: State) -> dict[str, Any]:
     """Узел check_cost (S12): транзит — порог T2 не активен до feat-012.
 
-    Глобальные капы прогона (≤ 8 вызовов / ≤ 90 s / ≤ 2 ₽) проверяет код-гвард
+    Глобальные капы прогона (≤ 10 вызовов / ≤ 90 s / ≤ 2 ₽) проверяет код-гвард
     на рёбрах перед узлами с LLM (routing.py) — плановая точка budget_stop
     здесь, в check_cost (state-agent: контракт budget_stop).
     """
@@ -305,6 +305,7 @@ def initial_state(question: str, user_id: str = "") -> "AgentState":
         "rewritten_question": None,
         "assumptions": [],
         "clarify_question": None,
+        "clarify_rounds": 0,  # завершённые раунды уточнения (D-049)
         "permissions": {},
         "graph_version": None,
         "join_plan": None,

@@ -33,6 +33,7 @@ from text_to_sql_agent.application.ports.tracer import (
     PAYLOAD_CANDIDATE_TABLES,
     Tracer,
 )
+from text_to_sql_agent.application.services.m1_policy import attempts_within_cap
 from text_to_sql_agent.application.services.plan_joins_service import (
     PlanJoinsService,
     PlanOutcome,
@@ -107,12 +108,17 @@ def make_plan_joins_node(
     *,
     budget_guard: BudgetGuard | None = None,
     tracer: Tracer | None = None,
+    llm_cap: int | None = None,
 ) -> Any:
     """Фабрика узла plan_joins: сервис S09 + ₽-снапшот (BL-082) + трейс.
 
     ``budget_guard`` (R6 S15) — read-side снапшот: узел пишет
     ``budget_used.rub`` фактом адаптера; бюджетный отказ сервиса →
     флаг budget_exceeded → terminal_budget_stop (ruling R1 S63).
+
+    ``llm_cap`` — глобальный кап LLM-вызовов прогона (D-053): ранжирование
+    получает лимит вызовов визита = остаток капа. None — кап не подключён
+    (прямые вызовы узла в юнит-тестах) → M1-лимит.
     """
 
     def node(state: State) -> dict[str, Any]:
@@ -124,7 +130,10 @@ def make_plan_joins_node(
             # пустой identity) — пустой user_id здесь означает подмену каркаса;
             # честный fail-closed отказ (флаг исчерпания — терминал fail)
             return _fail_verdict(flags, "identity_missing", _IDENTITY_MISSING_MESSAGE)
-        question = (state.get("question") or "").strip()
+        # D-051: ответ на уточнение входит в вопрос планера (накопленный
+        # rewritten_question); generate_sql/interpret_result остаются на исходном
+        # question. Права на retrieval не меняются — их фильтрует сам сервис.
+        question = (state.get("rewritten_question") or state.get("question") or "").strip()
         if not question:
             # Пустой вопрос дошёл бы до VectorStore.search (ValueError наружу
             # графа) — fail-closed до ног (прецедент clarify M-r6b)
@@ -136,11 +145,15 @@ def make_plan_joins_node(
             trace_id=state.get("trace_id") or uuid4().hex,
             user_id=user_id,
         )
+        # D-053: лимит вызовов визита — остаток глобального капа (шов D-050);
+        # гвард на ребре проверяет только вход.
+        used_calls = (state.get("budget_used") or {}).get("llm_calls") or 0
         result = service.plan(
             question,
             ctx=ctx,
             permissions=state.get("permissions") or {},
             retry_context=_retry_context(state),
+            max_llm_calls=attempts_within_cap(llm_cap, used_calls),
         )
         if tracer is not None:
             tracer.record(
@@ -152,10 +165,9 @@ def make_plan_joins_node(
                         "graph_version": result.graph_version,
                         PAYLOAD_CANDIDATE_TABLES: result.candidate_tables,
                         "hit_edge_ids": result.hit_edge_ids,
-                        # S60/Q3: покрытие якорей вопроса — диагностика выбора
-                        # плана (консоль/трейс), не данные пользователю
-                        "coverage_anchors": result.coverage_anchors,
-                        "covered_anchors": result.covered_anchors,
+                        "entity_tables": result.entity_tables,
+                        "ambiguous": result.ambiguous,
+                        "entity_resolution_error": result.entity_resolution_error,
                     },
                 )
             )
@@ -206,6 +218,9 @@ def make_plan_joins_node(
                 }
             return {
                 "join_plan": result.plan.model_dump() if result.plan else None,
+                # ADR-006 §4.3: ревизия снапшота пинится в state прогона (аудит/
+                # кэш); resolve_access писал 0-заглушку — реальный пин здесь
+                "graph_version": result.graph_version,
                 "route_flags": {**flags, **_ZONE_FLAGS},
                 "error": None,
                 "budget_used": budget,

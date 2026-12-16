@@ -820,7 +820,7 @@ def _check_group_by_completeness(audit: SqlAudit, issues: list[str]) -> None:
     Агрегат + неагрегированная колонка проекции без GROUP BY — SQL, который
     PostgreSQL отвергает на execute (`column must appear in the GROUP BY
     clause`); валидатор пропускал его, и невалидный SQL жёг попытки retry
-    (живой q09/q16, S61/S62). Исход — hallucination: ошибка содержания SQL,
+    (живой q09/q16). Исход — hallucination: ошибка содержания SQL,
     retry оправдан (прецедент `_check_fanout`/`_check_skeleton`).
 
     Правило применяется только когда GROUP BY отсутствует или состоит из

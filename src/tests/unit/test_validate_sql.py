@@ -1571,7 +1571,7 @@ class TestGroupByCompleteness:
     """BL-089 (S65): полнота GROUP BY — при не-оконном агрегате каждая
     неагрегированная колонка проекции обязана входить в GROUP BY.
 
-    q09/q16-формы — живой сигнал S61/S62: PostgreSQL отвергал SQL на execute,
+    q09/q16-формы — живой сигнал: PostgreSQL отвергал SQL на execute,
     валидатор пропускал (невалидный SQL жёг попытки retry). Исход —
     hallucination (retry оправдан), подсказка называет ``table.column`` и
     выразимый фикс «добавьте в GROUP BY» (ruling R3 canon-check: ветка «оберни

@@ -40,6 +40,8 @@ from text_to_sql_agent.application.ports.vector_store import (
 from text_to_sql_agent.application.services.clarify_node import (
     BUDGET_EXCEEDED_FLAG,
     CLARIFICATION_NEEDED_FLAG,
+    CLARIFY_ROUNDS_EXHAUSTED_CLASS,
+    MAX_CLARIFY_ROUNDS,
     make_clarify_node,
 )
 from text_to_sql_agent.application.services.clarify_service import (
@@ -189,6 +191,16 @@ class TestClarifyService:
         assert result.llm_calls == 1
         assert llm.calls[0]["role"] == "cheap"  # матрица ADR-007: attempt 1 — cheap
 
+    def test_prompt_requires_question_on_metric_interpretation_ambiguity(self) -> None:
+        """S99043: промпт требует спрашивать при равнозначных трактовках метрики,
+        меняющих числа, а не фиксировать допущение молча (регрессия q8)."""
+        llm = _ScriptedLLM([_tool_response({"ambiguity": "unambiguous"})])
+        self._service(llm).clarify("Выручка и число заказов по месяцам 2026 года", ctx=_CTX)
+        system = llm.calls[0]["messages"][0]["content"]
+        assert "равнозначные трактовки" in system
+        assert "это ambiguous" in system
+        assert "не фиксируй такой выбор молчаливым допущением" in system
+
     def test_ambiguous_returns_exactly_one_question(self) -> None:
         llm = _ScriptedLLM(
             [
@@ -334,7 +346,16 @@ class TestClarifyService:
         )
         result = self._service(llm, budget_remaining=lambda: 2.0).clarify("Сколько?", ctx=_CTX)
         assert result.outcome == ClarifyOutcome.FAIL
-        assert "3 попытки (M1)" in (result.error or "")
+        assert "3 из 3" in (result.error or "")
+
+    def test_call_limit_cuts_retries_and_names_cap(self) -> None:
+        # D-053: лимит визита из остатка капа — ровно один вызов, причина среза в тексте
+        llm = _ScriptedLLM([LLMResponse(text="битый", usage=Usage(), model="cheap")])
+        result = self._service(llm).clarify("Сколько?", ctx=_CTX, max_llm_calls=1)
+        assert result.outcome == ClarifyOutcome.FAIL
+        assert result.llm_calls == 1
+        assert "1 из 3" in (result.error or "")
+        assert "остаток глобального капа" in (result.error or "")
 
     def test_noise_documents_never_reach_prompt(self) -> None:
         # S26: дистракторы ранжируются, но в промпт не попадают
@@ -357,7 +378,7 @@ class TestClarifyNode:
             def __init__(self) -> None:
                 self.called = 0
 
-            def clarify(self, question: str, *, ctx: Any, permissions: Any) -> Any:
+            def clarify(self, question: str, *, ctx: Any, permissions: Any, **_kwargs: Any) -> Any:
                 self.called += 1
                 return result
 
@@ -390,7 +411,7 @@ class TestClarifyNode:
         assert updated["route_flags"][CLARIFICATION_NEEDED_FLAG] is False
         assert updated["error"] is None
         assert updated["budget_used"]["llm_calls"] == 1  # учёт фактического расхода
-        assert updated["rewritten_question"] is None  # переписывание — вне скоупа S08
+        assert "rewritten_question" not in updated  # однозначный вопрос не переписывался
 
     def test_ambiguous_visit_writes_question_but_no_interrupt_yet(self) -> None:
         # Visit 1 только фиксирует вопрос в state; interrupt — visit 2 по
@@ -426,6 +447,67 @@ class TestClarifyNode:
         assert updated["clarify_question"] is None
         assert updated["route_flags"][CLARIFICATION_NEEDED_FLAG] is False
         assert updated["error"] is None
+
+    def test_answer_increments_rounds_and_rewrites_question(self) -> None:
+        # D-049/D-051: ответ — один раунд и вход в rewritten_question планера
+        service = self._scripted_service(self._service_result(ClarifyOutcome.UNAMBIGUOUS))
+        gate = _RecordingGate("за 2026 год")
+        node = make_clarify_node(service, gate)
+        updated = node(
+            {
+                "question": "Сколько заказов?",
+                "user_id": "u_analyst",
+                "clarify_question": "За какой период?",
+                "clarify_rounds": 0,
+                "route_flags": {CLARIFICATION_NEEDED_FLAG: True},
+            }
+        )
+        assert updated["clarify_rounds"] == 1
+        assert updated["rewritten_question"] == "Сколько заказов?; уточнение: за 2026 год"
+
+    def test_second_answer_accumulates_rewritten_question(self) -> None:
+        # D-051 (F7): второй раунд не затирает первый ответ
+        service = self._scripted_service(self._service_result(ClarifyOutcome.UNAMBIGUOUS))
+        gate = _RecordingGate("по товарам")
+        node = make_clarify_node(service, gate)
+        updated = node(
+            {
+                "question": "Сколько заказов?",
+                "user_id": "u_analyst",
+                "clarify_question": "Ещё уточнение?",
+                "clarify_rounds": 1,
+                "rewritten_question": "Сколько заказов?; уточнение: за 2026 год",
+                "route_flags": {CLARIFICATION_NEEDED_FLAG: True},
+            }
+        )
+        assert updated["clarify_rounds"] == 2
+        assert (
+            updated["rewritten_question"]
+            == "Сколько заказов?; уточнение: за 2026 год; уточнение: по товарам"
+        )
+
+    def test_rounds_exhausted_returns_terminal_without_asking(self) -> None:
+        # D-049: третий вопрос не задаётся — флаг без вопроса ведёт в
+        # terminal_clarification (routing не меняется); счётчик не растёт
+        gate = _RecordingGate("ответ")
+        service = self._scripted_service(self._service_result(ClarifyOutcome.UNAMBIGUOUS))
+        node = make_clarify_node(service, gate)
+        updated = node(
+            {
+                "question": "Сколько премий получили сотрудники?",
+                "user_id": "u_logist",
+                "clarify_question": "Ещё уточнение?",
+                "clarify_rounds": MAX_CLARIFY_ROUNDS,
+                "route_flags": {CLARIFICATION_NEEDED_FLAG: False},
+            }
+        )
+        assert gate.asked == []
+        assert service.called == 0
+        assert updated["clarify_question"] is None
+        assert updated["route_flags"][CLARIFICATION_NEEDED_FLAG] is True
+        assert updated["error"]["class"] == CLARIFY_ROUNDS_EXHAUSTED_CLASS
+        assert "clarify_rounds" not in updated
+        assert "уточнение" in updated["error"]["message"]
 
     def test_empty_answer_is_fail_closed_rejection(self) -> None:
         # S00-8 + fail-closed: пустой/whitespace ответ — отказ, не молчаливое
@@ -608,7 +690,7 @@ class _StubClarifyService:
     def __init__(self, result: Any) -> None:
         self._result = result
 
-    def clarify(self, question: str, *, ctx: Any, permissions: Any = None) -> Any:
+    def clarify(self, question: str, *, ctx: Any, permissions: Any = None, **_kwargs: Any) -> Any:
         return self._result
 
 

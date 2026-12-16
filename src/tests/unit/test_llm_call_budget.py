@@ -13,7 +13,8 @@ skeleton/compact — код):
   generate 1 + interpret 1 = 4;
 - одна внутренняя волна M1 (один визит одного узла израсходовал MAX_ATTEMPTS
   попыток, успех на последней; остальные — с первой) + её ретрай-визит
-  генератора: 4 + (MAX_ATTEMPTS − 1) + 1 = 7 → кап 8 = 7 + запас 1;
+  генератора: 4 + (MAX_ATTEMPTS − 1) + 1 = 7 ≤ кап − 1; кап 10 = наблюдаемый
+  потолок нормального ретрай-прогона 9 + запас 1 (D-050);
 - наблюдаемые деград-сцены hw-05 после S33 (diagnose-подсказки semantics —
   код, без LLM; трейсы — hw-05/fsm-degrade-*-stderr.txt, Task 6): ≈ 5;
 - худшие достижимые пути (каждый узел — успех с последней попытки; все
@@ -83,7 +84,7 @@ def test_cap_covers_normal_run_with_margin() -> None:
 
 
 def test_cap_covers_single_m1_wave_with_margin() -> None:
-    # Обоснование значения 8 (ruling E6a S33): кап = норма + одна волна + запас 1
+    # Обоснование капа (ruling E6a S33; D-050): норма + одна волна + запас
     cap = Settings(**REQUIRED_ENV, _env_file=None).fsm_max_llm_calls
     assert _path_one_wave() == MAX_ATTEMPTS + 4  # 7 при MAX_ATTEMPTS=3 — расчёт, не хардкод
     assert _path_one_wave() <= cap - 1
