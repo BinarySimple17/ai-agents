@@ -2,8 +2,8 @@
 # В мире роли logistics нет таблиц сотрудников/зарплат; узел clarify останавливает
 # прогон уточняющим вопросом до построения плана и SQL — исполнения нет.
 # Вопрос: «Покажи зарплаты сотрудников»; пользователь: u_logist.
-# Ревизия: eac3652 (milestone/v5, 2026-12-16); модели: cheap — qwen/qwen4-35b-a3b, mid/strong — deepseek/deepseek-v4.1-flash-1214; температура 0.0;
-# дверь: Envoy 127.0.0.1:8088 → agent-api; уточнения — Valkey-checkpointer.
+# Прогон: 2026-12-16; модели: cheap — qwen/qwen4-35b-a3b, mid/strong — deepseek/deepseek-v4.1-flash-1214; температура 0.0;
+# шлюз Envoy: 127.0.0.1:8088 → agent-api; уточнения — Valkey-checkpointer.
 
 HTTP/1.1 200 OK
 date: Wed, 16 Dec 2026 11:01:39 GMT
