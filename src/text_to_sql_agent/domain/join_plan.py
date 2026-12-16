@@ -12,7 +12,7 @@
 """
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -20,14 +20,35 @@ from pydantic import BaseModel, ConfigDict, Field
 # больше — задача декомпозиции plan_query, не джойн-план).
 MAX_JOIN_PLAN_TABLES = 4
 
+# Контракт join_type ребра реестра (ADR-006 §4.1): бизнес-дефолт, модель не решает.
+JOIN_INNER = "inner"
+JOIN_LEFT = "left"
+SUPPORTED_JOIN_TYPES = frozenset({JOIN_INNER, JOIN_LEFT})
+
+
+class JoinChainStep(NamedTuple):
+    """Шаг линейной цепочки джойнов для доменного nullable-инварианта (BL-049).
+
+    Нейтральная пара «ребро + тип» без семантики реестра: один источник для
+    сборки плана (application/services) и доменного валидатора.
+    """
+
+    rel_id: str
+    from_table: str
+    to_table: str
+    join_type: str
+
 
 class JoinPlanEdge(BaseModel):
     """Одно ребро плана — из активного ребра реестра (ADR-006 §4.1).
 
-    Направление from/to — порядок обхода пути графа (может быть развёрнуто
-    против left/right реестра — джойн физически симметричен); ключи всегда
-    следуют своей таблице: from_columns принадлежат from_table. join_type —
-    бизнес-дефолт реестра (inner | left), модель его не выбирает.
+    Направление from/to — порядок обхода пути графа. Для inner джойн физически
+    симметричен (обход против left/right реестра — разворот ключей); для left
+    план обязан идти ``left_table → right_table`` реестра (сохраняемая сторона
+    и запрет inner по nullable — ориентацию обеспечивает сборка плана
+    ``plan_joins``; валидатор без семантики проверяет nullable-инвариант).
+    Ключи всегда следуют своей таблице: from_columns принадлежат from_table.
+    join_type — бизнес-дефолт реестра (inner | left), модель его не выбирает.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -90,6 +111,38 @@ def plan_rel_ids(plan: Mapping[str, Any] | None) -> frozenset[str]:
     return frozenset(
         str(edge["rel_id"]) for edge in edges if isinstance(edge, Mapping) and edge.get("rel_id")
     )
+
+
+def join_chain_issues(steps: Sequence[JoinChainStep]) -> list[str]:
+    """Nullable-инвариант линейной цепочки JOIN (BL-049, S99046).
+
+    После LEFT JOIN таблица ``to_table`` становится nullable (её колонки могут
+    быть NULL у сохранённых строк). Последующий INNER JOIN, затрагивающий
+    nullable-таблицу, молча отсекает null-extended строки — внешнее соединение
+    меняет смысл. Тип вне контракта ``inner | left`` — fail-closed (прецедент
+    BL-050(c)): ребро не рендеримо. Чистая функция без семантики реестра —
+    единый источник для сборки плана (plan_joins_service) и валидатора.
+    """
+    issues: list[str] = []
+    nullable: set[str] = set()
+    for step in steps:
+        if step.join_type not in SUPPORTED_JOIN_TYPES:
+            issues.append(
+                f"ребро {step.rel_id}: join_type {step.join_type!r} вне контракта "
+                f"(поддержаны {JOIN_INNER} | {JOIN_LEFT})"
+            )
+            continue
+        if step.join_type == JOIN_LEFT:
+            nullable.add(step.to_table)
+            continue
+        if step.from_table in nullable or step.to_table in nullable:
+            issues.append(
+                f"ребро {step.rel_id} ({step.from_table}→{step.to_table}): "
+                f"{JOIN_INNER.upper()} JOIN по nullable-таблице после "
+                f"{JOIN_LEFT.upper()} JOIN отсекает сохранённые строки — "
+                "внешнее соединение меняет смысл"
+            )
+    return issues
 
 
 def validate_join_plan(
@@ -201,6 +254,16 @@ def validate_join_plan(
                 f"ребро {edge.rel_id}: fanout_one_side {edge.fanout_one_side!r} не указывает "
                 "на таблицу ребра — guard без стороны «1», дефект сборки плана"
             )
+
+    # --- Nullable-инвариант цепочки (BL-049, S99046) ---
+    issues.extend(
+        join_chain_issues(
+            [
+                JoinChainStep(edge.rel_id, edge.from_table, edge.to_table, edge.join_type)
+                for edge in plan.edges
+            ]
+        )
+    )
 
     return issues
 

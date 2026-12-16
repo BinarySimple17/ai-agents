@@ -219,7 +219,7 @@
       "id": "feat-009",
       "name": "plan_joins",
       "description": "Код строит k взвешенных путей по снапшоту реестра (find_join_paths, graph_version, фильтр intent_tags/temporal), qwen ранжирует топ-5, при равных кандидатах — clarify. JoinPlan — edge_id рёбра. Не более 4 таблиц; ходит только по активным рёбрам, связь не придумывает. Валидация JoinPlan — код при парсинге (таблицы ∈ scope, джойны ∈ edge_id, ≤ 4 таблиц, связность); ACL колонок соединения — ребро без доступа к ключам недоступно целиком",
-      "behavior": "Для вопроса plan_joins возвращает JoinPlan ≤ 4 таблиц по edge_id с типом и направлением джойна из ребра; невалидный план (вне прав/нет пути/выдуманный джойн) → retry по политике M1 (попытка 2 — та же модель + текст ошибки, попытка 3 — уровень вверх), а не сразу отказ; исчерпание → fail (уточняющий вопрос), не выдуманный план; «нет активного пути» → degrade + заявка agent_edge_proposals.",
+      "behavior": "Для вопроса plan_joins возвращает JoinPlan ≤ 4 таблиц по edge_id с типом и направлением джойна из ребра; LEFT-цепочка ориентируется по реестру (left_table→right_table), INNER по nullable-таблице после LEFT отклоняется, невыразимая цепочка → честный FAIL (BL-049 шаг 1, S99046); невалидный план (вне прав/нет пути/выдуманный джойн) → retry по политике M1 (попытка 2 — та же модель + текст ошибки, попытка 3 — уровень вверх), а не сразу отказ; исчерпание → fail (уточняющий вопрос), не выдуманный план; «нет активного пути» → degrade + заявка agent_edge_proposals.",
       "verification": "uv run pytest src/tests/unit/test_plan_joins.py -q",
       "dependencies": [
         "feat-006",
@@ -227,7 +227,7 @@
       ],
       "state": "passing",
       "status": "done",
-      "evidence": "command «uv run pytest src/tests/unit/test_plan_joins.py -q» exited 0 at 2026-11-21T17:14:12+03:00 (scripts/verify-feature.sh)",
+      "evidence": "command «uv run pytest src/tests/unit/test_plan_joins.py -q» exited 0 (87 passed) at 2026-12-16T13:08:45+03:00; make verify-feature F=feat-009: OK (already passing, S99046); make check: 1489 passed, 1 skipped",
       "layers": [
         {
           "label": "layer-1-static",

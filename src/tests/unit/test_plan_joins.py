@@ -60,6 +60,7 @@ from text_to_sql_agent.domain.join_plan import (
     plan_rel_ids,
     validate_join_plan,
 )
+from text_to_sql_agent.domain.skeleton import build_skeleton
 
 CTX = RunContext(trace_id="unit-plan-joins", user_id="u_logist")
 PERMISSIONS_ALL = {
@@ -1020,6 +1021,224 @@ def test_direction_drift_fails_typed_not_raised() -> None:
     ).plan(_QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL)
     assert result.outcome is PlanOutcome.FAIL
     assert "сборка плана не удалась" in (result.error or "")
+
+
+# --- BL-049 (S99046): ориентация LEFT и nullable-инвариант цепочки ---
+
+
+def _chain_sem(rel_id: str, left: str, right: str, join_type: str) -> EdgeSemantics:
+    return EdgeSemantics(
+        rel_id=rel_id,
+        join_type=join_type,
+        meaning=f"связь {rel_id}",
+        left_table=left,
+        left_columns=("k",),
+        right_table=right,
+        right_columns=("k",),
+        cardinality="1:n",
+    )
+
+
+def _validator_edge(
+    rel_id: str, from_table: str, to_table: str, join_type: str = "inner"
+) -> JoinPlanEdge:
+    return JoinPlanEdge(
+        rel_id=rel_id,
+        from_table=from_table,
+        to_table=to_table,
+        from_columns=("k",),
+        to_columns=("k",),
+        join_type=join_type,
+    )
+
+
+@pytest.mark.parametrize(
+    ("docs", "pair", "path"),
+    [
+        (
+            [_ddl_doc("employees"), _ddl_doc("bonuses")],
+            ("employees", "bonuses"),
+            _path(("e_employees_bonuses", "employees", "bonuses", 1.0), total=1.0),
+        ),
+        (
+            [_ddl_doc("bonuses"), _ddl_doc("employees")],
+            ("bonuses", "employees"),
+            _path(("e_employees_bonuses", "bonuses", "employees", 1.0), total=1.0),
+        ),
+    ],
+)
+def test_left_edge_always_oriented_from_registry_left(
+    docs: list[KnowledgeDocument], pair: tuple[str, str], path: JoinPath
+) -> None:
+    """BL-049: порядок кандидатов не меняет направление LEFT — всегда из реестра."""
+    permissions = {**PERMISSIONS_ALL, "employees": ["*"], "bonuses": ["*"]}
+    graph = ScriptedGraphStore({pair: [path]})
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0]})])
+    result = _service(llm, StaticVectorStore(docs), graph, RecordingProposals()).plan(
+        _QUESTION, ctx=CTX, permissions=permissions
+    )
+    assert result.outcome is PlanOutcome.PLAN
+    plan = result.plan
+    assert plan is not None
+    assert plan.tables == ["employees", "bonuses"]
+    assert [edge.rel_id for edge in plan.edges] == ["e_employees_bonuses"]
+    edge = plan.edges[0]
+    assert (edge.from_table, edge.to_table) == ("employees", "bonuses")
+    assert (edge.from_columns, edge.to_columns) == (("employee_id",), ("employee_id",))
+    assert edge.join_type == "left"
+    skeleton = build_skeleton(plan)
+    assert skeleton.from_table == "employees"
+    assert skeleton.join_sections == (
+        "LEFT JOIN bonuses ON employees.employee_id = bonuses.employee_id",
+    )
+    _, messages, _ = llm.complete_calls[0]
+    payload = json.loads(messages[1]["content"].split("Кандидаты путей (JSON):\n", 1)[1])
+    payload_path = next(item for item in payload if not item["single_table"])
+    assert payload_path["tables"] == ["employees", "bonuses"]
+    assert payload_path["edges"][0]["from_table"] == "employees"
+
+
+def test_reversed_left_path_reoriented_to_registry_direction() -> None:
+    """BL-049: путь, пришедший против LEFT, разворачивается целиком (inner→left)."""
+    sem = {
+        "r1": _chain_sem("r1", "a", "b", "inner"),
+        "r2": _chain_sem("r2", "b", "c", "left"),
+    }
+    reversed_path = _path(("r2", "c", "b", 1.0), ("r1", "b", "a", 1.0), total=2.0)
+    graph = ScriptedGraphStore({("a", "b"): [reversed_path]}, sem=sem)
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0]})])
+    result = _service(
+        llm,
+        StaticVectorStore([_ddl_doc("a"), _ddl_doc("b")]),
+        graph,
+        RecordingProposals(),
+    ).plan(_QUESTION, ctx=CTX, permissions={"a": ["*"], "b": ["*"], "c": ["*"]})
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["a", "b", "c"]
+    assert [edge.rel_id for edge in result.plan.edges] == ["r1", "r2"]
+    assert [edge.join_type for edge in result.plan.edges] == ["inner", "left"]
+    assert (result.plan.edges[1].from_table, result.plan.edges[1].to_table) == ("b", "c")
+
+
+def test_inner_then_left_chain_is_renderable() -> None:
+    sem = {
+        "r1": _chain_sem("r1", "a", "b", "inner"),
+        "r2": _chain_sem("r2", "b", "c", "left"),
+    }
+    chain = _path(("r1", "a", "b", 1.0), ("r2", "b", "c", 1.0), total=2.0)
+    graph = ScriptedGraphStore({("a", "b"): [chain]}, sem=sem)
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0]})])
+    result = _service(
+        llm,
+        StaticVectorStore([_ddl_doc("a"), _ddl_doc("b")]),
+        graph,
+        RecordingProposals(),
+    ).plan(_QUESTION, ctx=CTX, permissions={"a": ["*"], "b": ["*"], "c": ["*"]})
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["a", "b", "c"]
+    assert [edge.join_type for edge in result.plan.edges] == ["inner", "left"]
+
+
+def test_left_then_inner_chain_honest_fail() -> None:
+    """BL-049: INNER после LEFT по nullable-стороне — не рендерим, честный FAIL."""
+    sem = {
+        "r1": _chain_sem("r1", "a", "b", "left"),
+        "r2": _chain_sem("r2", "b", "c", "inner"),
+    }
+    bad_path = _path(("r1", "a", "b", 1.0), ("r2", "b", "c", 1.0), total=2.0)
+    graph = ScriptedGraphStore({("a", "b"): [bad_path]}, sem=sem)
+    result = _service(
+        ScriptedLLM(),
+        StaticVectorStore([_ddl_doc("a"), _ddl_doc("b")]),
+        graph,
+        RecordingProposals(),
+    ).plan(_QUESTION, ctx=CTX, permissions={"a": ["*"], "b": ["*"], "c": ["*"]})
+    assert result.outcome is PlanOutcome.FAIL
+    assert "не найден рендеримый порядок цепочки" in (result.error or "")
+
+
+def test_inner_only_path_keeps_original_orientation() -> None:
+    """Регресс hw-04 (D-037): inner-путь customers←orders→campaigns не разворачивается."""
+    graph = ScriptedGraphStore({("campaigns", "customers"): [_DEMO_PATH]})
+    llm = ScriptedLLM(results=[_tool_response({"ranking": [0]})])
+    result = _service(llm, StaticVectorStore(_demo_docs()), graph, RecordingProposals()).plan(
+        _QUESTION, ctx=CTX, permissions=PERMISSIONS_ALL
+    )
+    assert result.outcome is PlanOutcome.PLAN
+    assert result.plan is not None
+    assert result.plan.tables == ["customers", "orders", "campaigns"]
+    assert [edge.rel_id for edge in result.plan.edges] == [
+        "e_customers_orders",
+        "e_campaigns_orders",
+    ]
+
+
+def test_validator_rejects_inner_after_left_on_nullable_side() -> None:
+    plan = JoinPlan(
+        tables=["a", "b", "c"],
+        edges=[
+            _validator_edge("r1", "a", "b", "left"),
+            _validator_edge("r2", "b", "c", "inner"),
+        ],
+        graph_version=1,
+    )
+    issues = validate_join_plan(
+        plan,
+        permissions={"a": ["*"], "b": ["*"], "c": ["*"]},
+        active_rel_ids=frozenset({"r1", "r2"}),
+    )
+    assert any("nullable" in issue and "r2" in issue for issue in issues)
+
+
+def test_validator_allows_left_chains_and_inner_on_preserved_side() -> None:
+    permissions = {"a": ["*"], "b": ["*"], "c": ["*"]}
+    active = frozenset({"r1", "r2"})
+    inner_then_left = JoinPlan(
+        tables=["a", "b", "c"],
+        edges=[
+            _validator_edge("r1", "a", "b", "inner"),
+            _validator_edge("r2", "b", "c", "left"),
+        ],
+        graph_version=1,
+    )
+    assert validate_join_plan(inner_then_left, permissions=permissions, active_rel_ids=active) == []
+    left_chain = JoinPlan(
+        tables=["a", "b", "c"],
+        edges=[
+            _validator_edge("r1", "a", "b", "left"),
+            _validator_edge("r2", "b", "c", "left"),
+        ],
+        graph_version=1,
+    )
+    assert validate_join_plan(left_chain, permissions=permissions, active_rel_ids=active) == []
+    inner_on_preserved_side = JoinPlan(
+        tables=["a", "b", "c"],
+        edges=[
+            _validator_edge("r1", "a", "b", "left"),
+            _validator_edge("r2", "a", "c", "inner"),
+        ],
+        graph_version=1,
+    )
+    assert (
+        validate_join_plan(inner_on_preserved_side, permissions=permissions, active_rel_ids=active)
+        == []
+    )
+
+
+def test_validator_rejects_unknown_join_type() -> None:
+    plan = JoinPlan(
+        tables=["a", "b"],
+        edges=[_validator_edge("r1", "a", "b", "LEFT")],
+        graph_version=1,
+    )
+    issues = validate_join_plan(
+        plan,
+        permissions={"a": ["*"], "b": ["*"]},
+        active_rel_ids=frozenset({"r1"}),
+    )
+    assert any("вне контракта" in issue for issue in issues)
 
 
 def test_validator_rejects_string_permissions() -> None:

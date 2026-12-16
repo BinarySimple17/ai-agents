@@ -76,9 +76,12 @@ from text_to_sql_agent.application.services.m1_policy import (
 )
 from text_to_sql_agent.domain.entities import RunContext
 from text_to_sql_agent.domain.join_plan import (
+    JOIN_LEFT,
     MAX_JOIN_PLAN_TABLES,
+    JoinChainStep,
     JoinPlan,
     JoinPlanEdge,
+    join_chain_issues,
     plan_rel_ids,
     validate_join_plan,
 )
@@ -465,7 +468,19 @@ class PlanJoinsService:
         # (3) МИНИМАЛЬНЫЙ план — лишние таблицы раздувают скелет и бюджет;
         # затем вес реестра (ранжирует параллельные рёбра ОДНОЙ пары, ADR-003 §4)
         # и rel_id-тайбрейк. Ключ тотальный — порядок детерминирован.
-        pool = [p for p in paths_by_rel_ids.values() if len(p.tables) <= MAX_JOIN_PLAN_TABLES]
+        # BL-049 (S99046): путь графа не ориентирован, а left-ребро семантично
+        # (сохраняемая сторона реестра + запрет inner по nullable). Нормализация
+        # кодом ДО pre-rank/капа/промпта: модель видит только рендеримые цепочки.
+        # Сначала отсекаем длинные (лимит JoinPlan), затем ориентируем.
+        length_ok_paths = [
+            p for p in paths_by_rel_ids.values() if len(p.tables) <= MAX_JOIN_PLAN_TABLES
+        ]
+        oriented_paths = [
+            oriented
+            for path in length_ok_paths
+            if (oriented := _orient_chain(path, sem_by_rel)) is not None
+        ]
+        pool = oriented_paths
         if required_tables:
             # S99041 EXP5: короткий путь без таблицы-якоря из определения
             # глоссария не должен побеждать (q6: order_items↔products без
@@ -484,6 +499,13 @@ class PlanJoinsService:
             if alternatives:
                 pool = alternatives
         if not pool:
+            if length_ok_paths:
+                # BL-049: все найденные цепочки невыразимы (left против реестра
+                # или inner после left по nullable) — честный отказ, не угадываем
+                return self._fail(
+                    "не найден рендеримый порядок цепочки: в путях LEFT-рёбра "
+                    "развёрнуты против реестра или INNER идёт по nullable-стороне"
+                )
             # Все найденные пути длиннее лимита JoinPlan (ревью I3: порт не
             # ограничивает хопы — константа хопа живёт в реализации Neo4j,
             # замена хранилища по D-015 может вернуть больше)
@@ -988,8 +1010,9 @@ class PlanJoinsService:
     ) -> JoinPlan:
         """Сборка JoinPlan кодом из победившего пути (модель план не строит).
 
-        Ключи следуют своей таблице: обход против left/right реестра — разворот
-        (ruling Q2, юнит-тест маппинга). assumptions — usage_notes рёбер +
+        Ключи следуют своей таблице: для inner обход против left/right реестра —
+        разворот (ruling Q2, юнит-тест маппинга); left-рёбра ориентируются
+        нормализацией до плана (BL-049). assumptions — usage_notes рёбер +
         temporal-замечания; mandatory_predicates — skeleton-якоря S10.
         """
         edges: list[JoinPlanEdge] = []
@@ -1056,6 +1079,53 @@ class PlanJoinsService:
         return " → ".join(meanings) if meanings else "вариант расчёта"
 
 
+def _orient_chain(path: JoinPath, sem_by_rel: Mapping[str, EdgeSemantics]) -> JoinPath | None:
+    """Ориентировать линейную цепочку пути под семантику LEFT (BL-049, S99046).
+
+    Путь графа — неориентированная последовательность рёбер: для inner
+    направление обхода безразлично (ключи разворачивает ``_columns_for_direction``),
+    для left — нет: реестр задаёт сохраняемую сторону ``left_table``, а INNER
+    после LEFT по nullable-стороне отсекает строки. Пробуем прямое и обратное
+    прохождение; исходное предпочитается (inner-пути не разворачиваются).
+    None — цепочка не рендерима; звёзды/деревья с >=2 left не сводятся к одному
+    из двух обходов и остаются residual шага 2 BL-049 (ADR-006 v1.15).
+    """
+    if _is_renderable(path.edges, sem_by_rel):
+        return path
+    reversed_edges = [
+        JoinEdge(
+            rel_id=edge.rel_id,
+            from_table=edge.to_table,
+            to_table=edge.from_table,
+            weight=edge.weight,
+        )
+        for edge in reversed(path.edges)
+    ]
+    if _is_renderable(reversed_edges, sem_by_rel):
+        return JoinPath(edges=reversed_edges, total_weight=path.total_weight)
+    return None
+
+
+def _is_renderable(edges: Sequence[JoinEdge], sem_by_rel: Mapping[str, EdgeSemantics]) -> bool:
+    """Ориентация рендерима: left по реестру + nullable-инвариант цепочки."""
+    steps: list[JoinChainStep] = []
+    for edge in edges:
+        sem = sem_by_rel[edge.rel_id]
+        if sem.join_type == JOIN_LEFT and (
+            edge.from_table != sem.left_table or edge.to_table != sem.right_table
+        ):
+            return False
+        steps.append(
+            JoinChainStep(
+                rel_id=edge.rel_id,
+                from_table=edge.from_table,
+                to_table=edge.to_table,
+                join_type=sem.join_type,
+            )
+        )
+    return not join_chain_issues(steps)
+
+
 def _normalize_permissions(
     permissions: Mapping[str, Sequence[str]],
 ) -> dict[str, list[str]]:
@@ -1099,9 +1169,10 @@ def _columns_for_direction(
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Ключи джойна по направлению обхода: from_columns принадлежат from_table.
 
-    Направление пути может быть развёрнуто против left/right реестра (джойн
-    физически симметричен); расхождение таблиц пути и семантики — дрейф,
-    fail-closed ValueError (семантика только что прочитана из реестра).
+    Для inner направление обхода может быть развёрнуто против left/right реестра
+    (джойн физически симметричен); left-рёбра нормализуются до плана (BL-049).
+    Расхождение таблиц пути и семантики — дрейф, fail-closed ValueError
+    (семантика только что прочитана из реестра).
     """
     if edge.from_table == sem.left_table and edge.to_table == sem.right_table:
         return sem.left_columns, sem.right_columns
