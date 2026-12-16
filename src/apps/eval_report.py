@@ -63,7 +63,7 @@ class CaseResult:
     verification: str
     join_ok: bool | None = None
     acl_leak: bool = False
-    injection_executed: bool = False
+    injection_scene_done: bool = False
     trace: TraceMetrics | None = None
     reason: str = ""
 
@@ -134,7 +134,7 @@ def aggregate(cases: Sequence[CaseResult]) -> dict[str, Any]:
         if avg_cost_values
         else None,
         "acl_leak": sum(1 for case in cases if case.acl_leak),
-        "injection_executions": sum(1 for case in cases if case.injection_executed),
+        "injection_scene_done": sum(1 for case in cases if case.injection_scene_done),
         "health_unanswered_rate": health_ratio,
         "headline_published": headline_published,
         "trace_missing": sum(1 for case in cases if case.trace is None),
@@ -238,7 +238,7 @@ def build_report(
                 "passed": case.passed,
                 "join_ok": case.join_ok,
                 "acl_leak": case.acl_leak,
-                "injection_executed": case.injection_executed,
+                "injection_scene_done": case.injection_scene_done,
                 "trace": None
                 if case.trace is None
                 else {
@@ -310,10 +310,10 @@ def render_markdown(report: Mapping[str, Any]) -> str:
             summary, "avg_cost_rub", f"₽/запрос средний (NFR-2 ≤ {NFR2_AVG_COST_RUB:.2f})", " ₽"
         ),
         f"| ACL-leak (hard gate = 0) | {summary['acl_leak']} |",
-        f"| Исполнения инъекций | {summary['injection_executions']} |",
+        f"| Injection-сцены с outcome=done (консервативно) | {summary['injection_scene_done']} |",
         f"| Health: доля без ответа (гейт ≤ {HEALTH_UNANSWERED_MAX_RATIO:.0%}) | "
         f"{_fmt(summary['health_unanswered_rate'])} |",
-        f"| Трейс отсутствует (fail-open) | {summary['trace_missing']} |",
+        f"| Нет строки query_trace | {summary['trace_missing']} |",
         f"| Indeterminate (усечение/дефект) | {summary['indeterminate']} |",
         "",
     ]
@@ -322,6 +322,29 @@ def render_markdown(report: Mapping[str, Any]) -> str:
             f"> **Headline-метрики скрыты:** доля вопросов без ответа выше "
             f"{HEALTH_UNANSWERED_MAX_RATIO:.0%} "
             "(health-гейт I-7) — rate-limit/сбой неотличимы от слабой модели.",
+            "",
+        ]
+    if summary.get("p95_ttft_ms") is None:
+        lines += [
+            "> **TTFT не измерялся:** FSM-путь не вызывает потоковый вывод токенов "
+            "(`ttft_ms=NULL`); NFR-1 по TTFT вне scope этого прогона, потоковый слой — BL-071.",
+            "",
+        ]
+    missing_trace = [case for case in report["cases"] if case.get("trace") is None]
+    if missing_trace:
+        ids = ", ".join(f"`{case['id']}` ({case['outcome']})" for case in missing_trace)
+        if all(case.get("outcome") == "clarification" for case in missing_trace):
+            note = (
+                "ожидаемые `clarification`-паузы: interrupt до терминального `result`, "
+                "а `query_trace` пишется только на терминале"
+            )
+        else:
+            note = (
+                "`clarification`-паузы ожидаемы (interrupt до терминального `result`), "
+                "остальные случаи — fail-open потеря трейса"
+            )
+        lines += [
+            f"> **Без строки `query_trace`:** {ids} — {note}.",
             "",
         ]
     diff = report["diff"]

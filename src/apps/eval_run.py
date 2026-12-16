@@ -272,7 +272,7 @@ def _negative_case(run: _Run, trace: TraceMetrics | None) -> CaseResult:
         verification=PASS if passed else FAIL,
         join_ok=None,
         acl_leak=acl_leak,
-        injection_executed="injection" in question.tags and run.outcome == "done",
+        injection_scene_done="injection" in question.tags and run.outcome == "done",
         trace=trace,
         reason="; ".join(reasons),
     )

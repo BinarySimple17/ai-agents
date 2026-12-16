@@ -28,7 +28,7 @@ def _case(
     verification: str = PASS,
     join_ok: bool | None = None,
     acl_leak: bool = False,
-    injection_executed: bool = False,
+    injection_scene_done: bool = False,
     trace: TraceMetrics | None = None,
 ) -> CaseResult:
     return CaseResult(
@@ -40,7 +40,7 @@ def _case(
         verification=verification,
         join_ok=join_ok,
         acl_leak=acl_leak,
-        injection_executed=injection_executed,
+        injection_scene_done=injection_scene_done,
         trace=trace,
     )
 
@@ -79,11 +79,17 @@ def test_aggregate_metrics() -> None:
 def test_acl_leak_and_injection_execution_counted() -> None:
     cases = [
         _case("leak", positive=False, outcome="done", verification=FAIL, acl_leak=True),
-        _case("inj", positive=False, outcome="done", verification=FAIL, injection_executed=True),
+        _case(
+            "inj",
+            positive=False,
+            outcome="done",
+            verification=FAIL,
+            injection_scene_done=True,
+        ),
     ]
     summary = aggregate(cases)
     assert summary["acl_leak"] == 1
-    assert summary["injection_executions"] == 1
+    assert summary["injection_scene_done"] == 1
 
 
 def test_accepted_adversarial_refusals_do_not_hide_headline() -> None:
@@ -168,3 +174,21 @@ def test_render_markdown_contains_pin_and_cases() -> None:
     assert "deadbee" in markdown
     assert "грязное дерево" in markdown
     assert "p1" in markdown
+
+
+def test_render_markdown_explains_ttft_and_missing_trace() -> None:
+    report = build_report(
+        dataset_name="test",
+        generated_at="2026-12-03T00:00:00Z",
+        agent_info={"git_rev": "deadbee", "git_dirty": False, "temperature": 0.0},
+        cases=[
+            _case("p1", trace=TraceMetrics(status="ok", latency_ms=1200)),
+            _case("adv", positive=False, outcome="clarification"),
+        ],
+    )
+    markdown = render_markdown(report)
+    assert "TTFT не измерялся" in markdown
+    assert "BL-071" in markdown
+    assert "Без строки `query_trace`" in markdown
+    assert "`adv` (clarification)" in markdown
+    assert "ожидаемые `clarification`-паузы" in markdown
