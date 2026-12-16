@@ -768,14 +768,14 @@ def _column_ir(
 
 
 def _aggregate_measure_columns(node: exp.Expression) -> list[exp.Column]:
-    """Колонки-меры аргумента агрегата без условий CASE/FILTER-подобных предикатов.
+    """Колонки-меры аргумента агрегата без условий CASE (предикат WHEN).
 
     Для fan-out guard показатель — выражение, которое агрегируется (THEN/ELSE
     CASE), а не условие WHEN: ``SUM(CASE WHEN orders.status IN (...) THEN
     order_items.quantity * order_items.unit_price ELSE 0 END)`` — мера стороны
     «n», статус лишь фильтрует вклад, но не делает агрегат агрегатом стороны
     «1». Иначе валидатор ложно отклоняет корректную выручку по позициям
-    (q24, глоссарий «выручка»).
+    (q24, глоссарий «выручка»). Предикат FILTER в аргумент агрегата не входит.
     """
     columns: list[exp.Column] = []
 
@@ -837,7 +837,12 @@ def _collect_aggregates(
             SqlAggregate(
                 func=node.sql_name().lower(),
                 columns=columns,
-                measure_columns=measure_columns if measure_columns != columns else None,
+                # Пустая мера (литерал в THEN/ELSE) не должна скрывать
+                # колонку стороны «1» из условия CASE — иначе guard пропускает
+                # SUM(CASE WHEN orders.status ... THEN 1 END) над join 1:n.
+                measure_columns=(
+                    measure_columns if measure_columns and measure_columns != columns else None
+                ),
                 # sqlglot 30.x: DISTINCT-аргумент — this=exp.Distinct(expressions)
                 # (не arg «distinct»); колонки внутри Distinct доходит find_all сам
                 distinct=isinstance(node.this, exp.Distinct),

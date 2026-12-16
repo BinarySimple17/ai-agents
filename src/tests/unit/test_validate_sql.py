@@ -1407,6 +1407,25 @@ class TestAuditAggregates:
         assert {c.name for c in agg.columns} == {"status", "total"}
         assert all(s.name == "orders" for c in agg.columns for s in c.candidates)
 
+    def test_measure_columns_exclude_case_condition(self):
+        audit = build_sql_audit(
+            "SELECT SUM(CASE WHEN o.status IN ('paid', 'shipped') "
+            "THEN oi.quantity * oi.unit_price ELSE 0 END) "
+            "FROM orders o INNER JOIN order_items oi ON o.order_id = oi.order_id"
+        )
+        agg = audit.aggregates[0]
+        assert {c.name for c in agg.columns} == {"status", "quantity", "unit_price"}
+        assert agg.measure_columns is not None
+        assert {c.name for c in agg.measure_columns} == {"quantity", "unit_price"}
+
+    def test_literal_measure_falls_back_to_full_columns(self):
+        audit = build_sql_audit(
+            "SELECT SUM(CASE WHEN o.status = 'paid' THEN 1 ELSE 0 END) FROM orders o"
+        )
+        agg = audit.aggregates[0]
+        assert {c.name for c in agg.columns} == {"status"}
+        assert agg.measure_columns is None
+
     def test_having_and_order_by_aggregates_included(self):
         audit = build_sql_audit(
             "SELECT o.customer_id FROM orders o GROUP BY o.customer_id "

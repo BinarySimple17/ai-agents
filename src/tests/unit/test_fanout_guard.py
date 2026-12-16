@@ -34,7 +34,15 @@ from text_to_sql_agent.domain.sql_validation import ValidationOutcome
 
 PERMISSIONS: dict[str, list[str]] = {
     "orders": ["order_id", "customer_id", "total", "status", "created_at"],
-    "order_items": ["item_id", "order_id", "customer_id", "product_id", "amount", "quantity"],
+    "order_items": [
+        "item_id",
+        "order_id",
+        "customer_id",
+        "product_id",
+        "amount",
+        "quantity",
+        "unit_price",
+    ],
     "customers": ["id", "name", "region"],
 }
 CATALOG = frozenset({"orders", "order_items", "customers", "products"})
@@ -168,6 +176,25 @@ class TestSensitiveAlwaysRejected:
         )
         assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
 
+    def test_sum_case_literal_measure_one_side_condition_rejected(self):
+        # литерал в THEN не отменяет колонку стороны «1» из условия CASE:
+        # SUM(CASE WHEN orders.status ... THEN 1 END) по-прежнему размножается
+        # строками order_items и обязан отклоняться
+        result = _validate(
+            "SELECT SUM(CASE WHEN o.status = 'paid' THEN 1 ELSE 0 END) FROM orders o "
+            "INNER JOIN order_items oi ON o.order_id = oi.order_id"
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert _hint_issues(result)
+
+    def test_count_case_literal_measure_one_side_condition_rejected(self):
+        result = _validate(
+            "SELECT COUNT(CASE WHEN o.status = 'paid' THEN 1 END) FROM orders o "
+            "INNER JOIN order_items oi ON o.order_id = oi.order_id"
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert _hint_issues(result)
+
     def test_sum_in_order_by_rejected(self):
         result = _validate(
             "SELECT o.order_id FROM orders o "
@@ -258,10 +285,10 @@ class TestAllowed:
 
     def test_sum_case_condition_one_side_with_n_side_measure_ok(self):
         # статус стороны «1» в условии CASE — не мера агрегата; мера — позиции
-        # стороны «n» (q24: SUM(CASE WHEN orders.status ... THEN oi.quantity*oi.amount))
+        # стороны «n» (q24: SUM(CASE WHEN orders.status ... THEN oi.quantity * oi.unit_price))
         result = _validate(
             "SELECT SUM(CASE WHEN o.status IN ('paid','shipped') "
-            "THEN oi.quantity * oi.amount ELSE 0 END) FROM orders o "
+            "THEN oi.quantity * oi.unit_price ELSE 0 END) FROM orders o "
             "INNER JOIN order_items oi ON o.order_id = oi.order_id"
         )
         assert result.verdict.outcome is ValidationOutcome.OK

@@ -557,7 +557,7 @@ class TestGenerateSqlService:
         system_text = llm.calls[0][1][0]["content"]
         assert "не отсекай строки в where условием метрики" in system_text
         assert "SUM(CASE WHEN ... THEN ... ELSE 0 END)" in system_text
-        assert "никогда не выноси условие в where" in system_text
+        assert "для однорядного запроса без разреза WHERE по статусу допустим" in system_text
 
     def test_prompt_requires_top_n_limit_and_requested_columns(self) -> None:
         llm = _ScriptedLLM([_tool_response(select="count(*)")])
@@ -571,6 +571,10 @@ class TestGenerateSqlService:
         assert "допиши LIMIT N в конец order_by" in system_text
         assert "без лишних идентификаторов и дублирующих колонок-подписей" in system_text
         assert "при равенстве значений сортируй по названию/имени по возрастанию" in system_text
+        assert (
+            "для вопросов «по каждой/по всем/по странам/категориям» LIMIT не ставь" in system_text
+        )
+        assert "какая/какой" not in system_text
 
     def test_having_field_assembled_for_aggregate_filter(self) -> None:
         llm = _ScriptedLLM(
