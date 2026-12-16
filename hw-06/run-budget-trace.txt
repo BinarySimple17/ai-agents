@@ -1,22 +1,23 @@
-# Строки query_trace прогонов с остановкой по бюджету:
-# 1) FSM_MAX_LLM_CALLS=1 (кап вызовов FSM) — status=budget_stop, incomplete=t;
-# 2) ₽-кап (BUDGET_PER_REQUEST_RUB=0.000001 при ценах 100 ₽/1M) — status=budget_stop, incomplete=t.
+# Строки query_trace прогонов с остановкой по бюджету (облачный .env-контур, 2026-12-16):
+# 1) FSM_MAX_LLM_CALLS=1 (кап LLM-вызовов FSM) — status=budget_stop, incomplete=t;
+# 2) BUDGET_PER_REQUEST_RUB=0.000001 (₽-кап адаптера) — status=budget_stop, incomplete=t.
 -[ RECORD 1 ]-------------------------------------
-trace_id    | 499d20d9-b8ca-437a-a8a9-af82a641515e
+trace_id    | ac1edac0-19ae-4e41-b3f3-f13f6e7dd4f6
 user_id     | u_logist
 question    | Сколько всего заказов в базе?
 status      | budget_stop
 incomplete  | t
-cost_rub    | 0.0000
-latency_ms  | 8244
+cost_rub    | 0.0080
+latency_ms  | 3674
 retry_count | 0
-
+created_at  | 2026-12-16 11:02:52.654563+00
 -[ RECORD 2 ]-------------------------------------
-trace_id    | 878fe9f7-6e83-4692-9185-d2a77afa3c39
+trace_id    | 4b150364-693a-4c47-a69d-9cd6641ae323
 user_id     | u_logist
 question    | Сколько всего заказов в базе?
 status      | budget_stop
 incomplete  | t
-cost_rub    | 0.1087
-latency_ms  | 7983
+cost_rub    | 0.0056
+latency_ms  | 2458
 retry_count | 0
+created_at  | 2026-12-16 11:02:56.889288+00

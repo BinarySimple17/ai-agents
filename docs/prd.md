@@ -118,13 +118,16 @@
 
 **Eval-сет (S55/feat-032, 2026-12-03):** датасет `src/tests/eval/datasets/hw06/evaluation.json`
 (29 вопросов: сцены 1, 2, 4, 6, 7 + ACL-leak/инъекции/fan-out; фикстуры — пары
-`(schema, table)`), детерминированный верификатор (gold SQL исполняется, строки
+`(schema, table)`), позитивные фикстуры несут сценарные ответы на уточнения `clarify_answers` (раннер подаёт их в `resume` того же `thread_id`), детерминированный верификатор (gold SQL исполняется, строки
 кандидата — из `FSMResult.state`, без LLM-судьи), раннер `python -m apps.eval_run` и отчёт метрик из `query_trace`
 (`v_eval_runs`, роль `agent_analytics`). CI-гейт N4 и «две руки» (baseline
 schema-only) — выпускная, BL-025. **Где измерены NFR-1/2/6:** первый живой прогон
 29 вопросов на локальной `qwen3.8-9b` (S55, 2026-12-04) — success 0.50, accuracy
 0.2917, join 0.375, p95 45.4 s, ACL-leak 0, injection 0; headline отчёта скрыт
-(локальная модель), пороги NFR-1/2/6 калибруются на облачных моделях.
+(локальная модель), пороги NFR-1/2/6 калибруются на облачных моделях; живой
+прогон на облачном `.env` с `clarify_answers` (2026-12-16) — success 1.0,
+accuracy 0.8333, join 0.9375, p95 12.7 s, ACL-leak 0, health 0.0 (headline
+опубликован; снимок — `hw-06/eval-report.md`).
 
 ## 7. KPI (после защиты — переход в пет-проект)
 

@@ -1,19 +1,16 @@
-agent.run                        0.0 ms    28085.1 ms
-  node.resolve_access              3.9 ms       10.3 ms node=resolve_access
-  node.clarify                    14.3 ms     7964.4 ms node=clarify
-    llm.complete                  2399.2 ms     5573.0 ms node=clarify
-  node.plan_joins               7978.8 ms     7149.1 ms node=plan_joins
-    llm.complete                 10085.6 ms     5036.0 ms node=plan_joins
-  node.build_skeleton          15127.9 ms        5.9 ms node=build_skeleton
-  node.generate_sql            15133.9 ms    10697.0 ms node=generate_sql
-    llm.complete                 17492.9 ms     5699.0 ms node=generate_sql
-    llm.complete                 24358.3 ms     1466.0 ms node=generate_sql
-  node.validate_sql            25831.0 ms       22.6 ms node=validate_sql
-  node.check_cost              25853.7 ms        4.7 ms node=check_cost
-  node.execute_sql             25858.4 ms       12.5 ms node=execute_sql
-    sql.execute                  25859.3 ms        7.0 ms node=execute_sql
-  node.compact_result          25871.0 ms        4.0 ms node=compact_result
-  node.interpret_result        25875.0 ms     2210.0 ms node=interpret_result
-    llm.complete                 25876.9 ms     1101.0 ms node=interpret_result
-    llm.complete                 26980.2 ms     1086.0 ms node=interpret_result
-total spans: 18 | trace_id: 4c91201172044c9d9c1335e0cc56e10e
+agent.run                        0.0 ms    10603.2 ms
+  node.resolve_access              8.7 ms       21.6 ms node=resolve_access
+  node.clarify                    30.3 ms     4726.7 ms node=clarify
+    llm.complete                   185.3 ms     4566.0 ms node=clarify
+  node.plan_joins               4757.1 ms      160.4 ms node=plan_joins
+  node.build_skeleton           4917.6 ms        5.9 ms node=build_skeleton
+  node.generate_sql             4923.5 ms     1950.9 ms node=generate_sql
+    llm.complete                  5067.9 ms     1790.0 ms node=generate_sql
+  node.validate_sql             6874.5 ms       26.0 ms node=validate_sql
+  node.check_cost               6900.5 ms        4.8 ms node=check_cost
+  node.execute_sql              6905.5 ms       22.3 ms node=execute_sql
+    sql.execute                   6908.6 ms       10.0 ms node=execute_sql
+  node.compact_result           6927.9 ms        8.6 ms node=compact_result
+  node.interpret_result         6936.6 ms     3666.6 ms node=interpret_result
+    llm.complete                  6952.3 ms     3632.0 ms node=interpret_result
+total spans: 15 | trace_id: c34566b732bf4f93923383928115fba0

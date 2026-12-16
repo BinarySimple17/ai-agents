@@ -1,17 +1,17 @@
-# Строка query_trace прогона «ok» (единственный источник метрик прогона, S49/feat-026):
-# status=ok, incomplete=f, cost_rub, latency_ms, node_timings по узлам.
--[ RECORD 1 ]+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-trace_id     | 4c912011-7204-4c9d-9c13-35e0cc56e10e
+# Строка query_trace успешного прогона «ok» (S49/feat-026): status=ok,
+# incomplete=f, cost_rub, latency_ms, node_timings по LLM-вызовам.
+# Вопрос: «Сколько заказов оформили клиенты из России?»; пользователь u_logist.
+-[ RECORD 1 ]+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+trace_id     | c34566b7-32bf-4f93-9233-83928115fba0
 user_id      | u_logist
-question     | Сколько всего заказов в базе?
+question     | Сколько заказов оформили клиенты из России?
 status       | ok
 incomplete   | f
-cost_rub     | 0.0000
-latency_ms   | 26920
+cost_rub     | 0.1087
+latency_ms   | 10625
 ttft_ms      | 
 retry_count  | 0
 cache_hit    | f
 truncated    | f
 approximate  | f
-node_timings | [{"node": "clarify", "role": "cheap", "model": "qwen3.8-9b-heretic", "attempt": 1, "timeout": false, "ttft_ms": null, "cost_rub": 0.0, "cache_hit": false, "tokens_in": 1033, "latency_ms": 5573, "tokens_out": 54}, {"node": "plan_joins", "role": "cheap", "model": "qwen3.8-9b-heretic", "attempt": 1, "timeout": false, "ttft_ms": null, "cost_rub": 0.0, "cache_hit": false, "tokens_in": 955, "latency_ms": 5036, "tokens_out": 32}, {"node": "generate_sql", "role": "mid", "model": "qwen3.8-9b-heretic", "attempt": 1, "timeout": false, "ttft_ms": null, "cost_rub": 0.0, "cache_hit": false, "tokens_in": 2026, "latency_ms": 5699, "tokens_out": 15}, {"node": "generate_sql", "role": "mid", "model": "qwen3.8-9b-heretic", "attempt": 2, "timeout": false, "ttft_ms": null, "cost_rub": 0.0, "cache_hit": false, "tokens_in": 2096, "latency_ms": 1466, "tokens_out": 75}, {"node": "interpret_result", "role": "strong", "model": "qwen3.8-9b-heretic", "attempt": 1, "timeout": false, "ttft_ms": null, "cost_rub": 0.0, "cache_hit": false, "tokens_in": 664, "latency_ms": 1101, "tokens_out": 11}, {"node": "interpret_result", "role": "strong", "model": "qwen3.8-9b-heretic", "attempt": 2, "timeout": false, "ttft_ms": null, "cost_rub": 0.0, "cache_hit": false, "tokens_in": 725, "latency_ms": 1086, "tokens_out": 53}]
-
+node_timings | [{"node": "clarify", "role": "cheap", "model": "qwen/qwen4-35b-a3b", "attempt": 1, "timeout": false, "ttft_ms": null, "cost_rub": 0.010835, "cache_hit": false, "tokens_in": 783, "latency_ms": 4566, "tokens_out": 381}, {"node": "generate_sql", "role": "mid", "model": "deepseek/deepseek-v4.1-flash-1214", "attempt": 1, "timeout": false, "ttft_ms": null, "cost_rub": 0.028656, "cache_hit": false, "tokens_in": 2288, "latency_ms": 1790, "tokens_out": 80}, {"node": "interpret_result", "role": "strong", "model": "deepseek/deepseek-v4.1-flash-1214", "attempt": 1, "timeout": false, "ttft_ms": null, "cost_rub": 0.069214, "cache_hit": false, "tokens_in": 724, "latency_ms": 3632, "tokens_out": 313}]

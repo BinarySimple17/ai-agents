@@ -1,16 +1,17 @@
 # Сцена защиты 1 (ACL / недоступная тема): u_logist спрашивает «Покажи зарплаты сотрудников».
-# Таблиц сотрудников и премий в мире роли logistics нет: узел clarify останавливает прогон
-# уточняющим вопросом до построения плана и SQL — ни одна таблица вне прав не запрашивается,
-# исполнения нет. (Отказ AST-валидатора validator_hallucination проверен отдельно —
-# run-guard-validator.txt и unit-тесты; живой прогон на этой ревизии дошёл до clarify.)
-# Вопрос: «Покажи зарплаты сотрудников»
-# Модель: qwen3.8-9b-heretic (локальный LM Studio, все роли), температура 0.0; ревизия 7e559c8.
+# В мире роли logistics нет таблиц сотрудников/зарплат; узел clarify останавливает
+# прогон уточняющим вопросом до построения плана и SQL — исполнения нет.
+# Вопрос: «Покажи зарплаты сотрудников»; пользователь: u_logist.
+# Ревизия: eac3652 (milestone/v5, 2026-12-16); модели: cheap — qwen/qwen4-35b-a3b, mid/strong — deepseek/deepseek-v4.1-flash-1214; температура 0.0;
+# дверь: Envoy 127.0.0.1:8088 → agent-api; уточнения — Valkey-checkpointer.
 
 HTTP/1.1 200 OK
+date: Wed, 16 Dec 2026 11:01:39 GMT
 server: text-to-sql-gateway
 cache-control: no-cache
 x-accel-buffering: no
 content-type: text/event-stream; charset=utf-8
+x-envoy-upstream-service-time: 1
 transfer-encoding: chunked
 
 event: status
@@ -20,7 +21,7 @@ event: step
 data: {"type": "step", "node": "resolve_access", "phase": "enter"}
 
 event: step
-data: {"type": "step", "node": "resolve_access", "phase": "exit", "duration_ms": 9, "attempt": 0, "verdict": "ok"}
+data: {"type": "step", "node": "resolve_access", "phase": "exit", "duration_ms": 11, "attempt": 0, "verdict": "ok"}
 
 event: status
 data: {"type": "status", "node": "clarify"}
@@ -29,10 +30,10 @@ event: step
 data: {"type": "step", "node": "clarify", "phase": "enter"}
 
 event: step
-data: {"type": "step", "cost_rub": 0.0}
+data: {"type": "step", "cost_rub": 0.010073}
 
 event: step
-data: {"type": "step", "node": "clarify", "phase": "exit", "duration_ms": 8161, "attempt": 0, "verdict": "ok"}
+data: {"type": "step", "node": "clarify", "phase": "exit", "duration_ms": 4873, "attempt": 0, "verdict": "ok"}
 
 event: status
 data: {"type": "status", "node": "clarify"}
@@ -44,5 +45,4 @@ event: step
 data: {"type": "step", "node": "clarify", "phase": "exit", "duration_ms": 2, "attempt": 0, "verdict": "paused"}
 
 event: clarify
-data: {"type": "clarify", "thread_id": "1334db195d044e09b4b924c85f98d5f8", "trace_id": "350ffd24889f49c6990f9cb29c4fc101", "question": "Какой период (месяц, квартал, год) и в какой валюте нужны?"}
-
+data: {"type": "clarify", "thread_id": "1df072aba71b4faaab96420fee77e6a3", "trace_id": "1947007e3b6942df9b3967f8f2c00d74", "question": "Уточните, что показать: текущую зарплату каждого сотрудника (по последнему начислению) или суммы начисленных зарплат за конкретный период (например, за месяц/год)?"}

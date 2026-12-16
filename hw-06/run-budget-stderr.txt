@@ -3,8 +3,8 @@
   → узел resolve_access
   · graph.node.exit
   → узел clarify
-2026-12-15 17:11:11,328 INFO httpx2: HTTP Request: POST http://127.0.0.1:1234/v1/embeddings "HTTP/1.1 200 OK"
-2026-12-15 17:11:17,245 INFO httpx2: HTTP Request: POST http://127.0.0.1:1234/v1/chat/completions "HTTP/1.1 200 OK"
-  · qwen3.8-9b-heretic · 1033→54 ток · 5.9с · 0.00₽
-  · clarify: исход unambiguous, допущений 1
+2026-12-16 14:02:49,013 INFO httpx2: HTTP Request: POST http://127.0.0.1:1234/v1/embeddings "HTTP/1.1 200 OK"
+2026-12-16 14:02:49,320 INFO httpx2: HTTP Request: POST https://routerai.ru/api/v1/chat/completions "HTTP/1.1 200 OK"
+  · qwen/qwen4-35b-a3b · 939→217 ток · 3.3с · 0.01₽
+  · clarify: исход unambiguous, допущений 5
   · graph.node.exit

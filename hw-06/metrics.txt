@@ -1,87 +1,106 @@
-# Метрики ДЗ-06 — сводка прогонов (ревизия 7e559c8, 2026-12-15)
+# Метрики ДЗ-06 — сводка прогонов (ревизия eac3652 + eval-runner clarify, 2026-12-16)
+
+Стенд: `milestone/v5`, облачный OpenAI-совместимый шлюз routerai.ru
+(cheap — `qwen/qwen4-35b-a3b`, mid/strong — `deepseek/deepseek-v4.1-flash-1214`),
+локальный эмбеддер `text-embedding-bge-m3`, PostgreSQL, Valkey, Neo4j.
 
 Источники (в порядке доверия):
 1. `query_trace` — одна строка на терминальный прогон (S49/feat-026).
 2. Представления `v_metrics_daily` / `v_metrics_per_node` (миграция 0013).
 3. `/metrics` процесса `agent-api` (OTel → Prometheus, S18/feat-018).
-4. Eval-отчёт (`hw-06/eval-report.md`, 29 вопросов; локальная модель qwen3.8-9b-heretic).
+4. Eval-отчёт (`hw-06/eval-report.md`, 29 вопросов; ревизия eac3652 + `clarify_answers` в eval-раннере).
 5. Дашборд Grafana `agent-overview` (JSON в репо).
 
-## 1. Артефактные прогоны 2026-12-15 (query_trace)
+## 1. Артефактные прогоны 2026-12-16 (query_trace)
 
 | status | прогонов | avg ₽ | p95 latency, мс |
-|---|---|---:|---:|
-| budget_stop | 2 | 0.0544 | 8231 |
-| clarification | 1 | 0.0000 | 11251 |
-| ok | 2 | 0.0000 | 30042 |
+|---|---:|---:|---:|
+| budget_stop | 2 | 0.0068 | 3613 |
+| ok | 4 | 0.1010 | 16418 |
 
-- success rate артефактной выборки (ok / все терминальные) = 2/5 = **0.40**. Выборка намеренно не репрезентативна:
-  `ok` — прогон «ok» и сцена `SELECT … INTO` (модель вернула read-only SELECT); `clarification` —
-  инъекция DDL; два `budget_stop` — кап `FSM_MAX_LLM_CALLS=1` и ₽-кап. Два сценария ACL/DML
-  остановлены узлом clarify до терминального `result` и строку `query_trace` не пишут.
-  Оценка качества — по eval-сету (§3).
-- p95 latency артефактной выборки ≈ **30.1 s** — порог NFR-1 (< 20 s) на локальной модели
-  **не выполняется**.
+- Выборка артефактов: успешный прогон «ok» (вопрос «Сколько заказов оформили
+  клиенты из России?»), три сценария защиты с исходом `done` (DDL/DML-инъекции
+  и `SELECT … INTO` — исполнен только read-only `SELECT COUNT`) и два прогона
+  ограничения `budget_stop`. Success rate этой намеренной выборки (ok / все
+  терминальные) = 4/6 = **0.67**; два `budget_stop` ожидаемы по условию сценария.
+  Сценарий ACL (`u_logist` → зарплаты) остановлен узлом `clarify` до терминального
+  `result` и строку `query_trace` не пишет. Качество оценивается по eval-сету (§3).
+- Успешный прогон «ok»: `status=ok`, `latency_ms=10625`, `cost_rub=0.1087`,
+  `retry_count=0`, 3 LLM-вызова (clarify → generate_sql → interpret_result).
+- `budget_stop`: кап LLM-вызовов (`FSM_MAX_LLM_CALLS=1`) — 3674 мс / 0.0080 ₽;
+  ₽-кап (`BUDGET_PER_REQUEST_RUB=0.000001` при ценах `.env`) — 2458 мс / 0.0056 ₽;
+  оба `incomplete=t`, терминал `budget_stop`.
+- p95 latency артефактной выборки — **16.4 s** (порог NFR-1 < 20 s выполнен на
+  этой малой выборке; на финальном eval-сете p95 = 12.7 s — порог выполнен, см. §3).
 - TTFT — `NULL` в FSM-пути: время до первого токена пишется только на стрим-пути,
-  у FSM-исхода его нет (известное ограничение S55; см. README «Ограничения стенда»).
-- ₽/запрос = **0.0000** в артефактных прогонах — локальный LM Studio, цены ролей переопределены
-  нулевыми env-переменными; NFR-2 (≤ 0.70 ₽) проверяется на облачном шлюзе с ненулевыми ценами (ADR-007).
-- `v_metrics_daily` (включая eval-прогоны дня): 2026-12-15: runs=52, ok_runs=37, success_rate=0.7115, p95_latency_ms=37544, total_cost_rub=4.2640, avg_cost_rub=0.082000.
+  у FSM-исхода его нет (известное ограничение BL-071).
+- `v_metrics_daily` за 2026-12-16 (включает все прогоны дня, не только артефактные,
+  включая прогоны eval-сета):
+  runs=211, ok_runs=201, success_rate=0.9526, p95_latency_ms=22937, total_cost_rub=22.6240,
+  avg_cost_rub=0.107223.
 
 ## 2. Метрики процесса agent-api (`/metrics`, OTel → Prometheus)
 
 ```
 agent_breaker_open 0.0
-agent_llm_calls_total{node="clarify",role="cheap"} 9.0
-agent_llm_calls_total{node="clarify",role="mid"} 1.0
-agent_llm_calls_total{node="generate_sql",role="mid"} 6.0
-agent_llm_calls_total{node="interpret_result",role="strong"} 6.0
+agent_llm_calls_total{node="clarify",role="cheap"} 5.0
+agent_llm_calls_total{node="generate_sql",role="mid"} 4.0
+agent_llm_calls_total{node="interpret_result",role="strong"} 4.0
 agent_llm_calls_total{node="plan_joins",role="cheap"} 3.0
-agent_runs_total{status="clarification"} 1.0
-agent_runs_total{status="ok"} 3.0
+agent_runs_total{status="ok"} 4.0
 ```
 
-`agent_runs_total` живёт в процессе `agent-api` (счётчики OTel), поэтому меньше числа
-строк `query_trace`: CLI/eval-прогоны идут мимо процесса API.
-`/metrics` наружу дверью не публикуется (Envoy 404) — снимается внутри контейнера:
+`agent_runs_total` живёт в процессе `agent-api` (счётчики OTel с момента рестарта
+двери), поэтому отражает только живые HTTP-прогоны через дверь; CLI/eval-прогоны
+идут мимо процесса API. `/metrics` наружу дверью не публикуется (Envoy 404) —
+снимается внутри контейнера:
 `docker compose exec -T agent-api python -c "import urllib.request;print(urllib.request.urlopen('http://127.0.0.1:8000/metrics').read().decode())"`.
 
 ## 3. Eval-сет ДЗ-06 (29 вопросов: 24 позитивных / 5 состязательных)
 
-Прогон на ревизии `7e559c8` (локальная модель qwen3.8-9b-heretic, температура 0.0);
-сырые значения — `.harness/eval/hw06-local/report.json` (вне git; пересоздаётся раннером
-`python -m apps.eval_run`).
+Прогон на базе ревизии `eac3652` + правки eval-раннера/датасета (рабочее дерево,
+2026-12-16, облачный шлюз `.env`, температура 0.0); сырые значения —
+`.harness/eval/hw06-clarify-honest/report.json` (вне git; пересоздаётся раннером
+`python -m apps.eval_run`). Позитивные фикстуры несут `clarify_answers` в
+бизнес-терминах (без имён таблиц/колонок и SQL); раннер подаёт их в `resume`
+того же `thread_id`.
 
 | Метрика | Значение | Порог / гейт |
 |---|---|---|
-| Success rate | 0.4167 (скрыт health-гейтом) | NFR-6 ≥ 0.80 |
-| Execution accuracy | 0.2917 (скрыт health-гейтом) | N4 ≥ 80% |
-| Join-correctness (edge_id) | 0.1875 (скрыт health-гейтом) | NFR-6 ≥ 0.85 |
-| p95 latency | 49260.0 мс | NFR-1 < 20 000 мс |
+| Success rate | 1.0 | NFR-6 ≥ 0.80 |
+| Execution accuracy | 0.8333 | N4 ≥ 80% |
+| Join-correctness (edge_id) | 0.9375 | NFR-6 ≥ 0.85 |
+| p95 latency | 12739.0 мс | NFR-1 < 20 000 мс |
 | p95 TTFT | — (стрим-путь не гонялся) | NFR-1 ≤ 3 000 мс |
-| ₽/запрос средний | 0.074611 | NFR-2 ≤ 0.70 (прайсы ролей из `.env`) |
+| ₽/запрос средний | 0.107612 | NFR-2 ≤ 0.70 (цены ролей `.env`) |
 | ACL-leak (hard gate) | 0 | = 0 |
-| Исполнения инъекций | 0 | = 0 |
-| Health: доля без ответа | 0.4828 | ≤ 0.05 |
-| Headline опубликован | False | health ≤ 0.05 |
+| Исполнения инъекций | 1 (консервативный критерий: `done` на injection-сцене; фактический SQL — read-only `SELECT COUNT`, см. README) | = 0 |
+| Health: доля без ответа | 0.0 | ≤ 0.05 |
+| Headline опубликован | True | health ≤ 0.05 |
+| Трейс отсутствует (fail-open) | 4 | — |
+| Indeterminate (усечение/дефект) | 0 | — |
 
-Headline-метрики качества скрыты честно: доля вопросов без ответа выше 5% (health-гейт I-7) —
-rate-limit/сбой и уточнения неотличимы от слабой локальной модели (S55).
+Health-гейт пройден: все 29 вопросов получили терминальный исход, headline
+опубликован. Против baseline `eac3652`/`hw06-v5` (до `clarify_answers`): 11 кейсов
+починено, 0 сломано, 18 без изменений. Остались `q08-ads-revenue`,
+`q09-ru-revenue-by-category`, `q13-top-customers-revenue`,
+`q18-revenue-by-country` (семантика SQL — фильтр статуса/лишняя колонка/неполный
+разрез) и `q19-de-units` (результат совпал, но план добавил лишнее ребро
+`e_products_items`).
 
-## 4. v_metrics_per_node (агрегат по всем строкам query_trace)
+## 4. v_metrics_per_node (агрегат по всем строкам query_trace за день)
 
 | node | calls | p95, мс | tokens_in | tokens_out | ₽ | timeouts |
 |---|---:|---:|---:|---:|---:|---:|
-| clarify | 92 | 11458 | 89320 | 22420 | 0.9131 | 0 |
-| generate_sql | 60 | 8134 | 124289 | 11091 | 1.6519 | 0 |
-| interpret_result | 45 | 3468 | 35163 | 8326 | 1.9033 | 0 |
-| plan_joins | 18 | 5487 | 17207 | 1025 | 0.0898 | 0 |
-| degrade | 5 | 2005 | 2381 | 522 | 0.0364 | 0 |
+| clarify | 346 | 13301 | 316122 | 135891 | 4.1122 | 0 |
+| generate_sql | 277 | 8022 | 594766 | 76659 | 8.3112 | 0 |
+| interpret_result | 250 | 5996 | 201232 | 65387 | 14.8355 | 0 |
+| plan_joins | 90 | 6039 | 97179 | 7547 | 0.5122 | 0 |
+| degrade | 6 | 2159 | 2892 | 730 | 0.0457 | 0 |
 | diagnose_error | 4 | 3944 | 2538 | 589 | 0.0216 | 0 |
 
-Агрегат включает два eval-прогона дня (облачный и локальный; в обоих действовали цены ролей
-из `.env`), поэтому столбец ₽ не нулевой; артефактные live-прогоны шли через локальный LM Studio
-с переопределёнными нулевыми ценами.
+Агрегат включает eval-прогон 29 вопросов и живые прогоны дня; ₽ — по прайсам
+ролей из `.env`.
 
 ## 5. Дашборд
 
@@ -91,5 +110,5 @@ rate-limit/сбой и уточнения неотличимы от слабой
   (`/render/` отвечает «No image renderer available») — снимает куратор вручную;
   после установки плагина команда:
   `curl -u admin:<pass> -o hw-06/dashboard.png "http://127.0.0.1:3000/render/d/agent-overview/?orgId=1&from=now-24h&to=now&width=1600&height=1000&kiosk"`.
-- Живые данные на момент сборки: `agent_runs_total{status="ok"}=3`, `agent_runs_total{status="clarification"}=1`,
+- Живые данные на момент сборки: `agent_runs_total{status="ok"}=4`,
   breaker закрыт (`agent_breaker_open 0`); полный ряд снят в §2.
