@@ -171,6 +171,15 @@ def _error_text(exc: Exception, *, limit: int = 200) -> str:
 
 def _run_once(container: Container, question: EvalQuestion, user_id: str) -> _Run:
     result = container.answer_question.run(question.question, user_id=user_id)
+    # Уточнения не тупик eval-прогона: сценарные ответы из фикстуры резюмируют
+    # ТОТ ЖЕ прогон (тот же thread_id, капы персистятся), как ответ пользователя
+    # в CLI stdin. Без ответов пауза остаётся clarification (отрицательные сцены).
+    for scripted_answer in question.clarify_answers:
+        if not result.paused:
+            break
+        result = container.answer_question.resume(
+            scripted_answer, thread_id=result.thread_id, question=question.question
+        )
     state = result.state or {}
     outcome = str(result.outcome) if result.outcome is not None else _CLARIFICATION_OUTCOME
     sql = state.get("sql") if isinstance(state.get("sql"), str) else None

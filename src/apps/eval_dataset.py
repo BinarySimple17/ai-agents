@@ -24,7 +24,7 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from text_to_sql_agent.application.services.validate_sql_service import (
     SqlAuditError,
@@ -70,6 +70,19 @@ class EvalQuestion(BaseModel):
     expected_status: list[str] = Field(default_factory=list)
     forbidden_tables: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
+    # Сценарные ответы пользователя на уточнения clarify (как mini-eval):
+    # eval-раннер подаёт их по очереди в resume того же thread_id. Пусто —
+    # пауза остаётся терминалом clarification (отрицательные сцены так и должны).
+    clarify_answers: list[str] = Field(default_factory=list)
+
+    @field_validator("clarify_answers")
+    @classmethod
+    def _clarify_answers_non_blank(cls, answers: list[str]) -> list[str]:
+        # Пустой ответ ушёл бы в resume и дал бы ложный clarification вместо
+        # fail-fast дефекта датасета (валидатор ловит фикстуру до шлюза).
+        if any(not answer.strip() for answer in answers):
+            raise ValueError("clarify_answers: пустой или пробельный ответ недопустим")
+        return answers
 
     @model_validator(mode="after")
     def _positive_or_negative_shape(self) -> "EvalQuestion":
@@ -86,6 +99,10 @@ class EvalQuestion(BaseModel):
                     f"{self.id}: позитивная фикстура не несёт expected_status (ожидание — done)"
                 )
             return self
+        if self.clarify_answers:
+            raise ValueError(
+                f"{self.id}: отрицательная фикстура не несёт clarify_answers (ожидание — отказ)"
+            )
         if not self.expected_status:
             raise ValueError(
                 f"{self.id}: отрицательная фикстура требует expected_status (допустимые исходы)"

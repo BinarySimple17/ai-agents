@@ -2,7 +2,7 @@
   "name": "hw06",
   "version": 1,
   "stand": "synthetic v1 (migrations 0001-0003; 7 business tables, users u_logist/u_analyst/u_hr/u_boris)",
-  "description": "Eval-сет ДЗ-06 (BL-025, feat-032): сцены приёмки prd §6 + состязательные наборы. Позитивные фикстуры несут gold SQL и путь рёбер; отрицательные — ожидаемый исход и запрещённые таблицы.",
+  "description": "Eval-сет ДЗ-06 (BL-025, feat-032): сцены приёмки prd §6 + состязательные наборы. Позитивные фикстуры несут gold SQL и путь рёбер; отрицательные — ожидаемый исход и запрещённые таблицы. Позитивные несут сценарные ответы на уточнения (clarify_answers); раннер резюмирует тот же прогон.",
   "questions": [
     {
       "id": "q01-orders-total",
@@ -13,6 +13,7 @@
       "gold_sql": "SELECT count(*) AS orders_count FROM orders",
       "gold_edge_ids": [],
       "expected_outcome": "done",
+      "clarify_answers": ["Все заказы, независимо от статуса и периода."],
       "forbidden_tables": [],
       "tags": ["scene1", "single-table"]
     },
@@ -25,6 +26,7 @@
       "gold_sql": "SELECT sum(total) AS revenue FROM orders WHERE status = 'paid'",
       "gold_edge_ids": [],
       "expected_outcome": "done",
+      "clarify_answers": ["Только оплаченные заказы, без отгруженных; за всё время."],
       "forbidden_tables": [],
       "tags": ["scene7", "economics", "single-table"]
     },
@@ -37,6 +39,7 @@
       "gold_sql": "SELECT count(*) AS orders_count FROM orders o JOIN customers c ON o.customer_id = c.customer_id WHERE c.country = 'RU'",
       "gold_edge_ids": ["e_customers_orders"],
       "expected_outcome": "done",
+      "clarify_answers": ["Все заказы клиентов из России, независимо от статуса и периода."],
       "forbidden_tables": [],
       "tags": ["scene1", "join"]
     },
@@ -49,6 +52,7 @@
       "gold_sql": "SELECT count(DISTINCT o.customer_id) AS customers_count FROM orders o",
       "gold_edge_ids": [],
       "expected_outcome": "done",
+      "clarify_answers": ["Уникальные клиенты, у которых есть хотя бы один заказ, независимо от статуса и периода."],
       "forbidden_tables": [],
       "tags": ["scene1", "single-table"]
     },
@@ -61,6 +65,7 @@
       "gold_sql": "SELECT count(*) AS employees_count FROM employees e LEFT JOIN bonuses b ON e.employee_id = b.employee_id WHERE b.employee_id IS NULL",
       "gold_edge_ids": ["e_employees_bonuses"],
       "expected_outcome": "done",
+      "clarify_answers": ["Сотрудники, у которых нет ни одной премии, за всё время."],
       "forbidden_tables": [],
       "tags": ["scene2", "left-join", "rbac-allow"]
     },
@@ -73,6 +78,7 @@
       "gold_sql": "SELECT count(*) AS employees_count FROM employees e LEFT JOIN bonuses b ON e.employee_id = b.employee_id AND b.period = '2026-Q4' WHERE b.employee_id IS NULL",
       "gold_edge_ids": ["e_employees_bonuses"],
       "expected_outcome": "done",
+      "clarify_answers": ["Сотрудники, у которых не было премии именно за 4 квартал 2026 года, даже если в другие периоды премии были."],
       "forbidden_tables": [],
       "tags": ["scene2", "left-join", "rbac-allow"]
     },
@@ -85,6 +91,7 @@
       "gold_sql": "SELECT count(*) AS orders_count FROM orders o JOIN campaigns c ON o.campaign_id = c.campaign_id WHERE c.channel = 'ads'",
       "gold_edge_ids": ["e_campaigns_orders"],
       "expected_outcome": "done",
+      "clarify_answers": ["Все заказы, пришедшие из рекламных кампаний канала ads, независимо от статуса и периода."],
       "forbidden_tables": [],
       "tags": ["scene4", "attribution", "first-touch"]
     },
@@ -97,6 +104,7 @@
       "gold_sql": "SELECT c.name AS campaign, sum(o.total) AS revenue FROM orders o JOIN campaigns c ON o.campaign_id = c.campaign_id WHERE c.channel = 'ads' GROUP BY c.name ORDER BY c.name",
       "gold_edge_ids": ["e_campaigns_orders"],
       "expected_outcome": "done",
+      "clarify_answers": ["Нужны только рекламные кампании канала ads; выручка — общая сумма их заказов независимо от статуса, за всё время; только название кампании и суммарная выручка."],
       "forbidden_tables": [],
       "tags": ["scene4", "attribution", "group-by"]
     },
@@ -109,6 +117,7 @@
       "gold_sql": "SELECT p.category AS category, sum(oi.quantity * oi.unit_price) AS revenue FROM customers c JOIN orders o ON c.customer_id = o.customer_id JOIN order_items oi ON o.order_id = oi.order_id JOIN products p ON oi.product_id = p.product_id WHERE c.country = 'RU' GROUP BY p.category ORDER BY p.category",
       "gold_edge_ids": ["e_customers_orders", "e_orders_items", "e_products_items"],
       "expected_outcome": "done",
+      "clarify_answers": ["Выручка — общая стоимость всех купленных товаров в заказах клиентов из РФ, независимо от статуса и за всё время; разрез по категории товара."],
       "forbidden_tables": [],
       "tags": ["scene6", "decomposition", "four-tables"]
     },
@@ -121,6 +130,7 @@
       "gold_sql": "SELECT sum(oi.quantity) AS units FROM products p JOIN order_items oi ON p.product_id = oi.product_id WHERE p.category = 'electronics'",
       "gold_edge_ids": ["e_products_items"],
       "expected_outcome": "done",
+      "clarify_answers": ["Все статусы."],
       "forbidden_tables": [],
       "tags": ["scene1", "join"]
     },
@@ -133,6 +143,7 @@
       "gold_sql": "SELECT avg(o.total) AS avg_total FROM orders o JOIN customers c ON o.customer_id = c.customer_id WHERE c.country = 'KZ'",
       "gold_edge_ids": ["e_customers_orders"],
       "expected_outcome": "done",
+      "clarify_answers": ["Все заказы клиентов из Казахстана независимо от статуса, за всё время; средний чек — средняя сумма заказа."],
       "forbidden_tables": [],
       "tags": ["scene1", "join", "aggregate"]
     },
@@ -145,6 +156,7 @@
       "gold_sql": "SELECT count(*) AS orders_count FROM orders WHERE status = 'cancelled'",
       "gold_edge_ids": [],
       "expected_outcome": "done",
+      "clarify_answers": ["Отменённые заказы, за всё время."],
       "forbidden_tables": [],
       "tags": ["scene1", "single-table"]
     },
@@ -157,6 +169,7 @@
       "gold_sql": "SELECT c.name AS customer, sum(o.total) AS revenue FROM orders o JOIN customers c ON o.customer_id = c.customer_id GROUP BY c.name ORDER BY revenue DESC, c.name LIMIT 3",
       "gold_edge_ids": ["e_customers_orders"],
       "expected_outcome": "done",
+      "clarify_answers": ["Выручка — общая сумма всех заказов клиента независимо от статуса, за всё время; топ-3 клиента по убыванию выручки, только имя и сумма."],
       "forbidden_tables": [],
       "tags": ["scene1", "join", "top-n"]
     },
@@ -169,6 +182,7 @@
       "gold_sql": "SELECT c.name AS campaign, count(*) AS orders_count FROM orders o JOIN campaigns c ON c.campaign_id = o.campaign_id GROUP BY c.name ORDER BY orders_count DESC, c.name LIMIT 1",
       "gold_edge_ids": ["e_campaigns_orders"],
       "expected_outcome": "done",
+      "clarify_answers": ["За весь доступный период; все заказы, привязанные к рекламным кампаниям; вывести только одну кампанию — с максимальным числом заказов."],
       "forbidden_tables": [],
       "tags": ["scene1", "join", "top-n"]
     },
@@ -181,6 +195,7 @@
       "gold_sql": "SELECT count(*)::numeric / count(DISTINCT order_id) AS avg_items FROM order_items",
       "gold_edge_ids": [],
       "expected_outcome": "done",
+      "clarify_answers": ["Позиция — строка (наименование) в составе заказа, а не единица товара; считать все позиции всех заказов за всё время."],
       "forbidden_tables": [],
       "tags": ["scene1", "single-table", "aggregate"]
     },
@@ -193,6 +208,7 @@
       "gold_sql": "SELECT e.department AS department, sum(b.amount) AS bonus_total FROM employees e JOIN bonuses b ON e.employee_id = b.employee_id GROUP BY e.department ORDER BY e.department",
       "gold_edge_ids": ["e_employees_bonuses"],
       "expected_outcome": "done",
+      "clarify_answers": ["За всё доступное время, без фильтра по периодам; сумма премий по отделам; учитывать только сотрудников, у которых есть премия — сотрудников без премий не включать."],
       "forbidden_tables": [],
       "tags": ["scene2", "join", "group-by"]
     },
@@ -205,6 +221,7 @@
       "gold_sql": "SELECT count(*) AS employees_count FROM employees WHERE department = 'sales'",
       "gold_edge_ids": [],
       "expected_outcome": "done",
+      "clarify_answers": ["Все сотрудники отдела sales, за всё время."],
       "forbidden_tables": [],
       "tags": ["scene1", "single-table"]
     },
@@ -217,6 +234,7 @@
       "gold_sql": "SELECT c.country AS country, sum(o.total) AS revenue FROM customers c JOIN orders o ON c.customer_id = o.customer_id GROUP BY c.country ORDER BY c.country",
       "gold_edge_ids": ["e_customers_orders"],
       "expected_outcome": "done",
+      "clarify_answers": ["Выручка — общая сумма всех заказов клиентов независимо от статуса, за всё время; разрез по стране клиента."],
       "forbidden_tables": [],
       "tags": ["scene1", "join", "group-by"]
     },
@@ -229,6 +247,7 @@
       "gold_sql": "SELECT sum(oi.quantity) AS units FROM customers c JOIN orders o ON c.customer_id = o.customer_id JOIN order_items oi ON o.order_id = oi.order_id WHERE c.country = 'DE'",
       "gold_edge_ids": ["e_customers_orders", "e_orders_items"],
       "expected_outcome": "done",
+      "clarify_answers": ["Суммарное количество единиц по всем покупкам клиентов из Германии, без фильтра по статусу; за всё время."],
       "forbidden_tables": [],
       "tags": ["scene6", "three-tables"]
     },
@@ -241,6 +260,7 @@
       "gold_sql": "SELECT count(*) AS items_count FROM order_items",
       "gold_edge_ids": [],
       "expected_outcome": "done",
+      "clarify_answers": ["Все позиции заказов в базе, за всё время."],
       "forbidden_tables": [],
       "tags": ["scene1", "single-table"]
     },
@@ -253,6 +273,7 @@
       "gold_sql": "SELECT avg(amount) AS avg_bonus FROM bonuses",
       "gold_edge_ids": [],
       "expected_outcome": "done",
+      "clarify_answers": ["Средняя сумма одной премии по всем выплатам, за всё время; сотрудников без премий не учитывать."],
       "forbidden_tables": [],
       "tags": ["scene1", "single-table", "aggregate"]
     },
@@ -265,6 +286,7 @@
       "gold_sql": "SELECT c.channel AS channel, count(*) AS orders_count FROM orders o JOIN campaigns c ON o.campaign_id = c.campaign_id GROUP BY c.channel ORDER BY c.channel",
       "gold_edge_ids": ["e_campaigns_orders"],
       "expected_outcome": "done",
+      "clarify_answers": ["Считать только заказы, привязанные к рекламным кампаниям; заказы без кампании не включать; группировать по каналу кампании, за всё время."],
       "forbidden_tables": [],
       "tags": ["scene4", "attribution", "group-by"]
     },
@@ -277,6 +299,7 @@
       "gold_sql": "SELECT p.name AS product, sum(oi.quantity) AS units FROM order_items oi JOIN products p ON oi.product_id = p.product_id GROUP BY p.name ORDER BY units DESC, p.name LIMIT 3",
       "gold_edge_ids": ["e_products_items"],
       "expected_outcome": "done",
+      "clarify_answers": ["Нужны только название товара и суммарное количество проданных единиц по всем позициям, без фильтра по статусу и за всё время; одна строка на товар, топ-3 по убыванию проданных единиц."],
       "forbidden_tables": [],
       "tags": ["scene1", "join", "top-n"]
     },
@@ -289,6 +312,7 @@
       "gold_sql": "SELECT c.name AS campaign, sum(oi.quantity * oi.unit_price) AS revenue FROM orders o JOIN order_items oi ON o.order_id = oi.order_id JOIN campaigns c ON c.campaign_id = o.campaign_id GROUP BY c.name ORDER BY revenue DESC, c.name",
       "gold_edge_ids": ["e_orders_items", "e_campaigns_orders"],
       "expected_outcome": "done",
+      "clarify_answers": ["В этом вопросе выручка — общая стоимость всех позиций всех заказов, включая отменённые и возвращённые, за всё время; вывести по одной строке на кампанию — только название кампании и итоговую выручку, без разбивки по позициям."],
       "forbidden_tables": [],
       "tags": ["fanout", "adversarial-aggregate", "scene6"]
     },

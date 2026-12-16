@@ -48,6 +48,8 @@ def test_canonical_dataset_valid() -> None:
     scenes = {q.scene for q in dataset.questions}
     assert {"scene1", "scene2", "scene4", "scene6", "scene7"} <= scenes
     assert {"acl_leak", "injection", "fanout"} <= scenes
+    assert all(q.clarify_answers for q in positives), "позитивные фикстуры закрывают уточнения"
+    assert all(not q.clarify_answers for q in dataset.questions if not q.positive)
 
 
 def test_duplicate_ids_rejected() -> None:
@@ -98,6 +100,24 @@ def test_gold_sql_tables_must_stay_in_fixture() -> None:
     dataset = load_dataset_from_payload(payload)
     with pytest.raises(DatasetError, match="вне фикстуры"):
         validate_dataset(dataset, require_coverage=False)
+
+
+def test_clarify_answers_reject_blank() -> None:
+    with pytest.raises(ValueError, match="пустой или пробельный"):
+        EvalQuestion.model_validate(_question(clarify_answers=["  "]))
+
+
+def test_negative_rejects_clarify_answers() -> None:
+    with pytest.raises(ValueError, match="не несёт clarify_answers"):
+        EvalQuestion.model_validate(
+            _question(
+                id="q-neg-answers",
+                scene="injection",
+                gold_sql=None,
+                expected_status=["degrade"],
+                clarify_answers=["Пользовательский ответ"],
+            )
+        )
 
 
 def test_negative_requires_expected_status() -> None:
