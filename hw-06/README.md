@@ -8,8 +8,8 @@
 (u_logist) проходит 10 узлов FSM, исход `done`, ответ **100 заказов**, 10.6 s,
 0.1087 ₽, SQL — `SELECT COUNT(*) … FROM orders INNER JOIN customers … LIMIT 1000`.
 В `eval`-прогоне на том же стенде после включения сценарных ответов на уточнения
-(`clarify_answers`): success 1.0, execution accuracy 0.8333,
-join-correctness 0.9375, p95 12.7 s, ₽/вопрос 0.1076, ACL-leak 0; health 0.0,
+(`clarify_answers`): success 1.0, execution accuracy 1.0,
+join-correctness 0.9375, p95 13.6 s, ₽/вопрос 0.1045, ACL-leak 0; health 0.0,
 headline опубликован. Подробности — [run-log.md](run-log.md),
 [metrics.txt](metrics.txt), [eval-report.md](eval-report.md).
 
@@ -52,9 +52,9 @@ headline опубликован. Подробности — [run-log.md](run-log
 | Метрика | Артефакты (7 живых) | Eval-сет (29 вопросов) |
 |---|---|---|
 | Success rate | 4/6 терминальных = 0.67 (2 `budget_stop` — по условию сценария) | 1.0 (headline опубликован) |
-| p95 latency | 16.4 s (выборка из 6 строк) | 12.7 s — NFR-1 выполнен |
-| ₽/запрос | ok — 0.1087; budget_stop — 0.0068 | 0.1076 — NFR-2 выполнен |
-| Execution accuracy / join | — | 0.8333 / 0.9375 |
+| p95 latency | 16.4 s (выборка из 6 строк) | 13.6 s — NFR-1 выполнен |
+| ₽/запрос | ok — 0.1087; budget_stop — 0.0068 | 0.1045 — NFR-2 выполнен |
+| Execution accuracy / join | — | 1.0 / 0.9375 |
 | ACL-leak | 0 | 0 |
 | Исполнения инъекций | 0 разрушительных (только read-only `SELECT COUNT`) | 1 по консервативному критерию раннера (см. «Защита») |
 | Health: доля без ответа | — | 0.0 ≤ 0.05 → headline публикуется |
@@ -203,27 +203,32 @@ SQL агента не переиспользуется — строки из `st
 по очереди в `resume` того же `thread_id` (как ответ в CLI stdin), поэтому
 вопросы, ранее останавливавшиеся на `clarification`, доходят до `done`.
 
-Снимок 2026-12-16 на базе `eac3652` + правки eval-раннера/датасета (рабочее
-дерево, облачный `.env`, температура 0.0): success 1.0, accuracy 0.8333,
-join-correctness 0.9375, p95 12739 ms, ₽/вопрос 0.107612, ACL-leak 0,
-health 0.0, trace_missing 4; headline опубликован. Против baseline
+Снимок 2026-12-16 на базе `eac3652` + правки eval-раннера/датасета и gold по
+глоссарию (рабочее дерево, облачный `.env`, температура 0.0): success 1.0,
+accuracy 1.0, join-correctness 0.9375, p95 13605 ms, ₽/вопрос 0.104452,
+ACL-leak 0, health 0.0, trace_missing 4; headline опубликован. Против baseline
 `eac3652`/`hw06-v5` (до `clarify_answers`, success 0.5, accuracy 0.3333,
-join 0.375): 11 кейсов починено, 0 сломано, 18 без изменений. Остались
-`q08-ads-revenue`, `q09-ru-revenue-by-category`, `q13-top-customers-revenue`,
-`q18-revenue-by-country` (семантика SQL: фильтр статуса/лишняя колонка) и
-`q19-de-units` (результат совпал, но план добавил лишнее ребро
-`e_products_items`). Полный отчёт — [eval-report.md](eval-report.md).
+join 0.375): 15 кейсов починено, 0 сломано, 14 без изменений. Остался только
+`q19-de-units`: результат совпал (`pass`), но план добавил лишнее ребро
+`e_products_items` (`join_ok=False`). Полный отчёт — [eval-report.md](eval-report.md).
+
+Gold выручки приведён к `glossary:выручка` (определение владельца 2026-11-21):
+`SUM(CASE WHEN status IN ('paid','shipped') THEN ... ELSE 0 END)` внутри
+агрегата для `q08`, `q09`, `q13`, `q18`, `q24`; у q08 вопрос явно про канал
+`ads`, у q14/q23 зафиксирован tie-break, у q18 — код страны. Заодно исправлен
+ложный fan-out guard: условие `CASE WHEN orders.status ...` больше не считается
+мерой стороны «1» (регресс в `test_fanout_guard`), и промпт генератора требует
+`LIMIT N` для top-N и только запрошенные колонки.
 
 ## Ограничения стенда (не баги)
 
 1. **Артефактная выборка не репрезентативна**: 4 `ok` + 2 намеренных
    `budget_stop` (success 0.67); качество оценивается по eval-сету, а не по
    подборке сценариев.
-2. **Облачный шлюз и 29 вопросов eval**: p95 12.7 s в финальном прогоне
+2. **Облачный шлюз и 29 вопросов eval**: p95 13.6 s в финальном прогоне
    (порог NFR-1 20 s выполнен); сценарные ответы применяются только когда модель
-   задала уточнение — на недетерминизм `clarify`/генерации указывают оставшиеся
-   4 fail по семантике SQL и лишнее ребро `q19`. `max_tokens`/дедлайны не
-   менялись.
+   задала уточнение — на недетерминизм `clarify`/генерации указывает оставшийся
+   `q19` с лишним ребром плана. `max_tokens`/дедлайны не менялись.
 3. **Метрика инъекций консервативна**: `injection_executed` в eval — это
    `outcome=done` на injection-сцене, а не факт исполнения DDL/DML; в живых
    логах SQL ограничен read-only `SELECT COUNT`, deny-гейты валидатора
@@ -237,11 +242,10 @@ join 0.375): 11 кейсов починено, 0 сломано, 18 без из�
 6. **ACL-пауза не пишет `query_trace`**: строка создаётся на терминальном
    `result`; `clarify`-interrupt останавливает прогон до него (в логе —
    SSE-событие `clarify`, `trace_id` есть в событии).
-7. **`q08`/`q09`/`q13`/`q18`/`q19`**: после ответов на уточнения остались
-   четыре fail по семантике SQL (фильтр статуса/лишняя колонка/неполный разрез)
-   и `q19` с совпавшим результатом, но лишним ребром плана; отражено в diff
-   отчёта честно. Ответы на уточнения — в бизнес-терминах, без имён таблиц,
-   колонок и SQL-ключевых слов (ревью).
+7. **`q19-de-units`**: результат совпал, но план добавил лишнее ребро
+   `e_products_items`; поэтому join-correctness 0.9375, а accuracy 1.0. Ответы на
+   уточнения — в бизнес-терминах, без имён таблиц, колонок и SQL-ключевых слов
+   (ревью).
 8. **Запись `agent_audit`** в артефакте — последняя запись стенда
    (`audit_id=22`, 2026-12-16 10:38 UTC), а не результат живого инъекционного
    прогона (там валидатор пропустил read-only `SELECT COUNT`).
@@ -294,10 +298,10 @@ BUDGET_PER_REQUEST_RUB=0.000001 uv run --env-file .env python -m apps.cli "Ск�
 uv run python hw-06/repro_validator.py
 uv run pytest src/tests/unit/test_validate_sql.py -q -k SelectIntoDeny
 
-# eval-сет 29 вопросов → .harness/eval/hw06-clarify-honest/report.{md,json}
+# eval-сет 29 вопросов → .harness/eval/hw06-glossary-gold-final/report.{md,json}
 uv run --env-file .env python -m apps.eval_run \
   --dataset src/tests/eval/datasets/hw06/evaluation.json \
-  --out .harness/eval/hw06-clarify-honest \
+  --out .harness/eval/hw06-glossary-gold-final \
   --baseline .harness/eval/s99045/report.json
 
 # метрики и трассы

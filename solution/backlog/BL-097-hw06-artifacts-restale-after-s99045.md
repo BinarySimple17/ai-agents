@@ -27,8 +27,8 @@ S99045 — очистка дублей после мержа HW-05 и живая
 (`done`, 100 заказов, 10.6 s, 0.1087 ₽), ACL (`clarify`), три инъекционные сцены
 (`done` с read-only `SELECT COUNT`), два `budget_stop` (`FSM_MAX_LLM_CALLS=1` и
 ₽-кап), validator runtime (4 passed), eval-сет 29 вопросов: после включения
-сценарных ответов на уточнения (`clarify_answers`) в бизнес-терминах: success
-1.0, accuracy 0.8333, join 0.9375, p95 12.7 s, ACL-leak 0, health 0.0 (исходный
-прогон без ответов: success 0.5, accuracy 0.3333, join 0.375, health 0.4138),
-метрики и дашборд. Обновлены `hw-06/README.md`, `run-log.md`, `metrics.txt`,
+сценарных ответов на уточнения (`clarify_answers`) в бизнес-терминах и gold
+выручки по глоссарию: success 1.0, accuracy 1.0, join 0.9375, p95 13.6 s,
+ACL-leak 0, health 0.0 (исходный прогон без ответов: success 0.5, accuracy
+0.3333, join 0.375, health 0.4138), метрики и дашборд. Обновлены `hw-06/README.md`, `run-log.md`, `metrics.txt`,
 `eval-report.md`, `run-*.txt`; `make check` зелёный.
