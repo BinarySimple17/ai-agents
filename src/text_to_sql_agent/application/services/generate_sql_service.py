@@ -106,9 +106,7 @@ _FILL_TOOL_SPEC: dict[str, object] = {
                 "select_list": {
                     "type": "string",
                     "description": (
-                        "Выражения SELECT через запятую (без слова SELECT): полные "
-                        "имена table.column, без псевдонимов; метрики позиций — "
-                        "агрегат колонок стороны «n» джойна."
+                        "Выражения SELECT: столбцы и/или агрегаты через запятую (без слова SELECT)."
                     ),
                 },
                 "where": {
@@ -121,10 +119,7 @@ _FILL_TOOL_SPEC: dict[str, object] = {
                 },
                 "group_by": {
                     "type": "string",
-                    "description": (
-                        "Столбцы группировки полными именами table.column (без слов "
-                        "GROUP BY). Пусто/null — нет."
-                    ),
+                    "description": "Столбцы группировки (без слов GROUP BY). Пусто/null — нет.",
                 },
                 "having": {
                     "type": "string",

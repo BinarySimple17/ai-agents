@@ -895,7 +895,9 @@ class TestGenerateSqlService:
         system = llm.calls[0][1][0]["content"]
         assert "«n»" in system and "«1»" in system
         assert "SUM(" in system
-        assert "table.column" in system or "полное имя" in system
+        # Правило полных имён/запрета алиасов — один раз, в системном промпте
+        assert "table.column" in system
+        assert "полным именам" not in system
         assert "позиц" in system  # пример пары «родитель–позиция» переносим на fan-out
         # глоссарий определяет «выручку» через сумму родителя — промпт объясняет
         # пересчёт на уровень позиций (конфликт БЗ ↔ fan-out, q09 live S62)

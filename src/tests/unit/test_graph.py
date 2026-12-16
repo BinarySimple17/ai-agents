@@ -404,8 +404,6 @@ class _BudgetStopPlanService:
             llm_calls=1,
             candidate_tables=[],
             hit_edge_ids=[],
-            coverage_anchors=[],
-            covered_anchors=0,
             entity_tables=[],
             ambiguous=False,
             entity_resolution_error=None,
