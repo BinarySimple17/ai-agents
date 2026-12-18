@@ -64,3 +64,4 @@
 | D-056 | 2026-12-16 | Снятие дублей V5 после мержа HW-05: S61 и S60 coverage удалены (взамен D-047/D-046), дубль S62 сведён; EntityResolver/required_tables сохранены; `hw-06/**` — BL-097. |
 | D-057 | 2026-12-16 | BL-049 шаг 1: `plan_joins` ориентирует линейную цепочку (`_orient_chain`), nullable-инвариант `join_chain_issues` в домене/валидаторе, unknown `join_type` fail-closed; звёзды/деревья ≥2 `left` — шаг 2. |
 | D-058 | 2026-12-18 | Сессии целевой линии — `S11NNN` с `S11001` (ветка `milestone/target-arch`); S99 — историческая; план батчей — `docs/plans/2026-12-18-target-architecture-plan.md`. |
+| D-059 | 2026-12-18 | S11001 split-DSN: `business_postgres_dsn` required (SecretStr, в `x-app-env`); `Settings` fail-fast — endpoint внутри плоскости, разные `host:port` между control/business, ошибки без пароля; `AGENT_RO_DSN`/`BUSINESS_POSTGRES_DSN` → business (5433), control-производные → control (5432). |

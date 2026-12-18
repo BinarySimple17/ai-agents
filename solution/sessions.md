@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S99046 — 2026-12-16: BL-049 шаг 1: ориентация LEFT и nullable-инвариант плана джойнов
+- Последняя ✅: S11001 — 2026-12-18: harness-сессия закрыта (см. отчёт в sessions/archive/S11001_session.md)
 
 ## Владельцы треков
 
@@ -115,7 +115,7 @@
 | S99044 | [sessions/archive/S99044_session.md](sessions/archive/S99044_session.md) | Пересъём артефактов HW-05 | агент | S99043 | — (сессия без фичи, states не меняются) | 0.5 | P2 | ✅ 2026-12-15 |
 | S99045 | [sessions/archive/S99045_session.md](sessions/archive/S99045_session.md) | Снять дубли V5 после мержа HW-05: S61, coverage S60, промпт S62 | агент | S99044 | — (сессия без фичи, states не меняются) | 1.5 | P2 | ✅ 2026-12-16 |
 | S99046 | [sessions/archive/S99046_session.md](sessions/archive/S99046_session.md) | BL-049: ориентация LEFT и nullable-инвариант плана джойнов | агент | S99045 | — (сессия без фичи, states не меняются) | 1.0 | P2 | ✅ 2026-12-16 |
-| S11001 | [sessions/S11001_session.md](sessions/S11001_session.md) | Split-инфраструктура и DSN | агент | — (старт от `milestone/target-arch`) | — (сессия без фичи, states не меняются) | 1.0 | P0 | ⬜ |
+| S11001 | [sessions/archive/S11001_session.md](sessions/archive/S11001_session.md) | Split-инфраструктура и DSN | агент | — (старт от `milestone/target-arch`) | — (сессия без фичи, states не меняются) | 1.0 | P0 | ✅ 2026-12-18 |
 | S11002 | [sessions/S11002_session.md](sessions/S11002_session.md) | Две истории Alembic, роли и рубежи | агент | S11001 | — (сессия без фичи, states не меняются) | 1.5 | P0 | ⬜ |
 | S11003 | [sessions/S11003_session.md](sessions/S11003_session.md) | Ингест схемы и контроль актуальности | агент | S11002 | — (сессия без фичи, states не меняются) | 1.5 | P0 | ⬜ |
 
