@@ -1,6 +1,6 @@
 # Архитектурный пакет — Text-to-SQL Agent
 
-- **Статус:** пакет v1.12 (2026-12-04 — S56: сводный синк канона после V5 — as-is/целевое в ARCHITECTURE/c4-l1/c4-l2 (live-наблюдаемость и вход построены; очередь и k8s — цель), новый `sequence-web-entry.md`, ревизии prd/security/observability/er/RISKS приведены к факту S52–S55, «Состав пакета» сверен с шапками файлов; v1.11 — 2026-12-02 — S50: ADR-012 «Топология входа» принят (синхронный `agent-api` — этап V5, очередь — цель; local-first), BL-028 закрыт, контракт `docs/api/agent-api-v1.openapi.yaml`; v1.10 — 2026-12-03, S49/feat-026: писатель `query_trace`/`agent_audit` построен (BL-021), views `v_metrics_*` + роль `agent_analytics`, факты в ARCHITECTURE/observability/security/RISKS/er; v1.9 — 2026-12-02, S36: индексы пакета сведены к шапкам файлов, состав и история достроены до S47, свёртки и схемы помечают as-is/целевое; принят владельцем 2026-11-14; ревизии 01–03 применены; v1.8 — отработка ревью-03 + addition в каноне, S20/BL-002: ADR-002 v1.3, ADR-003 v2.1, ADR-004 v1.3, ADR-005 v1.2, ADR-006 v1.3, ADR-007 v1.2, prd v1.8, security v1.7, диаграммы, model-card v1.2/RISKS/observability; + D-018/D-019/D-020 — см. [История](#история))
+- **Статус:** пакет v1.13 (2026-12-18 — ADR-014: целевая оркестрация FSM + ReAct solve-ядро; v1.12 — 2026-12-04 — S56: сводный синк канона после V5 — as-is/целевое в ARCHITECTURE/c4-l1/c4-l2 (live-наблюдаемость и вход построены; очередь и k8s — цель), новый `sequence-web-entry.md`, ревизии prd/security/observability/er/RISKS приведены к факту S52–S55, «Состав пакета» сверен с шапками файлов; v1.11 — 2026-12-02 — S50: ADR-012 «Топология входа» принят (синхронный `agent-api` — этап V5, очередь — цель; local-first), BL-028 закрыт, контракт `docs/api/agent-api-v1.openapi.yaml`; v1.10 — 2026-12-03, S49/feat-026: писатель `query_trace`/`agent_audit` построен (BL-021), views `v_metrics_*` + роль `agent_analytics`, факты в ARCHITECTURE/observability/security/RISKS/er; v1.9 — 2026-12-02, S36: индексы пакета сведены к шапкам файлов, состав и история достроены до S47, свёртки и схемы помечают as-is/целевое; принят владельцем 2026-11-14; ревизии 01–03 применены; v1.8 — отработка ревью-03 + addition в каноне, S20/BL-002: ADR-002 v1.3, ADR-003 v2.1, ADR-004 v1.3, ADR-005 v1.2, ADR-006 v1.3, ADR-007 v1.2, prd v1.8, security v1.7, диаграммы, model-card v1.2/RISKS/observability; + D-018/D-019/D-020 — см. [История](#история))
 - **Скоуп:** HW-01 «Архитектура агента» (кейс 2) + расширения владельца; фундамент пет-проекта
 - **Размещение:** с 2026-11-15 пакет разложен по harness-структуре и трекается в git
   (решение владельца — [DECISIONS.md D-007](../DECISIONS.md)): ADR — [adr/](adr/),
@@ -19,7 +19,7 @@
 ## Порядок чтения
 
 1. **[prd.md](prd.md)** — ТЗ: проблема, пользователи, FR/NFR, приёмка, **матрица трассировки** (связывает пакет).
-2. **[ADR-001…013](adr/README.md)** — решения, каждое в формате: контекст → сравнение по осям → варианты → решение → последствия + revisit triggers.
+2. **[ADR-001…014](adr/README.md)** — решения, каждое в формате: контекст → сравнение по осям → варианты → решение → последствия + revisit triggers.
 3. **Схемы** — [c4-l1-context](diagrams/c4-l1-context.md) → [c4-l2-container](diagrams/c4-l2-container.md) → [c4-l3-agent](diagrams/c4-l3-agent.md) → [state-agent](diagrams/state-agent.md) → [sequence-query](diagrams/sequence-query.md) → [sequence-web-entry](diagrams/sequence-web-entry.md) → [er-data-model](diagrams/er-data-model.md).
 4. **Обвязка** — [model-card](model-card.md) (модели как карточка), [security](security.md) (операционный уровень поверх ADR-005), [observability](observability.md) (сигналы и пороги NFR; стек — ADR-010), [RISKS](RISKS.md) (регистр рисков).
 
@@ -30,6 +30,7 @@
 | Что строим и для кого? какие требования и как их проверяем? | [prd.md](prd.md) |
 | Почему не взять готовое Text-to-SQL (Vanna и др.)? | [ADR-001](adr/ADR-001-build-vs-buy.md) |
 | Почему state machine на коде, а не свободный ReAct? почему это агент? | [ADR-002](adr/ADR-002-fsm-on-code.md) |
+| Почему FSM + ReAct и почему ReAct — основной путь, а не надстройка после скелета? | [ADR-014](adr/ADR-014-fsm-react-solve-loop.md) |
 | Почему PostgreSQL + Neo4j + Valkey, а не одна СУБД или три? | [ADR-003](adr/ADR-003-single-postgres.md) |
 | Как разбиваются тяжёлые запросы (key-set декомпозиция)? кто решает? | [ADR-004](adr/ADR-004-query-decomposition.md) |
 | Как устроено разделение доступа? почему не GRANT-ы? | [ADR-005](adr/ADR-005-rbac-as-data.md) |
@@ -69,6 +70,7 @@
 | [adr/ADR-011](adr/ADR-011-external-sap-datasource.md) | внешний источник SAP: OAuth за AuthProvider; QuerySpec → ручка на ABAP строит Open SQL и проверяет права | принято v1.2 |
 | [adr/ADR-012](adr/ADR-012-topology-entry-sync-api.md) | топология входа: V5 — синхронный `agent-api` (SSE, `/metrics`) + frontend/auth/Envoy как этап; очередь+воркеры — целевая по триггерам; local-first (D-020) | принято v1.3 |
 | [adr/ADR-013](adr/ADR-013-db-separation.md) | разделение control plane / data plane: топология двух БД принята, реализация волнами 0–3 после ДЗ-06 (BL-067) | принято 2026-12-02 |
+| [adr/ADR-014](adr/ADR-014-fsm-react-solve-loop.md) | FSM + ReAct: ReAct solve-ядро и Tool Gateway внутри управляющего FSM; один основной путь, безопасность/лимиты/терминальность — на коде | принято 2026-12-18 |
 | [diagrams/c4-l1-context.md](diagrams/c4-l1-context.md) | системный контекст (as-is-интерфейс — CLI + веб-вход через Envoy) | принято v1.5 |
 | [diagrams/c4-l2-container.md](diagrams/c4-l2-container.md) | контейнеры: as-is MVP на compose / построенный V5 (Envoy + frontend/auth/agent-api) / целевой N1 (agent-worker arq, k8s, NetworkPolicy — не построены), Data Plane + Observability Plane | принято v2.6 |
 | [diagrams/c4-l3-agent.md](diagrams/c4-l3-agent.md) | внутреннее устройство агента (15 узлов, k путей + ранжирование, M1, Reason = краткий план) | принято v1.8 |
@@ -90,7 +92,7 @@
   (правило R-P2 RISKS). Ссылки трассировки вида «Канон: hw-01/README.md §N»
   указывают номера разделов публичной версии; полные подразделы исторически —
   `.docs/hw-01/README.md` (как в ADR-006: «Канон: hw-01/README.md §3.3, §3.5»).
-- **Формат ADR** — как в принятых [ADR-001…013](adr/): шапка → §1 Контекст → §2 Сравнение
+- **Формат ADR** — как в принятых [ADR-001…014](adr/): шапка → §1 Контекст → §2 Сравнение
   по осям → §3 Варианты → §4 Решение → §5 Последствия (+/−, revisit triggers) → §6 Ссылки →
   трассировка. [ADR-TEMPLATE.md](adr/ADR-TEMPLATE.md) — справочник структуры нового ADR.
 - **Из шаблонов сознательно не переносится** (решение 2026-11-14): `agent-task-classification.md`
