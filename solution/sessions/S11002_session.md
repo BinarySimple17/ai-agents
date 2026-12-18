@@ -1,0 +1,103 @@
+# S11002 — Две истории Alembic, роли и рубежи
+
+Этап: целевая линия, батч 1 — split-минимум (ветка батча `harness/split-minimum` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11001 | Оценка: 1.5 | Статус: [ ] не начата
+Фичи: — (батч 1 целевой линии; фича feat-101+ заводится при старте батча)
+Роль по фиче: — (сессия без фичи, states не меняются)
+
+## ⚠️ Прочитай перед началом
+
+После S11001 есть два PostgreSQL-сервиса и валидируемая карта DSN, но схема по-прежнему создаётся одной legacy-историей `0001…0016` в control-БД, где лежат и бизнес-таблицы, и таблицы агента. Нужны **две независимые истории Alembic** и корректные роли/гранты, иначе split-контур нельзя безопасно запускать.
+
+Скоуп:
+1. **Control-история** `src/migrations/control/`: baseline-ревизия final-state V5-миграций control-объектов: `agent_*`, `settings_version`, права/роли/реестр/заявки/каталог, `agent_knowledge` (+pgvector/HNSW/FTS), `query_trace`/`agent_audit` (+append-only/views/`agent_analytics`), схема `auth`, eval-views, а также аддитивная V5-миграция `0016` (`display_name`/`description`/`aliases`/`entity_terms`/`is_noise` в `agent_data_sources`). Контрольные роли (`agent_planner`, `agent_trace`, `agent_analytics`, `auth_owner`, `registry_writer` при необходимости) создаются здесь create-if-absent, пароли — из `.env` (fail-fast, без дефолтов).
+2. **Business-история** `src/migrations/business/`: baseline 7 бизнес-таблиц (`customers`, `campaigns`, `products`, `orders`, `order_items`, `employees`, `bonuses`), детерминированные демо-данные, RLS-политики V5 (по `app.allowed_tables` из identity скоупа; `REVOKE set_config` у PUBLIC/`agent_ro`), роль `agent_ro` create-if-absent с паролем `AGENT_RO_PASSWORD` и `GRANT SELECT` по allowlist на 7 таблиц. Дополнительные сервисные роли (`agent_ci_probe` и т.п.) не вводить.
+3. **Миграционный runner:** `scripts/migrate.sh` применяет control-историю к `POSTGRES_DSN` и business-историю к `BUSINESS_POSTGRES_DSN` (два независимых `alembic upgrade head`); `make infra-migrate` вызывает его. Legacy-цепочку `src/migrations/versions/` убрать из активного рабочего дерева (она остаётся в git-истории и на замороженных ветках); правки применённых миграций не делаются — новые baseline-ревизии.
+4. **Рубежи:** проверить/подтвердить второй замок `SET LOCAL transaction_read_only = on` в `PostgresExecutor` на business-БД (он уже есть в V5 — не дублировать, покрыть split-интеграционным тестом), read-only `agent_ro`, отсутствие DDL/DML-грантов, RLS by scope.
+5. **Тесты:** unit на конфиг/истории (две независимые головы, control не создаёт бизнес-таблиц, business не создаёт `agent_*`); integration на живой инфре (fresh DB → оба `upgrade head` → схема/роли/гранты/RLS проверены, повторный запуск no-op); обновить существующие integration-тесты, ожидающие одну БД.
+
+Зависимость от S11003: в split control-БД больше не содержит бизнес-таблиц, поэтому `PgPermissionStore.columns_catalog` (сейчас читает `information_schema` через control DSN) будет переведён на снимок схемы в S11003. В этой сессии не пытаться читать бизнес-таблицы из control-БД и не тащить полный `SourceCatalog`.
+
+Сознательно НЕ делается:
+- снимок схемы/ingest/freshness и адаптация `columns_catalog` (S11003);
+- `single`-топология, legacy-stamp логика, `check-topologies`, `SourceCatalog`, edge CI gate;
+- изменение FSM/валидатора/LLM-промптов; smoke-прогон агента на пустой бизнес-схеме не входит в приёмку этой сессии.
+
+### Правила для исполнителя
+
+1. Ветка батча `harness/split-minimum`; `milestone/v5` и `milestone/mvp` не трогать. Для образца baseline можно читать `milestone/mvp:src/migrations/control/...` и `milestone/mvp:src/migrations/business/...`, но переносить адресно, под final-state V5 (включая `0016`), без копирования лишних ролей/таблиц.
+2. Пароли ролей — только `SecretStr`/`.env`/переменные окружения миграции; никаких дефолтных паролей в SQL/Python. `CREATE ROLE` — идемпотентно (`create-if-absent`) + `ALTER ROLE ... PASSWORD` из env.
+3. Не редактировать применённые миграции; новая ветка начинает две новые истории. Не смешивать control/business DDL в одной ревизии.
+4. Демо-данные и RLS — из V5-миграций (0003/0004/0011/0012) как источник фактов; не менять бизнес-схему/имена таблиц.
+5. Тесты слоёв/import-linter не ломать; integration-тесты без инфры скипаются с понятной причиной, но при поднятой инфре обязаны пройти.
+
+## Предусловия
+
+- [ ] S11001 закрыта: `test -f solution/sessions/archive/S11001_session.md` → exit 0
+- [ ] `make check` зелёный; рабочая ветка содержит S11001 (split compose/DSN/settings)
+- [ ] `docker compose ps` → control и business PostgreSQL healthy (для integration-самопроверки)
+- [ ] Сессия СТАРТУЕТ: статус в шапке → «◐ в работе», ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A)
+
+## Задачи
+
+### Task 1: Control и business baseline-ревизии
+
+Создать `src/migrations/control/` и `src/migrations/business/` (`env.py`, `script.py.mako`, `versions/..._baseline.py`). Control baseline — final-state V5 control-объектов + `0016`-метаданные; business baseline — 7 таблиц, демо-данные, RLS, роль `agent_ro`/гранты, `REVOKE set_config`. Роли — create-if-absent; пароли из env с fail-fast. Убедиться, что control-история не содержит `CREATE TABLE customers/orders/...`, а business — `agent_*`/`query_trace`.
+
+**✅ Самопроверка:**
+
+```bash
+uv run pytest -q src/tests/unit/test_split_migrations_config.py   # passed
+uv run python -c "from pathlib import Path; print(sorted(p.name for p in Path('src/migrations/control/versions').glob('*.py')))"  # baseline-ревизия присутствует
+```
+
+### Task 2: Runner миграций и Makefile
+
+Добавить `scripts/migrate.sh` (control → `POSTGRES_DSN`, business → `BUSINESS_POSTGRES_DSN`, печать целей без паролей), переключить `make infra-migrate` на него; убрать legacy `src/migrations/versions/` из активного дерева; обновить/добавить unit-тесты конфигурации Alembic и integration `test_split_migrations.py` (fresh DB: обе истории, повторный прогон no-op; проверка разделения объектов).
+
+**✅ Самопроверка:**
+
+```bash
+make infra-up && make infra-migrate   # обе истории applied; повторный запуск no-op
+uv run pytest -q src/tests/unit/test_split_migrations_config.py src/tests/integration/test_split_migrations.py   # passed (или skipped без инфры)
+```
+
+### Task 3: Роли, гранты, RLS и second-lock на split
+
+Проверить миграционные гранты: `agent_ro` читает только 7 бизнес-таблиц (SELECT), не имеет DDL/DML/`set_config`; RLS применяет `app.allowed_tables` из `RunContext.scope`; запрос под `agent_ro` к business проходит, запись/DDL отклоняется (в т.ч. вторым замком `SET LOCAL transaction_read_only = on`). Если в V5-коде второго замка нет — добавить в `PostgresExecutor`; если есть — покрыть split-интеграцией. Проверить, что control-роли не имеют грантов на business-объекты.
+
+**✅ Самопроверка:**
+
+```bash
+uv run pytest -q src/tests/integration/test_execute_sql.py -k "read_only or rls or agent_ro"   # passed при поднятой инфре
+make check   # EXIT=0
+```
+
+## Критерии приёмки
+
+- [ ] Две независимые истории Alembic: control-baseline (V5 final-state + 0016) и business-baseline (7 таблиц + demo + RLS + `agent_ro`); legacy-цепочка не используется.
+- [ ] `make infra-migrate` применяет обе истории по своим DSN и идемпотентен; `make check` зелёный.
+- [ ] `agent_ro` read-only на business по allowlist, `SET LOCAL transaction_read_only = on` подтверждён split-тестом, RLS by scope работает; control-роли не имеют доступа к business.
+- [ ] В отчёте зафиксированы evidence миграций/ролей и явные skip, если Docker недоступен.
+
+## Ловушки
+
+1. **V5 `0016` — control-объект**: не потерять `display_name`/`description`/`aliases`/`entity_terms`/`is_noise` в control baseline; EntityResolver/глоссарий должны работать после split.
+2. **Роли — кластерные объекты**: в split два разных кластера; `agent_ro` создаётся в business-истории, control-роли — в control; не рассчитывать на общий кластер и не вставлять `agent_ro` в control без нужды.
+3. **RLS-политики V5** (`app.allowed_tables`/`app.user_id`) использовать как есть; не заменять на GRANT-based доступ. `REVOKE set_config` — в обеих историях по необходимости (в business точно).
+4. **Legacy Alembic version table**: на существующих томах/стендах может остаться старая `alembic_version`, но чистая машина — критерий; не делать сложную stamp-логику из MVP.
+5. **Integration-тесты V5** ожидают одну БД и `columns_catalog` из control: не «чинить» их чтением business-таблиц из control; пометить адаптацию к снимку для S11003.
+6. **Пароли**: не хардкодить `agent_ro`/`postgres`; в тестах использовать env/фикстуры, DSN не печатать.
+
+## Гейты субагентов (заполняется по факту, до закрытия сессии)
+
+- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+
+## Отчёт по сессии (заполняется по факту)
+
+- Сделано:
+  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+- Отклонения от плана:
+  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+- Перенесено в другие сессии:
+  - [ID сессии — что перенесено и почему; если в беклог — BL-99NNN-файл в solution/backlog/]
