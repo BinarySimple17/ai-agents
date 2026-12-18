@@ -1,7 +1,7 @@
 """Юнит-тесты fingerprint/DDL снимка и composition-ingest (S11003, Task 2).
 
 Проверяются: детерминизм sha256 (порядок строк не влияет; изменение типа/
-nullable/колонки/GRANT-видимого среза меняет хэш; taken_at/описания не входят),
+nullable/колонки/описания/GRANT-видимого среза меняет хэш; taken_at не входит),
 форма JSONB/DDL без REFERENCES и с описаниями, а также orchestration ingest-а
 (сверка каталога, идемпотентный upsert, отчёт).
 """
@@ -9,7 +9,6 @@ nullable/колонки/GRANT-видимого среза меняет хэш; t
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
 
 import pytest
 from pydantic import SecretStr
@@ -71,27 +70,54 @@ def test_fingerprint_is_deterministic_and_order_independent() -> None:
     shuffled = schema_fingerprint(list(reversed(_ROWS)))
     assert direct == shuffled
     assert len(direct) == 64 and direct == direct.lower()
-    # taken_at/описания в хэш не входят (R2): меняем только description.
+    # description входит в хэш (уточнение R8): comment-only дрейф обновляет снимок.
     with_changed_description = [
-        SchemaColumn(row.table, row.position, row.name, row.data_type, row.nullable, "другое")
+        SchemaColumn(
+            row.table,
+            row.position,
+            row.name,
+            row.data_type,
+            row.nullable,
+            "другое" if row.description is not None else row.description,
+        )
         for row in _ROWS
     ]
-    assert schema_fingerprint(with_changed_description) == direct
+    assert schema_fingerprint(with_changed_description) != direct
+
+
+def _replace_row(table: str, position: int, replacement: SchemaColumn) -> list[SchemaColumn]:
+    return [
+        replacement if (row.table.lower(), row.position) == (table, position) else row
+        for row in _ROWS
+    ]
 
 
 @pytest.mark.parametrize(
-    "changed",
+    "replacement",
     [
-        [SchemaColumn("orders", 1, "order_id", "bigint", False)],
-        [SchemaColumn("orders", 1, "order_id", "integer", True)],
-        [SchemaColumn("orders", 1, "order_id_2", "integer", False)],
-        [SchemaColumn("orders", 3, "extra", "text", True)],
-        [SchemaColumn("delivered", 1, "delivery_id", "integer", False)],
+        SchemaColumn("orders", 1, "order_id", "bigint", False),
+        SchemaColumn("orders", 1, "order_id", "integer", True),
+        SchemaColumn("orders", 1, "order_id_2", "integer", False),
+        SchemaColumn("orders", 1, "order_id", "integer", False, "описание"),
     ],
 )
-def test_fingerprint_changes_on_schema_or_visibility_drift(changed: list[SchemaColumn]) -> None:
+def test_fingerprint_changes_when_column_field_changes(replacement: SchemaColumn) -> None:
+    # Замена строки, а не добавление: доказывает, что type/nullable/name/description
+    # реально входят в payload (удаление поля из payload уронит тест).
     baseline = schema_fingerprint(_ROWS)
-    assert schema_fingerprint(_ROWS + changed) != baseline
+    replaced = _replace_row("orders", 1, replacement)
+    assert schema_fingerprint(replaced) != baseline
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        SchemaColumn("orders", 3, "extra", "text", True),
+        SchemaColumn("delivered", 1, "delivery_id", "integer", False),
+    ],
+)
+def test_fingerprint_changes_on_new_column_or_visible_table(extra: SchemaColumn) -> None:
+    assert schema_fingerprint([*_ROWS, extra]) != schema_fingerprint(_ROWS)
 
 
 def test_columns_document_shape_sorted_and_lowercased() -> None:
@@ -195,9 +221,15 @@ def test_ingest_report_changed_false_for_same_hash(tmp_path, monkeypatch) -> Non
     assert store.saved[0].revision_hash == report.revision_hash
 
 
-def test_snapshot_datetime_does_not_change_hash_contract() -> None:
-    # Хэш считается только по срезу; taken_at — метаданные строки снимка.
-    snapshot_a = SchemaSnapshot("pg", "public", "x", {"tables": []}, "", datetime.now(UTC))
-    snapshot_b = SchemaSnapshot("pg", "public", "x", {"tables": []}, "", None)
-    assert snapshot_a.revision_hash == snapshot_b.revision_hash
-    assert schema_fingerprint(_ROWS) == schema_fingerprint(_ROWS)
+def test_fingerprint_normalizes_names_types_and_descriptions() -> None:
+    noisy = [
+        SchemaColumn(" Orders ", 1, " ORDER_ID ", " integer ", False),
+        SchemaColumn("orders", 2, "total", "numeric(12,2)", False, "  сумма   заказа "),
+    ]
+    clean = [
+        SchemaColumn("orders", 1, "order_id", "integer", False),
+        SchemaColumn("orders", 2, "total", "numeric(12,2)", False, "сумма заказа"),
+    ]
+    assert schema_fingerprint(noisy) == schema_fingerprint(clean)
+    assert columns_document(noisy) == columns_document(clean)
+    assert render_ddl(noisy) == render_ddl(clean)

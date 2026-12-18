@@ -26,9 +26,9 @@ from text_to_sql_agent.application.ports.schema_snapshot import (
 )
 from text_to_sql_agent.application.ports.tracer import EVENT_SCHEMA_FRESHNESS, Tracer
 from text_to_sql_agent.domain.entities import Trace
+from text_to_sql_agent.infrastructure.memory.errors import shorten_error_message
 
 _RECOVERY_COMMAND = "make ingest-schema"
-_DETAIL_MAX_CHARS = 300
 
 SCHEMA_STALE_CLASS = "schema_stale"
 SCHEMA_SNAPSHOT_MISSING_CLASS = "schema_snapshot_missing"
@@ -41,13 +41,6 @@ SCHEMA_SNAPSHOT_MISSING_MESSAGE = f"снимок схемы данных отс�
 SCHEMA_SOURCE_UNAVAILABLE_MESSAGE = (
     f"схема данных недоступна для проверки актуальности — выполните {_RECOVERY_COMMAND}"
 )
-
-
-def _shorten(message: str) -> str:
-    normalized = " ".join(message.split())
-    if len(normalized) <= _DETAIL_MAX_CHARS:
-        return normalized
-    return normalized[: _DETAIL_MAX_CHARS - 1] + "…"
 
 
 class SchemaFreshnessRunner:
@@ -76,7 +69,9 @@ class SchemaFreshnessRunner:
         try:
             snapshot = self._snapshot_store.current(self._source_key)
         except RightsUnavailableError as exc:
-            self._record({**correlation, "action": "unavailable", "detail": _shorten(str(exc))})
+            self._record(
+                {**correlation, "action": "unavailable", "detail": shorten_error_message(str(exc))}
+            )
             return self._fail(
                 state, SCHEMA_SOURCE_UNAVAILABLE_CLASS, SCHEMA_SOURCE_UNAVAILABLE_MESSAGE
             )
@@ -86,7 +81,9 @@ class SchemaFreshnessRunner:
         try:
             current_hash = self._catalog_revision.revision()
         except RightsUnavailableError as exc:
-            self._record({**correlation, "action": "unavailable", "detail": _shorten(str(exc))})
+            self._record(
+                {**correlation, "action": "unavailable", "detail": shorten_error_message(str(exc))}
+            )
             return self._fail(
                 state, SCHEMA_SOURCE_UNAVAILABLE_CLASS, SCHEMA_SOURCE_UNAVAILABLE_MESSAGE
             )

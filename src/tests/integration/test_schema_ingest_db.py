@@ -8,6 +8,8 @@
   fingerprint;
 - `ALTER TABLE … ADD COLUMN` в business → `schema_stale` fail-closed → повторный
   ingest → fresh (схема и снимок восстанавливаются в finally);
+- `COMMENT ON COLUMN` (comment-only дрейф) меняет fingerprint → ingest переносит
+  описание в `columns`/`ddl` (R8);
 - `REVOKE SELECT` у `agent_ro` меняет fingerprint → stale → возврат гранта + ingest;
 - отсутствие строки снимка → `schema_snapshot_missing` fail-closed;
 - права на `agent_schema_snapshot`: `agent_planner` только SELECT, записи нет.
@@ -213,6 +215,28 @@ def test_add_column_stale_then_ingest_fresh(
         assert tracer.events[-1].payload["action"] == "fresh"
     finally:
         business_admin.execute(f"ALTER TABLE products DROP COLUMN IF EXISTS {_PROBE_COLUMN}")
+        restored = ingest_schema_snapshot(settings)
+        assert restored.revision_hash == report_before.revision_hash
+
+
+def test_comment_drift_changes_revision_and_is_ingested(
+    settings, business_admin, control_admin, schema_snapshot_seeded
+) -> None:
+    report_before = ingest_schema_snapshot(settings)
+    probe_comment = "S11003 comment-only drift probe"
+    try:
+        business_admin.execute(f"COMMENT ON COLUMN products.name IS '{probe_comment}'")
+        revision = PgCatalogRevision(settings.agent_ro_dsn.get_secret_value()).revision()
+        assert revision != report_before.revision_hash
+        refreshed = ingest_schema_snapshot(settings)
+        assert refreshed.changed is True and refreshed.revision_hash == revision
+        _hash, columns_doc, ddl = _snapshot_row(control_admin)
+        products = next(entry for entry in columns_doc["tables"] if entry["table"] == "products")
+        name_column = next(col for col in products["columns"] if col["name"] == "name")
+        assert name_column["description"] == probe_comment
+        assert f"name text NOT NULL -- {probe_comment}" in ddl
+    finally:
+        business_admin.execute("COMMENT ON COLUMN products.name IS NULL")
         restored = ingest_schema_snapshot(settings)
         assert restored.revision_hash == report_before.revision_hash
 

@@ -12,6 +12,7 @@ CSV) — `RightsUnavailableError` (отказ), не тихое сужение �
 """
 
 import json
+from typing import Any
 
 import psycopg
 
@@ -99,6 +100,55 @@ def _read_versions(conn: psycopg.Connection) -> dict[str, int]:
         if name in versions:
             versions[name] = int(version)
     return versions
+
+
+def _snapshot_columns(raw_columns: Any, requested: set[str]) -> dict[str, frozenset[str]]:
+    """JSONB снимка → колонки запрошенных таблиц; повреждённый документ — отказ.
+
+    Молчаливый `{}` на битом снимке означал бы тихое сужение мира агента
+    (deny вместо починки снимка), поэтому структура проверяется fail-closed.
+    """
+    if isinstance(raw_columns, str):
+        try:
+            document = json.loads(raw_columns)
+        except (TypeError, ValueError) as exc:
+            raise RightsUnavailableError(
+                "снимок схемы повреждён (не JSON) — выполните make ingest-schema"
+            ) from exc
+    else:
+        document = raw_columns
+    if not isinstance(document, dict) or not isinstance(document.get("tables"), list):
+        raise RightsUnavailableError(
+            "снимок схемы повреждён (нет tables[]) — выполните make ingest-schema"
+        )
+    columns: dict[str, set[str]] = {}
+    for entry in document["tables"]:
+        if not isinstance(entry, dict):
+            raise RightsUnavailableError(
+                "снимок схемы повреждён (запись таблицы) — выполните make ingest-schema"
+            )
+        raw_table = entry.get("table")
+        raw_table_columns = entry.get("columns")
+        if not isinstance(raw_table, str) or not isinstance(raw_table_columns, list):
+            raise RightsUnavailableError(
+                "снимок схемы повреждён (таблица/колонки) — выполните make ingest-schema"
+            )
+        table = raw_table.strip().lower()
+        if not table:
+            raise RightsUnavailableError(
+                "снимок схемы повреждён (пустое имя таблицы) — выполните make ingest-schema"
+            )
+        if table not in requested:
+            continue
+        for column_entry in raw_table_columns:
+            if not isinstance(column_entry, dict) or not isinstance(column_entry.get("name"), str):
+                raise RightsUnavailableError(
+                    "снимок схемы повреждён (запись колонки) — выполните make ingest-schema"
+                )
+            column = column_entry["name"].strip().lower()
+            if column:
+                columns.setdefault(table, set()).add(column)
+    return {table: frozenset(cols) for table, cols in columns.items()}
 
 
 def _metadata_from_rows(rows: list[tuple]) -> dict[str, TableMetadata]:
@@ -199,23 +249,7 @@ class PgPermissionStore:
             ) from exc
         if row is None:
             raise RightsUnavailableError("снимок схемы отсутствует — выполните make ingest-schema")
-        raw_columns = row[0]
-        document = json.loads(raw_columns) if isinstance(raw_columns, str) else raw_columns
-        columns: dict[str, set[str]] = {}
-        entries = document.get("tables", []) if isinstance(document, dict) else []
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            table = str(entry.get("table", "")).strip().lower()
-            if table not in requested:
-                continue
-            for column_entry in entry.get("columns", []):
-                if not isinstance(column_entry, dict):
-                    continue
-                column = str(column_entry.get("name", "")).strip().lower()
-                if table and column:
-                    columns.setdefault(table, set()).add(column)
-        return {table: frozenset(cols) for table, cols in columns.items()}
+        return _snapshot_columns(row[0], requested)
 
     def table_metadata(self) -> dict[str, TableMetadata]:
         """Метаданные сущностей каталога одним SELECT (S99042).

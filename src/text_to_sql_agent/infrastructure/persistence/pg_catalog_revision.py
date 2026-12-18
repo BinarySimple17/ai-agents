@@ -5,7 +5,9 @@
 видимый срез → fingerprint, поэтому отдельная привилегий-компонента не нужна
 (R2 ARCH-GATE S11003). `format_type` даёт точный тип колонки (precision/scale
 `numeric(12,2)` и длина `varchar(n)` входят в срез), `col_description` —
-описание для DDL-документа (в хэш не входит, см. `domain.schema_fingerprint`).
+описание колонки (`COMMENT ON`, входит в снимок/DDL/хэш: изменение только
+комментария обновляет ревизию; inline-комментарии миграционного файла в БД не
+хранятся — BL-101).
 
 Сбой подключения/пустой срез → `RightsUnavailableError` (fail-closed, S00-8);
 сырой текст ошибки сокращается, DSN/пароли не печатаются.
@@ -24,8 +26,7 @@ from text_to_sql_agent.domain.schema_fingerprint import (
     canonical_columns,
     schema_fingerprint,
 )
-
-_ERROR_MESSAGE_MAX_CHARS = 300
+from text_to_sql_agent.infrastructure.memory.errors import shorten_error_message
 
 # Срез колонок business-схемы: только то, что видит agent_ro (information_schema
 # фильтруется привилегиями), public, базовые/видимые колонки (attnum > 0).
@@ -50,13 +51,6 @@ ORDER BY c.table_name, c.ordinal_position
 """
 
 
-def _shorten(message: str) -> str:
-    normalized = " ".join(message.split())
-    if len(normalized) <= _ERROR_MESSAGE_MAX_CHARS:
-        return normalized
-    return normalized[: _ERROR_MESSAGE_MAX_CHARS - 1] + "…"
-
-
 class PgCatalogRevision:
     """`CatalogRevision` поверх живого business-среза под `AGENT_RO_DSN`."""
 
@@ -70,7 +64,7 @@ class PgCatalogRevision:
                 rows = conn.execute(_SLICE_SQL).fetchall()
         except psycopg.Error as exc:
             raise RightsUnavailableError(
-                f"business-схема недоступна для ревизии: {_shorten(str(exc))}"
+                f"business-схема недоступна для ревизии: {shorten_error_message(str(exc))}"
             ) from exc
         columns = canonical_columns(
             SchemaColumn(

@@ -139,10 +139,10 @@ class TestPermissionStoreIntegration:
         store = PgPermissionStore(planner_dsn)
         assert store.columns_catalog(frozenset()) == {}
 
-    def test_columns_catalog_grant_drift_table_missing(self, planner_dsn, admin_conn) -> None:
-        # R1 S33: таблица в мире/правах, но без GRANT SELECT планировщику —
-        # отсутствует в columns_catalog (дефект стыка решает вызывающий), не
-        # «пустая таблица»
+    def test_columns_catalog_table_missing_from_snapshot(self, planner_dsn, admin_conn) -> None:
+        # R1 S33: таблица есть в каталоге, но отсутствует в снимке (GRANT-дрейф/
+        # новая таблица до ingest) — отсутствует в columns_catalog (дефект стыка
+        # решает вызывающий), не «пустая таблица»
         store = PgPermissionStore(planner_dsn)
         try:
             with admin_conn.cursor() as cur:

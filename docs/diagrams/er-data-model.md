@@ -276,16 +276,18 @@ erDiagram
   первая миграция (feat-002), SAP добавляется после ДЗ-06 без правки схемы.
 - **`agent_schema_snapshot` (S11003, control-миграция `ctrl_0002_schema_snapshot`):**
   один текущий снимок business-схемы в control-БД (ADR-014 §4.6.1(4)). `make ingest-schema`
-  под `AGENT_RO_DSN` читает `information_schema.columns` по `public`, считает sha256
-  канонизированного среза `(table, position, column, type, nullable)` (без `taken_at`/
-  описаний/FK/PK), пишет `columns jsonb` и детерминированный `ddl` (без `REFERENCES`)
-  upsert-ом по `source_key` (`WHERE revision_hash IS DISTINCT FROM` — идемпотентно).
+  под `AGENT_RO_DSN` читает `information_schema.columns` по `public` (описание —
+  `col_description` из `COMMENT ON`), считает sha256 канонизированного среза
+  `(table, position, column, type, nullable, description)` (без `taken_at`/FK/PK),
+  пишет `columns jsonb` и детерминированный `ddl` (без `REFERENCES`) upsert-ом по
+  `source_key` (`WHERE revision_hash IS DISTINCT FROM` — идемпотентно).
   Runtime читает снимок под `agent_planner` (только SELECT): `columns_catalog` и DDL-знания
   (`ddl_documents`) используют его вместо `information_schema`/файла migration; перед
   прогоном `SchemaFreshnessRunner` сравнивает живой fingerprint business-схемы с
   `revision_hash` и при расхождении/отсутствии/недоступности отказывает fail-closed
-  (`make ingest-schema`). DDL-комментарии из миграционного файла в снимок не переносятся
-  (осознанное отклонение S11003, BL-101); история снимков/reconciliation/мультиисточники
+  (`make ingest-schema`). Описания из `COMMENT ON` переносятся в `columns`/`ddl` и входят
+  в хэш (уточнение R8 ревью S11003); inline-комментарии `--` из миграционного файла в БД
+  не хранятся и в снимок не попадают (BL-101); история снимков/reconciliation/мультиисточники
   вне минимального контура.
 - **`columns` семантика:** `'*'` — все колонки; список — только перечисленные
   (`employees.salary` по умолчанию недоступен никому, кроме `hr_viewer`).

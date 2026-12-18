@@ -21,8 +21,7 @@ from text_to_sql_agent.application.ports.schema_snapshot import (
     SchemaSnapshot,
 )
 from text_to_sql_agent.application.ports.sql_executor import CONNECT_TIMEOUT_S
-
-_ERROR_MESSAGE_MAX_CHARS = 300
+from text_to_sql_agent.infrastructure.memory.errors import shorten_error_message
 
 _CURRENT_SQL = (
     "SELECT source_key, schema_name, revision_hash, columns, ddl, taken_at "
@@ -45,13 +44,6 @@ RETURNING source_key
 """
 
 
-def _shorten(message: str) -> str:
-    normalized = " ".join(message.split())
-    if len(normalized) <= _ERROR_MESSAGE_MAX_CHARS:
-        return normalized
-    return normalized[: _ERROR_MESSAGE_MAX_CHARS - 1] + "…"
-
-
 def _columns_mapping(raw: Any) -> Mapping[str, Any]:
     if isinstance(raw, str):
         loaded = json.loads(raw)
@@ -71,7 +63,9 @@ class PgSchemaSnapshotStore:
             with psycopg.connect(self._read_dsn, connect_timeout=CONNECT_TIMEOUT_S) as conn:
                 row = conn.execute(_CURRENT_SQL, (source_key,)).fetchone()
         except psycopg.Error as exc:
-            raise RightsUnavailableError(f"снимок схемы недоступен: {_shorten(str(exc))}") from exc
+            raise RightsUnavailableError(
+                f"снимок схемы недоступен: {shorten_error_message(str(exc))}"
+            ) from exc
         if row is None:
             return None
         key, schema_name, revision_hash, columns, ddl, taken_at = row
@@ -104,6 +98,6 @@ class PgSchemaSnapshotStore:
                 ).fetchone()
         except psycopg.Error as exc:
             raise RightsUnavailableError(
-                f"запись снимка схемы недоступна: {_shorten(str(exc))}"
+                f"запись снимка схемы недоступна: {shorten_error_message(str(exc))}"
             ) from exc
         return row is not None

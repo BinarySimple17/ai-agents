@@ -5,10 +5,12 @@
 одинаковый набор колонок даёт одинаковый `revision_hash` и одинаковый DDL
 независимо от порядка строк SQL и момента времени.
 
-В хэш входят `(table, position, column, type, nullable)` — имена и типы
-нормализуются, `taken_at`/комментарии/FK/PK не входят (R2 ARCH-GATE S11003).
-Точная форма `columns` JSONB и DDL — канон снимка (R1): без `REFERENCES`, чтобы
-DDL-док не проносил имена чужих таблиц мимо ACL-фильтра.
+В хэш входят `(table, position, column, type, nullable, description)` — имена,
+типы и описания нормализуются; `description` (из `COMMENT ON`/`col_description`)
+входит, чтобы изменение только комментария обновляло снимок (уточнение R8
+ревью S11003). `taken_at`/FK/PK не входят. Точная форма `columns` JSONB и DDL —
+канон снимка (R1): без `REFERENCES`, чтобы DDL-док не проносил имена чужих
+таблиц мимо ACL-фильтра.
 """
 
 from __future__ import annotations
@@ -72,10 +74,17 @@ def canonical_columns(columns: Iterable[SchemaColumn]) -> tuple[SchemaColumn, ..
 
 
 def schema_fingerprint(columns: Iterable[SchemaColumn]) -> str:
-    """sha256 канонизированного среза: кортежи `(table, position, column, type, nullable)`."""
+    """sha256 среза: кортежи `(table, position, column, type, nullable, description)`."""
     canonical = canonical_columns(columns)
     payload = [
-        [column.table, column.position, column.name, column.data_type, column.nullable]
+        [
+            column.table,
+            column.position,
+            column.name,
+            column.data_type,
+            column.nullable,
+            column.description,
+        ]
         for column in canonical
     ]
     encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
