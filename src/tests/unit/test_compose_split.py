@@ -30,7 +30,9 @@ def _env_example() -> dict[str, str]:
         if not stripped or stripped.startswith("#") or "=" not in stripped:
             continue
         key, _, value = stripped.partition("=")
-        values[key.strip()] = value.strip()
+        key = key.strip()
+        assert key not in values, f".env.example: дубликат ключа {key}"
+        values[key] = value.strip()
     return values
 
 

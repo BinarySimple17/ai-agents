@@ -92,3 +92,17 @@ def test_validation_error_does_not_leak_dsn_password() -> None:
             )
         )
     assert "super-secret-owner-pw" not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "bad_dsn",
+    [
+        "mysql://owner:super-secret-bad@127.0.0.1:5433/business",
+        "postgresql://owner:super-secret-bad@:5433/business",
+        "postgresql://owner:super-secret-bad@127.0.0.1:5433",
+    ],
+)
+def test_malformed_business_dsn_rejected_without_leak(bad_dsn: str) -> None:
+    with pytest.raises(ValidationError) as exc:
+        _settings(BUSINESS_POSTGRES_DSN=bad_dsn)
+    assert "super-secret-bad" not in str(exc.value)
