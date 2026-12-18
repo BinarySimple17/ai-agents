@@ -1,6 +1,6 @@
 # S11005 — FSM solve и базовые инструменты
 
-Этап: целевая линия, батч 2 — каркас FSM + ReAct (ветка батча `feat-101-react-core` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11004 | Оценка: 2.5 | Статус: [ ] не начата
+Этап: целевая линия, батч 2 — каркас FSM + ReAct (ветка батча `feat-101-react-core` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11004 | Оценка: 2.5 | Статус: ◐ в работе
 Фичи: feat-101 — Каркас FSM + ReAct: контракт solve, Tool Gateway и сквозной путь; их dependencies уже в passing
 Роль по фиче: продолжает feat-101 — промежуточная, фича остаётся active
 
@@ -39,11 +39,11 @@ S11004 дал типизированные контракты solve, катал�
 
 ## Предусловия
 
-- [ ] S11004 закрыта: `test -f solution/sessions/archive/S11004_session.md` → exit 0; контракт/каталог/`ToolGateway` в ветке
-- [ ] S11003 и S11014 закрыты; `git branch --show-current` → `feat-101-react-core`
-- [ ] `feat-101` в `feature_list.json` в `state=active` (заведена/активирована в S11004); других активных фич нет
-- [ ] `make check` зелёный (baseline)
-- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
+- [x] S11004 закрыта: `test -f solution/sessions/archive/S11004_session.md` → exit 0; контракт/каталог/`ToolGateway` в ветке
+- [x] S11003 и S11014 закрыты; `git branch --show-current` → `feat-101-react-core`
+- [x] `feat-101` в `feature_list.json` в `state=active` (заведена/активирована в S11004); других активных фич нет
+- [x] `make check` зелёный (baseline)
+- [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
 
 ## Задачи
 
@@ -100,7 +100,7 @@ make check   # EXIT=0
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: [✅ canon-check architect (needs-decision → rulings приняты): R1 Q6 — типизированный JoinPlan+Skeleton в state.solve, validate_sql/execute_query зовут ValidateSqlService.validate с код-собранным планом из графа; R2 Q3 — сырые счётчики в state.solve + ReactBudget.restore; R3 Q4 — ToolContext расширен картой колонок прав; R4 Q1/Q2/Q5 — отдельный orchestration/react_graph.py + AgentState.solve + общий биндер/терминалы + solve.step факты; docs ARCHITECTURE/security/observability]
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)

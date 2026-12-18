@@ -12,18 +12,21 @@ OpenAI-tool-spec строится из `model_json_schema()` без зависи
 разрешённые таблицы из `AgentState.permissions` (`{tables: {table: [columns]}}`).
 Вторая модель прав не заводится (ADR-005/ADR-014 §4.4): пустой permissions —
 deny-by-default мир, отсутствие resolved permissions — отказ до вызова.
+Принимаются обе формы state.permissions: плоская `{table: [columns]}` (так её
+пишет resolve_access) и обёрнутая `{"tables": {table: [columns]}}` (S11004-порт);
+нормализатор — `permissions_table_map`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
 from text_to_sql_agent.domain.entities import RunContext
-from text_to_sql_agent.domain.solve import ToolObservation
+from text_to_sql_agent.domain.solve import SolveArtifact, ToolObservation
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,10 +40,20 @@ class ToolDefinition:
 
 @dataclass(frozen=True, slots=True)
 class ToolContext:
-    """Контекст вызова инструмента: identity + разрешённые таблицы (deny-by-default)."""
+    """Контекст вызова инструмента: identity + права (deny-by-default) + артефакт.
+
+    ``permissions`` — нормализованная карта `{table: (columns...)}` из тех же
+    `AgentState.permissions` (не вторая модель прав, S11005 ruling R3): нужна
+    ACL колонок валидатору и фильтру колонок inspect_schema. ``allowed_tables``
+    — производное множество таблиц. ``artifact`` — текущий проверенный
+    артефакт solve (валидированный SQL + JoinPlan + исполнение) для кодового
+    гейта `finish`; None — артефакта ещё нет.
+    """
 
     run: RunContext
     allowed_tables: frozenset[str]
+    permissions: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    artifact: SolveArtifact | None = None
 
 
 def _columns_non_empty(columns: Any) -> bool:
@@ -52,26 +65,63 @@ def _columns_non_empty(columns: Any) -> bool:
     return False
 
 
-def tool_context_from_permissions(
-    run: RunContext,
-    permissions: Mapping[str, Any] | None,
-) -> ToolContext | None:
-    """Собрать `ToolContext` из `AgentState.permissions`; `None` — права не разрешены.
+def _normalize_columns(columns: Any) -> tuple[str, ...]:
+    """Привести колонки прав к tuple[str, ...] (CSV-строка/последовательность)."""
+    if isinstance(columns, str):
+        return tuple(part.strip() for part in columns.split(",") if part.strip())
+    if isinstance(columns, (list, tuple, set, frozenset)):
+        return tuple(str(column).strip() for column in columns if str(column).strip())
+    return ()
 
-    Формат state: `{"tables": {table: [columns]}}` (S00 стык 3). Таблица без
-    разрешённых колонок не попадает в мир (deny-by-default). Отсутствие
-    `tables`/`permissions` — unresolved (шлюз откажет до обработчика), а не
-    «всё разрешено».
+
+def permissions_table_map(permissions: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+    """Достать карту `{table: columns}` из state.permissions (две формы контракта).
+
+    Исторический `AgentState.permissions` — плоская карта `{table: [columns]}`
+    (её пишет resolve_access и читают validate_sql/execute_sql), а S11004-порт
+    ToolContext задокументирован в обёрнутой форме `{"tables": {table: ...}}`.
+    Единый нормализатор принимает обе (S11005): обёртка с не-Mapping значением
+    `tables` или пустой словарь без `tables` — неразрешённые права (`None`).
     """
     if not isinstance(permissions, Mapping):
         return None
-    tables = permissions.get("tables")
-    if not isinstance(tables, Mapping):
+    if "tables" in permissions:
+        tables = permissions.get("tables")
+        return tables if isinstance(tables, Mapping) else None
+    return permissions if permissions else None
+
+
+def tool_context_from_permissions(
+    run: RunContext,
+    permissions: Mapping[str, Any] | None,
+    *,
+    artifact: SolveArtifact | None = None,
+) -> ToolContext | None:
+    """Собрать `ToolContext` из `AgentState.permissions`; `None` — права не разрешены.
+
+    Формат state: плоская карта `{table: [columns]}` (resolve_access/S00) или
+    обёрнутая `{"tables": {...}}` (нормализатор `permissions_table_map`).
+    Таблица без разрешённых колонок не попадает в мир (deny-by-default).
+    Отсутствие прав — unresolved (шлюз откажет до обработчика), а не «всё
+    разрешено»; обёртка с пустой картой `{"tables": {}}` — легальные пустые
+    права (deny-by-default мир).
+    """
+    tables = permissions_table_map(permissions)
+    if tables is None:
         return None
-    allowed = frozenset(
-        str(table) for table, columns in tables.items() if _columns_non_empty(columns)
+    normalized: dict[str, tuple[str, ...]] = {}
+    for table, columns in tables.items():
+        if not _columns_non_empty(columns):
+            continue
+        values = _normalize_columns(columns)
+        if values:
+            normalized[str(table)] = values
+    return ToolContext(
+        run=run,
+        allowed_tables=frozenset(normalized),
+        permissions=normalized,
+        artifact=artifact,
     )
-    return ToolContext(run=run, allowed_tables=allowed)
 
 
 @runtime_checkable

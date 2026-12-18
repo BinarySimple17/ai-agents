@@ -7,6 +7,8 @@ from typing import Any, Literal, TypedDict
 
 from pydantic import BaseModel, Field, field_validator
 
+from text_to_sql_agent.domain.solve import SolveState
+
 
 class Trace(BaseModel):
     """Событие наблюдаемости узла/адаптера (FR-11, поля node_timings).
@@ -192,6 +194,10 @@ class AgentState(TypedDict, total=False):
     interrupted       оркестратор-раннер (маркер приостановки GraphInterrupt:
                       прогон не завершён — ожидает resume, ruling R3 ARCH-GATE
                       S08; False = исходный маркер)
+    solve             узлы ReAct solve (S11005, ADR-014): вложенное типизированное
+                      состояние SolveState — история наблюдений, pending_action,
+                      счётчики ReactBudget, артефакт (валидированный SQL + JoinPlan
+                      + исполнение), финал; статус/переходы решает код
     ================  ==========================================================
 
     ``retry_count`` — один int: счётчик ретраев УЗЛА, который сейчас ретраится
@@ -217,7 +223,9 @@ class AgentState(TypedDict, total=False):
     assumptions: list[Assumption]  # ruling R5 ARCH-GATE S08: VO с провенансом
     clarify_question: str | None  # вопрос пользователю — interrupt-механика (S08, R1/R2)
     clarify_rounds: int  # завершённые раунды уточнения — гвард D-049
-    permissions: dict[str, Any]  # {tables: {table: [columns]}} — scope (стык 3)
+    # permissions: плоская карта {table: [columns]} (так пишет resolve_access; ToolContext
+    # принимает и обёртку {"tables": {...}} — permissions_table_map, S11005)
+    permissions: dict[str, Any]
     graph_version: int | None  # пин снапшота реестра на прогон (ADR-006 §4.3)
     join_plan: dict[str, Any] | None
     skeleton: dict[str, Any] | None
@@ -242,3 +250,5 @@ class AgentState(TypedDict, total=False):
     deadline_at: float | None  # time.monotonic() дедлайн прогона (кап 90 s)
     trace_id: str | None  # uuid прогона (корреляция RunContext/трейса — ADR-010)
     interrupted: bool  # прогон приостановлен GraphInterrupt — ждёт resume (R3 S08)
+    # Целевой ReAct-контур (S11005, ADR-014): одно вложенное поле состояния solve
+    solve: SolveState

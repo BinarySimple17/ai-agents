@@ -348,6 +348,41 @@ def validate_sql(
     )
 
 
+def validate_sql_access(
+    audit: SqlAudit,
+    *,
+    permissions: Mapping[str, Sequence[str]],
+    data_catalog: frozenset[str] | set[str],
+    row_limit: int,
+    columns_catalog: Mapping[str, Sequence[str]] | None = None,
+) -> ValidationVerdict:
+    """Не-скелетная часть рубежа: функции/ACL/запись/GROUP BY до плана (S11005).
+
+    Нужна код-сборке `JoinPlan` в solve: таблицы/колонки/права проверяются ДО
+    построения плана, чтобы ACL-отказ (`denied`) не маскировался «нет пути в
+    графе» и чтобы план не собирался для запроса вне мира агента (ruling R1
+    canon-check S11005). Скелет и fan-out — в полном `validate_sql` с планом.
+    """
+    if row_limit <= 0:
+        raise ValueError(f"row_limit должен быть положительным, получен {row_limit}")
+    _check_permissions_contract(permissions)
+    issues_denied: list[str] = []
+    issues_hallucination: list[str] = []
+    _check_into(audit, issues_denied)
+    _check_functions(audit, issues_hallucination)
+    _check_tables(audit, permissions, data_catalog, issues_denied, issues_hallucination)
+    _check_columns(
+        audit, permissions, data_catalog, issues_denied, issues_hallucination, columns_catalog
+    )
+    _check_stars(audit, permissions, issues_denied)
+    _check_group_by_completeness(audit, issues_hallucination)
+    return ValidationVerdict(
+        outcome=_merge_outcome(issues_denied, issues_hallucination),
+        issues=tuple(issues_denied + issues_hallucination),
+        enforced_limit=_enforced_limit(audit.outer_limit, row_limit),
+    )
+
+
 def _check_into(audit: SqlAudit, issues_denied: list[str]) -> None:
     """Гейт «запись/DDL вне контура чтения» (BL-055): SELECT … INTO — denied.
 

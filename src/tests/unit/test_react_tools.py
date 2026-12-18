@@ -1,0 +1,604 @@
+"""Юнит-тесты базовых инструментов solve (S11005, Task 3).
+
+Без БД/LLM/Docker: снимок схемы, граф, векторное хранилище и SQLExecutor — фейки.
+Проверяются права deny-by-default (таблицы/колонки), код-план JoinPlan+Skeleton,
+повторная проверка в execute_query, finish-гейт и безопасные наблюдения ошибок.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from pydantic import ValidationError
+
+from tests.unit.fakes import FakeExecutor, FakePermissionStore
+from tests.unit.react_fakes import (
+    FakeGraphStore,
+    FakeSnapshotStore,
+    FakeVectorStore,
+    RightsUnavailableError,
+    ScriptedLLM,
+    VectorStoreError,
+    make_schema_snapshot,
+    order_document,
+    secret_document,
+)
+from text_to_sql_agent.application.ports.llm_provider import LLMProviderError
+from text_to_sql_agent.application.ports.schema_graph_store import SchemaGraphError
+from text_to_sql_agent.application.ports.sql_executor import (
+    ROW_LIMIT,
+    SQLExecutionError,
+    SQLFailureClass,
+)
+from text_to_sql_agent.application.ports.tool import ToolContext, tool_context_from_permissions
+from text_to_sql_agent.application.services.react_tool_handlers import (
+    ERROR_ACL_DENIED,
+    ERROR_CATALOG_UNAVAILABLE,
+    ERROR_EMBEDDING_UNAVAILABLE,
+    ERROR_FINISH_GATE_FAILED,
+    ERROR_GRAPH_UNAVAILABLE,
+    ERROR_KNOWLEDGE_UNAVAILABLE,
+    ERROR_SCHEMA_SNAPSHOT_MISSING,
+    ERROR_SCHEMA_UNAVAILABLE,
+    ERROR_SQL_VALIDATION_FAILED,
+    build_base_tool_handlers,
+    make_execute_query_handler,
+    make_find_join_paths_handler,
+    make_finish_handler,
+    make_inspect_schema_handler,
+    make_search_knowledge_handler,
+    make_validate_sql_handler,
+)
+from text_to_sql_agent.application.services.solve_sql_validation import (
+    SolveSqlValidationService,
+)
+from text_to_sql_agent.application.services.tool_catalog import (
+    BASE_SOLVE_TOOLS,
+    EXECUTE_QUERY,
+    FIND_JOIN_PATHS,
+    FINISH,
+    INSPECT_SCHEMA,
+    SEARCH_KNOWLEDGE,
+    VALIDATE_SQL,
+    ExecuteQueryArgs,
+    FindJoinPathsArgs,
+    FinishArgs,
+    InspectSchemaArgs,
+    SearchKnowledgeArgs,
+    ValidateSqlArgs,
+)
+from text_to_sql_agent.domain.entities import RunContext
+from text_to_sql_agent.domain.join_plan import JoinPlan
+from text_to_sql_agent.domain.solve import SolveArtifact, SolveExecution
+
+_RUN = RunContext(trace_id="trace-tools", user_id="analyst")
+_DEFAULT_PERMISSIONS = {"orders": ["*"], "customers": ["*"]}
+
+
+def _context(
+    tables: dict[str, list[str]] | None = None,
+    *,
+    artifact: SolveArtifact | None = None,
+) -> ToolContext:
+    permissions = tables if tables is not None else _DEFAULT_PERMISSIONS
+    context = tool_context_from_permissions(_RUN, {"tables": permissions}, artifact=artifact)
+    assert context is not None
+    return context
+
+
+def _store(
+    tables: dict[str, tuple[str, ...]] | None = None,
+    *,
+    catalog: frozenset[str] | None = None,
+    columns: dict[str, tuple[str, ...]] | None = None,
+    error: Exception | None = None,
+) -> FakePermissionStore:
+    return FakePermissionStore(
+        tables=tables if tables is not None else {"orders": ("*",), "customers": ("*",)},
+        catalog=catalog,
+        columns=columns,
+        error=error,
+    )
+
+
+def _validator(
+    store: FakePermissionStore | None = None, graph: FakeGraphStore | None = None
+) -> tuple[FakePermissionStore, FakeGraphStore, SolveSqlValidationService]:
+    permission_store = store or _store()
+    graph_store = graph or FakeGraphStore()
+    return (
+        permission_store,
+        graph_store,
+        SolveSqlValidationService(graph_store=graph_store),
+    )
+
+
+class TestInspectSchema:
+    def test_filters_tables_and_columns_and_includes_ddl_for_star(self) -> None:
+        handler = make_inspect_schema_handler(FakeSnapshotStore(make_schema_snapshot()))
+        context = _context({"orders": ["*"], "customers": ["id"]})
+
+        observation = handler(InspectSchemaArgs(tables=["orders", "customers", "secret"]), context)
+
+        assert observation.ok is True
+        assert observation.payload is not None
+        payload = observation.payload
+        assert payload["not_found"] == ["secret"]
+        tables = {entry["table"]: entry for entry in payload["tables"]}
+        assert set(tables) == {"orders", "customers"}
+        assert [col["name"] for col in tables["orders"]["columns"]] == [
+            "id",
+            "customer_id",
+            "total",
+        ]
+        assert "CREATE TABLE orders" in tables["orders"]["ddl"]
+        assert [col["name"] for col in tables["customers"]["columns"]] == ["id"]
+        assert "ddl" not in tables["customers"]  # частичные права: DDL не отдаём
+
+    def test_overview_lists_only_allowed_tables(self) -> None:
+        handler = make_inspect_schema_handler(FakeSnapshotStore(make_schema_snapshot()))
+        context = _context({"orders": ["id"]})
+
+        observation = handler(InspectSchemaArgs(tables=[]), context)
+
+        assert observation.ok is True
+        assert observation.payload is not None
+        assert [entry["table"] for entry in observation.payload["tables"]] == ["orders"]
+        assert [col["name"] for col in observation.payload["tables"][0]["columns"]] == ["id"]
+
+    def test_missing_snapshot_is_fail_closed_not_empty_world(self) -> None:
+        handler = make_inspect_schema_handler(FakeSnapshotStore(None))
+
+        observation = handler(InspectSchemaArgs(tables=[]), _context())
+
+        assert observation.ok is False
+        assert observation.error_class == ERROR_SCHEMA_SNAPSHOT_MISSING
+        assert observation.retryable is False
+
+    def test_snapshot_store_error_is_safe(self) -> None:
+        handler = make_inspect_schema_handler(
+            FakeSnapshotStore(error=RightsUnavailableError("postgresql://u:p@host/db"))
+        )
+
+        observation = handler(InspectSchemaArgs(tables=[]), _context())
+
+        assert observation.ok is False
+        assert observation.error_class == ERROR_SCHEMA_UNAVAILABLE
+        assert observation.retryable is False
+        assert "postgresql" not in (observation.message or "")
+
+
+class TestSearchKnowledge:
+    def test_embeds_and_returns_only_allowed_documents_with_provenance(self) -> None:
+        vector_store = FakeVectorStore([order_document(), secret_document()])
+        llm = ScriptedLLM()
+        handler = make_search_knowledge_handler(vector_store=vector_store, llm=llm)
+        context = _context({"orders": ["*"]})
+
+        observation = handler(SearchKnowledgeArgs(query="заказ", top_k=5), context)
+
+        assert observation.ok is True
+        assert observation.payload is not None
+        docs = observation.payload["documents"]
+        assert [doc["source_ref"] for doc in docs] == ["glossary:order"]
+        assert docs[0]["doc_kind"] == "glossary"
+        assert docs[0]["referenced_tables"] == ["orders"]
+        assert docs[0]["content"]
+        assert llm.embed_calls == [["заказ"]]
+        call = vector_store.search_calls[0]
+        assert call["query"] == "заказ"
+        assert call["ctx"].user_id == "analyst"
+        assert call["ctx"].scope == {"tables": ["orders"]}
+        assert call["top_k"] == 5
+
+    def test_vector_store_error_is_safe_observation(self) -> None:
+        handler = make_search_knowledge_handler(
+            vector_store=FakeVectorStore(error=VectorStoreError("postgresql://u:p@host/db")),
+            llm=ScriptedLLM(),
+        )
+
+        observation = handler(SearchKnowledgeArgs(query="заказ"), _context())
+
+        assert observation.ok is False
+        assert observation.error_class == ERROR_KNOWLEDGE_UNAVAILABLE
+        assert observation.retryable is True
+        assert "postgresql" not in (observation.message or "")
+
+    def test_embedding_error_is_safe_observation(self) -> None:
+        handler = make_search_knowledge_handler(
+            vector_store=FakeVectorStore([order_document()]),
+            llm=ScriptedLLM(embed_error=LLMProviderError("gateway secret")),
+        )
+
+        observation = handler(SearchKnowledgeArgs(query="заказ"), _context())
+
+        assert observation.ok is False
+        assert observation.error_class == ERROR_EMBEDDING_UNAVAILABLE
+        assert observation.retryable is True
+        assert "secret" not in (observation.message or "")
+
+
+class TestFindJoinPaths:
+    def test_single_table_returns_honest_single_table_option(self) -> None:
+        graph = FakeGraphStore()
+        handler = make_find_join_paths_handler(graph)
+
+        observation = handler(FindJoinPathsArgs(tables=["orders"]), _context())
+
+        assert observation.ok is True
+        assert observation.payload == {
+            "tables": ["orders"],
+            "join_needed": False,
+            "single_table": [{"table": "orders", "join_needed": False}],
+            "paths": [],
+            "disconnected": [],
+        }
+        assert graph.calls == []
+
+    def test_paths_from_graph_filtered_by_allowed_tables(self) -> None:
+        graph = FakeGraphStore()
+        handler = make_find_join_paths_handler(graph)
+        context = _context({"orders": ["*"], "customers": ["*"]})
+
+        observation = handler(FindJoinPathsArgs(tables=["orders", "customers", "secret"]), context)
+
+        assert observation.ok is True
+        assert observation.payload is not None
+        payload = observation.payload
+        assert payload["tables"] == ["orders", "customers"]
+        assert payload["join_needed"] is True
+        assert len(payload["paths"]) == 1
+        assert payload["paths"][0]["edges"][0]["rel_id"] == "rel_orders_customers"
+        assert "secret" not in json.dumps(payload, ensure_ascii=False)
+        assert graph.calls[0]["allowed"] == frozenset({"orders", "customers"})
+        assert graph.calls[0]["k"] >= 1
+
+    def test_disconnected_pair_still_has_single_table_options(self) -> None:
+        handler = make_find_join_paths_handler(FakeGraphStore(paths={}))
+        context = _context({"orders": ["*"], "customers": ["*"]})
+
+        observation = handler(FindJoinPathsArgs(tables=["orders", "customers"]), context)
+
+        assert observation.ok is True
+        assert observation.payload is not None
+        assert observation.payload["paths"] == []
+        assert observation.payload["join_needed"] is False
+        assert observation.payload["disconnected"] == [{"from": "orders", "to": "customers"}]
+        assert [item["table"] for item in observation.payload["single_table"]] == [
+            "orders",
+            "customers",
+        ]
+
+    def test_graph_error_is_safe_observation(self) -> None:
+        handler = make_find_join_paths_handler(
+            FakeGraphStore(paths_error=SchemaGraphError("neo4j://user:pw@host"))
+        )
+        context = _context({"orders": ["*"], "customers": ["*"]})
+
+        observation = handler(FindJoinPathsArgs(tables=["orders", "customers"]), context)
+
+        assert observation.ok is False
+        assert observation.error_class == ERROR_GRAPH_UNAVAILABLE
+        assert observation.retryable is True
+        assert "neo4j" not in (observation.message or "")
+
+
+class TestValidateSql:
+    def test_single_table_ok_returns_rewritten_sql_and_plan(self) -> None:
+        store, _graph, validator = _validator()
+        handler = make_validate_sql_handler(permission_store=store, solve_validator=validator)
+
+        observation = handler(ValidateSqlArgs(sql="SELECT id FROM orders"), _context())
+
+        assert observation.ok is True
+        assert observation.payload is not None
+        payload = observation.payload
+        assert payload["outcome"] == "ok"
+        assert payload["issues"] == []
+        assert payload["enforced_limit"] == ROW_LIMIT
+        assert "LIMIT 1000" in payload["sql"]
+        assert payload["plan"]["tables"] == ["orders"]
+        assert payload["plan"]["edges"] == []
+
+    def test_column_acl_denial_is_policy_denied_without_execution(self) -> None:
+        store = _store(
+            tables={"orders": ("id",)},
+            catalog=frozenset({"orders"}),
+        )
+        _store_unused, _graph, validator = _validator(store)
+        handler = make_validate_sql_handler(permission_store=store, solve_validator=validator)
+        context = _context({"orders": ["id"]})
+
+        observation = handler(ValidateSqlArgs(sql="SELECT total FROM orders"), context)
+
+        assert observation.ok is False
+        assert observation.policy_denied is True
+        assert observation.retryable is False
+        assert observation.error_class == ERROR_ACL_DENIED
+        assert observation.payload is not None
+        assert observation.payload["outcome"] == "denied"
+        assert observation.payload["issues"]
+
+    def test_table_outside_permissions_is_policy_denied(self) -> None:
+        store = _store(
+            tables={"orders": ("*",)},
+            catalog=frozenset({"orders", "customers"}),
+        )
+        _store_unused, _graph, validator = _validator(store)
+        handler = make_validate_sql_handler(permission_store=store, solve_validator=validator)
+        context = _context({"orders": ["*"]})
+
+        observation = handler(ValidateSqlArgs(sql="SELECT id FROM customers"), context)
+
+        assert observation.ok is False
+        assert observation.policy_denied is True
+        assert observation.payload is not None
+        assert observation.payload["outcome"] == "denied"
+        assert "customers" in " ".join(observation.payload["issues"])
+
+    def test_unknown_column_is_hallucination_with_issues(self) -> None:
+        store = _store(
+            tables={"orders": ("*",)},
+            catalog=frozenset({"orders"}),
+            columns={"orders": ("id", "total")},
+        )
+        _store_unused, _graph, validator = _validator(store)
+        handler = make_validate_sql_handler(permission_store=store, solve_validator=validator)
+        context = _context({"orders": ["*"]})
+
+        observation = handler(ValidateSqlArgs(sql="SELECT nonexistent FROM orders"), context)
+
+        assert observation.ok is False
+        assert observation.policy_denied is False
+        assert observation.retryable is True
+        assert observation.error_class == ERROR_SQL_VALIDATION_FAILED
+        assert observation.payload is not None
+        assert observation.payload["outcome"] == "hallucination"
+        assert "nonexistent" in " ".join(observation.payload["issues"])
+
+    def test_join_without_graph_path_is_hallucination_not_accepted(self) -> None:
+        store, _graph, validator = _validator(graph=FakeGraphStore(paths={}))
+        handler = make_validate_sql_handler(permission_store=store, solve_validator=validator)
+
+        observation = handler(
+            ValidateSqlArgs(
+                sql=(
+                    "SELECT orders.id FROM orders JOIN customers "
+                    "ON orders.customer_id = customers.id"
+                )
+            ),
+            _context(),
+        )
+
+        assert observation.ok is False
+        assert observation.retryable is True
+        assert observation.payload is not None
+        assert observation.payload["outcome"] == "hallucination"
+        assert "нет активного пути" in " ".join(observation.payload["issues"])
+
+    def test_join_matching_graph_plan_is_accepted(self) -> None:
+        store, graph, validator = _validator()
+        handler = make_validate_sql_handler(permission_store=store, solve_validator=validator)
+
+        observation = handler(
+            ValidateSqlArgs(
+                sql=(
+                    "SELECT orders.id FROM orders JOIN customers "
+                    "ON orders.customer_id = customers.id"
+                )
+            ),
+            _context(),
+        )
+
+        assert observation.ok is True
+        assert observation.payload is not None
+        assert observation.payload["outcome"] == "ok"
+        plan = observation.payload["plan"]
+        assert plan["tables"] == ["orders", "customers"]
+        assert plan["edges"][0]["rel_id"] == "rel_orders_customers"
+        assert graph.calls[0]["from"] == "orders"
+        assert graph.calls[0]["to"] == "customers"
+
+    def test_catalog_unavailable_is_fail_closed(self) -> None:
+        store = _store(error=RightsUnavailableError("postgresql://u:p@host"))
+        _store_unused, _graph, validator = _validator(store)
+        handler = make_validate_sql_handler(permission_store=store, solve_validator=validator)
+
+        observation = handler(ValidateSqlArgs(sql="SELECT id FROM orders"), _context())
+
+        assert observation.ok is False
+        assert observation.error_class == ERROR_CATALOG_UNAVAILABLE
+        assert observation.retryable is False
+        assert "postgresql" not in (observation.message or "")
+
+
+class TestExecuteQuery:
+    def test_revalidates_and_executes_rewritten_sql_with_scope(self) -> None:
+        store, _graph, validator = _validator()
+        executor = FakeExecutor()
+        handler = make_execute_query_handler(
+            permission_store=store, solve_validator=validator, executor=executor
+        )
+
+        observation = handler(ExecuteQueryArgs(sql="SELECT id FROM orders"), _context())
+
+        assert observation.ok is True
+        assert len(executor.requests) == 1
+        executed_sql = executor.requests[0].sql
+        assert "LIMIT 1000" in executed_sql
+        assert executor.ctxs[0].user_id == "analyst"
+        assert executor.ctxs[0].scope == {"tables": ["customers", "orders"]}
+        assert observation.payload is not None
+        assert observation.payload["sql"] == executed_sql
+        assert observation.payload["columns"] == ["id"]
+        assert observation.payload["rows"] == [{"id": 1}]
+        assert observation.payload["row_count"] == 1
+        assert observation.payload["truncated"] is False
+        assert observation.payload["plan"]["tables"] == ["orders"]
+
+    def test_does_not_trust_previous_validation_and_blocks_denied_sql(self) -> None:
+        store = _store(
+            tables={"orders": ("*",)},
+            catalog=frozenset({"orders", "customers"}),
+        )
+        _store_unused, _graph, validator = _validator(store)
+        executor = FakeExecutor()
+        handler = make_execute_query_handler(
+            permission_store=store, solve_validator=validator, executor=executor
+        )
+        context = _context({"orders": ["*"]})
+
+        observation = handler(ExecuteQueryArgs(sql="SELECT id FROM customers"), context)
+
+        assert observation.ok is False
+        assert observation.policy_denied is True
+        assert observation.retryable is False
+        assert executor.requests == []
+
+    def test_execution_error_is_safe_observation(self) -> None:
+        store, _graph, validator = _validator()
+        executor = FakeExecutor(
+            error=SQLExecutionError(
+                "postgresql://u:p@host/db column orders.secret", SQLFailureClass.SEMANTICS
+            )
+        )
+        handler = make_execute_query_handler(
+            permission_store=store, solve_validator=validator, executor=executor
+        )
+
+        observation = handler(ExecuteQueryArgs(sql="SELECT id FROM orders"), _context())
+
+        assert observation.ok is False
+        assert observation.error_class == "semantics"
+        assert observation.retryable is True
+        assert "postgresql" not in (observation.message or "")
+        assert "secret" not in (observation.message or "")
+
+    def test_permission_denied_from_db_is_policy_denied(self) -> None:
+        store, _graph, validator = _validator()
+        executor = FakeExecutor(
+            error=SQLExecutionError("permission denied", SQLFailureClass.PERMISSION_DENIED)
+        )
+        handler = make_execute_query_handler(
+            permission_store=store, solve_validator=validator, executor=executor
+        )
+
+        observation = handler(ExecuteQueryArgs(sql="SELECT id FROM orders"), _context())
+
+        assert observation.ok is False
+        assert observation.policy_denied is True
+        assert observation.retryable is False
+        assert observation.error_class == ERROR_ACL_DENIED
+
+    def test_truncated_result_flag_is_preserved(self) -> None:
+        from text_to_sql_agent.application.ports.sql_executor import QueryResult
+
+        store, _graph, validator = _validator()
+        executor = FakeExecutor(
+            result=QueryResult(columns=["id"], rows=[{"id": 1}], row_count=1, truncated=True)
+        )
+        handler = make_execute_query_handler(
+            permission_store=store, solve_validator=validator, executor=executor
+        )
+
+        observation = handler(ExecuteQueryArgs(sql="SELECT id FROM orders"), _context())
+
+        assert observation.ok is True
+        assert observation.payload is not None
+        assert observation.payload["truncated"] is True
+
+
+class TestFinishGate:
+    def _plan(self) -> JoinPlan:
+        return JoinPlan(tables=["orders"], edges=[], graph_version=7)
+
+    def _executed(self, *, truncated: bool = False) -> SolveArtifact:
+        plan = self._plan()
+        return (
+            SolveArtifact()
+            .with_validation("SELECT id FROM orders LIMIT 1000", plan)
+            .with_execution(
+                "SELECT id FROM orders LIMIT 1000",
+                plan,
+                row_count=10,
+                truncated=truncated,
+            )
+        )
+
+    def test_finish_requires_artifact(self) -> None:
+        handler = make_finish_handler()
+
+        observation = handler(FinishArgs(summary="итог"), _context())
+
+        assert observation.ok is False
+        assert observation.error_class == ERROR_FINISH_GATE_FAILED
+        assert observation.retryable is True
+
+    def test_finish_requires_execution_after_validation(self) -> None:
+        handler = make_finish_handler()
+        plan = self._plan()
+        artifact = SolveArtifact().with_validation("SELECT id FROM orders LIMIT 1000", plan)
+
+        observation = handler(FinishArgs(summary="итог"), _context(artifact=artifact))
+
+        assert observation.ok is False
+        assert observation.error_class == ERROR_FINISH_GATE_FAILED
+
+    def test_finish_accepts_consistent_artifact(self) -> None:
+        handler = make_finish_handler()
+
+        observation = handler(
+            FinishArgs(summary="найдено 10 строк", sql=""),
+            _context(artifact=self._executed(truncated=True)),
+        )
+
+        assert observation.ok is True
+        assert observation.payload is not None
+        final = observation.payload["final"]
+        assert final["summary"] == "найдено 10 строк"
+        assert final["sql"] == "SELECT id FROM orders LIMIT 1000"
+        assert final["row_count"] == 10
+        assert final["truncated"] is True
+        assert final["incomplete"] is True
+
+    def test_finish_rejects_foreign_sql_argument(self) -> None:
+        handler = make_finish_handler()
+
+        observation = handler(
+            FinishArgs(summary="итог", sql="SELECT total FROM orders"),
+            _context(artifact=self._executed()),
+        )
+
+        assert observation.ok is False
+        assert observation.error_class == ERROR_FINISH_GATE_FAILED
+
+    def test_artifact_rejects_stale_execution(self) -> None:
+        with pytest.raises(ValidationError):
+            SolveArtifact(
+                validated_sql="SELECT id FROM orders LIMIT 1000",
+                join_plan=self._plan(),
+                execution=SolveExecution(sql="SELECT total FROM orders LIMIT 1000", row_count=1),
+            )
+
+
+def test_build_base_tool_handlers_covers_all_six_tools() -> None:
+    handlers = build_base_tool_handlers(
+        snapshot_store=FakeSnapshotStore(make_schema_snapshot()),
+        permission_store=_store(),
+        vector_store=FakeVectorStore([order_document()]),
+        graph_store=FakeGraphStore(),
+        executor=FakeExecutor(),
+        llm=ScriptedLLM(),
+    )
+    assert tuple(name for name in BASE_SOLVE_TOOLS if name in handlers) == tuple(
+        name for name in BASE_SOLVE_TOOLS
+    )
+    assert set(handlers) == {
+        INSPECT_SCHEMA,
+        SEARCH_KNOWLEDGE,
+        FIND_JOIN_PATHS,
+        VALIDATE_SQL,
+        EXECUTE_QUERY,
+        FINISH,
+    }

@@ -15,9 +15,12 @@ application-слой (`solve_action_parser.py`, `tool_catalog.py`).
 from __future__ import annotations
 
 import json
+from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from text_to_sql_agent.domain.join_plan import JoinPlan
 
 # Краткий план действия модели (ADR-014 §4.2 п.2: «не рассуждение вслух»):
 # 500 символов — 2–3 предложения; длинный текст — не управляющий сигнал,
@@ -37,6 +40,10 @@ MAX_SOLVE_SUMMARY_CHARS = 1000
 # 20 000 символов — щедро для аналитического SELECT, но не позволяет
 # неограниченному тексту раздувать состояние/трассу.
 MAX_SOLVE_SQL_CHARS = 20_000
+# Глубина истории наблюдений ReAct в state/промпте reason (S11005): старые
+# наблюдения уже учтены в SQL/действиях; 12 — достаточно для длинного ремонта,
+# но не даёт истории расти неограниченно в чекпоинте и промпте.
+MAX_SOLVE_HISTORY = 12
 
 # Минимальный остаток бюджета для попытки ужать вложенное значение: меньше 8
 # символов — в JSON влезает только «{}»/«[]»/пара кавычек (бесполезный огрызок),
@@ -313,3 +320,108 @@ class SolveFinal(BaseModel):
         if len(value) > MAX_SOLVE_SQL_CHARS:
             raise ValueError(f"SolveFinal.sql длиннее предела {MAX_SOLVE_SQL_CHARS} символов")
         return value
+
+
+class SolveExecution(BaseModel):
+    """Факт исполнения валидированного SQL (артефакт `execute_query`, S11005).
+
+    ``sql`` — исполненный проверенный текст (после переписей валидатора);
+    ``row_count``/``truncated`` — компактные факты результата канала.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    sql: str = Field(min_length=1, max_length=MAX_SOLVE_SQL_CHARS)
+    row_count: int = Field(ge=0)
+    truncated: bool = False
+
+
+class SolveArtifact(BaseModel):
+    """Проверенный artefact solve: валидированный SQL + JoinPlan + исполнение.
+
+    Согласованность держит модель: ``execution`` допустимо только поверх
+    того же ``validated_sql``; ``validated_sql`` без код-собранного
+    ``join_plan`` не является валидированным артефактом (ADR-014 §4.3).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    validated_sql: str | None = Field(default=None, max_length=MAX_SOLVE_SQL_CHARS)
+    join_plan: JoinPlan | None = None
+    execution: SolveExecution | None = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> SolveArtifact:
+        if self.validated_sql is not None and self.join_plan is None:
+            raise ValueError("validated_sql без join_plan — артефакт не валидирован")
+        if self.execution is not None:
+            if self.validated_sql is None:
+                raise ValueError("execution без validated_sql — результат не привязан к SQL")
+            if self.execution.sql != self.validated_sql:
+                raise ValueError(
+                    "execution.sql не совпадает с validated_sql — устаревший результат"
+                )
+        return self
+
+    def with_validation(self, validated_sql: str, join_plan: JoinPlan) -> SolveArtifact:
+        """Новая валидация: исполнение прошлого SQL больше не актуально."""
+        return SolveArtifact(validated_sql=validated_sql, join_plan=join_plan, execution=None)
+
+    def with_execution(
+        self, validated_sql: str, join_plan: JoinPlan, *, row_count: int, truncated: bool
+    ) -> SolveArtifact:
+        """Успешное исполнение проверенного SQL (перепроверка — в execute_query)."""
+        return SolveArtifact(
+            validated_sql=validated_sql,
+            join_plan=join_plan,
+            execution=SolveExecution(sql=validated_sql, row_count=row_count, truncated=truncated),
+        )
+
+
+class SolveStatus(StrEnum):
+    """Кодовый исход ReAct-эпизода solve (переход макро-FSM решает код)."""
+
+    FINISH = "finish"
+    DEGRADE = "degrade"
+    BUDGET_STOP = "budget_stop"
+
+
+class SolveCounters(BaseModel):
+    """Сериализуемый снимок счётчиков ReAct в state (S11005; ruling R2 canon-check).
+
+    Восстанавливается в `ReactBudget` на каждом узле; сырые счётчики, не
+    `snapshot()`: `elapsed_s` нужен для restore дедлайна (started_at).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    steps: int = Field(default=0, ge=0)
+    llm_calls: int = Field(default=0, ge=0)
+    tool_calls: int = Field(default=0, ge=0)
+    m1_failures: int = Field(default=0, ge=0)
+    elapsed_s: float = Field(default=0.0, ge=0.0)
+
+
+class SolveState(BaseModel):
+    """Состояние ReAct-эпизода solve (вложенное поле `AgentState.solve`).
+
+    Владелец — узлы reason/act; наружу решает код по `status`/`final`.
+    История наблюдений обрезается по числу записей (само наблюдение ограничено
+    `ToolObservation`). `pending_action` — разобранное действие для узла act.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    history: list[ToolObservation] = Field(default_factory=list)
+    pending_action: SolveAction | None = None
+    counters: SolveCounters = Field(default_factory=SolveCounters)
+    artifact: SolveArtifact | None = None
+    final: SolveFinal | None = None
+    status: SolveStatus | None = None
+
+    def with_history_item(self, observation: ToolObservation) -> SolveState:
+        """Добавить наблюдение, сохранив последние MAX_SOLVE_HISTORY записей."""
+        history = [*self.history, observation]
+        if len(history) > MAX_SOLVE_HISTORY:
+            history = history[-MAX_SOLVE_HISTORY:]
+        return self.model_copy(update={"history": history})

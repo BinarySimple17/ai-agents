@@ -81,6 +81,48 @@ class ReactBudget:
             raise ValueError("ReactBudget.deadline_s обязан быть > 0")
         self.started_at = self.clock()
 
+    @classmethod
+    def restore(
+        cls,
+        counters: dict[str, Any] | None,
+        *,
+        max_llm_calls: int,
+        deadline_s: float,
+        budget_guard: BudgetGuard | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> ReactBudget:
+        """Восстановить счётчики из сериализуемого снимка state (S11005, ruling R2).
+
+        Снимок — сырые счётчики (`steps`/`llm_calls`/`tool_calls`/`m1_failures`/
+        `elapsed_s`), не `snapshot()`: `elapsed_s` перевзводит `started_at` от
+        текущего monotonic-часа (дедлайн — кап обработки, прецедент ruling R6 S08).
+        `budget_guard` и `clock` приходят из composition, не из state.
+        """
+        counters = counters or {}
+        budget = cls(
+            max_llm_calls=max_llm_calls,
+            deadline_s=deadline_s,
+            budget_guard=budget_guard,
+            clock=clock,
+        )
+        elapsed = max(0.0, float(counters.get("elapsed_s", 0.0)))
+        budget.started_at = budget.clock() - elapsed
+        budget.steps = max(0, int(counters.get("steps", 0)))
+        budget.llm_calls = max(0, int(counters.get("llm_calls", 0)))
+        budget.tool_calls = max(0, int(counters.get("tool_calls", 0)))
+        budget.m1_failures = max(0, int(counters.get("m1_failures", 0)))
+        return budget
+
+    def counters(self) -> dict[str, Any]:
+        """Сырые счётчики для state (восстанавливаются `restore`, S11005)."""
+        return {
+            "steps": self.steps,
+            "llm_calls": self.llm_calls,
+            "tool_calls": self.tool_calls,
+            "m1_failures": self.m1_failures,
+            "elapsed_s": self.elapsed_s(),
+        }
+
     @property
     def max_steps(self) -> int:
         """Потолок итераций ReAct = потолок LLM-вызовов `reason` (1 итерация = 1 вызов)."""

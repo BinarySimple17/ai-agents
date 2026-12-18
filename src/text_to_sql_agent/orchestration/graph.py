@@ -12,38 +12,30 @@ generate_step_sql → validate_sql → …; рёбра merge_results → generat
 steps_pending/probe_lost_join (S14/S17).
 """
 
-import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from langgraph.errors import GraphInterrupt
 from langgraph.graph import END, START, StateGraph
 
 from text_to_sql_agent.application.ports.tracer import (
-    EVENT_GRAPH_NODE,
-    EVENT_GRAPH_NODE_EXIT,
-    EXIT_KIND_ERROR,
-    EXIT_KIND_OK,
-    EXIT_KIND_PAUSED,
-    PAYLOAD_EXIT_KIND,
-    PAYLOAD_LATENCY_MS,
-    PAYLOAD_NODE,
-    PAYLOAD_RETRY_COUNT,
     Tracer,
 )
 from text_to_sql_agent.application.services.stub_nodes import STUB_NODES
 from text_to_sql_agent.domain.entities import (
     TERMINAL_OUTCOMES,
     AgentState,
-    TerminalOutcome,
-    Trace,
+)
+from text_to_sql_agent.orchestration.lifecycle import (
+    content_binder as _content_binder,
+)
+from text_to_sql_agent.orchestration.lifecycle import (
+    make_terminal,
 )
 from text_to_sql_agent.orchestration.routing import (
     CONDITIONAL_ROUTES,
     FLAG_RETRY_MARKER,
     FLAG_RETRY_TARGET,
     LLM_NODES,
-    TRANSITION_FLAGS,
     FSMGuardCaps,
     make_guarded_route,
 )
@@ -80,116 +72,6 @@ def make_retry_gate(target: str) -> Callable[[State], dict[str, Any]]:
         return {"retry_count": count + 1, "route_flags": flags}
 
     return gate
-
-
-# Терминальные payload-дополнения (R3 ARCH-GATE S15): budget_stop — гвард капов
-# перехватывает НА РЕБРЕ, узел не выполняется — частичные данные (compact/rows)
-# в state нельзя выдавать за полное: incomplete ставит сам терминал (декларативная
-# карта, протокольный клей orchestration; exception-fallback answer_question
-# ставит тот же флаг на втором пути budget_stop)
-TERMINAL_PAYLOADS: dict[TerminalOutcome, dict[str, Any]] = {
-    "budget_stop": {"incomplete": True},
-}
-
-
-def make_terminal(outcome: TerminalOutcome) -> Callable[[State], dict[str, Any]]:
-    """Терминальный маркер: различимый payload исхода, затем END (state-agent v1.5).
-
-    Все исходы — валидные done-состояния протокола, не исключения (ADR-002 §4).
-    """
-
-    def terminal(state: State) -> dict[str, Any]:
-        payload: dict[str, Any] = {"outcome": outcome}
-        payload.update(TERMINAL_PAYLOADS.get(outcome, {}))
-        return payload
-
-    return terminal
-
-
-def _trace(tracer: Tracer | None, event: str, payload: dict[str, Any]) -> None:
-    """Запись события узла — best-effort: трейсер не влияет на исход прогона.
-
-    Вызывается и в `finally` выхода узла: исключение записи не должно
-    подменять/маскировать исключение самого узла (Ловушка 4 S58).
-    """
-    if tracer is None:
-        return
-    try:
-        tracer.record(Trace(event=event, payload=payload))
-    except Exception:  # noqa: BLE001 — трейс best-effort, прогон не рвётся
-        return
-
-
-def _content_binder(
-    name: str, node_fn: Callable[[State], dict[str, Any]], tracer: Tracer | None
-) -> Callable[[State], dict[str, Any]]:
-    """Обёртка содержательного узла: трейс-спан + запись порядка обхода.
-
-    Вход — `graph.node` (без новых полей: семантику держат OTel-спаны и
-    status-кадр), выход — отдельный факт `graph.node.exit` (ruling Q2 S58) с
-    таймингом, `retry_count` гейта и `exit_kind`: `paused` у GraphInterrupt
-    (clarify — пауза, не завершение), `error` у исключения, иначе `ok`.
-
-    visited_nodes пишут только содержательные узлы (гейты/терминалы — glue, их
-    ход виден через outcome/трейс) — печать порядка в CLI берётся отсюда (R3).
-    На ре-входе (цикл ретрая/шаговый цикл) одноразовые флаги перехода
-    (TRANSITION_FLAGS — «шаг готов», «есть ещё шаги», исходы key-set) прошлой
-    итерации гасятся: одноразовый переход не может сработать дважды, иначе
-    каркас зацикливается на стейл-флагах; учёт шагов ведёт код шагов (S14/S17).
-    Решенческие флаги (вердикт узла) не гасятся — узел перерешает их сам.
-    Гашение ДОЛЖНО дойти до state: узел, вернувший частичное обновление без
-    route_flags (S05+ реализации с частичными апдейтами), всё равно получает
-    очищенную карту (ревью S04 I3 — инвариант не на побочном свойстве заглушек).
-    """
-
-    def binder(state: State) -> dict[str, Any]:
-        started = time.perf_counter()
-        exit_kind = EXIT_KIND_OK
-        _trace(tracer, EVENT_GRAPH_NODE, {PAYLOAD_NODE: name})
-        try:
-            prepared = state
-            if name in (state.get("visited_nodes") or []):
-                flags = state.get("route_flags") or {}
-                prepared = {
-                    **state,
-                    "route_flags": {k: v for k, v in flags.items() if k not in TRANSITION_FLAGS},
-                }
-            updates = dict(node_fn(prepared))
-            # Узел не трогал route_flags — очищенная карта уходит в state как есть
-            # (для частичных апдейт S05+); вернул свои — его решение главнее
-            updates.setdefault("route_flags", dict(prepared.get("route_flags") or {}))
-            updates["visited_nodes"] = [*(state.get("visited_nodes") or []), name]
-            return updates
-        except GraphInterrupt:
-            exit_kind = EXIT_KIND_PAUSED
-            raise
-        except Exception:
-            exit_kind = EXIT_KIND_ERROR
-            raise
-        finally:
-            # retry_count валиден только для активной цели ретрая (routing.
-            # attempts_used) И её текущего визита (BL-083.2): после успешного
-            # цикла счётчик остаётся в state и прилип бы к последующим узлам
-            # как «повтор N»; маркер гейта отличает новый шаг/цикл того же узла.
-            flags = state.get("route_flags") or {}
-            retry_count = (
-                (state.get("retry_count") or 0)
-                if flags.get(FLAG_RETRY_TARGET) == name
-                and flags.get(FLAG_RETRY_MARKER) == len(state.get("visited_nodes") or [])
-                else 0
-            )
-            _trace(
-                tracer,
-                EVENT_GRAPH_NODE_EXIT,
-                {
-                    PAYLOAD_NODE: name,
-                    PAYLOAD_LATENCY_MS: round((time.perf_counter() - started) * 1000),
-                    PAYLOAD_RETRY_COUNT: retry_count,
-                    PAYLOAD_EXIT_KIND: exit_kind,
-                },
-            )
-
-    return binder
 
 
 def build_fsm_app(
