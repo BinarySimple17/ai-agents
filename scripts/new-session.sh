@@ -10,7 +10,7 @@
 #   make new-session S=S12 TITLE="check_cost: EXPLAIN-порог" F=feat-012 [ROLE=продолжает] [FLAGS=--dry-run]
 #   bash scripts/new-session.sh S=S12 TITLE="..." F=feat-012 ROLE=закрывает --dry-run
 #
-#   S      — ID сессии (обяз.; файл solution/sessions/<S>_session.md); новые — S99NNN (D-048; исторический диапазон V4-трека)
+#   S      — ID сессии (обяз.; файл solution/sessions/<S>_session.md); целевая линия — S11NNN (D-058, с S11001); исторический диапазон V4/V5 — S99NNN (D-048)
 #   TITLE  — краткое название (обяз.; шапка файла + колонка «Этап» реестра)
 #   F      — фича/фичи сессии через запятую (опц.; имена — из feature_list.json)
 #   ROLE   — закрывает (дефолт) | продолжает — роль сессии по фиче
