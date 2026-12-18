@@ -48,10 +48,12 @@ from text_to_sql_agent.application.services.interpret_result_service import (
     InterpretService,
 )
 from text_to_sql_agent.application.services.react_solve_nodes import (
+    BUDGET_STOP_CAUSE,
     BUDGET_STOP_TEXT,
     DEGRADE_CAUSE_RIGHTS,
     DEGRADE_TEXT_RIGHTS,
     DEGRADE_TEXT_TECHNICAL,
+    INTERPRET_FALLBACK_TEXT_TEMPLATE,
     INTERPRET_WITHOUT_FINISH_CLASS,
     make_interpret_node,
 )
@@ -1209,6 +1211,52 @@ class TestTargetInterpret:
         assert updates["final_answer"] is None
         assert route_target_interpret({**state, **updates}) == "terminal_fail"
 
+    def test_interpret_sanitizes_control_and_format_chars(self) -> None:
+        node = make_interpret_node()
+        final = SolveFinal(
+            summary="\x1b[31mНайдено\x1b[0m\u202e \x00 два заказа.",
+            sql=_TARGET_SQL,
+            row_count=2,
+        )
+        state = {
+            "solve": SolveState(final=final, artifact=_target_artifact(row_count=2)),
+            "budget_used": {"rub": 0.1},
+        }
+        updates = node(state)
+        answer = updates["final_answer"]
+        assert answer is not None
+        assert answer["text"] == "Найдено два заказа."
+        for forbidden in ("\x1b", "\u202e", "\x00"):
+            assert forbidden not in answer["text"]
+        assert route_target_interpret({**state, **updates}) == "terminal_done"
+
+    def test_interpret_internal_marker_summary_falls_back_to_safe_text(self) -> None:
+        node = make_interpret_node()
+        final = SolveFinal(
+            summary="Через execute_query получено 2 строки.", sql=_TARGET_SQL, row_count=2
+        )
+        state = {
+            "solve": SolveState(final=final, artifact=_target_artifact(row_count=2)),
+            "budget_used": {"rub": 0.1},
+        }
+        updates = node(state)
+        answer = updates["final_answer"]
+        assert answer is not None
+        assert answer["text"] == INTERPRET_FALLBACK_TEXT_TEMPLATE.format(row_count=2)
+        assert "execute_query" not in answer["text"]
+        assert route_target_interpret({**state, **updates}) == "terminal_done"
+
+    def test_interpret_rejects_mismatched_execution_facts(self) -> None:
+        node = make_interpret_node()
+        final = SolveFinal(summary="итог", sql=_TARGET_SQL, row_count=5)
+        state = {
+            "solve": SolveState(final=final, artifact=_target_artifact(row_count=1)),
+            "budget_used": {"rub": 0.0},
+        }
+        updates = node(state)
+        assert updates["final_answer"] is None
+        assert route_target_interpret({**state, **updates}) == "terminal_fail"
+
     def test_interpret_builds_payload_from_finish_and_cost(self) -> None:
         node = make_interpret_node()
         final = SolveFinal(summary="  Найдено   два заказа.\n", sql=_TARGET_SQL, row_count=2)
@@ -1280,5 +1328,5 @@ class TestTargetTerminals:
         answer = result["final_answer"]
         assert answer["text"] == BUDGET_STOP_TEXT
         assert answer["incomplete"] is True
-        assert answer["cause"] == "budget"
+        assert answer["cause"] == BUDGET_STOP_CAUSE
         assert answer["sql"] is None

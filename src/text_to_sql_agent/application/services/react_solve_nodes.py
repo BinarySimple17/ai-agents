@@ -15,7 +15,9 @@ call и решает кодовую ветку (act / M1-повтор / degrade 
 from __future__ import annotations
 
 import json
+import re
 import time
+import unicodedata
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -72,7 +74,10 @@ from text_to_sql_agent.application.services.solve_action_parser import (
 )
 from text_to_sql_agent.application.services.tool_catalog import (
     EXECUTE_QUERY,
+    FIND_JOIN_PATHS,
     FINISH,
+    INSPECT_SCHEMA,
+    SEARCH_KNOWLEDGE,
     VALIDATE_SQL,
     ToolCatalog,
 )
@@ -131,6 +136,30 @@ DEGRADE_TEXT_TECHNICAL = "Не удалось подготовить корре�
 BUDGET_STOP_TEXT = "Не удалось завершить анализ в пределах бюджета запроса."
 INTERPRET_WITHOUT_FINISH_CLASS = "interpret_without_finish"
 INTERPRET_WITHOUT_FINISH_MESSAGE = "интерпретация запрошена без валидного finish-артефакта"
+BUDGET_STOP_CAUSE = "budget"
+# Безопасный детерминированный текст, если summary модели пуст/содержит
+# служебные маркеры: результат и число строк — из компакта, без имён инструментов.
+INTERPRET_FALLBACK_TEXT_TEMPLATE = "Результат запроса получен: строк — {row_count}."
+# Внутренние маркеры/имена инструментов не должны попадать в пользовательский
+# ответ из свободного текста модели (finish.summary — недоверенный вывод LLM).
+_INTERNAL_SUMMARY_MARKERS: tuple[str, ...] = (
+    INSPECT_SCHEMA,
+    SEARCH_KNOWLEDGE,
+    FIND_JOIN_PATHS,
+    VALIDATE_SQL,
+    EXECUTE_QUERY,
+    FINISH,
+    "solve.step",
+    "solve.tool",
+    "trace_id",
+    "policy_denied",
+    "permission_denied",
+    "SolveFinal",
+    "SolveArtifact",
+    "finish_gate_failed",
+)
+_CONTROL_CATEGORIES = frozenset({"Cc", "Cf"})
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
 def _coerce_solve(state: State) -> SolveState:
@@ -187,6 +216,20 @@ def _emit_step(
         tracer.record(Trace(event=EVENT_SOLVE_STEP, payload=payload))
     except Exception:  # noqa: BLE001 — трасса best-effort, не ломает прогон
         return
+
+
+def _sanitize_summary(text: str) -> str:
+    """Очистка бизнес-текста модели: ANSI/управляющие/форматирующие символы сняты."""
+    without_ansi = _ANSI_ESCAPE_RE.sub("", text)
+    visible = "".join(
+        ch for ch in without_ansi if unicodedata.category(ch) not in _CONTROL_CATEGORIES
+    )
+    return " ".join(visible.split())
+
+
+def _contains_internal_marker(text: str) -> bool:
+    lowered = text.lower()
+    return any(marker.lower() in lowered for marker in _INTERNAL_SUMMARY_MARKERS)
 
 
 def _assumptions_payload(state: State) -> list[dict[str, Any]]:
@@ -252,7 +295,7 @@ def _stored(
     elif updated.status is SolveStatus.BUDGET_STOP:
         result["final_answer"] = _terminal_answer(
             text=BUDGET_STOP_TEXT,
-            cause="budget",
+            cause=BUDGET_STOP_CAUSE,
             cost_rub=cost,
             assumptions=assumptions,
             incomplete=True,
@@ -686,6 +729,9 @@ def make_interpret_node() -> Callable[[State], dict[str, Any]]:
             and artifact.execution is not None
             and artifact.execution.sql == artifact.validated_sql
             and final.sql == artifact.execution.sql
+            and final.row_count == artifact.execution.row_count
+            and final.truncated == artifact.execution.truncated
+            and final.incomplete == artifact.execution.truncated
         )
         if not valid_finish:
             return {
@@ -696,7 +742,12 @@ def make_interpret_node() -> Callable[[State], dict[str, Any]]:
                 },
             }
         assert final is not None
-        text = " ".join(final.summary.split())
+        cleaned = _sanitize_summary(final.summary)
+        text = (
+            cleaned
+            if cleaned and not _contains_internal_marker(cleaned)
+            else INTERPRET_FALLBACK_TEXT_TEMPLATE.format(row_count=final.row_count or 0)
+        )
         cost_rub = float((state.get("budget_used") or {}).get("rub", 0.0))
         final_answer = {
             "text": text,

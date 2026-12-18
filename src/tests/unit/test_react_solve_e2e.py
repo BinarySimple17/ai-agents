@@ -28,6 +28,7 @@ from tests.unit.react_fakes import (
     tool_response,
 )
 from text_to_sql_agent.application.ports.tracer import EVENT_SOLVE_STEP, EVENT_SOLVE_TOOL
+from text_to_sql_agent.application.services.react_solve_nodes import BUDGET_STOP_CAUSE
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.config.settings import Settings
 
@@ -76,6 +77,7 @@ def _settings(tmp_path: Path, *, max_llm_calls: int = 10, deadline_s: float = 90
         agent_planner_password=SecretStr("agent_planner"),
         agent_trace_password=SecretStr("agent_trace"),
         registry_writer_password=SecretStr("registry_writer"),
+        agent_dev_tokens=SecretStr("tester:dev-test-token"),
         trace_jsonl_path=tmp_path / "trace.jsonl",
         trace_db_enabled=False,
         fsm_max_llm_calls=max_llm_calls,
@@ -112,6 +114,7 @@ def _build(
     max_llm_calls: int = 10,
     deadline_s: float = 90.0,
     guard: _Guard | None = None,
+    sse_sink: Any | None = None,
 ):
     llm = ScriptedLLM(responses)
     sink = RecordingTracer()
@@ -127,6 +130,7 @@ def _build(
         catalog_revision=_Revision(),
         budget_guard=guard or _Guard(),
         tracer_sinks=[sink],
+        tracer_sink=sse_sink,
     )
     return container, llm, sink
 
@@ -282,7 +286,7 @@ def test_e2e_cap_iterations_yields_budget_stop_not_fail(tmp_path: Path) -> None:
     assert answer is not None
     assert answer["incomplete"] is True
     assert answer["sql"] is None
-    assert answer["cause"] == "budget"
+    assert answer["cause"] == BUDGET_STOP_CAUSE
 
 
 def test_e2e_m1_exhaustion_degrades_with_safe_template(tmp_path: Path) -> None:
@@ -312,3 +316,44 @@ def test_e2e_resume_without_interrupt_is_valid_clarification_terminal(tmp_path: 
     assert result.outcome == "clarification"
     assert result.state["error"]["class"] == "clarify_session_expired"
     assert llm.calls == []
+
+
+def test_target_runtime_through_http_api_done(tmp_path: Path) -> None:
+    # Minor ревью S11006: внешний контракт /ask (SSE result) на целевом runtime
+    # без инфры: scripted-LLM → done, result-кадр с ответом и маршрутом solve.
+    from fastapi.testclient import TestClient
+
+    from apps.agent_api import create_app
+    from text_to_sql_agent.composition.runtime import AppRuntime
+    from text_to_sql_agent.infrastructure.observability.sse_sink_tracer import SseSinkTracer
+
+    sse_sink = SseSinkTracer()
+    container, _llm, _sink = _build(
+        tmp_path,
+        [
+            tool_response("validate_sql", {"sql": "SELECT id FROM orders"}),
+            tool_response("execute_query", {"sql": "SELECT id FROM orders"}),
+            tool_response("finish", {"summary": "Заказы найдены."}),
+        ],
+        sse_sink=sse_sink,
+    )
+    runtime = AppRuntime.from_parts(container.settings, container, event_sink=sse_sink)
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post(
+            "/ask",
+            json={"question": "Сколько заказов?"},
+            headers={"Authorization": "Bearer dev-test-token"},
+        )
+    assert response.status_code == 200
+    frames: list[dict[str, Any]] = []
+    for block in response.text.strip().split("\n\n"):
+        data_lines = [line[6:] for line in block.splitlines() if line.startswith("data: ")]
+        if data_lines:
+            frames.append(json.loads("\n".join(data_lines)))
+    result = frames[-1]
+    assert result["type"] == "result"
+    assert result["outcome"] == "done"
+    assert result["answer"]["text"] == "Заказы найдены."
+    assert "SELECT id FROM orders LIMIT 1000" == result["answer"]["sql"]
+    assert set(result["route"]) & _LEGACY_NODES == set()
+    assert "reason" in result["route"] and "act" in result["route"]
