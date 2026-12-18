@@ -20,6 +20,7 @@ import json
 import os
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import psycopg
 import pytest
@@ -56,6 +57,12 @@ _SQL = "SELECT count(*) FROM orders o INNER JOIN order_items i ON o.order_id = i
 _CLARIFY_QUESTION = "Заказы за какой период?"
 _CLARIFY_ANSWER = "за 2026 календарный год"
 _DEMO_TOKENS = "u_analyst:dev-analyst-token"
+
+
+@pytest.fixture(autouse=True)
+def _schema_snapshot(schema_snapshot_seeded) -> None:
+    """S11003: свежесть снимка и columns_catalog — session-scoped ingest."""
+    return None
 
 
 def _dsn(env_var: str) -> str:
@@ -158,6 +165,7 @@ def _settings(tmp_path: Path, *, trace_dsn: str | None = None) -> Settings:
         model_strong_price_out=0,
         embedding_model="embed-1",
         postgres_dsn=SecretStr(_dsn("POSTGRES_DSN")),
+        business_postgres_dsn=SecretStr(_dsn("BUSINESS_POSTGRES_DSN")),
         agent_ro_dsn=SecretStr(_dsn("AGENT_RO_DSN")),
         agent_trace_dsn=SecretStr(trace_dsn or _dsn("AGENT_TRACE_DSN")),
         valkey_url=os.getenv("VALKEY_URL", "redis://127.0.0.1:6379/0"),
@@ -222,7 +230,7 @@ def _fetch_trace(trace_id: str) -> list[tuple]:
 
 class TestTerminalRun:
     def test_one_row_status_and_node_timings(
-        self, tmp_path, postgres_available, valkey_available, cleanup_trace
+        self, tmp_path, postgres_available, business_available, valkey_available, cleanup_trace
     ) -> None:
         ck = _container(tmp_path)
         try:
@@ -281,16 +289,15 @@ class TestAppendOnly:
                     conn.execute(denied_sql)
                 conn.rollback()
 
-    def test_agent_ro_cannot_insert_trace(self, postgres_available) -> None:
+    def test_agent_ro_cannot_write_on_business_plane(self, business_available) -> None:
+        # S11002 split: query_trace живёт в control-БД; agent_ro (business)
+        # control-таблиц не видит, а запись в business-БД запрещена read-only.
         with psycopg.connect(_dsn("AGENT_RO_DSN")) as conn:
+            assert conn.execute("SELECT to_regclass('public.query_trace')").fetchone()[0] is None
             with pytest.raises(
                 (psycopg.errors.ReadOnlySqlTransaction, psycopg.errors.InsufficientPrivilege)
             ):
-                conn.execute(
-                    "INSERT INTO query_trace (trace_id, user_id, question, status) "
-                    "VALUES (%s, 'u', 'q', 'ok')",
-                    (uuid.uuid4(),),
-                )
+                conn.execute("INSERT INTO customers (name, country) VALUES ('x', 'RU')")
             conn.rollback()
 
 
@@ -337,7 +344,7 @@ class TestAuditRun:
 
 class TestClarifyResume:
     def test_pause_writes_no_row_resume_writes_one(
-        self, tmp_path, postgres_available, valkey_available, cleanup_trace
+        self, tmp_path, postgres_available, business_available, valkey_available, cleanup_trace
     ) -> None:
         ck = _container(tmp_path, clarify_outcome=ClarifyOutcome.CLARIFY)
         thread_id = uuid.uuid4().hex
@@ -367,10 +374,21 @@ class TestClarifyResume:
 
 class TestFailOpen:
     def test_unreachable_trace_db_does_not_break_run(
-        self, tmp_path, postgres_available, valkey_available
+        self, tmp_path, postgres_available, business_available, valkey_available
     ) -> None:
-        # Порт закрыт: соединение отбивается сразу, прогон идёт своим контуром
-        bad_dsn = "postgresql://agent_trace:agent_trace@127.0.0.1:59999/agent"
+        # Неверный пароль на том же control-endpoint: split-валидатор требует
+        # единства control-каналов, поэтому «недоступность» моделируем отказом
+        # аутентификации, не подменой host:port.
+        parts = urlsplit(_dsn("AGENT_TRACE_DSN"))
+        bad_dsn = urlunsplit(
+            (
+                parts.scheme,
+                f"{parts.username}:wrong-password-failopen@{parts.hostname}:{parts.port}",
+                parts.path,
+                parts.query,
+                parts.fragment,
+            )
+        )
         ck = _container(tmp_path, trace_dsn=bad_dsn)
         try:
             user_id = ck.auth_provider.verify("dev-analyst-token")

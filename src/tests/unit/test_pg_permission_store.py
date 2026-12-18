@@ -18,6 +18,7 @@ from text_to_sql_agent.infrastructure.persistence.pg_permission_store import (
     _merge_columns,
     _metadata_from_rows,
     _normalize_columns,
+    _snapshot_columns,
 )
 
 
@@ -117,6 +118,32 @@ class TestMetadataFromRows:
         assert list(metadata) == ["orders"]
         assert metadata["orders"].display_name is None
         assert metadata["orders"].aliases == ()
+
+
+class TestSnapshotColumns:
+    def test_filters_and_normalizes_requested_tables(self) -> None:
+        raw = (
+            '{"tables":['
+            '{"table":"Orders","columns":[{"name":" Order_ID "},{"name":"total"}]},'
+            '{"table":"customers","columns":[{"name":"customer_id"}]}]}'
+        )
+        assert _snapshot_columns(raw, {"orders"}) == {"orders": frozenset({"order_id", "total"})}
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "not-json",
+            "[]",
+            "{}",
+            '{"tables":"orders"}',
+            '{"tables":[{"table":"orders","columns":"id"}]}',
+            '{"tables":[{"table":"","columns":[]}]}',
+            '{"tables":[{"table":"orders","columns":[{"name":1}]}]}',
+        ],
+    )
+    def test_corrupted_snapshot_refused(self, raw: str) -> None:
+        with pytest.raises(RightsUnavailableError, match="make refresh-schema"):
+            _snapshot_columns(raw, {"orders"})
 
 
 class _FakeMetadataResult:

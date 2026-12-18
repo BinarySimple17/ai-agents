@@ -133,6 +133,7 @@ def _settings(tmp_path: Path, *, ttl_s: int = 600, rate_limit_user: int = 10) ->
         model_strong_price_out=0,
         embedding_model="embed-1",
         postgres_dsn=SecretStr(_dsn("POSTGRES_DSN")),
+        business_postgres_dsn=SecretStr(_dsn("BUSINESS_POSTGRES_DSN")),
         agent_ro_dsn=SecretStr(_dsn("AGENT_RO_DSN")),
         agent_trace_dsn=SecretStr(_dsn("AGENT_TRACE_DSN")),
         valkey_url=os.getenv("VALKEY_URL", "redis://127.0.0.1:6379/0"),
@@ -153,7 +154,7 @@ def _settings(tmp_path: Path, *, ttl_s: int = 600, rate_limit_user: int = 10) ->
 
 
 @pytest.fixture()
-def api(tmp_path, postgres_available, valkey_available):
+def api(tmp_path, postgres_available, business_available, valkey_available, schema_snapshot_seeded):
     service = _ScriptedClarify()
     sink = SseSinkTracer()
     settings = _settings(tmp_path)
@@ -171,7 +172,7 @@ def api(tmp_path, postgres_available, valkey_available):
 
 
 @pytest.fixture()
-def api_guard(tmp_path, postgres_available, valkey_available):
+def api_guard(tmp_path, postgres_available, valkey_available, schema_snapshot_seeded):
     """Runtime с rate_limit_user=1: burst из одного токена — тест 429 без сна."""
     service = _ScriptedClarify()
     sink = SseSinkTracer()
@@ -258,7 +259,7 @@ def test_ask_without_token_is_401_without_llm(api) -> None:
 
 
 def test_expired_ttl_resume_yields_clarification(
-    tmp_path, postgres_available, valkey_available
+    tmp_path, postgres_available, valkey_available, schema_snapshot_seeded
 ) -> None:
     sink = SseSinkTracer()
     settings = _settings(tmp_path / "ttl", ttl_s=1)

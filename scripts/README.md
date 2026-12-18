@@ -49,6 +49,8 @@ make new-session S=S12 TITLE="..." F=feat-012   # механика планир�
 make close-session S=S12 MSG=msg.txt            # механика закрытия: pre-flight → статус ✅ → реестр → archive → clean-state → commit (S28)
 make check                                # полная верификация (вызывает ./init.sh)
 make lint-imports                         # контракты импортов слоёв, import-linter (тоже внутри ./init.sh между ruff и pytest — S30)
+make ingest-schema                        # снимок business-схемы в control; печатает подсказку make refresh-schema (S11014)
+make refresh-schema                       # штатная цепочка: ingest-schema → index-knowledge → sync-graph (S11014, BL-102)
 make vcr                                  # VCR = passing / активированные (цель 1.0)
 make hw06-demo                            # тестовый прогон HW-06 с нуля: инфра + сид + mini-eval + сценарий
 ```

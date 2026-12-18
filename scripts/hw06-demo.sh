@@ -115,14 +115,15 @@ step "[4/9] Инфраструктура: PostgreSQL (pgvector) + Neo4j + Valkey
 docker compose up -d --wait
 
 step "[5/9] Миграции и сид данных, прав и пользователей"
-uv run --env-file .env alembic upgrade head
+bash scripts/migrate.sh
 SEED_CHECK="$(
-    docker compose exec -T postgres sh -c \
+    docker compose exec -T business-postgres sh -c \
         'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -c "SELECT (SELECT count(*) FROM orders), (SELECT count(*) FROM customers), (SELECT count(*) FROM products), (SELECT count(*) FROM employees);"'
 )"
 echo "Сид проверен (orders|customers|products|employees): ${SEED_CHECK}"
 
-step "[6/9] Граф связей (Neo4j) и индекс знаний (pgvector)"
+step "[6/9] Снимок схемы (control), граф связей (Neo4j) и индекс знаний (pgvector)"
+uv run --env-file .env python -m apps.ingest_schema
 uv run --env-file .env python -m apps.sync_graph
 uv run --env-file .env python -m apps.index_knowledge
 

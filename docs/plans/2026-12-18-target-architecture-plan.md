@@ -52,6 +52,8 @@ milestone/mvp (baseline) ─┘          ↑
 
 **Что явно вне батча:** `single`-топология, полный `SourceCatalog` (история снимков, reconciliation-классы, suppressions, FK-кандидаты, event-matrix), edge CI gate/активация рёбер, connection registry/мультиисточники, onboarding/capability-пробы, дополнительные сервисные роли.
 
+**Факт S11014 (follow-up батча 1):** комментарии business-схемы (`biz_0002_comments` — `COMMENT ON TABLE/COLUMN`) входят в `columns`/`ddl`/`revision_hash` и DDL-знания; штатная операторская цепочка — `make refresh-schema` (`ingest-schema` → `index-knowledge` → `sync-graph`), `make ingest-schema` обновляет только снимок; freshness сверяет только снимок (остаточный риск). BL-101/102 закрыты.
+
 ## Батч 2 — Каркас FSM + ReAct (S11004–S11006)
 
 **Цель:** один сквозной путь `resolve_access → clarify? → solve → interpret` с настоящей ReAct-петлёй и базовыми инструментами; старый pipeline не является маршрутом.

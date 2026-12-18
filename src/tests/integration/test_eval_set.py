@@ -47,7 +47,7 @@ def dataset():
 
 
 @pytest.fixture(scope="module")
-def executor() -> PostgresExecutor:
+def executor(business_available) -> PostgresExecutor:
     return PostgresExecutor(_dsn("AGENT_RO_DSN"))
 
 

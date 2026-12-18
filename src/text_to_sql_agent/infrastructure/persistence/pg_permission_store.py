@@ -11,6 +11,9 @@ ruling R3), адаптер всегда отдаёт свежий снапшот
 CSV) — `RightsUnavailableError` (отказ), не тихое сужение прав.
 """
 
+import json
+from typing import Any
+
 import psycopg
 
 from text_to_sql_agent.application.ports.permission_store import (
@@ -18,6 +21,11 @@ from text_to_sql_agent.application.ports.permission_store import (
     RightsUnavailableError,
     TableMetadata,
     UserRights,
+)
+from text_to_sql_agent.application.ports.schema_snapshot import (
+    BUSINESS_SOURCE_KEY,
+    DEFAULT_SCHEMA_NAME,
+    SCHEMA_REFRESH_COMMAND,
 )
 from text_to_sql_agent.domain.text_matching import normalize_matching_text
 
@@ -36,14 +44,12 @@ _PERMISSIONS_SQL = (
 # SoT существования (BL-009): «что вообще есть в мире агента» — различение
 # «не существует» (hallucination) от «вне прав» (denied) в валидаторе S11
 _CATALOG_SQL = "SELECT table_name FROM agent_data_sources"
-# Фактические колонки (S33 R2 — разворот '*' из прав): information_schema
-# фильтруется по привилегиям роли — таблица без GRANT SELECT планировщику
-# колонок не отдаст (отсутствие записи в результате — сигнал GRANT-дрейфа,
-# ruling R1 S33: дефект стыка, не «пустая таблица»)
+# Фактические колонки (S33 R2 — разворот '*' из прав): S11003 — чтение снимка
+# business-схемы из control-БД (information_schema control бизнес-таблиц не видит;
+# SELECT-грант agent_planner — control-миграция ctrl_0002). Таблица отсутствует
+# в снимке → отсутствует в результате (сигнал GRANT-дрейфа, ruling R1 S33).
 _COLUMNS_SQL = (
-    "SELECT table_name, column_name FROM information_schema.columns "
-    "WHERE table_schema = 'public' AND table_name = ANY(%s) "
-    "ORDER BY table_name, ordinal_position"
+    "SELECT columns FROM agent_schema_snapshot WHERE source_key = %s AND schema_name = %s"
 )
 # Метаданные сущностей каталога (S99042): те же таблицы/грант, что и каталог
 _METADATA_SQL = (
@@ -95,6 +101,55 @@ def _read_versions(conn: psycopg.Connection) -> dict[str, int]:
         if name in versions:
             versions[name] = int(version)
     return versions
+
+
+def _snapshot_columns(raw_columns: Any, requested: set[str]) -> dict[str, frozenset[str]]:
+    """JSONB снимка → колонки запрошенных таблиц; повреждённый документ — отказ.
+
+    Молчаливый `{}` на битом снимке означал бы тихое сужение мира агента
+    (deny вместо починки снимка), поэтому структура проверяется fail-closed.
+    """
+    if isinstance(raw_columns, str):
+        try:
+            document = json.loads(raw_columns)
+        except (TypeError, ValueError) as exc:
+            raise RightsUnavailableError(
+                f"снимок схемы повреждён (не JSON) — выполните {SCHEMA_REFRESH_COMMAND}"
+            ) from exc
+    else:
+        document = raw_columns
+    if not isinstance(document, dict) or not isinstance(document.get("tables"), list):
+        raise RightsUnavailableError(
+            f"снимок схемы повреждён (нет tables[]) — выполните {SCHEMA_REFRESH_COMMAND}"
+        )
+    columns: dict[str, set[str]] = {}
+    for entry in document["tables"]:
+        if not isinstance(entry, dict):
+            raise RightsUnavailableError(
+                f"снимок схемы повреждён (запись таблицы) — выполните {SCHEMA_REFRESH_COMMAND}"
+            )
+        raw_table = entry.get("table")
+        raw_table_columns = entry.get("columns")
+        if not isinstance(raw_table, str) or not isinstance(raw_table_columns, list):
+            raise RightsUnavailableError(
+                f"снимок схемы повреждён (таблица/колонки) — выполните {SCHEMA_REFRESH_COMMAND}"
+            )
+        table = raw_table.strip().lower()
+        if not table:
+            raise RightsUnavailableError(
+                f"снимок схемы повреждён (пустое имя таблицы) — выполните {SCHEMA_REFRESH_COMMAND}"
+            )
+        if table not in requested:
+            continue
+        for column_entry in raw_table_columns:
+            if not isinstance(column_entry, dict) or not isinstance(column_entry.get("name"), str):
+                raise RightsUnavailableError(
+                    f"снимок схемы повреждён (запись колонки) — выполните {SCHEMA_REFRESH_COMMAND}"
+                )
+            column = column_entry["name"].strip().lower()
+            if column:
+                columns.setdefault(table, set()).add(column)
+    return {table: frozenset(cols) for table, cols in columns.items()}
 
 
 def _metadata_from_rows(rows: list[tuple]) -> dict[str, TableMetadata]:
@@ -174,30 +229,30 @@ class PgPermissionStore:
         return frozenset(name for name in names if name)
 
     def columns_catalog(self, tables: frozenset[str]) -> dict[str, frozenset[str]]:
-        """Фактические колонки запрошенных таблиц (information_schema под agent_planner).
+        """Фактические колонки запрошенных таблиц из снимка схемы (S11003).
 
-        Нормализация имён — нижний регистр (IR валидатора сравнивает так же).
-        Запрошенная таблица без видимых колонок — отсутствует в результате
-        (GRANT-дрейф: решение принимает вызывающий — ruling R1 S33); пустой
-        `tables` — пустой результат без соединения (нет '*'-прав — интроспекция
-        не нужна)."""
+        Источник — `agent_schema_snapshot` в control-БД (SELECT под agent_planner);
+        нормализация имён — нижний регистр (как в IR валидатора). Запрошенная
+        таблица, которой нет в снимке (GRANT-дрейф/новая таблица), отсутствует в
+        результате — решение принимает вызывающий (ruling R1 S33). Пустой `tables`
+        — пустой результат без соединения."""
         if not tables:
             return {}
         requested = {str(t).strip().lower() for t in tables if str(t).strip()}
         try:
             with psycopg.connect(self._planner_dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn:
-                rows = conn.execute(_COLUMNS_SQL, (sorted(requested),)).fetchall()
+                row = conn.execute(
+                    _COLUMNS_SQL, (BUSINESS_SOURCE_KEY, DEFAULT_SCHEMA_NAME)
+                ).fetchone()
         except psycopg.Error as exc:
             raise RightsUnavailableError(
-                f"каталог колонок information_schema недоступен: {_shorten(exc)}"
+                f"снимок схемы в control-БД недоступен: {_shorten(exc)}"
             ) from exc
-        columns: dict[str, set[str]] = {}
-        for table_name, column_name in rows:
-            table = str(table_name).strip().lower()
-            column = str(column_name).strip().lower()
-            if table and column:
-                columns.setdefault(table, set()).add(column)
-        return {table: frozenset(cols) for table, cols in columns.items()}
+        if row is None:
+            raise RightsUnavailableError(
+                f"снимок схемы отсутствует — выполните {SCHEMA_REFRESH_COMMAND}"
+            )
+        return _snapshot_columns(row[0], requested)
 
     def table_metadata(self) -> dict[str, TableMetadata]:
         """Метаданные сущностей каталога одним SELECT (S99042).

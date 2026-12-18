@@ -45,7 +45,8 @@ def _settings(tmp_path) -> Settings:
         model_strong_price_out=0,
         embedding_model="embed-1",
         postgres_dsn="postgresql://postgres:pw@127.0.0.1:5432/agent",
-        agent_ro_dsn="postgresql://agent_ro:pw@127.0.0.1:5432/agent",
+        business_postgres_dsn="postgresql://postgres:pw@127.0.0.1:5433/business",
+        agent_ro_dsn="postgresql://agent_ro:pw@127.0.0.1:5433/business",
         agent_trace_dsn="postgresql://agent_trace:pw@127.0.0.1:5432/agent",
         valkey_url="redis://127.0.0.1:6379/0",
         neo4j_uri="bolt://127.0.0.1:7687",
@@ -553,3 +554,41 @@ def test_fsm_llm_cap_wired_into_multi_call_nodes(tmp_path, monkeypatch) -> None:
         "plan_joins": 7,
         "diagnose": 7,
     }
+
+
+def test_container_wires_schema_freshness_into_answer_chain(tmp_path) -> None:
+    """S11003: цепочка answer_question содержит SchemaFreshnessRunner перед FSM.
+
+    R3 ARCH-GATE: FSM → SchemaFreshnessRunner → GraphSyncRunner → TraceFinalizerRunner;
+    инъекции снимка/ревизии доходят до обёртки. Без этой проверки обёртка могла бы
+    выпасть из цепочки незаметно.
+    """
+    from text_to_sql_agent.composition.graph_sync_runner import GraphSyncRunner
+    from text_to_sql_agent.composition.schema_freshness_runner import SchemaFreshnessRunner
+
+    class _MissingStore:
+        def current(self, source_key: str = "pg"):
+            return None
+
+        def upsert(self, snapshot) -> bool:
+            return False
+
+    class _Revision:
+        def revision(self) -> str:
+            return "hash"
+
+    store = _MissingStore()
+    revision = _Revision()
+    container = build_container(
+        _settings(tmp_path),
+        checkpointer=_mem_ckpt(),
+        schema_snapshot_store=store,
+        catalog_revision=revision,
+    )
+    outer = container.answer_question._runner  # noqa: SLF001 — проверка wiring
+    assert isinstance(outer, GraphSyncRunner)
+    freshness = outer._runner  # noqa: SLF001
+    assert isinstance(freshness, SchemaFreshnessRunner)
+    assert freshness._runner is container.fsm_runner  # noqa: SLF001
+    assert freshness._snapshot_store is store  # noqa: SLF001
+    assert freshness._catalog_revision is revision  # noqa: SLF001

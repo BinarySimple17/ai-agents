@@ -45,7 +45,7 @@ def _ro_dsn() -> str:
 
 
 @pytest.fixture(scope="session")
-def ro_dsn(postgres_available) -> str:
+def ro_dsn(business_available) -> str:
     return _ro_dsn()
 
 
@@ -171,10 +171,13 @@ def test_agent_ro_session_is_read_only_at_db_level(ro_dsn) -> None:
             conn.execute("INSERT INTO customers (name, country) VALUES ('probe', 'test')")
 
 
-def test_query_trace_denied_to_agent_ro(executor, ctx) -> None:
+def test_control_tables_absent_from_business_plane(executor, ctx) -> None:
+    # S11002 split: query_trace/agent_* живут в control-БД; business-канал
+    # agent_ro их не видит (таблицы отсутствуют в business-схеме — fail-closed
+    # SEMANTICS, не утечка control-данных в пользовательский SQL).
     with pytest.raises(SQLExecutionError) as exc:
         executor.execute(QueryRequest(sql="SELECT * FROM query_trace"), ctx=ctx)
-    assert exc.value.error_class == SQLFailureClass.PERMISSION_DENIED
+    assert exc.value.error_class == SQLFailureClass.SEMANTICS
 
 
 def test_empty_result_is_valid_outcome_not_error(executor, ctx) -> None:

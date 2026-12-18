@@ -1,10 +1,11 @@
-"""Integration-тесты схемы v1.5 (+ миграция 006 S06: agent_knowledge) — S02_session.md.
+"""Integration-тесты split-схемы и границ ролей (S11002, ADR-013).
 
-Пункты behavior feat-002: идемпотентность alembic; состав таблиц v1.5; расширение
-vector; границы ролей (agent_ro read-only whitelist, agent_trace INSERT-only,
-registry_writer без DELETE); триггеры settings_version; вьюха active;
-dblink/file_fdw не установлены; Neo4j по bolt с паролем из .env.
-Скипаются без инфры с понятной причиной (conftest).
+Две независимые истории Alembic: control-объекты (`agent_*`, `query_trace`,
+`settings_version`, `auth`) живут в control-БД (`POSTGRES_DSN`), 7 бизнес-таблиц
++ демо-данные + RLS + `agent_ro` — в business-БД (`BUSINESS_POSTGRES_DSN`).
+Проверяются: идемпотентность обеих историй, разделение объектов, гранты и RLS,
+read-only сессия `agent_ro`, append-only трейса/аудита, триггеры версий,
+отсутствие control-грантов на business-объектах. Скипаются без инфры (conftest).
 """
 
 import os
@@ -14,45 +15,45 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from psycopg.conninfo import make_conninfo
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
+_BUSINESS_BASELINE = (
+    REPO_ROOT
+    / "src"
+    / "migrations"
+    / "business"
+    / "versions"
+    / "20261218_0001_business_baseline.py"
+)
+_CONTROL_BASELINE = (
+    REPO_ROOT / "src" / "migrations" / "control" / "versions" / "20261218_0001_control_baseline.py"
+)
+
 
 def _business_tables_from_migration() -> tuple[str, ...]:
-    """BL-009 M1 (S26): локальная константа BUSINESS_TABLES устранена — дубль
-    дрейфует молча при добавлении таблицы. SoT: миграция 0001 (CREATE TABLE —
-    схема демо-данных; служебные agent_*/settings_version/query_trace — не
-    бизнес-таблицы, отфильтрованы); сверка с каталогом agent_data_sources
+    """SoT списка бизнес-таблиц — business-baseline (S11002); control-история
+    бизнес-таблиц не содержит по построению. Сверка с каталогом agent_data_sources
     (ADR-011) — test_catalog_matches_schema_migration."""
-    sql = (REPO_ROOT / "src" / "migrations" / "versions" / "20261118_0001_schema_v15.py").read_text(
-        encoding="utf-8"
-    )
-    all_tables = set(re.findall(r"CREATE TABLE (\w+) \(", sql))
-    business = (
-        all_tables
-        - {t for t in all_tables if t.startswith("agent_")}
-        - {
-            "settings_version",
-            "query_trace",
-        }
-    )
-    return tuple(sorted(business))
+    sql = _BUSINESS_BASELINE.read_text(encoding="utf-8")
+    return tuple(sorted(set(re.findall(r"CREATE TABLE (\w+) \(", sql))))
 
 
+# Служебные таблицы control-плоскости (S11002: без бизнес-таблиц).
 AGENT_TABLES = (
     "agent_permissions",
     "agent_user_roles",
     "agent_relationships",
     "agent_edge_proposals",
     "agent_data_sources",
-    "agent_knowledge",  # векторная память знаний (S06, feat-006)
+    "agent_knowledge",
+    "agent_schema_snapshot",
     "settings_version",
     "query_trace",
     "agent_audit",
 )
 
-# Демо-объёмы — зафиксированы в S02_session.md (Task 4, FIX-007):
-# order_items = 1000 (1–4 позиции на заказ: Σ(1 + order_id % 4) по 400 заказам)
 DEMO_COUNTS = {
     "customers": 20,
     "campaigns": 6,
@@ -62,6 +63,14 @@ DEMO_COUNTS = {
     "employees": 12,
     "bonuses": 7,
 }
+
+_CONTROL_ROLES = (
+    "agent_planner",
+    "agent_trace",
+    "registry_writer",
+    "agent_analytics",
+    "auth_owner",
+)
 
 
 def _dsn(env_var: str) -> str:
@@ -78,7 +87,13 @@ def admin_conn(postgres_available):
 
 
 @pytest.fixture(scope="function")
-def agent_ro_conn(postgres_available):
+def business_admin_conn(business_available):
+    with psycopg.connect(_dsn("BUSINESS_POSTGRES_DSN")) as conn:
+        yield conn
+
+
+@pytest.fixture(scope="function")
+def agent_ro_conn(business_available):
     with psycopg.connect(_dsn("AGENT_RO_DSN")) as conn:
         yield conn
 
@@ -91,13 +106,7 @@ def trace_conn(postgres_available):
 
 @pytest.fixture(scope="function")
 def writer_conn(postgres_available):
-    """Соединение под registry_writer; креды собираются через make_conninfo.
-
-    Пустой пароль при поднятой инфре — явный fail, а не skip: иначе зелёная
-    верификация не отличает «граница проверена» от «граница пропущена» (ревью Minor-4).
-    """
-    from psycopg.conninfo import make_conninfo
-
+    """Соединение под registry_writer; пустой пароль при поднятой инфре — fail."""
     password = os.getenv("REGISTRY_WRITER_PASSWORD")
     if not password:
         pytest.fail(
@@ -109,60 +118,91 @@ def writer_conn(postgres_available):
         yield conn
 
 
-def test_alembic_upgrade_idempotent(postgres_available):
-    """alembic upgrade head идемпотентен: повторный прогон не меняет версию (S02 Task 2)."""
+def test_alembic_upgrade_idempotent(postgres_available, business_available):
+    """Обе истории Alembic идемпотентны и имеют независимые таблицы версий."""
     from alembic import command
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
-    # Программный вызов вместо subprocess: тест сам живёт под `uv run pytest`,
-    # вложенный uv блокируется на lock окружения. env.py читает POSTGRES_DSN из
-    # окружения — conftest уже подгрузил .env (fail-fast env.py срабатывает при
-    # отсутствии .env — отдельный кейс, вне этого теста).
-    cfg = Config(str(REPO_ROOT / "alembic.ini"))
-    head = ScriptDirectory.from_config(cfg).get_current_head()
-    command.upgrade(cfg, "head")
-    with psycopg.connect(_dsn("POSTGRES_DSN")) as conn, conn.cursor() as cur:
-        cur.execute("SELECT version_num FROM alembic_version")
-        (version_after_first,) = cur.fetchone()
-    command.upgrade(cfg, "head")
-    with psycopg.connect(_dsn("POSTGRES_DSN")) as conn, conn.cursor() as cur:
-        cur.execute("SELECT version_num FROM alembic_version")
-        (version_after_second,) = cur.fetchone()
-    assert version_after_first == version_after_second == head
+    control_cfg = Config(str(REPO_ROOT / "alembic.ini"))
+    business_cfg = Config(str(REPO_ROOT / "alembic-business.ini"))
+    control_head = ScriptDirectory.from_config(control_cfg).get_current_head()
+    business_head = ScriptDirectory.from_config(business_cfg).get_current_head()
+
+    command.upgrade(control_cfg, "head")
+    command.upgrade(business_cfg, "head")
+    with psycopg.connect(_dsn("POSTGRES_DSN")) as conn:
+        (control_after_first,) = conn.execute(
+            "SELECT version_num FROM alembic_version_control"
+        ).fetchone()
+    with psycopg.connect(_dsn("BUSINESS_POSTGRES_DSN")) as conn:
+        (business_after_first,) = conn.execute(
+            "SELECT version_num FROM alembic_version_business"
+        ).fetchone()
+
+    command.upgrade(control_cfg, "head")
+    command.upgrade(business_cfg, "head")
+    with psycopg.connect(_dsn("POSTGRES_DSN")) as conn:
+        (control_after_second,) = conn.execute(
+            "SELECT version_num FROM alembic_version_control"
+        ).fetchone()
+    with psycopg.connect(_dsn("BUSINESS_POSTGRES_DSN")) as conn:
+        (business_after_second,) = conn.execute(
+            "SELECT version_num FROM alembic_version_business"
+        ).fetchone()
+
+    assert control_after_first == control_after_second == control_head
+    assert business_after_first == business_after_second == business_head
 
 
-def test_schema_tables_exist(admin_conn):
-    """Все таблицы схемы v1.5+006 существуют (7 бизнес + 9 служебных, agent_knowledge — S06)."""
+def test_schema_tables_separated_by_plane(admin_conn, business_admin_conn):
+    """Control-БД содержит только control-объекты, business-БД — только 7 таблиц."""
+    business_tables = set(_business_tables_from_migration())
+    assert len(business_tables) == 7
+
     with admin_conn.cursor() as cur:
         cur.execute(
             "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
         )
-        existing = {row[0] for row in cur.fetchall()}
-    for table in (*_business_tables_from_migration(), *AGENT_TABLES):
-        assert table in existing, f"таблица {table} отсутствует"
+        control_public = {row[0] for row in cur.fetchall()}
+        cur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'auth'")
+        auth_tables = {row[0] for row in cur.fetchall()}
+
+    for table in AGENT_TABLES:
+        assert table in control_public, f"control: отсутствует {table}"
+    assert auth_tables == {"auth_users"}
+    assert control_public.isdisjoint(business_tables), (
+        f"control-БД содержит бизнес-таблицы: {sorted(control_public & business_tables)}"
+    )
+
+    with business_admin_conn.cursor() as cur:
+        cur.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
+        )
+        business_public = {row[0] for row in cur.fetchall()}
+        cur.execute("SELECT to_regnamespace('auth') IS NULL")
+        assert cur.fetchone()[0] is True
+
+    assert business_public - {"alembic_version_business"} == business_tables, (
+        f"business-БД содержит лишние объекты: "
+        f"{sorted(business_public - {'alembic_version_business'} - business_tables)}"
+    )
+    assert business_public.isdisjoint(set(AGENT_TABLES))
 
 
 def test_catalog_matches_schema_migration(admin_conn):
-    """BL-009 M1 (S26): SoT списка бизнес-таблиц — каталог agent_data_sources
-    (ADR-011): строки каталога = бизнес-таблицы миграции 0001. Расхождение
-    означает: таблица есть в схеме, но индексатор её молча не увидит (или наоборот)."""
+    """Каталог agent_data_sources (control) = бизнес-таблицы business-baseline."""
     with admin_conn.cursor() as cur:
         cur.execute("SELECT table_name FROM agent_data_sources")
         catalog = {row[0] for row in cur.fetchall()}
     assert catalog == set(_business_tables_from_migration()), (
-        f"каталог agent_data_sources {sorted(catalog)} ≠ CREATE TABLE миграции 0001 "
-        f"{list(_business_tables_from_migration())} — засейте каталог синхронно со схемой"
+        f"каталог agent_data_sources {sorted(catalog)} ≠ business-baseline "
+        f"{sorted(_business_tables_from_migration())}"
     )
 
 
 def test_catalog_entity_metadata_seeded(admin_conn):
-    """S99042: метаданные сущностей в каталоге + seed-guard основ алиасов.
-
-    Миграция 0016 additive: новые колонки покрыты табличным GRANT agent_planner;
-    основы алиасов не дублируются между таблицами (ruling R6 ARCH-GATE S99042),
-    иначе резолвер сущностей неоднозначен на уровне каталога.
-    """
+    """0016: display_name/description/aliases засеяны и нормализованы."""
     with admin_conn.cursor() as cur:
         cur.execute(
             "SELECT table_name, display_name, description, aliases "
@@ -178,12 +218,10 @@ def test_catalog_entity_metadata_seeded(admin_conn):
         assert description, f"{name}: description не засеян"
         assert aliases, f"{name}: aliases не засеяны"
         for alias in aliases:
-            assert alias == alias.casefold() and "ё" not in alias, (
-                f"{name}: алиас {alias!r} не нормализован (lowercase, ё→е)"
-            )
-            assert len(alias) >= 3, f"{name}: слишком короткий алиас {alias!r}"
+            assert alias == alias.casefold() and "ё" not in alias
+            assert len(alias) >= 3
     flat = [alias for _, _, aliases in by_table.values() for alias in aliases]
-    assert len(flat) == len(set(flat)), f"основы алиасов дублируются между таблицами: {flat}"
+    assert len(flat) == len(set(flat)), f"основы алиасов дублируются: {flat}"
     assert {"товар", "клиент"} <= set(flat)
 
 
@@ -206,15 +244,16 @@ def test_vector_extension_installed(admin_conn):
         assert cur.fetchone() is not None, "расширение vector не загружено"
 
 
-def test_no_dblink_file_fdw(admin_conn):
-    """dblink/file_fdw не установлены — иначе обход whitelist валидатора (security §2.1)."""
-    with admin_conn.cursor() as cur:
-        cur.execute("SELECT extname FROM pg_extension WHERE extname IN ('dblink', 'file_fdw')")
-        assert cur.fetchall() == []
+def test_no_dblink_file_fdw(admin_conn, business_admin_conn):
+    """dblink/file_fdw не установлены — иначе обход whitelist валидатора."""
+    for conn in (admin_conn, business_admin_conn):
+        with conn.cursor() as cur:
+            cur.execute("SELECT extname FROM pg_extension WHERE extname IN ('dblink', 'file_fdw')")
+            assert cur.fetchall() == []
 
 
 def test_settings_version_bumped_by_triggers(admin_conn):
-    """Любое изменение настроек инкрементирует счётчик (INSERT/DELETE — NFR-5, ADR-005 §4)."""
+    """Любое изменение настроек инкрементирует счётчик (NFR-5, ADR-005 §4)."""
     with admin_conn.cursor() as cur:
         cur.execute("SELECT version FROM settings_version WHERE name = 'permissions'")
         (before,) = cur.fetchone()
@@ -234,8 +273,7 @@ def test_settings_version_bumped_by_triggers(admin_conn):
 
 
 def _expect_denied(conn: psycopg.Connection, cur: psycopg.Cursor, sql: str) -> None:
-    """Ожидаемый отказ прав (SQLSTATE 42501) + откат: отказ абортит транзакцию,
-    без rollback следующий стейтмент упал бы InFailedSqlTransaction."""
+    """Ожидаемый отказ прав (SQLSTATE 42501) + откат: отказ абортит транзакцию."""
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         cur.execute(sql)  # noqa: S608 — SQL только из фиксированных списков в тестах
         cur.fetchall()
@@ -243,34 +281,33 @@ def _expect_denied(conn: psycopg.Connection, cur: psycopg.Cursor, sql: str) -> N
 
 
 def test_agent_ro_reads_business_only(agent_ro_conn):
-    """agent_ro: SELECT бизнес-таблиц ок (в скоупе прав); query_trace/agent_* нечитаемы.
-
-    0011 (S35): RLS по списку `app.allowed_tables` — выставляем identity и скоуп
-    прогона; таблица вне списка возвращает 0 строк даже с грантом (граница прав).
-    """
+    """agent_ro: SELECT бизнес-таблиц ок (RLS по scope); control-объектов нет в БД."""
     with agent_ro_conn.cursor() as cur:
-        # SET LOCAL (не set_config: EXECUTE отозван миграцией 0012 — C1 S35)
         cur.execute("SET LOCAL app.user_id = 'it-infra'")
         cur.execute("SET LOCAL app.allowed_tables = 'orders'")
         cur.execute("SELECT count(*) FROM orders")
         assert cur.fetchone()[0] == DEMO_COUNTS["orders"]
-        # таблица в грантах 0002, но не в скоупе прогона → 0 строк (RLS 0011)
         cur.execute("SELECT count(*) FROM customers")
         assert cur.fetchone()[0] == 0
-        for denied in ("query_trace", "agent_permissions", "agent_audit", "agent_relationships"):
-            _expect_denied(agent_ro_conn, cur, f"SELECT * FROM {denied} LIMIT 1")
+        # Control-объектов в business-БД нет вовсе (split по построению).
+        cur.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = 'public' AND table_name = ANY(%s)",
+            (list(AGENT_TABLES),),
+        )
+        assert cur.fetchall() == []
+        cur.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = 'public' AND table_name = %s",
+            ("customers",),
+        )
+        assert cur.fetchall() == [("customers",)]
 
 
-def test_auth_schema_closed_to_agent_roles(admin_conn, agent_ro_conn):
-    """S53/0014 (ADR-005): схема `auth` с паролями закрыта для всех агентных ролей.
-
-    Положительный контроль под владельцем — иначе 42501 мог бы означать «схемы
-    нет»; `has_schema_privilege` подтверждает отсутствие USAGE у остальных ролей.
-    """
-    roles = ("agent_ro", "agent_planner", "agent_trace", "registry_writer", "agent_analytics")
+def test_auth_schema_closed_to_agent_roles(admin_conn, business_admin_conn):
+    """Схема auth живёт в control и закрыта для всех агентных ролей."""
+    roles = ("agent_planner", "agent_trace", "registry_writer", "agent_analytics")
     with admin_conn.cursor() as cur:
-        # Положительный контроль владельца схемы (иначе «нет прав» могло бы
-        # означать «схемы нет»): привилегия SELECT на таблицу паролей есть.
         cur.execute("SELECT has_table_privilege('auth_owner', 'auth.auth_users', 'SELECT')")
         assert cur.fetchone()[0] is True
         cur.execute(
@@ -279,23 +316,23 @@ def test_auth_schema_closed_to_agent_roles(admin_conn, agent_ro_conn):
             (list(roles),),
         )
         assert dict(cur.fetchall()) == dict.fromkeys(roles, False)
-
-    with agent_ro_conn.cursor() as cur:
-        _expect_denied(agent_ro_conn, cur, "SELECT password_hash FROM auth.auth_users")
-    # Второй агентный канал прав — planner: тот же отказ (SET LOCAL ROLE в транзакции)
+        for role in _CONTROL_ROLES:
+            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,))
+            assert cur.fetchone() is not None, f"control-роль {role} не создана"
     with admin_conn.cursor() as cur:
         cur.execute("SET LOCAL ROLE agent_planner")
         _expect_denied(admin_conn, cur, "SELECT password_hash FROM auth.auth_users")
+    # В business-БД схемы auth нет вовсе.
+    with business_admin_conn.cursor() as cur:
+        cur.execute("SELECT to_regnamespace('auth') IS NULL")
+        assert cur.fetchone()[0] is True
 
 
-def test_business_tables_rls_single_allowed_tables_policy(admin_conn):
-    """0011 (S35, аудит E2): 7 бизнес-таблиц под RLS, ровно одна политика agent_ro
-    `agent_ro_allowed_tables`; политики 0004 `agent_ro_requires_user_id` больше нет
-    (оставленная рядом PERMISSIVE-политика расширила бы доступ через ИЛИ — ловушка 1).
-    """
+def test_business_tables_rls_single_allowed_tables_policy(business_admin_conn):
+    """7 бизнес-таблиц под RLS, ровно одна политика agent_ro_allowed_tables."""
     tables = _business_tables_from_migration()
     assert len(tables) == 7, f"ожидались 7 бизнес-таблиц, найдено {tables}"
-    with admin_conn.cursor() as cur:
+    with business_admin_conn.cursor() as cur:
         cur.execute(
             "SELECT relname, relrowsecurity FROM pg_class WHERE relname = ANY(%s)",
             (list(tables),),
@@ -320,28 +357,34 @@ def test_business_tables_rls_single_allowed_tables_policy(admin_conn):
         assert policyname != "agent_ro_requires_user_id"
 
 
-def test_agent_planner_business_tables_default_deny(postgres_available):
-    """Канон-находка canon-check S35 (warning 1): грант SELECT планёра (0002:75-79)
-    на 7 бизнес-таблицах есть, но политика — только `TO agent_ro`; RLS default-deny
-    даёт планёру 0 строк — осознанная граница, не поломка. Каталог колонок
-    (`information_schema`, S33 columns_catalog) RLS не фильтрует — жив.
-    """
-    from psycopg.conninfo import make_conninfo
-
-    password = os.getenv("AGENT_PLANNER_PASSWORD")
-    if not password:
-        pytest.fail("AGENT_PLANNER_PASSWORD не задан — граница agent_planner не проверяема")
-    dsn = make_conninfo(_dsn("POSTGRES_DSN"), user="agent_planner", password=password)
-    with psycopg.connect(dsn) as conn:
-        assert conn.execute("SELECT count(*) FROM orders").fetchone()[0] == 0
-        columns = conn.execute(
-            "SELECT count(*) FROM information_schema.columns WHERE table_name = 'orders'"
-        ).fetchone()[0]
-    assert columns > 0, "information_schema.columns под RLS обязан остаться читаемым"
+def test_control_roles_have_no_business_grants(business_admin_conn):
+    """Control-роли не имеют грантов на business-объекты (split-кластеры)."""
+    tables = _business_tables_from_migration()
+    with business_admin_conn.cursor() as cur:
+        cur.execute("SELECT current_user")
+        owner = cur.fetchone()[0]
+        cur.execute(
+            "SELECT DISTINCT grantee FROM information_schema.role_table_grants "
+            "WHERE table_schema = 'public' AND table_name = ANY(%s)",
+            (list(tables),),
+        )
+        grantees = {row[0] for row in cur.fetchall()}
+        assert "agent_ro" in grantees
+        assert grantees.isdisjoint(set(_CONTROL_ROLES)), (
+            f"control-роли получили гранты в business-БД: {sorted(grantees & set(_CONTROL_ROLES))}"
+        )
+        assert grantees <= {owner, "agent_ro"}, f"лишние grantees в business: {sorted(grantees)}"
+        cur.execute(
+            "SELECT rolname FROM pg_roles WHERE rolname = ANY(%s)",
+            (list(_CONTROL_ROLES),),
+        )
+        # В отдельном кластере control-ролей нет; если роль осталась от старого
+        # тома, грантов на business-объекты у неё всё равно нет (проверено выше).
+        assert cur.fetchall() == []
 
 
 def test_agent_ro_read_only_session(agent_ro_conn):
-    """agent_ro: INSERT/CREATE отклонены на уровне сессии (read-only — рубеж 5 ADR-005)."""
+    """agent_ro: INSERT/CREATE отклонены на уровне сессии (read-only — рубеж 5)."""
     with agent_ro_conn.cursor() as cur:
         for sql in (
             "INSERT INTO customers (name, country) VALUES ('x', 'RU')",
@@ -354,22 +397,28 @@ def test_agent_ro_read_only_session(agent_ro_conn):
             agent_ro_conn.rollback()
 
 
+def test_agent_ro_cannot_set_config(agent_ro_conn):
+    """0012: set_config отозван у PUBLIC/agent_ro — GUC рубежа не подделать."""
+    with agent_ro_conn.cursor() as cur:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            cur.execute("SELECT set_config('app.allowed_tables', 'employees', true)")
+        agent_ro_conn.rollback()
+
+
 def test_agent_trace_insert_only(trace_conn):
-    """agent_trace: INSERT в query_trace ок; SELECT/UPDATE/DELETE не выдаются (security §2.2)."""
+    """agent_trace: INSERT в query_trace ок; SELECT/UPDATE/DELETE не выдаются."""
     with trace_conn.cursor() as cur:
         cur.execute(
             "INSERT INTO query_trace (trace_id, user_id, question, status) "
             "VALUES (%s, 'u_test', 'тестовый прогон', 'ok')",
             (str(uuid.uuid4()),),
         )
-        trace_conn.rollback()  # тестовые данные не оставляем (append-only таблица)
+        trace_conn.rollback()
         for denied_sql in (
             "SELECT * FROM query_trace LIMIT 1",
             "UPDATE query_trace SET status = 'fail'",
             "DELETE FROM query_trace",
         ):
-            # грант отсутствует (42501); если выдадут позже — сработает триггер (P0001
-            # → RaiseException, который наследует ProgrammingError — ревью Minor-1)
             with pytest.raises(
                 (psycopg.errors.InsufficientPrivilege, psycopg.errors.RaiseException)
             ):
@@ -381,9 +430,6 @@ def test_agent_trace_insert_only(trace_conn):
 def test_registry_writer_no_delete(writer_conn):
     """registry_writer: UPDATE ребра ок, DELETE запрещён — устаревание вместо удаления."""
     with writer_conn.cursor() as cur:
-        # UPDATE без чтения колонок: WHERE/SET x = x требуют ещё и SELECT
-        # (грант-семантика PostgreSQL), которого у writer нет — минимальный грант.
-        # Без WHERE, с откатом: тест проверяет только UPDATE-грант.
         cur.execute("UPDATE agent_relationships SET usage_notes = 'touch'")
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             cur.execute("DELETE FROM agent_relationships WHERE edge_id = 'e_customers_orders'")
@@ -391,29 +437,22 @@ def test_registry_writer_no_delete(writer_conn):
 
 
 def test_bump_not_hijacked_by_temp_table(admin_conn):
-    """SECURITY DEFINER bump пишет в public.settings_version, а не в temp-двойник
-    сессии (ревью Important-1: pg_temp резолвится раньше public — иначе обходится
-    инвариант NFR-5). Один транзакционный проход под админом: до/после/откат —
-    функцию исполняет definer, caller-привилегии на разрешение имён не влияют."""
+    """SECURITY DEFINER bump пишет в public.settings_version, а не в temp-двойник."""
     with admin_conn.cursor() as cur:
         cur.execute("SELECT version FROM public.settings_version WHERE name = 'relationships'")
         (before,) = cur.fetchone()
         cur.execute("CREATE TEMP TABLE settings_version (name text PRIMARY KEY, version bigint)")
         cur.execute("UPDATE agent_relationships SET usage_notes = 'touch'")
-        # реальный счётчик инкрементирован…
         cur.execute("SELECT version FROM public.settings_version WHERE name = 'relationships'")
-        assert cur.fetchone()[0] == before + 1, (
-            "bump ушёл в temp-двойник — счётчик версий обходится (NFR-5)"
-        )
-        # …а temp-двойник пуст (запись не перехвачена)
+        assert cur.fetchone()[0] == before + 1, "bump ушёл в temp-двойник (NFR-5)"
         cur.execute("SELECT count(*) FROM settings_version")
         assert cur.fetchone()[0] == 0
-    admin_conn.rollback()  # UPDATE + bump откатываются — демо-данные не тронуты
+    admin_conn.rollback()
 
 
-def test_demo_data_traps(admin_conn):
-    """Ловушки данных на месте: NULL campaign_id, не все премированы (er-data-model)."""
-    with admin_conn.cursor() as cur:
+def test_demo_data_traps(business_admin_conn):
+    """Ловушки данных на месте: NULL campaign_id, не все премированы."""
+    with business_admin_conn.cursor() as cur:
         for table, expected in DEMO_COUNTS.items():
             cur.execute(f"SELECT count(*) FROM {table}")  # noqa: S608 — имя из фиксированного списка
             assert cur.fetchone()[0] == expected, f"{table}: объём демо-данных изменился"
@@ -429,11 +468,11 @@ def test_demo_data_traps(admin_conn):
             "(SELECT COALESCE(SUM(oi.quantity * oi.unit_price), 0) "
             "FROM order_items oi WHERE oi.order_id = o.order_id)"
         )
-        assert cur.fetchone()[0] == 0, "orders.total не сходится с позициями (ревью Minor-9)"
+        assert cur.fetchone()[0] == 0, "orders.total не сходится с позициями"
 
 
 def test_neo4j_bolt_auth(neo4j_available):
-    """Neo4j отвечает по bolt, аутентификация по NEO4J_PASSWORD из .env (behavior feat-002)."""
+    """Neo4j отвечает по bolt, аутентификация по NEO4J_PASSWORD из .env."""
     from neo4j import GraphDatabase
     from neo4j.exceptions import AuthError, ServiceUnavailable
 
@@ -453,36 +492,9 @@ def test_neo4j_bolt_auth(neo4j_available):
         driver.close()
 
 
-def test_migration_0010_downgrade_survives_noise_rows(postgres_available):
-    """C1 ревью S26 (регресс): DOWNGRADE_SQL отрабатывает при живых noise-строках.
-
-    ADD CONSTRAINT валидирует существующие строки — до фикса downgrade на корпусе
-    с шумом детерминированно падал CheckViolation (верификационный путь фичи сам
-    наполняет корпус 300 дистракторами); фикс удаляет шум ДО восстановления CHECK
-    (шум — измерительная инфраструктура, побитово регенерируется генератором).
-    Тест транзакционный: DDL+DML одной транзакцией, ROLLBACK — схема и данные живы;
-    на до-фиксовом коде падает на ADD CONSTRAINT.
-    """
-    import importlib.util
-
-    mig_path = REPO_ROOT / "src" / "migrations" / "versions" / "20261121_0010_hybrid_memory_fts.py"
-    spec = importlib.util.spec_from_file_location("mig0010", mig_path)
-    mig = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mig)
-    with psycopg.connect(_dsn("POSTGRES_DSN")) as conn:
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "INSERT INTO agent_knowledge (doc_kind, table_name, referenced_tables,"
-                    " content, embedding, model_version, source_ref)"
-                    " VALUES ('noise', NULL, '{orders}', '[шум: orders] регресс downgrade C1',"
-                    " '[" + "0," * 1023 + "0]'::vector, 'synthetic', 'it-downgrade:noise')"
-                )
-                # До фикса здесь psycopg.errors.CheckViolation (ADD CONSTRAINT)
-                cur.execute(mig.DOWNGRADE_SQL)
-                noise_left = cur.execute(
-                    "SELECT count(*) FROM agent_knowledge WHERE doc_kind = 'noise'"
-                ).fetchone()[0]
-                assert noise_left == 0, "downgrade обязан удалить noise-строки перед CHECK"
-        finally:
-            conn.rollback()  # транзакционный DDL — схема и данные не тронуты
+def test_control_baseline_has_no_business_create_table() -> None:
+    """Статический инвариант: control baseline не содержит CREATE TABLE бизнес-таблиц."""
+    text = _CONTROL_BASELINE.read_text(encoding="utf-8")
+    created = set(re.findall(r"CREATE TABLE (\w+) \(", text))
+    assert created.isdisjoint(set(_business_tables_from_migration()))
+    assert {"agent_knowledge", "query_trace", "agent_audit"} <= created

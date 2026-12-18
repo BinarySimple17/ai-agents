@@ -125,6 +125,7 @@ def _settings(tmp_path: Path, *, ttl_s: int) -> Settings:
         model_strong_price_out=0,
         embedding_model="embed-1",
         postgres_dsn=SecretStr(_dsn("POSTGRES_DSN")),
+        business_postgres_dsn=SecretStr(_dsn("BUSINESS_POSTGRES_DSN")),
         agent_ro_dsn=SecretStr(_dsn("AGENT_RO_DSN")),
         agent_trace_dsn=SecretStr(_dsn("AGENT_TRACE_DSN")),
         valkey_url=os.getenv("VALKEY_URL", "redis://127.0.0.1:6379/0"),
@@ -143,7 +144,7 @@ def _settings(tmp_path: Path, *, ttl_s: int) -> Settings:
 
 
 @pytest.fixture()
-def container(tmp_path, postgres_available, valkey_available):
+def container(tmp_path, postgres_available, valkey_available, schema_snapshot_seeded):
     """Собранный контейнер: реальный ValkeyCheckpointer (TTL 600) + скриптовые
     clarify/plan_joins/generate_sql (LLM-ноги — моки, S00-7; проверяется
     interrupt-механика, не генерация).
@@ -191,7 +192,7 @@ class TestInterruptResumeFlow:
         assert final.state["visited_nodes"].count("clarify") == 2
 
     def test_expired_ttl_yields_clarification_terminal(
-        self, tmp_path, postgres_available, valkey_available
+        self, tmp_path, postgres_available, valkey_available, schema_snapshot_seeded
     ) -> None:
         # TTL истёк (ruling R3): clarification-терминал — валидный исход, не
         # исключение; инъекция короткого TTL (Ловушка 5: не спать 10 минут)

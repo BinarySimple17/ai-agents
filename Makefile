@@ -2,8 +2,10 @@
 # Стек: Python 3.13 + uv; инфраструктура — docker compose (PostgreSQL pgvector+AGE, Valkey).
 
 SHELL := /bin/bash
+# Цепочка refresh-schema последовательна даже при `make -j`: шаги пишут один снимок/знания/граф.
+.NOTPARALLEL:
 
-.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-gateway-up infra-gateway-down auth-keys index-knowledge sync-graph bench-retrieval mini-eval hw06-demo verify-feature vcr archive new-session close-session session-start session-end clean-check
+.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-gateway-up infra-gateway-down auth-keys ingest-schema refresh-schema index-knowledge sync-graph bench-retrieval mini-eval hw06-demo verify-feature vcr archive new-session close-session session-start session-end clean-check
 
 # Полная установка + верификация с чистого состояния
 # (в Makefile — через `bash init.sh`: на Windows make гоняет рецепты через
@@ -42,6 +44,17 @@ dev:
 	@test -n "$(Q)" || { echo 'Usage: make dev Q="бизнес-вопрос" [TOKEN=dev-токен]'; exit 2; }
 	uv run python -m apps.cli --token "$(TOKEN)" "$(Q)"
 
+# Снимок business-схемы в control-БД (S11003): чтение под AGENT_RO_DSN,
+# запись в control через POSTGRES_DSN; идемпотентно по revision_hash
+ingest-schema:
+	uv run --env-file .env python -m apps.ingest_schema
+
+# Штатная операторская цепочка refresh (S11014, BL-102): снимок → знания → граф.
+# Пререквизиты make выполняются последовательно, остановка — на первом упавшем
+# шаге (имя цели в выводе make); без $(MAKE) — путь с пробелами ломает sh-обёртку
+# на Windows. Реальный эмбеддер — только внутри index-knowledge, не в ingest.
+refresh-schema: ingest-schema index-knowledge sync-graph
+
 # Индексация кураторских знаний в pgvector (S06, feat-006): DDL/связи/глоссарий/few-shot;
 # идемпотентно по source_ref — повторный запуск обновляет, не дублирует
 index-knowledge:
@@ -69,15 +82,16 @@ mini-eval:
 hw06-demo:
 	bash scripts/hw06-demo.sh
 
-# --- Инфраструктура (PostgreSQL pgvector+AGE, Valkey) ---
+# --- Инфраструктура (control postgres + business-postgres, Neo4j, Valkey) ---
 
 infra-up:
-	docker compose up -d --build
-	docker compose exec -T postgres pg_isready -U postgres -d agent
+	docker compose up -d --build --wait
+	docker compose exec -T postgres pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-agent}
+	docker compose exec -T business-postgres pg_isready -U $${BUSINESS_POSTGRES_USER:-postgres} -d $${BUSINESS_POSTGRES_DB:-business}
 
-# Оба профиля (D-023/S18 R4): базовая инфра + плоскость телеметрии, если поднята.
-# Профиль gateway (S54) гасится тоже — иначе `make infra-down` оставлял бы дверь
-# висеть. Данные телеметрии и томов не удаляются (`down` без `-v`).
+# Оба профиля (D-023/S18 R4): базовая инфра (включая business-postgres) + плоскость
+# телеметрии, если поднята. Профиль gateway (S54) гасится тоже — иначе `make infra-down`
+# оставлял бы дверь висеть. Данные телеметрии и томов не удаляются (`down` без `-v`).
 infra-down:
 	docker compose --profile gateway --profile observability --profile observability-alerts down
 
@@ -97,10 +111,10 @@ infra-obs-down:
 	docker compose --profile observability --profile observability-alerts rm -sf jaeger prometheus grafana alertmanager
 
 # Инициализация схемы БД — только миграциями Alembic (D-009, S00 правило 5).
-# .env подхватывает uv (--env-file): alembic читает POSTGRES_DSN из окружения,
-# секреты — только из .env (S00 правило 4), не из кода.
+# Две независимые истории (S11002): scripts/migrate.sh применяет control к
+# POSTGRES_DSN и business к BUSINESS_POSTGRES_DSN (preflight legacy-тома).
 infra-migrate:
-	uv run --env-file .env alembic upgrade head
+	bash scripts/migrate.sh
 
 # Пара ключей JWT для сервиса auth (S53): .secrets/ вне git, без перезаписи.
 auth-keys:
@@ -114,7 +128,7 @@ infra-gateway-up: infra-up
 		{ echo "Нет ключей JWT — выполните: make auth-keys (S53)"; exit 2; }
 	# Миграции — до старта сервисов (не через $(MAKE): на Windows путь make с
 	# пробелами/скобками ломает sh-обёртку рецепта).
-	uv run --env-file .env alembic upgrade head
+	bash scripts/migrate.sh
 	docker compose --profile gateway up -d --build --wait
 	@echo "Gateway: http://127.0.0.1:$${GATEWAY_PORT:-8088}/"
 

@@ -37,7 +37,7 @@ def _dsn(env_var: str) -> str:
 
 
 @pytest.fixture(scope="session")
-def planner_dsn(postgres_available) -> str:
+def planner_dsn(postgres_available, schema_snapshot_seeded) -> str:
     # Канал чтения прав — agent_planner (миграция 0002:80-83; ruling R1 S05)
     password = os.getenv("AGENT_PLANNER_PASSWORD")
     if not password:
@@ -68,6 +68,7 @@ def _settings(tmp_path: Path) -> Settings:
         model_strong_price_out=0,
         embedding_model="embed-1",
         postgres_dsn=SecretStr(_dsn("POSTGRES_DSN")),
+        business_postgres_dsn=SecretStr(_dsn("BUSINESS_POSTGRES_DSN")),
         agent_ro_dsn=SecretStr(_dsn("AGENT_RO_DSN")),
         agent_trace_dsn=SecretStr(_dsn("AGENT_TRACE_DSN")),
         valkey_url="redis://127.0.0.1:6379/0",
@@ -138,10 +139,10 @@ class TestPermissionStoreIntegration:
         store = PgPermissionStore(planner_dsn)
         assert store.columns_catalog(frozenset()) == {}
 
-    def test_columns_catalog_grant_drift_table_missing(self, planner_dsn, admin_conn) -> None:
-        # R1 S33: таблица в мире/правах, но без GRANT SELECT планировщику —
-        # отсутствует в columns_catalog (дефект стыка решает вызывающий), не
-        # «пустая таблица»
+    def test_columns_catalog_table_missing_from_snapshot(self, planner_dsn, admin_conn) -> None:
+        # R1 S33: таблица есть в каталоге, но отсутствует в снимке (GRANT-дрейф/
+        # новая таблица до ingest) — отсутствует в columns_catalog (дефект стыка
+        # решает вызывающий), не «пустая таблица»
         store = PgPermissionStore(planner_dsn)
         try:
             with admin_conn.cursor() as cur:
@@ -360,7 +361,7 @@ class TestFSMThroughContainer:
     """Task 4: FSM-путь жив — тест через собранный Container, не напрямую сервис."""
 
     @pytest.fixture()
-    def container(self, tmp_path, postgres_available):
+    def container(self, tmp_path, postgres_available, schema_snapshot_seeded):
         # clarify/plan_joins/generate_sql — скриптовые сервисы (реальные узлы
         # зовут LLM; здесь проверяется resolve_access); checkpointer — MemorySaver
         # (живой Valkey — test_clarify_resume)

@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import SecretStr
 
+from text_to_sql_agent.application.ports.schema_snapshot import SchemaSnapshot
 from text_to_sql_agent.application.ports.vector_store import DocKind, KnowledgeDocument
 from text_to_sql_agent.infrastructure.memory.knowledge_sources import (
     _relationship_doc,
@@ -23,13 +24,27 @@ from text_to_sql_agent.infrastructure.memory.knowledge_sources import (
     markdown_documents,
 )
 
-_MIGRATION = (
+_BASELINE = (
     Path(__file__).resolve().parents[3]
     / "src"
     / "migrations"
+    / "business"
     / "versions"
-    / "20261118_0001_schema_v15.py"
+    / "20261218_0001_business_baseline.py"
 )
+
+
+def _snapshot(ddl: str | None = None) -> SchemaSnapshot:
+    # S11003: источник DDL — снимок схемы в control-БД (не файл миграции);
+    # для проверки парсера/санитайзера берём DDL из business-baseline как текст.
+    return SchemaSnapshot(
+        source_key="pg",
+        schema_name="public",
+        revision_hash="unit",
+        columns={"tables": []},
+        ddl=_BASELINE.read_text(encoding="utf-8") if ddl is None else ddl,
+    )
+
 
 # Таблицы демо-схемы (сид каталога agent_data_sources, миграция 0003) —
 # BL-009 M1: сборщики параметризованы SoT-каталогом, константы больше нет
@@ -52,7 +67,7 @@ def _glossary(tmp_path: Path, text: str) -> Path:
 
 # --- DDL: санитизация FK + объявление ровно своей таблицы ---
 def test_ddl_docs_sanitize_fk_and_declare_own_table() -> None:
-    docs = ddl_documents(_MIGRATION, model_version="m", business_tables=_TABLES)
+    docs = ddl_documents(_snapshot(), model_version="m", business_tables=_TABLES)
     assert len(docs) == 7
     orders = next(d for d in docs if d.table_name == "orders")
     # FK-ссылки вырезаны: имена customers/campaigns не проносятся в DDL-контент (C1)
@@ -63,11 +78,65 @@ def test_ddl_docs_sanitize_fk_and_declare_own_table() -> None:
     assert orders.referenced_tables == ["orders"]
 
 
-def test_ddl_docs_missing_table_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    fake = tmp_path / "migration.py"
-    fake.write_text("CREATE TABLE orders (\n    id integer PRIMARY KEY\n);", encoding="utf-8")
+def test_ddl_docs_preserve_snapshot_descriptions() -> None:
+    snapshot = _snapshot(
+        "CREATE TABLE orders (\n"
+        "    order_id integer NOT NULL,\n"
+        "    total numeric(12,2) NOT NULL -- сумма заказа\n"
+        ");"
+    )
+    docs = ddl_documents(snapshot, model_version="m", business_tables=("orders",))
+    assert len(docs) == 1
+    assert "-- сумма заказа" in docs[0].content
+
+
+def test_ddl_docs_use_table_description_from_snapshot_columns() -> None:
+    snapshot = SchemaSnapshot(
+        source_key="pg",
+        schema_name="public",
+        revision_hash="unit",
+        columns={
+            "tables": [
+                {
+                    "table": "orders",
+                    "description": "Заказы клиентов (шапка заказа)",
+                    "columns": [],
+                }
+            ]
+        },
+        ddl="CREATE TABLE orders (\n    order_id integer NOT NULL\n);",
+    )
+    docs = ddl_documents(snapshot, model_version="m", business_tables=("orders",))
+    assert docs[0].content.startswith(
+        "[таблица: orders] Заказы клиентов (шапка заказа)\nDDL демо-схемы"
+    )
+
+
+def test_ddl_docs_table_description_with_foreign_table_rejected_by_guard() -> None:
+    snapshot = SchemaSnapshot(
+        source_key="pg",
+        schema_name="public",
+        revision_hash="unit",
+        columns={
+            "tables": [
+                {
+                    "table": "orders",
+                    "description": "Заказы и customers",
+                    "columns": [],
+                }
+            ]
+        },
+        ddl="CREATE TABLE orders (\n    order_id integer NOT NULL\n);",
+    )
+    docs = ddl_documents(snapshot, model_version="m", business_tables=("orders",))
+    with pytest.raises(ValueError, match="customers"):
+        check_declared_references(docs, business_tables=_TABLES)
+
+
+def test_ddl_docs_missing_table_rejected() -> None:
+    snapshot = _snapshot("CREATE TABLE orders (\n    id integer PRIMARY KEY\n);")
     with pytest.raises(ValueError, match="не найдены CREATE TABLE"):
-        ddl_documents(fake, model_version="m", business_tables=_TABLES)
+        ddl_documents(snapshot, model_version="m", business_tables=_TABLES)
 
 
 # --- markdown: форматы заголовков и отказ на неизвестной таблице ---
@@ -120,7 +189,8 @@ def test_build_documents_runs_the_guard(monkeypatch: pytest.MonkeyPatch) -> None
     container = SimpleNamespace(
         settings=SimpleNamespace(
             embedding_model="m", postgres_dsn=SecretStr("postgresql://u:p@h/db")
-        )
+        ),
+        schema_snapshot_store=SimpleNamespace(current=lambda *a, **kw: _snapshot()),
     )
     with pytest.raises(ValueError, match="bonuses"):
         docs_mod.build_documents(container)
@@ -144,7 +214,7 @@ def test_markdown_without_sections_rejected(tmp_path: Path) -> None:
 
 # --- guard: вторая линия инварианта C1 ---
 def test_guard_rejects_undeclared_table_mention() -> None:
-    docs = ddl_documents(_MIGRATION, model_version="m", business_tables=_TABLES)
+    docs = ddl_documents(_snapshot(), model_version="m", business_tables=_TABLES)
     # Санитизированный DDL проходит guard: контент ⊆ объявленных таблиц
     check_declared_references(docs, business_tables=_TABLES)
     # До-фиксовая утечка: контент упоминает bonuses, объявлена только orders

@@ -156,6 +156,7 @@ def _settings(tmp_path: Path) -> Settings:
         model_strong_price_out=0,
         embedding_model="embed-1",
         postgres_dsn=SecretStr(_dsn("POSTGRES_DSN")),
+        business_postgres_dsn=SecretStr(_dsn("BUSINESS_POSTGRES_DSN")),
         agent_ro_dsn=SecretStr(_dsn("AGENT_RO_DSN")),
         agent_trace_dsn=SecretStr(_dsn("AGENT_TRACE_DSN")),
         valkey_url=os.getenv("VALKEY_URL", "redis://127.0.0.1:6379/0"),
@@ -209,7 +210,7 @@ def auth_client(settings: Settings, tmp_path: Path) -> TestClient:
 
 
 @pytest.fixture()
-def agent_api(settings: Settings):
+def agent_api(settings: Settings, business_available, schema_snapshot_seeded):
     service = _ScriptedClarify()
     sink = SseSinkTracer()
     container = build_container(
