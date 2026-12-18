@@ -4,8 +4,8 @@
 импортирует infrastructure/config напрямую). Ингест делает два соединения:
 чтение business-схемы под `AGENT_RO_DSN` (read-only) и запись снимка в
 control-БД под сервисным `POSTGRES_DSN`. Ничего, кроме снимка, не обновляет:
-восстановление после `stale` — повторный `make ingest-schema`, а обновление
-знаний/графа — отдельные офлайн-команды (осознанное отклонение R7 S11003).
+восстановление после `stale` — `make refresh-schema` (цепочка снимок → знания → граф),
+отдельные шаги — `make index-knowledge`/`make sync-graph` (S11014, ADR-014 §4.6.1(6)).
 """
 
 from __future__ import annotations

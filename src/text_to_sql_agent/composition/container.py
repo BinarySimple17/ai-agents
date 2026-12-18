@@ -441,7 +441,7 @@ def build_container(
     )
     # Свежесть снимка схемы (S11003) — перед прогоном: живой fingerprint
     # business-схемы vs revision_hash снимка; stale/нет снимка/недоступна →
-    # терминальный fail с командой make ingest-schema (fail-closed, S00-8).
+    # терминальный fail с командой make refresh-schema (fail-closed, S00-8, S11014).
     graph_runner: Any = SchemaFreshnessRunner(
         fsm_runner, schema_snapshot_store, catalog_revision, tracer=tracer
     )

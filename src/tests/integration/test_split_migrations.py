@@ -219,7 +219,7 @@ def test_fresh_scratch_both_histories_roles_rls_and_idempotent(
         assert PgCatalogRevision(scratch_ro_dsn).revision() == commented_hash
 
         # agent_ro на scratch business-БД: RLS by scope, read-only, set_config revoked.
-        ro_dsn = make_conninfo(_env_dsn("AGENT_RO_DSN"), dbname=business_name)
+        ro_dsn = scratch_ro_dsn
         with psycopg.connect(ro_dsn) as conn:
             conn.execute("SET LOCAL app.user_id = 'it-split'")
             conn.execute("SET LOCAL app.allowed_tables = 'orders'")

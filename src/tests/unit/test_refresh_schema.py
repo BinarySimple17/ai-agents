@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from apps import ingest_schema as cli
@@ -17,10 +18,13 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 def test_makefile_refresh_schema_is_serial_phony_and_ordered() -> None:
     makefile = (_REPO_ROOT / "Makefile").read_text(encoding="utf-8")
-    assert ".NOTPARALLEL:" in makefile
+    assert ".NOTPARALLEL:" in makefile.splitlines()
     phony = next(line for line in makefile.splitlines() if line.startswith(".PHONY:"))
     assert "refresh-schema" in phony.split()
-    assert "refresh-schema: ingest-schema index-knowledge sync-graph" in makefile
+    rule = re.search(r"^refresh-schema:[^\n]*\n(?:[ \t].*\n)*", makefile, flags=re.MULTILINE)
+    assert rule is not None
+    assert rule.group(0).strip() == "refresh-schema: ingest-schema index-knowledge sync-graph"
+    assert "$(MAKE)" not in rule.group(0) and "&&" not in rule.group(0)
 
 
 def test_ingest_cli_prints_next_step_hint(monkeypatch, capsys) -> None:

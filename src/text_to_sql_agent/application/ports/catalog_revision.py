@@ -47,7 +47,7 @@ TTL — только ограничитель частоты пробы (вар�
 `information_schema.columns` по `public` под `AGENT_RO_DSN` (бизнес-кластер);
 fingerprint — чистая функция `domain.schema_fingerprint` (sha256 канонизированных
 кортежей, GRANT-дрейфт меняет видимый срез). Runtime не инвалидирует кэш, а сравнивает
-живой fingerprint с `revision_hash` текущего снимка (`make ingest-schema`) и при
+живой fingerprint с `revision_hash` текущего снимка (`make refresh-schema`) и при
 расхождении отказывает fail-closed (`SchemaFreshnessRunner`). `has_*_privilege`-проба
 и reconciliation-классы MVP в минимальный контур не входят.
 """
