@@ -1,6 +1,6 @@
 # S11004 — Контракт solve, Tool Gateway, бюджеты
 
-Этап: целевая линия, батч 2 — каркас FSM + ReAct (ветка батча `feat-101-react-core` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11003, S11014 | Оценка: 1.5 | Статус: ◐ в работе
+Этап: целевая линия, батч 2 — каркас FSM + ReAct (ветка батча `feat-101-react-core` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11003, S11014 | Оценка: 1.5 | Статус: ✅ 2026-12-18
 Фичи: feat-101 — Каркас FSM + ReAct: контракт solve, Tool Gateway и сквозной путь; их dependencies уже в passing
 Роль по фиче: продолжает feat-101 — промежуточная, фича остаётся active
 
@@ -104,11 +104,11 @@ make check   # EXIT=0
 
 ## Критерии приёмки
 
-- [ ] Действие/наблюдение/финал solve типизированы и валидируются кодом; модель не выбирает переходы, ретраи и бюджет.
-- [ ] Каталог с whitelist базовых инструментов и схемами аргументов; неизвестный инструмент/невалидные аргументы отклоняются до обработчика.
-- [ ] `ToolGateway` проверяет схему, права/identity, бюджет/дедлайн и пишет аудит каждого вызова; ACL-отказ неретраибелен, ошибка инструмента — наблюдение.
-- [ ] Счётчики шагов/итераций/LLM-вызовов и политика M1 — на коде, значения из `Settings`/`m1_policy`; тесты на фейках проходят без Docker и без реального LLM.
-- [ ] `make check` зелёный; фича `feat-101` остаётся `active`; продолжение зафиксировано в `progress.md` и отчёте сессии.
+- [x] Действие/наблюдение/финал solve типизированы и валидируются кодом; модель не выбирает переходы, ретраи и бюджет.
+- [x] Каталог с whitelist базовых инструментов и схемами аргументов; неизвестный инструмент/невалидные аргументы отклоняются до обработчика.
+- [x] `ToolGateway` проверяет схему, права/identity, бюджет/дедлайн и пишет аудит каждого вызова; ACL-отказ неретраибелен, ошибка инструмента — наблюдение.
+- [x] Счётчики шагов/итераций/LLM-вызовов и политика M1 — на коде, значения из `Settings`/`m1_policy`; тесты на фейках проходят без Docker и без реального LLM.
+- [x] `make check` зелёный; фича `feat-101` остаётся `active`; продолжение зафиксировано в `progress.md` и отчёте сессии.
 
 ## Ловушки
 
@@ -123,13 +123,25 @@ make check   # EXIT=0
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: [✅ compliant-with-rulings (canon-check architect, needs-decision → W1–W4 закрыты R1–R7 в файле сессии): слои/контракты соответствуют ADR-014 §4.3–4.6 и import-linter; модули application/ports/tool.py + application/services/{solve_action_parser,tool_catalog,tool_gateway,react_budget}.py, VO domain/solve.py; аудит только через Tracer (EVENT_SOLVE_TOOL); счётчики — per-run VO, шлюз stateless; схемы — pydantic extra=forbid; docs sync тем же коммитом]
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: [✅ Ready to merge? With fixes: 3 Important закрыты efb0f88 (счётчики/итерация, bare-имя таблицы, truncated сообщения), 5 Minor закрыты (согласованность флагов SolveFinal → BL-103); ревью диапазона 2a92835..599c51b, фиксы efb0f88]
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - Task 1: `domain/solve.py` — `SolveAction` (reason ≤500, tool ≤64), `ToolObservation` (ok/tool/payload/error_class/message/retryable/policy_denied/truncated; payload ≤4000 символов рекурсивно без разрыва JSON, message ≤300 выставляет truncated), `SolveFinal` (summary ≤1000, sql ≤20 000, row_count/флаги), `ToolError`/`ToolPolicyDeniedError`; `application/services/solve_action_parser.py` — разбор ровно одного tool call (коды no_tool_call/multiple_tool_calls/invalid_json/unknown_tool/invalid_fields); `test_react_contract.py` — 42 passed.
+  - Task 2: `application/ports/tool.py` (`ToolDefinition`/`ToolHandler`/`ToolContext` + `tool_context_from_permissions`: `RunContext` + `AgentState.permissions`, пустые права — deny-by-default); `application/services/tool_catalog.py` — whitelist 6 базовых имён, pydantic-схемы `extra="forbid"` (bare-идентификатор таблицы), запрет дубликатов/неизвестных/зарезервированного `reason`, OpenAI tool specs с `reason` и `additionalProperties=false`; `test_tool_catalog.py` — 49 passed.
+  - Task 3: `application/services/tool_gateway.py` — stateless шлюз (whitelist → resolved identity/права → бюджет/дедлайн → схема аргументов → обработчик); ошибки → типизированные наблюдения; ACL/политический отказ неретраибелен; аудит `solve.tool` через порт `Tracer` без сырых аргументов/SQL/секретов, best-effort. `application/services/react_budget.py` — per-run `ReactBudget` (steps/llm/tool_calls, дедлайн, `BudgetGuard`, `exhausted_reason` для новой итерации, `tool_block_reason` для act текущей итерации) и `decide_invalid_action` (M1 ≤ `m1_policy.MAX_ATTEMPTS`, `budget_stop` приоритетнее). `composition/react_runtime.py` — `build_react_runtime`/`new_budget` с капами `fsm_max_llm_calls`/`fsm_deadline_s`. `application/ports/tracer.py` — `EVENT_SOLVE_TOOL` и ключи payload; `pg_trace_writer.py` — `policy_denied` → `agent_audit` (`acl_denied`). `test_tool_gateway.py` — 22 passed; `test_react_budget.py` — 14 passed; `test_pg_trace_writer.py` — 18 passed (+1).
+  - Docs (тем же коммитом, R3): `docs/ARCHITECTURE.md` (компоненты/факт S11004), `docs/observability.md` v1.16 (`solve.tool`), `docs/security.md` v2.11 (строка Tool Gateway).
+  - Коммиты: `599c51b` (реализация), `efb0f88` (замечания ревью); live-прогон не требовался (сессия unit/фейки, БД/LLM не вызываются).
+  - Самопроверки: Task 1 `uv run pytest -q src/tests/unit/test_react_contract.py` → 42 passed, `uv run lint-imports` → EXIT=0 (10 kept, 0 broken); Task 2 `... test_react_contract.py test_tool_catalog.py` → 91 passed; Task 3 `... test_tool_gateway.py test_react_budget.py` → 36 passed; `make check` → EXIT=0 (1565 passed, 151 skipped, 1 warning).
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - Схемы аргументов — pydantic `extra="forbid"` + `model_json_schema()` вместо `jsonschema` (ruling R7, architect note); bare-имя таблицы ограничено pattern-ом.
+  - Аудит — только порт `Tracer` (`EVENT_SOLVE_TOOL`), ACL-отказ → `agent_audit` через `PgTraceWriter` (ruling R2, W2).
+  - Счётчики — per-run VO `ReactBudget` в state, шлюз stateless; кап итерации не блокирует act уже начатой итерации (`tool_block_reason`, ревью Important-1) (ruling R4, W4).
+  - Удалён пустой каталог `infrastructure/tools/` (вне git, ruling R1).
+  - `FinishArgs.sql` — опциональная строка (default `""`) без `anyOf` в схеме; S11005 трактует пустую строку как отсутствие.
+  - Дополнительно: `tool_context_from_permissions` в порту инструмента (единый маппинг прав, без второй модели — R6); согласованность флагов `SolveFinal` — BL-103 (S11005).
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-99NNN-файл в solution/backlog/]
+  - S11005 — подключение ReAct-подграфа/FSM (`reason ⇄ act`), реализация шести обработчиков инструментов, трасса `solve.step`, кодовый гейт `finish`, проводка composition; S11006 — CLI/API/scripted e2e и терминалы.
+  - Батч 3 (S11007–S11010) — `check_cost`/`ask_clarification` через тот же каталог, ремонт SQL, EntityResolver/план.
+  - BL-103 (`solution/backlog/`) — согласованность `SolveFinal.incomplete/truncated` с `row_count`/`sql` уточнить в S11005.
