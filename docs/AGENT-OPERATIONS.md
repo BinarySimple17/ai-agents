@@ -17,7 +17,7 @@
 - Release: PR `dev` → `main` + тег версии. Хотфикс: рабочая ветка от `main` → PR → `main`, затем перенос в `dev`.
 - Локальные гварды: `.githooks/pre-commit` (коммит на `main`/`dev` невозможен) и `.githooks/pre-push` (пуш в `main`/`dev` и force-push невозможен); подключаются идемпотентно в `init.sh` (`core.hooksPath`). Серверного уровня НЕТ — GitHub branch protection не включается (платная функция private-репо; решение владельца D-034): контракт держат локальные хуки, а CI (`.github/workflows/ci.yml`, S30) — контур наблюдаемости поверх `./init.sh` («не мержить при красном CI» — процедурно при слиянии, не машинный запрет).
 
-## Миграции split-контура (S11002)
+## Миграции split-контура (S11002) и снимок схемы (S11003)
 
 - Единственная точка входа — `scripts/migrate.sh` (`make infra-migrate`): preflight
   legacy-тома, затем `alembic -c alembic.ini upgrade head` (control → `POSTGRES_DSN`,
@@ -30,6 +30,13 @@
   `stamp` и `single`-логика не поддерживаются (D-028, ruling ARCH-GATE S11002).
 - Голый `uv run alembic upgrade head` вне `scripts/migrate.sh` запрещён: unit-тест
   `test_split_migrations_config.py` проверяет Makefile/скрипты/CI.
+- **Снимок схемы (S11003):** `make ingest-schema` читает `information_schema.columns`
+  business под `AGENT_RO_DSN` (read-only) и upsert-ит `agent_schema_snapshot` в control
+  через `POSTGRES_DSN` (`revision_hash`, `columns jsonb`, `ddl`); повторный запуск
+  идемпотентен. Перед прогоном `SchemaFreshnessRunner` сверяет живой fingerprint с
+  `revision_hash`; при stale/отсутствии снимка/недоступности — fail-closed `fail` с
+  командой `make ingest-schema`; знаний/граф ingest не обновляет — после ingest
+  запускайте `make index-knowledge` / `make sync-graph` (ADR-014 §4.6.1(6), BL-102).
 
 ## End of Session — полный чеклист закрытия
 

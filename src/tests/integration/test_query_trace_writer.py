@@ -59,6 +59,12 @@ _CLARIFY_ANSWER = "за 2026 календарный год"
 _DEMO_TOKENS = "u_analyst:dev-analyst-token"
 
 
+@pytest.fixture(autouse=True)
+def _schema_snapshot(schema_snapshot_seeded) -> None:
+    """S11003: свежесть снимка и columns_catalog — session-scoped ingest."""
+    return None
+
+
 def _dsn(env_var: str) -> str:
     dsn = os.getenv(env_var)
     if not dsn:
@@ -223,11 +229,6 @@ def _fetch_trace(trace_id: str) -> list[tuple]:
 
 
 class TestTerminalRun:
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="S11003: columns_catalog переезжает на снимок схемы",
-    )
     def test_one_row_status_and_node_timings(
         self, tmp_path, postgres_available, business_available, valkey_available, cleanup_trace
     ) -> None:
@@ -342,11 +343,6 @@ class TestAuditRun:
 
 
 class TestClarifyResume:
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="S11003: columns_catalog переезжает на снимок схемы",
-    )
     def test_pause_writes_no_row_resume_writes_one(
         self, tmp_path, postgres_available, business_available, valkey_available, cleanup_trace
     ) -> None:
@@ -377,11 +373,6 @@ class TestClarifyResume:
 
 
 class TestFailOpen:
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="S11003: columns_catalog переезжает на снимок схемы",
-    )
     def test_unreachable_trace_db_does_not_break_run(
         self, tmp_path, postgres_available, business_available, valkey_available
     ) -> None:

@@ -74,6 +74,12 @@ GRANT — поправка владельца к R5), молчаливое ос�
    вариант A′ отчёта §7): до split — хэш среза `information_schema.columns` в скоупе
    под ролью каталога; после — ревизия снапшота как ключ кэша + проба `pg_catalog` с
    привилегий-компонентой → флаг устаревания (reconciliation), не инвалидация.
+   **Факт S11003 (split-минимум):** `PgCatalogRevision` под `AGENT_RO_DSN` и ingest
+   читают один срез `information_schema.columns` по `public`; fingerprint — sha256
+   `domain.schema_fingerprint` (GRANT-дрейфт меняет срез); `SchemaFreshnessRunner`
+   сравнивает живой fingerprint с `revision_hash` текущего снимка `agent_schema_snapshot`
+   и при расхождении/отсутствии/недоступности отказывает fail-closed (`make ingest-schema`);
+   `has_*_privilege`-проба и reconciliation-классы MVP в минимальный контур не входят.
 4. **Рубеж 5 внешнего источника** — контракт onboarding-kit (роль `agent_ro` источника:
    read-only, timeout, `GRANT SELECT` по allowlist) + capability-check с честным статусом
    (R7); per-user арбитр прав — опция источника, не дефолт (ADR-011:129-131).

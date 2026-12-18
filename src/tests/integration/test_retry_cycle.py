@@ -29,6 +29,13 @@ from text_to_sql_agent.config.settings import Settings
 
 _DEMO_TOKENS = "u_analyst:dev-analyst-token,u_logist:dev-logist-token"
 
+
+@pytest.fixture(autouse=True)
+def _schema_snapshot(schema_snapshot_seeded) -> None:
+    """S11003: колонки мира читаются из снимка схемы (session-scoped ingest)."""
+    return None
+
+
 # Скелет плана: orders ↔ order_items (активное ребро сидов); валидатор S11
 # сверяет джойны SQL с рёбрами плана — оба SQL ниже соответствуют скелету
 _JOIN = "FROM orders INNER JOIN order_items ON orders.order_id = order_items.order_id"
@@ -192,11 +199,6 @@ def _container(tmp_path: Path, generate: _QueueGenerateSql) -> Any:
 class TestRetryCycleLive:
     """Task 4: цикл generate → validate → execute → diagnose → generate на живой БД."""
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="S11003: columns_catalog переезжает на снимок схемы",
-    )
     def test_execute_error_retry_succeeds_on_attempt2(
         self, tmp_path, postgres_available, business_available
     ) -> None:
@@ -217,11 +219,6 @@ class TestRetryCycleLive:
         assert result["row_count"] == 1
         assert result["rows"][0]["orders_total"] > 0
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="S11003: columns_catalog переезжает на снимок схемы",
-    )
     def test_exhaustion_is_valid_degrade_not_traceback(
         self, tmp_path, postgres_available, business_available
     ) -> None:
@@ -235,11 +232,6 @@ class TestRetryCycleLive:
         assert generate.seen_attempts == [1, 2, 3]  # per-node fuse, не бесконечный цикл
         assert result["error"] is not None
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="S11003: columns_catalog переезжает на снимок схемы",
-    )
     def test_empty_result_probe_lost_join_retries_to_success(
         self, tmp_path, postgres_available, business_available
     ) -> None:

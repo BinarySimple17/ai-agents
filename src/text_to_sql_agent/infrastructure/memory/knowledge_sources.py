@@ -2,8 +2,8 @@
 
 Канон (ADR-003 §4): содержимое — кураторское, автонаполнение «успешным по
 трейсу» запрещено. Источники (hw-plan §3):
-1. ddl — миграция 0001 (CREATE TABLE с inline-комментариями: PG-каталог
-   inline-комменты не хранит, файл миграции — канон DDL; офлайн-тул репозитория);
+1. ddl — снимок business-схемы в control-БД (`agent_schema_snapshot.ddl`,
+   S11003: рендер из `information_schema.columns`; REFERENCES не рендерятся);
 2. relationship — вьюха agent_relationships_active (meaning/usage_notes);
 3. glossary — docs/glossary.md (термин → определение);
 4. few_shot — docs/few_shot.md («вопрос → SQL»).
@@ -25,6 +25,7 @@ from pathlib import Path
 import psycopg
 from psycopg.rows import dict_row
 
+from text_to_sql_agent.application.ports.schema_snapshot import SchemaSnapshot
 from text_to_sql_agent.application.ports.sql_executor import CONNECT_TIMEOUT_S, STATEMENT_TIMEOUT_S
 from text_to_sql_agent.application.ports.vector_store import (
     DDL_SOURCE_REF_PREFIX,
@@ -137,16 +138,17 @@ _FK_REFERENCE_RE = re.compile(r"\s*REFERENCES \w+\s*\([^)]*\)")
 
 
 def ddl_documents(
-    migration_path: Path, *, model_version: str, business_tables: Sequence[str]
+    snapshot: SchemaSnapshot, *, model_version: str, business_tables: Sequence[str]
 ) -> list[KnowledgeDocument]:
-    """DDL бизнес-таблиц с комментариями колонок — из файла миграции 0001.
+    """DDL бизнес-таблиц — из снимка схемы (`agent_schema_snapshot.ddl`, S11003).
 
-    REFERENCES-фрагменты вырезаются из контента (см. _FK_REFERENCE_RE) — иначе
-    DDL orders проносил бы customers/campaigns в контекст пользователя без прав.
-    Список таблиц — из каталога agent_data_sources (BL-009 M1), не константой:
-    новая таблица в каталоге без CREATE TABLE в миграции падает ЗДЕСЬ.
+    REFERENCES-фрагменты вырезаются из контента (см. _FK_REFERENCE_RE) как вторая
+    линия защиты: DDL orders не должен проносить customers/campaigns в контекст
+    пользователя без прав (хотя рендер снимка FK и не включает). Список таблиц —
+    из каталога agent_data_sources (BL-009 M1), не константой: таблица каталога
+    без CREATE TABLE в снимке падает ЗДЕСЬ.
     """
-    sql = migration_path.read_text(encoding="utf-8")
+    sql = snapshot.ddl
     docs = []
     for table, body in _CREATE_TABLE_RE.findall(sql):
         if table not in business_tables:
@@ -168,9 +170,7 @@ def ddl_documents(
         )
     missing = set(business_tables) - {d.table_name for d in docs}
     if missing:
-        raise ValueError(
-            f"миграция {migration_path.name}: не найдены CREATE TABLE для {sorted(missing)}"
-        )
+        raise ValueError(f"снимок схемы: не найдены CREATE TABLE для {sorted(missing)}")
     return docs
 
 

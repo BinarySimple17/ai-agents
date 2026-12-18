@@ -154,7 +154,7 @@ def _settings(tmp_path: Path, *, ttl_s: int = 600, rate_limit_user: int = 10) ->
 
 
 @pytest.fixture()
-def api(tmp_path, postgres_available, business_available, valkey_available):
+def api(tmp_path, postgres_available, business_available, valkey_available, schema_snapshot_seeded):
     service = _ScriptedClarify()
     sink = SseSinkTracer()
     settings = _settings(tmp_path)
@@ -172,7 +172,7 @@ def api(tmp_path, postgres_available, business_available, valkey_available):
 
 
 @pytest.fixture()
-def api_guard(tmp_path, postgres_available, valkey_available):
+def api_guard(tmp_path, postgres_available, valkey_available, schema_snapshot_seeded):
     """Runtime с rate_limit_user=1: burst из одного токена — тест 429 без сна."""
     service = _ScriptedClarify()
     sink = SseSinkTracer()
@@ -210,9 +210,6 @@ def _events(body: str) -> list[dict[str, Any]]:
     return events
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="S11003: columns_catalog переезжает на снимок схемы"
-)
 def test_ask_clarify_then_resume_same_identity(api) -> None:
     client, service = api
     response = client.post("/ask", json={"question": _QUESTION}, headers=_auth(_ANALYST_TOKEN))
@@ -262,7 +259,7 @@ def test_ask_without_token_is_401_without_llm(api) -> None:
 
 
 def test_expired_ttl_resume_yields_clarification(
-    tmp_path, postgres_available, valkey_available
+    tmp_path, postgres_available, valkey_available, schema_snapshot_seeded
 ) -> None:
     sink = SseSinkTracer()
     settings = _settings(tmp_path / "ttl", ttl_s=1)

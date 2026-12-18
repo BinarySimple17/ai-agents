@@ -74,6 +74,19 @@ def business_available() -> bool:
 
 
 @pytest.fixture(scope="session")
+def schema_snapshot_seeded(postgres_available, business_available) -> None:
+    """S11003: session-scoped ingest снимка схемы через composition (in-process).
+
+    Не сабпроцесс: CI уже гоняет `make infra-migrate` до `./init.sh`, поэтому
+    отдельного шага в workflow не нужно; без инфры fixture скипается вместе с
+    DB-тестами (unit-тесты её не запрашивают).
+    """
+    from text_to_sql_agent.composition.schema_ingest import ingest_schema_snapshot
+
+    ingest_schema_snapshot()
+
+
+@pytest.fixture(scope="session")
 def valkey_available() -> bool:
     host = os.getenv("VALKEY_HOST", "127.0.0.1")
     port = int(os.getenv("VALKEY_PORT", "6379"))

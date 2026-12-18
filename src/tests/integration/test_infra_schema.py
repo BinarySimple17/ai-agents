@@ -48,6 +48,7 @@ AGENT_TABLES = (
     "agent_edge_proposals",
     "agent_data_sources",
     "agent_knowledge",
+    "agent_schema_snapshot",
     "settings_version",
     "query_trace",
     "agent_audit",

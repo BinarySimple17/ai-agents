@@ -122,7 +122,8 @@ SEED_CHECK="$(
 )"
 echo "Сид проверен (orders|customers|products|employees): ${SEED_CHECK}"
 
-step "[6/9] Граф связей (Neo4j) и индекс знаний (pgvector)"
+step "[6/9] Снимок схемы (control), граф связей (Neo4j) и индекс знаний (pgvector)"
+uv run --env-file .env python -m apps.ingest_schema
 uv run --env-file .env python -m apps.sync_graph
 uv run --env-file .env python -m apps.index_knowledge
 

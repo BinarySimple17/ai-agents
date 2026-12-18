@@ -66,12 +66,19 @@ def test_two_independent_heads_and_version_tables() -> None:
 
     control_script = ScriptDirectory.from_config(control_cfg)
     business_script = ScriptDirectory.from_config(business_cfg)
-    assert control_script.get_heads() == ["ctrl_0001_baseline"]
+    # S11003: control-история получила вторую ревизию снимка схемы.
+    assert control_script.get_heads() == ["ctrl_0002_schema_snapshot"]
     assert business_script.get_heads() == ["biz_0001_baseline"]
-    control_rev = control_script.get_revision("ctrl_0001_baseline")
+    control_head = control_script.get_revision("ctrl_0002_schema_snapshot")
+    control_baseline = control_script.get_revision("ctrl_0001_baseline")
     business_rev = business_script.get_revision("biz_0001_baseline")
-    assert control_rev is not None and control_rev.down_revision is None
+    assert control_head is not None and control_head.down_revision == "ctrl_0001_baseline"
+    assert control_baseline is not None and control_baseline.down_revision is None
     assert business_rev is not None and business_rev.down_revision is None
+    snapshot_sql = control_head.path if control_head is not None else ""
+    assert snapshot_sql.replace("\\", "/").endswith(
+        "src/migrations/control/versions/20261218_0002_schema_snapshot.py"
+    )
 
 
 def test_control_and_business_baselines_separate_objects() -> None:

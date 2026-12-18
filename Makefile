@@ -3,7 +3,7 @@
 
 SHELL := /bin/bash
 
-.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-gateway-up infra-gateway-down auth-keys index-knowledge sync-graph bench-retrieval mini-eval hw06-demo verify-feature vcr archive new-session close-session session-start session-end clean-check
+.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-gateway-up infra-gateway-down auth-keys ingest-schema index-knowledge sync-graph bench-retrieval mini-eval hw06-demo verify-feature vcr archive new-session close-session session-start session-end clean-check
 
 # Полная установка + верификация с чистого состояния
 # (в Makefile — через `bash init.sh`: на Windows make гоняет рецепты через
@@ -41,6 +41,11 @@ e2e:
 dev:
 	@test -n "$(Q)" || { echo 'Usage: make dev Q="бизнес-вопрос" [TOKEN=dev-токен]'; exit 2; }
 	uv run python -m apps.cli --token "$(TOKEN)" "$(Q)"
+
+# Снимок business-схемы в control-БД (S11003): чтение под AGENT_RO_DSN,
+# запись в control через POSTGRES_DSN; идемпотентно по revision_hash
+ingest-schema:
+	uv run --env-file .env python -m apps.ingest_schema
 
 # Индексация кураторских знаний в pgvector (S06, feat-006): DDL/связи/глоссарий/few-shot;
 # идемпотентно по source_ref — повторный запуск обновляет, не дублирует

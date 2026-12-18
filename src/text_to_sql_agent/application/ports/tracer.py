@@ -36,6 +36,9 @@ EXIT_KIND_ERROR = "error"
 EXIT_KIND_PAUSED = "paused"
 # Сверка ревизий графа на старте прогона (S35): action = synced|fresh|unavailable
 EVENT_GRAPH_SYNC = "graph.sync"
+# Проверка свежести снимка схемы перед прогоном (S11003): action =
+# fresh|stale|missing|unavailable; хэши/деталь ошибки — только в событии (S9)
+EVENT_SCHEMA_FRESHNESS = "schema.freshness"
 # FSM resolve_access: сбой чтения прав — деталь сбоя оператору (JSONL), не
 # пользователю (S9/ревью S05 Important-1: отказ в state — фиксированный текст)
 EVENT_RESOLVE_RIGHTS_UNAVAILABLE = "resolve.rights_unavailable"

@@ -12,10 +12,12 @@ from typing import Any
 
 from text_to_sql_agent.application.ports.auth_provider import AuthProvider
 from text_to_sql_agent.application.ports.budget_guard import BudgetGuard
+from text_to_sql_agent.application.ports.catalog_revision import CatalogRevision
 from text_to_sql_agent.application.ports.eval_metrics import EvalMetricsReader
 from text_to_sql_agent.application.ports.llm_provider import LLMProvider
 from text_to_sql_agent.application.ports.permission_store import PermissionStore
 from text_to_sql_agent.application.ports.reranker import Reranker
+from text_to_sql_agent.application.ports.schema_snapshot import SchemaSnapshotStore
 from text_to_sql_agent.application.ports.sql_executor import SQLExecutor
 from text_to_sql_agent.application.ports.tracer import Tracer
 from text_to_sql_agent.application.services.build_skeleton_node import make_build_skeleton_node
@@ -40,6 +42,7 @@ from text_to_sql_agent.application.services.validate_sql_node import make_valida
 from text_to_sql_agent.application.services.validate_sql_service import ValidateSqlService
 from text_to_sql_agent.application.use_cases.answer_question import AnswerQuestion
 from text_to_sql_agent.composition.graph_sync_runner import GraphSyncRunner
+from text_to_sql_agent.composition.schema_freshness_runner import SchemaFreshnessRunner
 from text_to_sql_agent.composition.trace_finalizer_runner import (
     RunFinalizer,
     TraceFinalizerRunner,
@@ -60,7 +63,11 @@ from text_to_sql_agent.infrastructure.observability.pg_eval_metrics_reader impor
 from text_to_sql_agent.infrastructure.observability.pg_trace_writer import PgTraceWriter
 from text_to_sql_agent.infrastructure.persistence.dev_token_auth import DevTokenAuth
 from text_to_sql_agent.infrastructure.persistence.edge_proposal_store import PgEdgeProposalStore
+from text_to_sql_agent.infrastructure.persistence.pg_catalog_revision import PgCatalogRevision
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
+from text_to_sql_agent.infrastructure.persistence.pg_schema_snapshot_store import (
+    PgSchemaSnapshotStore,
+)
 from text_to_sql_agent.infrastructure.persistence.postgres_executor import PostgresExecutor
 from text_to_sql_agent.infrastructure.rerank.noop import NoopReranker
 from text_to_sql_agent.infrastructure.token_budget import TokenBudgetGuard
@@ -96,6 +103,10 @@ class Container:
     # схемы промпта — ТЕ ЖЕ экземпляр и канал, что у тула и resolve_access
     permission_store: PermissionStore
     resolve_access_service: ResolveAccessService
+    # Снимок схемы в control (S11003): чтение/запись + живая ревизия business
+    # под AGENT_RO_DSN; обёртка freshness — перед FSM-прогоном
+    schema_snapshot_store: SchemaSnapshotStore
+    catalog_revision: CatalogRevision
     # Писатель трейса (S49/feat-026, BL-021): None — DB-канал выключен Settings;
     # присутствие наружу — тесты wiring/интеграционные проверки
     trace_writer: PgTraceWriter | None
@@ -156,6 +167,8 @@ def build_container(
     rrf_alpha_dense: float | None = None,
     reranker: Reranker | None = None,
     permission_store: PermissionStore | None = None,
+    schema_snapshot_store: SchemaSnapshotStore | None = None,
+    catalog_revision: CatalogRevision | None = None,
     checkpointer: object | None = None,
     clarify_service: ClarifyService | None = None,
     diagnose_service: DiagnoseService | None = None,
@@ -273,6 +286,15 @@ def build_container(
     # wiring (прецедент rrf_alpha_dense). Identity — DevTokenAuth из Settings
     # (ruling R4: verify в точке входа, сырой user_id не проходит).
     permission_store = permission_store or PgPermissionStore(settings.agent_planner_dsn)
+    # Снимок схемы (S11003): адаптеры соединяются на вызов, не на сборке;
+    # запись снимка — только офлайн ingest (composition.schema_ingest) через
+    # сервисный POSTGRES_DSN, здесь read/проба для runtime-проверки свежести.
+    schema_snapshot_store = schema_snapshot_store or PgSchemaSnapshotStore(
+        settings.agent_planner_dsn
+    )
+    catalog_revision = catalog_revision or PgCatalogRevision(
+        settings.agent_ro_dsn.get_secret_value()
+    )
     # Узел plan_joins (S09 сервис, подключение к FSM — S10/feat-010): retrieval +
     # граф + ранжирование. Шов бюджета (ruling Q7 S09) переведён на порт
     # BudgetGuard (S15/BL-015): тот же Callable, источник — снапшот прогона.
@@ -417,11 +439,17 @@ def build_container(
             ),
         },
     )
+    # Свежесть снимка схемы (S11003) — перед прогоном: живой fingerprint
+    # business-схемы vs revision_hash снимка; stale/нет снимка/недоступна →
+    # терминальный fail с командой make ingest-schema (fail-closed, S00-8).
+    graph_runner: Any = SchemaFreshnessRunner(
+        fsm_runner, schema_snapshot_store, catalog_revision, tracer=tracer
+    )
     # Сверка ревизий графа на старте прогона (S35, ADR-006 §4.3): обёртка в
     # composition — слой приложения о графовой памяти не знает; сбой синка —
     # честный fail-исход, не прогон по устаревшему снимку (S00-8).
-    graph_runner: Any = GraphSyncRunner(fsm_runner, graph_store, tracer=tracer)
-    # Финализаторы — снаружи синка: терминал пишется и на fail синка (до FSM).
+    graph_runner = GraphSyncRunner(graph_runner, graph_store, tracer=tracer)
+    # Финализаторы — снаружи синка: терминал пишется и на fail синка/свежести (до FSM).
     # Список (R1): строка query_trace (S49) + закрытие корневого спана (S18).
     finalizers: list[RunFinalizer] = [*run_finalizers]
     if trace_writer is not None:
@@ -453,6 +481,8 @@ def build_container(
         auth_provider=auth_provider,
         permission_store=permission_store,
         resolve_access_service=resolve_access_service,
+        schema_snapshot_store=schema_snapshot_store,
+        catalog_revision=catalog_revision,
         checkpointer=checkpointer,
         fsm_runner=fsm_runner,
         trace_writer=trace_writer,

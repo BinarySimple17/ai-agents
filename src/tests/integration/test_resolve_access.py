@@ -37,7 +37,7 @@ def _dsn(env_var: str) -> str:
 
 
 @pytest.fixture(scope="session")
-def planner_dsn(postgres_available) -> str:
+def planner_dsn(postgres_available, schema_snapshot_seeded) -> str:
     # Канал чтения прав — agent_planner (миграция 0002:80-83; ruling R1 S05)
     password = os.getenv("AGENT_PLANNER_PASSWORD")
     if not password:
@@ -116,11 +116,6 @@ class TestPermissionStoreIntegration:
         versions = PgPermissionStore(planner_dsn).settings_versions()
         assert set(versions) == {"permissions", "user_roles"}  # ruling R3: ОБА счётчика
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="S11003: columns_catalog переезжает на снимок схемы",
-    )
     def test_columns_catalog_covers_world_catalog(self, planner_dsn) -> None:
         # Инвариант R1 S33: columns_catalog покрывает весь data_catalog()
         # НЕПУСТО — GRANT-дрейф (таблица в мире без GRANT SELECT планировщику)
@@ -133,11 +128,6 @@ class TestPermissionStoreIntegration:
         assert set(catalog) == set(world)
         assert all(cols for cols in catalog.values())
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=(AssertionError, KeyError),
-        reason="S11003: columns_catalog переезжает на снимок схемы",
-    )
     def test_columns_catalog_known_columns_lowercased(self, planner_dsn) -> None:
         # Сравнение валидатора — нижний регистр IR; seed 0003 создаёт orders.order_id
         store = PgPermissionStore(planner_dsn)
@@ -149,11 +139,6 @@ class TestPermissionStoreIntegration:
         store = PgPermissionStore(planner_dsn)
         assert store.columns_catalog(frozenset()) == {}
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="S11003: columns_catalog переезжает на снимок схемы",
-    )
     def test_columns_catalog_grant_drift_table_missing(self, planner_dsn, admin_conn) -> None:
         # R1 S33: таблица в мире/правах, но без GRANT SELECT планировщику —
         # отсутствует в columns_catalog (дефект стыка решает вызывающий), не
@@ -376,7 +361,7 @@ class TestFSMThroughContainer:
     """Task 4: FSM-путь жив — тест через собранный Container, не напрямую сервис."""
 
     @pytest.fixture()
-    def container(self, tmp_path, postgres_available):
+    def container(self, tmp_path, postgres_available, schema_snapshot_seeded):
         # clarify/plan_joins/generate_sql — скриптовые сервисы (реальные узлы
         # зовут LLM; здесь проверяется resolve_access); checkpointer — MemorySaver
         # (живой Valkey — test_clarify_resume)
@@ -390,11 +375,6 @@ class TestFSMThroughContainer:
             generate_sql_service=_ScriptedGenerateSql(),  # type: ignore[arg-type]
         )
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="S11003: columns_catalog переезжает на снимок схемы",
-    )
     def test_known_user_done_with_permissions_in_state(self, container) -> None:
         state = initial_state("Сколько заказов у клиентов из РФ?", user_id="u_analyst")
         result = container.fsm_runner.run(state)
@@ -423,11 +403,6 @@ class TestFSMThroughContainer:
         assert result["budget_used"]["llm_calls"] == 0
         assert result["error"]["class"] == "identity_missing"
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="S11003: columns_catalog переезжает на снимок схемы",
-    )
     def test_auth_verify_roundtrip_into_fsm(self, container) -> None:
         # Полный контур R4: токен → verify → user_id → FSM → done с правами
         user_id = container.auth_provider.verify("dev-analyst-token")

@@ -11,6 +11,8 @@ ruling R3), адаптер всегда отдаёт свежий снапшот
 CSV) — `RightsUnavailableError` (отказ), не тихое сужение прав.
 """
 
+import json
+
 import psycopg
 
 from text_to_sql_agent.application.ports.permission_store import (
@@ -18,6 +20,10 @@ from text_to_sql_agent.application.ports.permission_store import (
     RightsUnavailableError,
     TableMetadata,
     UserRights,
+)
+from text_to_sql_agent.application.ports.schema_snapshot import (
+    BUSINESS_SOURCE_KEY,
+    DEFAULT_SCHEMA_NAME,
 )
 from text_to_sql_agent.domain.text_matching import normalize_matching_text
 
@@ -36,14 +42,12 @@ _PERMISSIONS_SQL = (
 # SoT существования (BL-009): «что вообще есть в мире агента» — различение
 # «не существует» (hallucination) от «вне прав» (denied) в валидаторе S11
 _CATALOG_SQL = "SELECT table_name FROM agent_data_sources"
-# Фактические колонки (S33 R2 — разворот '*' из прав): information_schema
-# фильтруется по привилегиям роли — таблица без GRANT SELECT планировщику
-# колонок не отдаст (отсутствие записи в результате — сигнал GRANT-дрейфа,
-# ruling R1 S33: дефект стыка, не «пустая таблица»)
+# Фактические колонки (S33 R2 — разворот '*' из прав): S11003 — чтение снимка
+# business-схемы из control-БД (information_schema control бизнес-таблиц не видит;
+# SELECT-грант agent_planner — control-миграция ctrl_0002). Таблица отсутствует
+# в снимке → отсутствует в результате (сигнал GRANT-дрейфа, ruling R1 S33).
 _COLUMNS_SQL = (
-    "SELECT table_name, column_name FROM information_schema.columns "
-    "WHERE table_schema = 'public' AND table_name = ANY(%s) "
-    "ORDER BY table_name, ordinal_position"
+    "SELECT columns FROM agent_schema_snapshot WHERE source_key = %s AND schema_name = %s"
 )
 # Метаданные сущностей каталога (S99042): те же таблицы/грант, что и каталог
 _METADATA_SQL = (
@@ -174,29 +178,43 @@ class PgPermissionStore:
         return frozenset(name for name in names if name)
 
     def columns_catalog(self, tables: frozenset[str]) -> dict[str, frozenset[str]]:
-        """Фактические колонки запрошенных таблиц (information_schema под agent_planner).
+        """Фактические колонки запрошенных таблиц из снимка схемы (S11003).
 
-        Нормализация имён — нижний регистр (IR валидатора сравнивает так же).
-        Запрошенная таблица без видимых колонок — отсутствует в результате
-        (GRANT-дрейф: решение принимает вызывающий — ruling R1 S33); пустой
-        `tables` — пустой результат без соединения (нет '*'-прав — интроспекция
-        не нужна)."""
+        Источник — `agent_schema_snapshot` в control-БД (SELECT под agent_planner);
+        нормализация имён — нижний регистр (как в IR валидатора). Запрошенная
+        таблица, которой нет в снимке (GRANT-дрейф/новая таблица), отсутствует в
+        результате — решение принимает вызывающий (ruling R1 S33). Пустой `tables`
+        — пустой результат без соединения."""
         if not tables:
             return {}
         requested = {str(t).strip().lower() for t in tables if str(t).strip()}
         try:
             with psycopg.connect(self._planner_dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn:
-                rows = conn.execute(_COLUMNS_SQL, (sorted(requested),)).fetchall()
+                row = conn.execute(
+                    _COLUMNS_SQL, (BUSINESS_SOURCE_KEY, DEFAULT_SCHEMA_NAME)
+                ).fetchone()
         except psycopg.Error as exc:
             raise RightsUnavailableError(
-                f"каталог колонок information_schema недоступен: {_shorten(exc)}"
+                f"снимок схемы в control-БД недоступен: {_shorten(exc)}"
             ) from exc
+        if row is None:
+            raise RightsUnavailableError("снимок схемы отсутствует — выполните make ingest-schema")
+        raw_columns = row[0]
+        document = json.loads(raw_columns) if isinstance(raw_columns, str) else raw_columns
         columns: dict[str, set[str]] = {}
-        for table_name, column_name in rows:
-            table = str(table_name).strip().lower()
-            column = str(column_name).strip().lower()
-            if table and column:
-                columns.setdefault(table, set()).add(column)
+        entries = document.get("tables", []) if isinstance(document, dict) else []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            table = str(entry.get("table", "")).strip().lower()
+            if table not in requested:
+                continue
+            for column_entry in entry.get("columns", []):
+                if not isinstance(column_entry, dict):
+                    continue
+                column = str(column_entry.get("name", "")).strip().lower()
+                if table and column:
+                    columns.setdefault(table, set()).add(column)
         return {table: frozenset(cols) for table, cols in columns.items()}
 
     def table_metadata(self) -> dict[str, TableMetadata]:

@@ -1,6 +1,8 @@
 # Observability — наблюдаемость Text-to-SQL Agent
 
-- **Статус:** Принято v1.13 (2026-12-05 — S62/BL-086: `degrade.verdict{cause}` —
+- **Статус:** Принято v1.14 (2026-12-18 — S11003: событие `schema.freshness` —
+  сверка живой ревизии business-схемы со снимком перед прогоном; action
+  fresh|stale|missing|unavailable, хэши/деталь ошибки только в событии). v1.13 (2026-12-05 — S62/BL-086: `degrade.verdict{cause}` —
   `generator` при исчерпании fuse генератора в цикле validate→diagnose→retry
   (ранее такой исход маркировался `technical`); список cause дополнен
   `plan_exhausted` (S34) — реестр событий синхронизирован с кодом).
@@ -217,6 +219,7 @@ best-effort — сбой приёмника не рвёт запрос). Сбо�
 | `graph.node` | node | FSM (S04/feat-004): содержательный узел вошёл — трейс-спан узла (ADR-002 §2), порядок сцены читается из trace 1:1; константа — порт Tracer (EVENT_GRAPH_NODE) |
 | `graph.node.exit` | node, latency_ms, retry_count, exit_kind | FSM (S58/feat-033, ruling Q2): содержательный узел вышел — тайминг и исход для живой консоли; exit_kind: ok/error/paused (paused — GraphInterrupt clarify, узел не завершён); семантика `graph.node` не менялась (OTel-спаны/status-кадр); константа — порт Tracer (EVENT_GRAPH_NODE_EXIT) |
 | `graph.sync` | user_id, trace_id, action[, detail] | FSM-старт (S35/E3b, ADR-006 §4.3 v1.11): сверка ревизий реестра и снапшота до прогона (composition-обёртка GraphSyncRunner); action: fresh (ревизии равны, синка нет) / synced (снапшот перезагружен) / unavailable (сбой синка — честный fail-исход прогона, detail оператору; S00-8); константа — порт Tracer (EVENT_GRAPH_SYNC) |
+| `schema.freshness` | user_id, trace_id, action[, revision_hash, snapshot_hash, current_hash, detail] | FSM-старт (S11003): свежесть снимка схемы до прогона (composition-обёртка `SchemaFreshnessRunner`); action: fresh (хэши равны) / stale (снимок устарел — fail с `make ingest-schema`) / missing (снимка нет) / unavailable (сбой control-снимка или business-пробы, detail оператору); хэши/сырая ошибка — только в событии (S9); константа — порт Tracer (EVENT_SCHEMA_FRESHNESS) |
 | `resolve.rights_unavailable` | user_id, detail | FSM (S05/feat-005): сбой чтения прав в resolve_access — деталь сбоя (psycopg) оператору в JSONL, не пользователю; отказ в state — фиксированный текст (S9, ревью I1); константа — порт Tracer (EVENT_RESOLVE_RIGHTS_UNAVAILABLE) |
 | `clarify.verdict` | user_id, outcome, assumptions | FSM (S08/feat-008): вердикт классификатора однозначности (unambiguous/clarify/fail) + число допущений — сцена «как вопрос был классифицирован»; константа — порт Tracer (EVENT_CLARIFY_VERDICT) |
 | `clarify.interrupt` | thread_id, user_id, question | FSM (S08/feat-008): прогон приостановлен уточняющим вопросом (interrupt + checkpointer Valkey TTL 10 мин) — сцена «вопрос ждёт ответа» для разбора интеракций; пишет РАННЕР (факт паузы — один на приостановку; resume-визит узла ре-исполняется); константа — порт Tracer (EVENT_CLARIFY_INTERRUPT) |

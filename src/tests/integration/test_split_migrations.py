@@ -47,6 +47,7 @@ _CONTROL_TABLES = {
     "agent_edge_proposals",
     "agent_data_sources",
     "agent_knowledge",
+    "agent_schema_snapshot",
     "settings_version",
     "query_trace",
     "agent_audit",
@@ -118,7 +119,7 @@ def test_fresh_scratch_both_histories_roles_rls_and_idempotent(
         _upgrade("alembic.ini", control_dsn)
         _upgrade("alembic-business.ini", business_dsn)
 
-        assert _version(control_dsn, "alembic_version_control") == "ctrl_0001_baseline"
+        assert _version(control_dsn, "alembic_version_control") == "ctrl_0002_schema_snapshot"
         assert _version(business_dsn, "alembic_version_business") == "biz_0001_baseline"
         assert _public_tables(control_dsn) == _CONTROL_TABLES | {"alembic_version_control"}
         assert _public_tables(business_dsn) == _BUSINESS_TABLES | {"alembic_version_business"}
@@ -163,7 +164,7 @@ def test_fresh_scratch_both_histories_roles_rls_and_idempotent(
         # Повторный прогон обеих историй — no-op (та же версия, те же объёмы).
         _upgrade("alembic.ini", control_dsn)
         _upgrade("alembic-business.ini", business_dsn)
-        assert _version(control_dsn, "alembic_version_control") == "ctrl_0001_baseline"
+        assert _version(control_dsn, "alembic_version_control") == "ctrl_0002_schema_snapshot"
         assert _version(business_dsn, "alembic_version_business") == "biz_0001_baseline"
         with psycopg.connect(business_dsn) as conn:
             assert conn.execute("SELECT count(*) FROM orders").fetchone()[0] == 400
