@@ -1,6 +1,6 @@
 # S11002 — Две истории Alembic, роли и рубежи
 
-Этап: целевая линия, батч 1 — split-минимум (ветка батча `harness/split-minimum` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11001 | Оценка: 1.5 | Статус: ◐ в работе
+Этап: целевая линия, батч 1 — split-минимум (ветка батча `harness/split-minimum` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11001 | Оценка: 1.5 | Статус: ✅ 2026-12-18
 Фичи: — (батч 1 целевой линии; фича feat-101+ заводится при старте батча)
 Роль по фиче: — (сессия без фичи, states не меняются)
 
@@ -94,10 +94,10 @@ grep -rn "src/migrations/versions\|agent_planner.*бизнес" docs solution/se
 
 ## Критерии приёмки
 
-- [ ] Две независимые истории Alembic: control-baseline (V5 final-state + 0016) и business-baseline (7 таблиц + demo + RLS + `agent_ro`); legacy-цепочка не используется.
-- [ ] `make infra-migrate` применяет обе истории по своим DSN и идемпотентен; `make check` зелёный.
-- [ ] `agent_ro` read-only на business по allowlist, `SET LOCAL transaction_read_only = on` подтверждён split-тестом, RLS by scope работает; control-роли не имеют доступа к business.
-- [ ] В отчёте зафиксированы evidence миграций/ролей и явные skip, если Docker недоступен.
+- [x] Две независимые истории Alembic: control-baseline (V5 final-state + 0016) и business-baseline (7 таблиц + demo + RLS + `agent_ro`); legacy-цепочка не используется.
+- [x] `make infra-migrate` применяет обе истории по своим DSN и идемпотентен; `make check` зелёный.
+- [x] `agent_ro` read-only на business по allowlist, `SET LOCAL transaction_read_only = on` подтверждён split-тестом, RLS by scope работает; control-роли не имеют доступа к business.
+- [x] В отчёте зафиксированы evidence миграций/ролей и явные skip, если Docker недоступен.
 
 ## Ловушки
 
@@ -111,13 +111,21 @@ grep -rn "src/migrations/versions\|agent_planner.*бизнес" docs solution/se
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ needs-decision → rulings 1–7 зафиксированы в «Rulings ARCH-GATE» (docs sync Task 4, все точки входа Alembic, legacy-том fail-closed, xfail(strict) окна columns_catalog, роли/сиды по плоскостям, /readyz+make check с инфрой); canon-check architect 2026-12-18
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ With fixes — code-reviewer по диапазону e1510f2..03a0926: Important I-1..I-3 и Minor закрыты коммитом ad0f5a9 (dollar-quote для паролей с `$$` в `migrations/sql_safety.py`, `business_available`-гейты split-тестов, актуализация ссылок S00/ER, preflight `connect_timeout=5`, `raises=` у xfail, проверка actual `transaction_read_only`); после фиксов `make check` зелёный (infra up: 1503 passed / 19 skipped / 15 xfailed; infra down: 1394 passed / 143 skipped)
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - Task 1: control baseline `src/migrations/control/versions/20261218_0001_control_baseline.py` (`ctrl_0001_baseline`: control-объекты final-state V5, `0016` metadata в `agent_data_sources`, `agent_knowledge`/FTS/HNSW, `query_trace`/`agent_audit` append-only, views, `auth`, control-сиды + `u_boris`, 5 control-ролей create-if-absent + `ALTER ROLE PASSWORD`, `REVOKE set_config` FROM PUBLIC); business baseline `src/migrations/business/versions/20261218_0001_business_baseline.py` (`biz_0001_baseline`: 7 таблиц + демо + RLS `agent_ro_allowed_tables` + `agent_ro` read-only/timeout + `REVOKE set_config` FROM PUBLIC, agent_ro); `alembic.ini`/`alembic-business.ini` + общий `migrations/alembic_env.py`, безопасный вывод цели `host:port/db` без пароля. Коммит 03a0926.
+  - Task 2: `scripts/migrate.sh` (preflight `migrations.preflight` legacy-тома fail-closed → два `upgrade head` по своим DSN), переведены `Makefile infra-migrate`/`infra-gateway-up` и `scripts/hw06-demo.sh` (seed-check в business-postgres), legacy `src/migrations/versions/` удалена; unit `test_split_migrations_config.py` (6 тестов: две головы/версии, разделение DDL, роли/env fail-fast, describe_dsn, запрет голого alembic, legacy удалена), integration `test_split_migrations.py` (2 теста: fresh scratch-БД + роли/гранты/RLS/second-lock/идемпотентность; preflight legacy-тома).
+  - Task 3: адаптированы integration-тесты под две БД (`test_infra_schema.py` переписан на control/business, `test_execute_sql`/`test_plan_joins_db`/`test_query_trace_writer` — control-объекты вне business; `test_vector_memory` удалён legacy-тест 0007); окно `columns_catalog` с `*`-правами — 15 тестов `xfail(strict=True, reason="S11003: columns_catalog переезжает на снимок схемы")`; `business_available` в conftest (BL-100 п.1 закрыт). Second-lock `PostgresExecutor` уже был (`postgres_executor.py:197`) — покрыт split-тестом (`test_role_default_drift_keeps_executor_read_only_lock` зелен).
+  - Live: `make infra-up` → оба PostgreSQL Healthy; `make infra-migrate` → `[alembic:control] target 127.0.0.1:5432/agent`, `[alembic:business] target 127.0.0.1:5433/business`, обе истории `ctrl_0001_baseline`/`biz_0001_baseline`; повторный `make infra-migrate` — no-op; `make check` с поднятой инфрой — EXIT=0, 1503 passed / 19 skipped / 15 xfailed; `test_health_and_metrics_on_live_infra` (`/readyz` → postgres/valkey ok) — passed; second-lock/RLS/forged-GUC/read-only `test_execute_sql` — 4 passed; после `make infra-down` `make check` — EXIT=0, 1394 passed / 143 skipped.
+  - Task 4 docs sync: `docs/security.md` v2.8, `docs/prd.md` §3, `docs/ARCHITECTURE.md`, `docs/diagrams/er-data-model.md` v1.16, `c4-l2` v2.9, `c4-l3` v1.11, `solution/sessions/S00_session.md`, `ADR-003` v2.4, `ADR-005` v1.10, `ADR-013` факт S11001–S11002, `docs/AGENT-OPERATIONS.md` (legacy-том fail-closed), `docs/quality-document.md`, `DECISIONS.md` D-060.
+  - Ревью S11002 (ad0f5a9): `src/migrations/sql_safety.py` (`dollar_quote`/`sql_string_literal`) — пароли с `$$`/кавычкой не ломают DO-блок (unit-тест по всем ролям с паролем `pa$$word'; $q$`); `business_available` добавлен в split-гейты DSN-тестов (`test_execute_sql`, `test_plan_joins_db`, `test_eval_set`, `test_agent_api`, `test_auth_service`, `test_retry_cycle`, `test_query_trace_writer`); preflight с `connect_timeout=5`; `xfail` получили `raises=`; `test_split_migrations` проверяет фактический `current_setting('transaction_read_only') = 'on'` под `PostgresExecutor`; ссылки на legacy-гранты в S00/ER обновлены на control-baseline S11002.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - В V5 миграции `0016` у `agent_data_sources` реально только `display_name`/`description`/`aliases` (в тексте плана trap 1 упомянуты ещё `entity_terms`/`is_noise`) — перенесён фактический final-state V5, схема не расширялась (правило 4).
+  - Legacy-специфичные integration-тесты (`test_vector_memory::test_migration_backfill_restores_list_from_content`, `test_infra_schema::test_migration_0010_downgrade_survives_noise_rows`) удалены вместе с удалённой legacy-цепочкой; их тесты-цели относятся к удалённым ревизиям 0007/0010.
+  - `test_plan_joins_db`/`test_query_trace_writer`/`test_execute_sql` проверки «agent_ro не пишет в control-таблицы» переформулированы под split: control-таблиц в business-БД нет, а запись в business под `agent_ro` запрещена read-only (вместо ожидания privilege-ошибки на несуществующей таблице).
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-99NNN-файл в solution/backlog/]
+  - S11003: снимок схемы в control (`agent_schema_snapshot`), ingest CLI/freshness fail-closed, перевод `columns_catalog` и DDL/знаний на снимок; снять 15 `xfail(strict)`-меток окна.
+  - BL-100 (п.1 закрыт в S11002; п.2–3 открыты: нормализация loopback-алиасов DSN, значения `pg_isready` из `.env` в Makefile).

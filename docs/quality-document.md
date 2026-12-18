@@ -8,6 +8,7 @@
 |---|---|---|---|---|---|
 | `services/llm` (Settings, LLMProvider, OpenAIProvider, Tracer) | A | A | A | A | feat-003 ✅, D-020/D-021, feat-019/feat-020 ✅: streaming, tool-calls, reasoning-фолбэк, бюджет/breaker, real-SDK тесты |
 | `infra/split` (compose control/business PostgreSQL, `.env.example`, `Settings` DSN-карта) | A | A | A | A | S11001: два PostgreSQL (5432/5433), `business_postgres_dsn` required, fail-fast split-валидатор (`host:port`), `test_split_settings`/`test_compose_split`, live `infra-up` (оба Healthy) |
+| `infra/migrations` (две истории Alembic control/business, `scripts/migrate.sh`, preflight legacy-тома) | A | A | A | A | S11002: control-baseline (control-объекты + 5 ролей + сиды/каталог 0016), business-baseline (7 таблиц + демо + RLS + `agent_ro` read-only + `REVOKE set_config`), `alembic_version_control`/`alembic_version_business`, live `infra-migrate` идемпотентен; интеграционные тесты split/RLS/second-lock; окно `columns_catalog` — `xfail(strict)` до S11003 |
 | `graph/` (orchestration/{graph,routing,runner}, GraphRunner, `answer_question`) | A | A | A | A | feat-004 ✅, ADR-002: 15 узлов, маршрут кодом, M1 ≤3, recursion_limit 50, caps 10/90 s/2 ₽, 9 терминалов |
 | `services/resolve_access` (AuthProvider/PermissionStore, DevTokenAuth, PgPermissionStore) | A | A | A | A | feat-005 ✅: identity только из токена, права под `agent_planner`, кэш с версиями настроек, fail-closed |
 | `services/run_sql_tool` (легаси тул-контура) | A | A | A | A | feat-013 ✅, S31; **удалён в S39/D-041** — историческая запись |
