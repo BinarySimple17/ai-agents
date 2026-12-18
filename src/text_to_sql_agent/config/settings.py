@@ -279,8 +279,22 @@ class Settings(BaseSettings):
     # --- Эмбеддер (model-card; реализация — S06) ---
     # Endpoint эмбеддера — по паттерну D-020/D-025: пусто → локальный LM Studio
     # (bge-m3); авторизация — общий LLM_API_KEY, отдельный секрет не вводится.
+    # Модель задаётся EMBEDDING_MODEL: любая OpenAI-совместимая с вектором 1024
+    # (размерность схемы agent_knowledge фиксирована; смена модели = переиндексация).
     embedding_base_url: str = ""
     embedding_model: str
+
+    @field_validator("embedding_model")
+    @classmethod
+    def _embedding_model_non_empty(cls, value: str) -> str:
+        # Пусто/пробелы в EMBEDDING_MODEL не должны доходить до шлюза как model=""
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError(
+                "embedding_model не должен быть пустым — укажите EMBEDDING_MODEL в .env "
+                "(модель с размерностью вектора 1024)"
+            )
+        return normalized
 
     # --- PostgreSQL (DSN'ы двух каналов — security.md §2.2; пароль внутри — SecretStr) ---
     postgres_dsn: SecretStr

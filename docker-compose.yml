@@ -26,7 +26,11 @@ x-app-env: &app-env
   MODEL_STRONG_PRICE_OUT: ${MODEL_STRONG_PRICE_OUT:-0}
   BUDGET_PER_REQUEST_RUB: ${BUDGET_PER_REQUEST_RUB:-15}
   EMBEDDING_MODEL: ${EMBEDDING_MODEL:?EMBEDDING_MODEL не задан в .env}
-  EMBEDDING_BASE_URL: ${GATEWAY_LLM_BASE_URL:-http://host.docker.internal:1234/v1}
+  # Эмбеддер контейнеров — отдельный от LLM endpoint: облачный LLM-шлюз и
+  # локальный эмбеддер (по умолчанию bge-m3, dim=1024) живут на разных адресах;
+  # host.docker.internal — LM Studio хоста (D-020). Пусто → локальный эмбеддер хоста.
+  # Модель задаётся EMBEDDING_MODEL из .env (любая с dim=1024).
+  EMBEDDING_BASE_URL: ${GATEWAY_EMBEDDING_BASE_URL:-http://host.docker.internal:1234/v1}
   POSTGRES_DSN: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
   AGENT_RO_DSN: postgresql://agent_ro:${AGENT_RO_PASSWORD:?AGENT_RO_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
   AGENT_TRACE_DSN: postgresql://agent_trace:${AGENT_TRACE_PASSWORD:?AGENT_TRACE_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}

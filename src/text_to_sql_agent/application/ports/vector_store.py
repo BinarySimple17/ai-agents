@@ -37,9 +37,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from text_to_sql_agent.domain.entities import RunContext
 
-# Размерность эмбеддинга bge-m3 (model-card §1). Смена эмбеддера = переиндексация:
-# другое пространство векторов — вся таблица пересобирается; model_version в
-# документе фиксирует, каким эмбеддером он построен.
+# Размерность эмбеддинга (model-card §1; по умолчанию bge-m3, но модель задаётся
+# EMBEDDING_MODEL и должна возвращать тот же вектор 1024). Смена эмбеддера =
+# переиндексация: другое пространство векторов — вся таблица пересобирается;
+# model_version в документе фиксирует, каким эмбеддером он построен.
 EMBEDDING_DIM = 1024
 
 # α_dense измерительного dense-only режима (bench_retrieval): FTS-нога не

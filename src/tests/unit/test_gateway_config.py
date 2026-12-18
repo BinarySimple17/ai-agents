@@ -361,6 +361,25 @@ def test_compose_networks_and_xff_trust() -> None:
     assert services["frontend"]["environment"]["FRONTEND_LOGIN_MODE"] == "auth"
 
 
+def test_compose_embedding_endpoint_is_independent_of_llm_endpoint() -> None:
+    """Облачный LLM не обязан быть эмбеддером: у контейнеров свой URL эмбеддера.
+
+    Раньше EMBEDDING_BASE_URL наследовал GATEWAY_LLM_BASE_URL (облачный шлюз) —
+    при локальном bge-m3 приходилось подменять compose через /tmp override.
+    """
+    env = _compose()["services"]["agent-api"]["environment"]
+    assert env["EMBEDDING_BASE_URL"] == (
+        "${GATEWAY_EMBEDDING_BASE_URL:-http://host.docker.internal:1234/v1}"
+    )
+    assert "GATEWAY_LLM_BASE_URL" not in str(env["EMBEDDING_BASE_URL"])
+
+
+def test_compose_requires_embedding_model_setting() -> None:
+    # Контейнеры получают ту же настраиваемую модель из .env; без неё compose падает
+    env = _compose()["services"]["agent-api"]["environment"]
+    assert env["EMBEDDING_MODEL"] == "${EMBEDDING_MODEL:?EMBEDDING_MODEL не задан в .env}"
+
+
 def test_images_are_pinned() -> None:
     dockerfile = _DOCKERFILE.read_text(encoding="utf-8")
     base = re.search(r"^FROM\s+(\S+)$", dockerfile, re.MULTILINE)

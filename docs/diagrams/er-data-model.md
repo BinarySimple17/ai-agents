@@ -157,7 +157,7 @@ erDiagram
         string table_name "якорь-таблица (NULL = общий документ); сам фильтр прав — по referenced_tables"
         string[] referenced_tables "таблицы, упомянутые в документе: права проверяются по ВСЕМ (NFR-4 ACL-leak=0, ревью S06 C1); '{}' = общий документ"
         text content "чанк с префиксом-заголовком («[таблица: orders] …»)"
-        vector embedding "vector(1024) — bge-m3; смена эмбеддера = переиндексация"
+        vector embedding "vector(1024) — любой эмбеддер с dim=1024 (по умолчанию bge-m3); смена = переиндексация"
         string model_version "каким эмбеддером построен вектор (model-card)"
         string source_ref "UNIQUE — ключ идемпотентного upsert (файл:идентификатор)"
         timestamp created_at

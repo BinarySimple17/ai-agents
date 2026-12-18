@@ -20,6 +20,7 @@ cp .env.example .env          # обязательны LLM_API_KEY, DSN и па�
 make infra-up                 # PostgreSQL + Neo4j + Valkey (по требованию)
 make dev Q="Сколько заказов у клиентов из РФ?"   # identity — DEV_TOKEN из .env (S31);
 # разовое переопределение: make dev Q="..." TOKEN=dev-logist-token (AGENT_DEV_TOKENS)
+make hw06-demo                # тестовый прогон HW-06 с нуля: инфра + сид + mini-eval + сценарий
 ```
 
 Верификация фич — `make verify-feature F=feat-XXX`; состояние фич — `feature_list.json`.

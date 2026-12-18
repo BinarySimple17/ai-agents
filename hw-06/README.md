@@ -257,22 +257,50 @@ health 0.0, trace_missing 4; headline опубликован. Остался т�
 
 ## Как воспроизвести
 
+### Одной командой (с нуля)
+
+Нужны запущенный Docker, `uv`, `curl` и OpenAI-совместимый LLM-шлюз с
+эмбеддером, возвращающим вектор размерности 1024 (по умолчанию локальный
+`text-embedding-bge-m3`). Модель эмбеддера задаётся в `.env` через
+`EMBEDDING_MODEL` — подойдёт любая совместимая модель с dim=1024; её endpoint
+для хоста — `EMBEDDING_BASE_URL`, для контейнеров — `GATEWAY_EMBEDDING_BASE_URL`.
+Если `.env` нет, скрипт копирует `.env.example` (дефолт — локальный LM Studio
+на `127.0.0.1:1234`). Для облачного LLM задайте в `.env` `LLM_BASE_URL`,
+`LLM_API_KEY`, `MODEL_*`, `GATEWAY_LLM_BASE_URL`, а эмбеддер можно оставить
+локальным (`EMBEDDING_MODEL=text-embedding-bge-m3`,
+`EMBEDDING_BASE_URL=http://127.0.0.1:1234/v1`,
+`GATEWAY_EMBEDDING_BASE_URL=http://host.docker.internal:1234/v1`) или указать свой
+с совместимым вектором 1024.
+
 ```bash
-# стек: база + граф + кэш, миграции, наблюдаемость, шлюз Envoy
-make infra-up && make infra-migrate && make infra-obs-up
-make auth-keys 2>/dev/null || true        # если ключей JWT ещё нет
-# .env: LLM_BASE_URL — облачный шлюз, EMBEDDING_BASE_URL — локальный эмбеддер;
-# внутри контейнера эмбеддер — на хосте (host.docker.internal:1234)
-cat > /tmp/hw06-embedding.yml <<'YAML'
-services:
-  agent-api:
-    environment:
-      EMBEDDING_BASE_URL: http://host.docker.internal:1234/v1
-  frontend:
-    environment:
-      EMBEDDING_BASE_URL: http://host.docker.internal:1234/v1
-YAML
-docker compose -f docker-compose.yml -f /tmp/hw06-embedding.yml --profile gateway up -d --build --wait
+make hw06-demo            # или: bash scripts/hw06-demo.sh
+```
+
+Скрипт идемпотентен (тома не удаляет) и автоматически проходит все шаги:
+проверка окружения и LLM/эмбеддера → подъём PostgreSQL/Neo4j/Valkey →
+`alembic upgrade head` (схема, демо-данные, права, роли, представления) →
+`sync_graph` + `index_knowledge` → ключи JWT, Envoy + сервисы + observability →
+mini-eval HW-05 (12 вопросов) → runtime-валидатор и лимиты → живые сценарии
+HW-06 через Envoy → сводка. Результаты складываются в `.harness/hw06-demo/`:
+`summary.md` / `summary.json`, `mini-eval/report.md`, `scenarios.json`,
+`scenario-*-sse.txt`, `budget-*`, `validator.txt`.
+
+Переменные: `HW06_DEMO_DIR` — каталог артефактов, `HW06_DEMO_OBS=0` — без
+Jaeger/Prometheus/Grafana, `HW06_DEMO_ONLY=ok,guard-acl` — подмножество
+сценариев.
+UI после запуска: <http://127.0.0.1:8088/> (вход `u_logist`, пароль из
+`AUTH_DEMO_USERS`), Jaeger <http://127.0.0.1:16686>, Grafana
+<http://127.0.0.1:3000/d/agent-overview>.
+
+### По шагам (что делает скрипт)
+
+```bash
+# стек: база + граф + кэш, миграции и сид, граф связей + индекс знаний
+make infra-up && make infra-migrate && make sync-graph && make index-knowledge
+
+# ключи JWT и шлюз Envoy + наблюдаемость
+make auth-keys 2>/dev/null || true
+docker compose --profile observability --profile gateway up -d --build --wait
 
 # вход через шлюз Envoy (демо-пользователи — AUTH_DEMO_USERS из .env; значения не тиражируются)
 DEMO=$(grep '^AUTH_DEMO_USERS=' .env | grep -o 'u_logist:[^,]*' | cut -d: -f2)
@@ -300,7 +328,8 @@ BUDGET_PER_REQUEST_RUB=0.000001 uv run --env-file .env python -m apps.cli "Ск�
 uv run python hw-06/repro_validator.py
 uv run pytest src/tests/unit/test_validate_sql.py -q -k SelectIntoDeny
 
-# eval-сет 29 вопросов → .harness/eval/hw06-final/report.{md,json}
+# mini-eval HW-05 и полный eval-сет 29 вопросов → .harness/eval/
+make mini-eval
 uv run --env-file .env python -m apps.eval_run \
   --dataset src/tests/eval/datasets/hw06/evaluation.json \
   --out .harness/eval/hw06-final

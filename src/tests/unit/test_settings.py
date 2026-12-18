@@ -118,6 +118,7 @@ def test_load_ok_defaults_and_mapping(clean_env):
     _set_required(clean_env)
     settings = load_settings()
     assert settings.model_cheap == "cheap-1"  # MODEL_CHEAP → model_cheap
+    assert settings.embedding_model == "embed-1"  # EMBEDDING_MODEL → embedding_model
     assert settings.budget_per_request_rub == 2.0
     assert settings.llm_api_key.get_secret_value() == "sk-test"
     # Не-секретные операционные параметры — единственные с дефолтом в коде
@@ -238,6 +239,20 @@ def test_embedding_base_url_must_be_http(clean_env):
 def test_embedding_base_url_without_host_rejected(clean_env):
     _set_required(clean_env, EMBEDDING_BASE_URL="https:///api/v1")
     with pytest.raises(ValidationError):
+        load_settings()
+
+
+def test_custom_embedding_model_with_dim_1024_accepted(clean_env):
+    # Модель эмбеддера — настраиваемая (не только bge-m3); размерность 1024 — схема
+    _set_required(clean_env, EMBEDDING_MODEL="  custom/embed-1024  ")
+    settings = load_settings()
+    assert settings.embedding_model == "custom/embed-1024"
+
+
+def test_empty_embedding_model_rejected(clean_env):
+    # Пустая строка не должна уходить в шлюз как model="" — fail-fast на старте
+    _set_required(clean_env, EMBEDDING_MODEL="   ")
+    with pytest.raises(ValidationError, match="embedding_model"):
         load_settings()
 
 

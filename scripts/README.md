@@ -50,6 +50,7 @@ make close-session S=S12 MSG=msg.txt            # механика закрыт�
 make check                                # полная верификация (вызывает ./init.sh)
 make lint-imports                         # контракты импортов слоёв, import-linter (тоже внутри ./init.sh между ruff и pytest — S30)
 make vcr                                  # VCR = passing / активированные (цель 1.0)
+make hw06-demo                            # тестовый прогон HW-06 с нуля: инфра + сид + mini-eval + сценарий
 ```
 
 - `new-session.sh` / `close-session.sh` — ритуальные скрипты (S28, детали и восстановление после сбоя — `docs/AGENT-OPERATIONS.md`): fail-closed, мутации атомарны в памяти, EOL-preserving; `make close-session` — финальный шаг End of Session, весь код коммитится ДО него.

@@ -3,7 +3,7 @@
 
 SHELL := /bin/bash
 
-.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-gateway-up infra-gateway-down auth-keys index-knowledge sync-graph bench-retrieval mini-eval verify-feature vcr archive new-session close-session session-start session-end clean-check
+.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-gateway-up infra-gateway-down auth-keys index-knowledge sync-graph bench-retrieval mini-eval hw06-demo verify-feature vcr archive new-session close-session session-start session-end clean-check
 
 # Полная установка + верификация с чистого состояния
 # (в Makefile — через `bash init.sh`: на Windows make гоняет рецепты через
@@ -63,6 +63,11 @@ bench-retrieval:
 # ARGS="--only q1,q10" — выборочный прогон
 mini-eval:
 	uv run --env-file .env python -m apps.mini_eval $(ARGS)
+
+# Тестовый прогон HW-06 «с нуля»: инфра + миграции/сид + граф/индекс знаний +
+# Envoy/auth/observability + mini-eval + живые сценарии ДЗ и сводка в .harness/hw06-demo/
+hw06-demo:
+	bash scripts/hw06-demo.sh
 
 # --- Инфраструктура (PostgreSQL pgvector+AGE, Valkey) ---
 
