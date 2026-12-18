@@ -919,6 +919,36 @@
           "repair": "Проверить проводку CLI/API, scripted-сценарии и трассу; исправить wiring/tools и повторить."
         }
       ]
+    },
+    {
+      "id": "feat-102",
+      "name": "Инструменты ReAct: контекст и план, SQL-ремонт и уточнение",
+      "description": "Батч 3 целевой архитектуры ADR-014: полные search_knowledge/inspect_schema/find_join_paths с EntityResolver, глоссарием/DDL из снимка, типизированными QueryPlan/JoinPlan, фильтрацией кандидатов и однотабличным путём (q6/q8); check_cost только EXPLAIN без ANALYZE; execute_query для пробы и финала с повторной валидацией/правами, ремонтом SQL как наблюдением, M1/капами и ACL deny → degrade без ретрая; ask_clarification с interrupt/checkpoint/resume в тот же solve, лимитом 2 раундов и терминалом clarification; финальный gate finish (план + валидированный SQL + результат), бизнес-интерпретация из компактного результата, degrade/budget_stop/clarification/answer, события и метрики ReAct-шагов.",
+      "behavior": "Сценарные тесты q6 (фильтр/таблица товаров, якорь orders) и q8 (однотабличный orders без fanout-JOIN) проходят на целевом ядре; ошибка валидатора/исполнителя возвращается наблюдением и ведёт к ремонту SQL; ACL deny → немедленный degrade без ретрая; check_cost использует только EXPLAIN без ANALYZE; ask_clarification переводит FSM в clarify через interrupt/checkpoint, resume добавляет ответ и возвращает в тот же solve, после 2 раундов — терминал clarification; finish требует план + валидированный SQL + результат; неполное (budget_stop/incomplete/truncated) не выдаётся за полное; make check зелёный.",
+      "verification": "./init.sh",
+      "dependencies": [
+        "feat-101"
+      ],
+      "state": "not_started",
+      "status": "not-started",
+      "evidence": "",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run ruff format --check src && uv run lint-imports",
+          "repair": "Fix lint/format and layer-boundary violations, then re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "./init.sh",
+          "repair": "Read the failing test output; fix planning tools, SQL repair/cost contour, clarification resume or terminal handling; re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "сценарные тесты q6/q8, ремонт SQL, ACL deny, ask_clarification interrupt/resume и проверка incomplete на целевом ядре; make check зелёный",
+          "repair": "Проверить трассу и состояния solve/FSM на сценарных кейсах; исправить контур и повторить."
+        }
+      ]
     }
   ]
 }
