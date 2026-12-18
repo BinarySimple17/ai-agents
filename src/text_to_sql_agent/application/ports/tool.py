@@ -74,21 +74,45 @@ def _normalize_columns(columns: Any) -> tuple[str, ...]:
     return ()
 
 
-def permissions_table_map(permissions: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
-    """Достать карту `{table: columns}` из state.permissions (две формы контракта).
+def _normalize_table_columns(tables: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
+    normalized: dict[str, tuple[str, ...]] = {}
+    for table, columns in tables.items():
+        if not _columns_non_empty(columns):
+            continue
+        table_name = str(table).strip().lower()
+        values = tuple(column.lower() for column in _normalize_columns(columns))
+        if table_name and values:
+            normalized[table_name] = values
+    return normalized
 
-    Исторический `AgentState.permissions` — плоская карта `{table: [columns]}`
-    (её пишет resolve_access и читают validate_sql/execute_sql), а S11004-порт
-    ToolContext задокументирован в обёрнутой форме `{"tables": {table: ...}}`.
-    Единый нормализатор принимает обе (S11005): обёртка с не-Mapping значением
-    `tables` или пустой словарь без `tables` — неразрешённые права (`None`).
+
+def normalized_permissions(
+    permissions: Mapping[str, Any] | None,
+) -> dict[str, tuple[str, ...]] | None:
+    """Нормализовать права к `{table_lower: (column_lower...)}`; None — unresolved.
+
+    Имена таблиц/колонок PostgreSQL в SQL-аудите и каталоге — нижний регистр:
+    mixed-case запись прав (`Orders`, `ID`) не должна молча скрывать таблицу
+    или колонку из мира инструментов (Minor S11005). `*` сохраняется как есть.
     """
-    if not isinstance(permissions, Mapping):
+    tables = permissions_table_map(permissions)
+    if tables is None:
         return None
-    if "tables" in permissions:
-        tables = permissions.get("tables")
-        return tables if isinstance(tables, Mapping) else None
-    return permissions if permissions else None
+    return _normalize_table_columns(tables)
+
+
+def _context_from_table_map(
+    run: RunContext,
+    tables: Mapping[str, Any],
+    artifact: SolveArtifact | None,
+) -> ToolContext:
+    normalized = _normalize_table_columns(tables)
+    return ToolContext(
+        run=run,
+        allowed_tables=frozenset(normalized),
+        permissions=normalized,
+        artifact=artifact,
+    )
 
 
 def tool_context_from_permissions(
@@ -109,19 +133,47 @@ def tool_context_from_permissions(
     tables = permissions_table_map(permissions)
     if tables is None:
         return None
-    normalized: dict[str, tuple[str, ...]] = {}
-    for table, columns in tables.items():
-        if not _columns_non_empty(columns):
-            continue
-        values = _normalize_columns(columns)
-        if values:
-            normalized[str(table)] = values
-    return ToolContext(
-        run=run,
-        allowed_tables=frozenset(normalized),
-        permissions=normalized,
-        artifact=artifact,
-    )
+    return _context_from_table_map(run, tables, artifact)
+
+
+def tool_context_from_resolved_permissions(
+    run: RunContext,
+    permissions: Mapping[str, Any] | None,
+    *,
+    artifact: SolveArtifact | None = None,
+) -> ToolContext | None:
+    """Контекст из РАЗРЕШЁННЫХ прав, включая легальный пустой мир `{}`.
+
+    resolve_access пишет плоскую карту; пользователь без грантов получает
+    `{}` — это resolved пустой мир (deny-by-default), а не отсутствие identity.
+    Не-Mapping или обёртка с не-Mapping `tables` — unresolved (None).
+    """
+    if not isinstance(permissions, Mapping):
+        return None
+    if "tables" in permissions:
+        tables = permissions.get("tables")
+        if not isinstance(tables, Mapping):
+            return None
+    else:
+        tables = permissions
+    return _context_from_table_map(run, tables, artifact)
+
+
+def permissions_table_map(permissions: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+    """Достать карту `{table: columns}` из state.permissions (две формы контракта).
+
+    Исторический `AgentState.permissions` — плоская карта `{table: [columns]}`
+    (её пишет resolve_access и читают validate_sql/execute_sql), а S11004-порт
+    ToolContext задокументирован в обёрнутой форме `{"tables": {table: ...}}`.
+    Единый нормализатор принимает обе (S11005): обёртка с не-Mapping значением
+    `tables` или пустой словарь без `tables` — неразрешённые права (`None`).
+    """
+    if not isinstance(permissions, Mapping):
+        return None
+    if "tables" in permissions:
+        tables = permissions.get("tables")
+        return tables if isinstance(tables, Mapping) else None
+    return permissions if permissions else None
 
 
 @runtime_checkable

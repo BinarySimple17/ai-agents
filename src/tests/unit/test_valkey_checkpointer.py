@@ -314,6 +314,58 @@ def test_domain_vos_roundtrip_without_unregistered_warning(
     assert compact_back == compact
 
 
+def test_solve_state_full_roundtrip_is_typed_without_unregistered_warning(
+    recwarn: pytest.WarningsRecorder,
+) -> None:
+    import warnings as _warnings
+
+    from text_to_sql_agent.domain.join_plan import JoinPlan
+    from text_to_sql_agent.domain.solve import (
+        SolveAction,
+        SolveArtifact,
+        SolveCounters,
+        SolveFinal,
+        SolveState,
+        SolveStatus,
+        ToolObservation,
+    )
+
+    sql = "SELECT id FROM orders LIMIT 1000"
+    plan = JoinPlan(tables=["orders"], edges=[], graph_version=7)
+    artifact = (
+        SolveArtifact()
+        .with_validation(sql, plan)
+        .with_execution(sql, plan, row_count=2, truncated=False)
+    )
+    state = SolveState(
+        history=[
+            ToolObservation.success("inspect_schema", {"tables": ["orders"]}),
+            ToolObservation.failure("finish", error_class="finish_gate_failed", retryable=True),
+        ],
+        pending_action=SolveAction(reason="проверяю", tool="inspect_schema"),
+        counters=SolveCounters(steps=2, llm_calls=2, tool_calls=2, elapsed_s=0.5),
+        artifact=artifact,
+        final=SolveFinal(summary="итог", sql=sql, row_count=2),
+        status=SolveStatus.FINISH,
+    )
+    ckpt = _checkpointer()
+    blob = ckpt.serde.dumps_typed((state,))
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("error")
+        (state_back,) = ckpt.serde.loads_typed(blob)
+    assert isinstance(state_back, SolveState)
+    assert isinstance(state_back.status, SolveStatus)
+    assert state_back.status is SolveStatus.FINISH
+    assert isinstance(state_back.artifact, SolveArtifact)
+    assert isinstance(state_back.final, SolveFinal)
+    assert state_back.final == state.final
+    assert state_back.artifact == state.artifact
+    assert state_back.history == state.history
+    assert state_back.pending_action == state.pending_action
+    assert state_back.counters == state.counters
+    assert not [w for w in recwarn if "unregistered" in str(w.message)]
+
+
 def test_unregistered_vo_degrades_to_dict_on_load_not_vo() -> None:
     # Честный deny-семант (ревью S27 I1): pydantic-VO вне allowlist dump-ится,
     # но на LOAD возвращает сырой dict — НЕ экземпляр класса; «забытый» VO в

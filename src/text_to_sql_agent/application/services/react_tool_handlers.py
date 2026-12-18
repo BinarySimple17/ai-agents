@@ -28,12 +28,17 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Any
 
-from text_to_sql_agent.application.ports.llm_provider import LLMProvider, LLMProviderError
+from text_to_sql_agent.application.ports.llm_provider import (
+    BudgetExceededError,
+    LLMProvider,
+    LLMProviderError,
+)
 from text_to_sql_agent.application.ports.permission_store import (
     PermissionStore,
     RightsUnavailableError,
 )
 from text_to_sql_agent.application.ports.schema_graph_store import (
+    JOIN_PATH_CANDIDATES_K,
     JoinPath,
     SchemaGraphError,
     SchemaGraphStore,
@@ -69,6 +74,7 @@ from text_to_sql_agent.application.services.tool_catalog import (
     SearchKnowledgeArgs,
     ValidateSqlArgs,
 )
+from text_to_sql_agent.application.services.tool_gateway import ERROR_BUDGET_EXHAUSTED
 from text_to_sql_agent.domain.solve import SolveArtifact, SolveFinal, ToolObservation
 from text_to_sql_agent.domain.sql_validation import ValidationOutcome
 
@@ -93,14 +99,17 @@ __all__ = [
     "make_validate_sql_handler",
 ]
 
-# k кандидатов путей на пару в find_join_paths: 3 — как в plan_joins (k путей
-# на пару, ADR-003 §4); полная фильтрация кандидатов — S11007.
-_JOIN_PATH_CANDIDATES_K = 3
+# k кандидатов путей на пару — общая константа порта (ADR-003 §4: k путей
+# на пару, plan_joins и find_join_paths не расходятся); полная фильтрация
+# кандидатов — S11007.
+_JOIN_PATH_CANDIDATES_K = JOIN_PATH_CANDIDATES_K
 # Подстановка '*' в карту прав: таблица разрешена целиком.
 _STAR = "*"
 
 _MESSAGE_SCHEMA_SNAPSHOT_MISSING = "снимок схемы недоступен — схема не может быть показана"
 _MESSAGE_SCHEMA_UNAVAILABLE = "снимок схемы временно недоступен — повторите позже"
+_MESSAGE_SCHEMA_CORRUPT = "снимок схемы повреждён — схема не может быть показана"
+_MESSAGE_EMBEDDING_BUDGET_EXHAUSTED = "исчерпан бюджет прогона — поисковый вектор недоступен"
 _MESSAGE_CATALOG_UNAVAILABLE = "каталог мира недоступен — проверка прав невозможна"
 _MESSAGE_KNOWLEDGE_UNAVAILABLE = "хранилище знаний временно недоступно"
 _MESSAGE_EMBEDDING_UNAVAILABLE = "поисковый вектор недоступен — повторите позже"
@@ -157,20 +166,34 @@ def _json_safe(value: Any) -> Any:
 # --- inspect_schema -----------------------------------------------------------
 
 
-def _snapshot_tables(snapshot: SchemaSnapshot) -> dict[str, dict[str, Any]]:
-    """JSONB-документ снимка → {table: entry}; битая форма — пусто (fail-closed)."""
+def _snapshot_tables(snapshot: SchemaSnapshot) -> dict[str, dict[str, Any]] | None:
+    """JSONB-документ снимка → {table: entry}; битая форма — None (fail-closed).
+
+    Побитый снимок не превращается в «пустой мир»: None означает отказ
+    инструмента (`schema_unavailable`), а не успешный ответ без таблиц.
+    """
     if not isinstance(snapshot.columns, Mapping):
-        return {}
+        return None
     raw = snapshot.columns.get("tables")
     if not isinstance(raw, list):
-        return {}
+        return None
     result: dict[str, dict[str, Any]] = {}
     for entry in raw:
         if not isinstance(entry, Mapping):
-            continue
-        table = str(entry.get("table") or "").strip().lower()
-        if table:
-            result[table] = dict(entry)
+            return None
+        table_raw = entry.get("table")
+        raw_columns = entry.get("columns")
+        if not isinstance(table_raw, str) or not table_raw.strip():
+            return None
+        if not isinstance(raw_columns, list):
+            return None
+        for column in raw_columns:
+            if not isinstance(column, Mapping):
+                return None
+            name = column.get("name")
+            if not isinstance(name, str) or not name.strip():
+                return None
+        result[table_raw.strip().lower()] = dict(entry)
     return result
 
 
@@ -210,6 +233,13 @@ def make_inspect_schema_handler(snapshot_store: SchemaSnapshotStore) -> ToolHand
                 retryable=False,
             )
         entries = _snapshot_tables(snapshot)
+        if entries is None:
+            return _failure(
+                INSPECT_SCHEMA,
+                error_class=ERROR_SCHEMA_UNAVAILABLE,
+                message=_MESSAGE_SCHEMA_CORRUPT,
+                retryable=False,
+            )
         ddl_blocks = _ddl_blocks(snapshot.ddl or "")
 
         requested = [str(table).strip().lower() for table in arguments.tables]
@@ -293,6 +323,13 @@ def make_search_knowledge_handler(*, vector_store: VectorStore, llm: LLMProvider
         run_ctx = _effective_run_context(context)
         try:
             vectors = llm.embed([arguments.query])
+        except BudgetExceededError:
+            return _failure(
+                SEARCH_KNOWLEDGE,
+                error_class=ERROR_BUDGET_EXHAUSTED,
+                message=_MESSAGE_EMBEDDING_BUDGET_EXHAUSTED,
+                retryable=False,
+            )
         except LLMProviderError:
             return _failure(
                 SEARCH_KNOWLEDGE,
@@ -531,14 +568,19 @@ def make_validate_sql_handler(
         )
         if failure is not None:
             return failure
-        assert check is not None
-        return ToolObservation.success(VALIDATE_SQL, _validation_payload(check))
+        assert check is not None and check.join_plan is not None
+        artifact = SolveArtifact().with_validation(check.sql, check.join_plan)
+        return ToolObservation.success(VALIDATE_SQL, _validation_payload(check), artifact=artifact)
 
     return handler
 
 
 def _execution_failure(exc: SQLExecutionError) -> ToolObservation:
-    """SQL-сбой канала → безопасное структурированное наблюдение."""
+    """SQL-сбой канала → безопасное структурированное наблюдение.
+
+    READ_ONLY — отказ контура прав/транзакции, а не временный сбой: повтор
+    того же SQL бессмысленен → неретраибельное наблюдение (немедленный degrade).
+    """
     failure_class = exc.error_class
     if failure_class is SQLFailureClass.PERMISSION_DENIED:
         return _failure(
@@ -552,7 +594,7 @@ def _execution_failure(exc: SQLExecutionError) -> ToolObservation:
         EXECUTE_QUERY,
         error_class=failure_class.value,
         message=f"SQL не выполнен (класс: {failure_class.value})",
-        retryable=True,
+        retryable=failure_class is not SQLFailureClass.READ_ONLY,
     )
 
 
@@ -588,7 +630,14 @@ def make_execute_query_handler(
             "truncated": result.truncated,
             "rows": _json_safe(result.rows),
         }
-        return ToolObservation.success(EXECUTE_QUERY, payload)
+        assert check.join_plan is not None
+        artifact = SolveArtifact().with_execution(
+            check.sql,
+            check.join_plan,
+            row_count=result.row_count,
+            truncated=result.truncated,
+        )
+        return ToolObservation.success(EXECUTE_QUERY, payload, artifact=artifact)
 
     return handler
 
@@ -631,7 +680,9 @@ def make_finish_handler() -> ToolHandler:
             truncated=execution.truncated,
             incomplete=execution.truncated,
         )
-        return ToolObservation.success(FINISH, {"final": final.model_dump(mode="json")})
+        return ToolObservation.success(
+            FINISH, {"final": final.model_dump(mode="json")}, final=final
+        )
 
     return handler
 

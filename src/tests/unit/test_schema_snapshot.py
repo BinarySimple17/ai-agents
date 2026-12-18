@@ -116,6 +116,26 @@ def test_current_db_error_is_rights_unavailable(monkeypatch: pytest.MonkeyPatch)
         PgSchemaSnapshotStore("postgresql://planner@control/db").current()
 
 
+def test_current_corrupt_columns_json_is_rights_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = _FakeConn(("pg", "public", "abc123", "not-json", "CREATE TABLE ...", None))
+    _patch_connect(monkeypatch, conn)
+
+    with pytest.raises(RightsUnavailableError, match="снимок схемы повреждён"):
+        PgSchemaSnapshotStore("postgresql://planner@control/db").current()
+
+
+def test_current_non_object_columns_is_rights_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = _FakeConn(("pg", "public", "abc123", "[1, 2]", "CREATE TABLE ...", None))
+    _patch_connect(monkeypatch, conn)
+
+    with pytest.raises(RightsUnavailableError, match="снимок схемы повреждён"):
+        PgSchemaSnapshotStore("postgresql://planner@control/db").current()
+
+
 def test_upsert_changed_returns_true_and_sends_jsonb(monkeypatch: pytest.MonkeyPatch) -> None:
     conn = _FakeConn(("pg",))
     dsn_calls = _patch_connect(monkeypatch, conn)

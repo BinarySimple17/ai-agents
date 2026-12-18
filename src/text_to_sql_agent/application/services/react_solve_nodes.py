@@ -27,8 +27,8 @@ from text_to_sql_agent.application.ports.llm_provider import (
 )
 from text_to_sql_agent.application.ports.tool import (
     ToolContext,
-    permissions_table_map,
-    tool_context_from_permissions,
+    normalized_permissions,
+    tool_context_from_resolved_permissions,
 )
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_SOLVE_STEP,
@@ -82,11 +82,8 @@ from text_to_sql_agent.application.services.tool_gateway import (
     ToolGateway,
 )
 from text_to_sql_agent.domain.entities import Assumption, RunContext, Trace
-from text_to_sql_agent.domain.join_plan import JoinPlan
 from text_to_sql_agent.domain.solve import (
-    SolveArtifact,
     SolveCounters,
-    SolveFinal,
     SolveState,
     SolveStatus,
     ToolObservation,
@@ -217,9 +214,9 @@ def _build_messages(state: State, solve: SolveState, catalog: ToolCatalog) -> li
         lines.append("Допущения/ответы уточнения: " + "; ".join(normalized_assumptions))
     permissions = state.get("permissions")
     tables: list[str] = []
-    raw_tables = permissions_table_map(permissions if isinstance(permissions, Mapping) else None)
+    raw_tables = normalized_permissions(permissions if isinstance(permissions, Mapping) else None)
     if raw_tables is not None:
-        tables = sorted(str(table) for table in raw_tables)
+        tables = sorted(raw_tables)
     if tables:
         lines.append("Доступные таблицы мира пользователя: " + ", ".join(tables))
     if solve.history:
@@ -395,48 +392,6 @@ def make_reason_node(
     return node
 
 
-def _validated_artifact_from_payload(
-    payload: Mapping[str, Any], *, previous: SolveArtifact | None
-) -> SolveArtifact | None:
-    """Артефакт из успешного наблюдения validate_sql (SQL + JoinPlan)."""
-    validated_sql = payload.get("sql")
-    raw_plan = payload.get("plan")
-    if not isinstance(validated_sql, str) or not validated_sql.strip():
-        return None
-    if not isinstance(raw_plan, Mapping):
-        return None
-    try:
-        plan = JoinPlan.model_validate(dict(raw_plan))
-        return (previous or SolveArtifact()).with_validation(validated_sql, plan)
-    except ValueError:
-        return None
-
-
-def _executed_artifact_from_payload(
-    payload: Mapping[str, Any], *, previous: SolveArtifact | None
-) -> SolveArtifact | None:
-    """Артефакт из успешного наблюдения execute_query (SQL + план + результат)."""
-    validated_sql = payload.get("sql")
-    raw_plan = payload.get("plan")
-    row_count = payload.get("row_count")
-    truncated = payload.get("truncated")
-    if not isinstance(validated_sql, str) or not validated_sql.strip():
-        return None
-    if not isinstance(raw_plan, Mapping):
-        return None
-    if isinstance(row_count, bool) or not isinstance(row_count, int) or row_count < 0:
-        return None
-    if not isinstance(truncated, bool):
-        return None
-    try:
-        plan = JoinPlan.model_validate(dict(raw_plan))
-        return (previous or SolveArtifact()).with_execution(
-            validated_sql, plan, row_count=row_count, truncated=truncated
-        )
-    except ValueError:
-        return None
-
-
 def make_act_node(
     *,
     gateway: ToolGateway,
@@ -468,7 +423,7 @@ def make_act_node(
         trace_id = str(state.get("trace_id") or "").strip()
         context: ToolContext | None = None
         if user_id and trace_id:
-            context = tool_context_from_permissions(
+            context = tool_context_from_resolved_permissions(
                 RunContext(trace_id=trace_id, user_id=user_id),
                 state.get("permissions"),
                 artifact=solve.artifact,
@@ -486,23 +441,17 @@ def make_act_node(
                 tool=action.tool,
                 error_class="identity_missing",
             )
-            return _stored(
-                solve,
-                budget,
-                status=SolveStatus.DEGRADE,
-                pending_action=None,
-                history=[
-                    *solve.history,
-                    ToolObservation(
-                        ok=False,
-                        tool=action.tool,
-                        error_class="permission_denied",
-                        message=_MESSAGE_IDENTITY_MISSING,
-                        retryable=False,
-                        policy_denied=True,
-                    ),
-                ],
+            solve = solve.with_history_item(
+                ToolObservation(
+                    ok=False,
+                    tool=action.tool,
+                    error_class="permission_denied",
+                    message=_MESSAGE_IDENTITY_MISSING,
+                    retryable=False,
+                    policy_denied=True,
+                )
             )
+            return _stored(solve, budget, status=SolveStatus.DEGRADE, pending_action=None)
 
         observation = gateway.invoke(
             action,
@@ -510,24 +459,36 @@ def make_act_node(
             context=context,
             step=budget.steps,
         )
-        solve = solve.with_history_item(observation)
+        # Внутренний типизированный канал читаем ДО санитизации истории:
+        # payload обрезается (4000), длинный SQL/план живут только здесь.
+        observation_artifact = observation.artifact
+        observation_final = observation.final
+        solve = solve.with_history_item(
+            observation.model_copy(update={"artifact": None, "final": None})
+        )
         artifact = solve.artifact
+        artifact_invalid = False
 
         if action.tool in (VALIDATE_SQL, EXECUTE_QUERY):
-            payload = observation.payload if isinstance(observation.payload, Mapping) else {}
             if not observation.ok:
                 artifact = None
-            elif action.tool == VALIDATE_SQL:
-                artifact = _validated_artifact_from_payload(payload, previous=artifact)
+            elif observation_artifact is None:
+                artifact = None
+                artifact_invalid = True
             else:
-                artifact = _executed_artifact_from_payload(payload, previous=artifact)
+                artifact = observation_artifact
 
         status: SolveStatus | None = None
         route: str
         step_status: str
         error_class = observation.error_class
 
-        if not observation.ok and observation.error_class in _BUDGET_ERROR_CLASSES:
+        if artifact_invalid:
+            status = SolveStatus.DEGRADE
+            route = ROUTE_DEGRADE
+            step_status = TOOL_STATUS_ERROR
+            error_class = "invalid_artifact"
+        elif not observation.ok and observation.error_class in _BUDGET_ERROR_CLASSES:
             status = SolveStatus.BUDGET_STOP
             route = ROUTE_BUDGET_STOP
             step_status = TOOL_STATUS_REJECTED
@@ -536,8 +497,7 @@ def make_act_node(
             route = ROUTE_DEGRADE
             step_status = TOOL_STATUS_DENIED if observation.policy_denied else TOOL_STATUS_ERROR
         elif action.tool == FINISH and observation.ok:
-            payload = observation.payload if isinstance(observation.payload, Mapping) else {}
-            final = _final_from_payload(payload)
+            final = observation_final
             if final is None:
                 status = SolveStatus.DEGRADE
                 route = ROUTE_DEGRADE
@@ -598,16 +558,6 @@ def make_act_node(
         )
 
     return node
-
-
-def _final_from_payload(payload: Mapping[str, Any]) -> SolveFinal | None:
-    raw = payload.get("final")
-    if not isinstance(raw, Mapping):
-        return None
-    try:
-        return SolveFinal.model_validate(dict(raw))
-    except ValueError:
-        return None
 
 
 def make_interpret_node() -> Callable[[State], dict[str, Any]]:

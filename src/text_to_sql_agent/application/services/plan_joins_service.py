@@ -48,6 +48,7 @@ from text_to_sql_agent.application.ports.permission_store import (
     TableMetadata,
 )
 from text_to_sql_agent.application.ports.schema_graph_store import (
+    JOIN_PATH_CANDIDATES_K,
     EdgeSemantics,
     JoinEdge,
     JoinPath,
@@ -100,8 +101,9 @@ _RETRIEVAL_TOP_K = 8
 # Кап кандидатов-таблиц: пары ≤ 15, бюджет вызовов графа ограничен (caller-side
 # кап до стороннего лимита энумерации путей — BL-011 открыт, P3, не закрывает его)
 _MAX_CANDIDATE_TABLES = 6
-# k взвешенных путей НА ПАРУ (ADR-003 §4: k путей, multigraph)
-_K_PATHS_PER_PAIR = 3
+# k взвешенных путей НА ПАРУ (ADR-003 §4: k путей, multigraph) — общая
+# константа порта, чтобы plan_joins и инструменты solve не разъехались.
+_K_PATHS_PER_PAIR = JOIN_PATH_CANDIDATES_K
 # Топ-5 кандидатов на ранжирование моделью (ADR-007 §4 матрица plan_joins)
 _MAX_RANK_CANDIDATES = 5
 # Ретраи M1 / резерв эскалации / роль попытки 3 — общие константы политики

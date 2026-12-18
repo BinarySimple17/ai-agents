@@ -20,7 +20,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from text_to_sql_agent.application.ports.schema_graph_store import (
+    JOIN_PATH_CANDIDATES_K,
     JoinEdge,
+    JoinPath,
     SchemaGraphStore,
 )
 from text_to_sql_agent.application.ports.sql_executor import ROW_LIMIT
@@ -43,9 +45,10 @@ from text_to_sql_agent.domain.sql_validation import (
     validate_sql_access,
 )
 
-# k путей на пару для код-сборки плана solve: первый (самый лёгкий) путь —
-# детерминированный план S11005; полная фильтрация кандидатов — S11007.
-_PLAN_PATH_K = 1
+# k путей-кандидатов на пару для код-сборки плана solve: общая константа
+# порта (ADR-003 §4); из кандидатов берётся первый, целиком добавляющий новую
+# таблицу без уже введённых промежуточных. Полная фильтрация — S11007.
+_PLAN_PATH_K = JOIN_PATH_CANDIDATES_K
 
 
 class SolvePlanError(Exception):
@@ -88,6 +91,43 @@ def _ordered_tables(audit: SqlAudit) -> list[str]:
     return ordered
 
 
+def _extension_path(
+    current_tables: Sequence[str],
+    target: str,
+    *,
+    seen: set[str],
+    graph_store: SchemaGraphStore,
+    run_ctx: RunContext,
+    allowed_tables: frozenset[str],
+) -> JoinPath | None:
+    """Путь к новой таблице от ЛЮБОЙ уже введённой (остов, не жадная цепочка).
+
+    Звезда `orders+customers+order_items` валидна: после `orders→customers`
+    путь к `order_items` ищется от обеих введённых таблиц, а не только от
+    последней (`customers→orders→order_items` замыкался бы на `orders`).
+    Кандидат принимается, только если это простой путь с концом `target` и
+    промежуточными таблицами вне уже введённых (иначе цикл/дубль в плане).
+    """
+    for source in current_tables:
+        paths = graph_store.find_join_paths(
+            source,
+            target,
+            ctx=run_ctx,
+            allowed_tables=allowed_tables,
+            k=_PLAN_PATH_K,
+        )
+        for path in paths:
+            tables = path.tables
+            if len(tables) < 2 or tables[0] != source or tables[-1] != target:
+                continue
+            if len(set(tables)) != len(tables):
+                continue
+            if any(table in seen for table in tables[1:-1]):
+                continue
+            return path
+    return None
+
+
 def build_solve_join_plan(
     audit: SqlAudit,
     *,
@@ -109,31 +149,27 @@ def build_solve_join_plan(
     raw_edges: list[JoinEdge] = []
     for target in ordered[1:]:
         if target in seen:
-            raise SolvePlanError(
-                (f"таблица {target} повторяется в запросе — self-join не поддерживается",)
-            )
-        current = plan_tables[-1]
-        paths = graph_store.find_join_paths(
-            current,
+            # Таблица уже введена промежуточным узлом пути ранее — дублировать
+            # её в плане нельзя (self-join/цикл); запрос уже покрыт остовом.
+            continue
+        path = _extension_path(
+            plan_tables,
             target,
-            ctx=run_ctx,
+            seen=seen,
+            graph_store=graph_store,
+            run_ctx=run_ctx,
             allowed_tables=allowed_tables,
-            k=_PLAN_PATH_K,
         )
-        if not paths:
+        if path is None:
             raise SolvePlanError(
-                (f"нет активного пути в графе между {current} и {target} — джойн не выдумывается",)
+                (f"нет активного пути в графе к {target} — джойн не выдумывается",)
             )
-        path = paths[0]
         for edge in path.edges:
             raw_edges.append(edge)
         for table in path.tables[1:]:
             if table in seen:
                 raise SolvePlanError(
-                    (
-                        f"путь {current}→{target} замыкается на таблицу {table} — "
-                        "цикл не поддерживается",
-                    )
+                    (f"путь к {target} замыкается на таблицу {table} — цикл не поддерживается",)
                 )
             seen.add(table)
             plan_tables.append(table)

@@ -25,13 +25,23 @@ from tests.unit.react_fakes import (
     secret_document,
 )
 from text_to_sql_agent.application.ports.llm_provider import LLMProviderError
-from text_to_sql_agent.application.ports.schema_graph_store import SchemaGraphError
+from text_to_sql_agent.application.ports.schema_graph_store import (
+    EdgeSemantics,
+    JoinEdge,
+    JoinPath,
+    SchemaGraphError,
+)
+from text_to_sql_agent.application.ports.schema_snapshot import SchemaSnapshot
 from text_to_sql_agent.application.ports.sql_executor import (
     ROW_LIMIT,
     SQLExecutionError,
     SQLFailureClass,
 )
-from text_to_sql_agent.application.ports.tool import ToolContext, tool_context_from_permissions
+from text_to_sql_agent.application.ports.tool import (
+    ToolContext,
+    tool_context_from_permissions,
+    tool_context_from_resolved_permissions,
+)
 from text_to_sql_agent.application.services.react_tool_handlers import (
     ERROR_ACL_DENIED,
     ERROR_CATALOG_UNAVAILABLE,
@@ -602,3 +612,255 @@ def test_build_base_tool_handlers_covers_all_six_tools() -> None:
         EXECUTE_QUERY,
         FINISH,
     }
+
+
+class _StaticSnapshotStore:
+    """Заглушка снимка с произвольной формой columns (проверка fail-closed)."""
+
+    def __init__(self, snapshot: SchemaSnapshot) -> None:
+        self.snapshot = snapshot
+
+    def current(self, source_key: str = "pg") -> SchemaSnapshot | None:
+        return self.snapshot
+
+    def upsert(self, snapshot: SchemaSnapshot) -> bool:
+        return True
+
+
+class TestReviewRegressions:
+    def test_corrupt_snapshot_shape_fails_closed(self) -> None:
+        snapshot = SchemaSnapshot(
+            source_key="pg",
+            schema_name="public",
+            revision_hash="h",
+            columns={"tables": "broken"},
+            ddl="",
+        )
+        handler = make_inspect_schema_handler(_StaticSnapshotStore(snapshot))
+
+        observation = handler(InspectSchemaArgs(tables=[]), _context())
+
+        assert observation.ok is False
+        assert observation.error_class == ERROR_SCHEMA_UNAVAILABLE
+        assert observation.retryable is False
+
+    def test_search_knowledge_embed_budget_exhaustion_is_non_retryable(self) -> None:
+        from text_to_sql_agent.application.ports.llm_provider import BudgetExceededError
+
+        handler = make_search_knowledge_handler(
+            vector_store=FakeVectorStore([order_document()]),
+            llm=ScriptedLLM(embed_error=BudgetExceededError("бюджет исчерпан")),
+        )
+
+        observation = handler(SearchKnowledgeArgs(query="заказ"), _context())
+
+        assert observation.ok is False
+        assert observation.error_class == "budget_exhausted"
+        assert observation.retryable is False
+
+    def test_read_only_execution_failure_is_non_retryable(self) -> None:
+        store, _graph, validator = _validator()
+        executor = FakeExecutor(error=SQLExecutionError("read only", SQLFailureClass.READ_ONLY))
+        handler = make_execute_query_handler(
+            permission_store=store, solve_validator=validator, executor=executor
+        )
+
+        observation = handler(ExecuteQueryArgs(sql="SELECT id FROM orders"), _context())
+
+        assert observation.ok is False
+        assert observation.error_class == "read_only"
+        assert observation.retryable is False
+
+    def test_mixed_case_permissions_normalized_and_not_hidden(self) -> None:
+        context = tool_context_from_resolved_permissions(_RUN, {"Orders": ["ID", "TOTAL"]})
+        assert context is not None
+        assert context.allowed_tables == frozenset({"orders"})
+        assert context.permissions == {"orders": ("id", "total")}
+        store, _graph, validator = _validator()
+        handler = make_validate_sql_handler(permission_store=store, solve_validator=validator)
+
+        observation = handler(ValidateSqlArgs(sql="SELECT id FROM orders"), context)
+
+        assert observation.ok is True
+
+    def test_finish_flags_consistency_validator(self) -> None:
+        from text_to_sql_agent.domain.solve import SolveFinal
+
+        with pytest.raises(ValidationError):
+            SolveFinal(summary="итог", truncated=True)
+        with pytest.raises(ValidationError):
+            SolveFinal(summary="итог", incomplete=True)
+        with pytest.raises(ValidationError):
+            SolveFinal(summary="итог", sql="SELECT 1", incomplete=True)
+
+
+def _star_edge(rel_id: str, from_table: str, to_table: str) -> JoinEdge:
+    return JoinEdge(rel_id=rel_id, from_table=from_table, to_table=to_table, weight=1.0)
+
+
+def _star_path(rel_id: str, from_table: str, to_table: str) -> JoinPath:
+    return JoinPath(edges=[_star_edge(rel_id, from_table, to_table)], total_weight=1.0)
+
+
+def _star_semantics(
+    rel_id: str,
+    left: str,
+    left_col: str,
+    right: str,
+    right_col: str,
+    cardinality: str,
+) -> EdgeSemantics:
+    return EdgeSemantics(
+        rel_id=rel_id,
+        join_type="inner",
+        meaning=f"{left} ↔ {right}",
+        left_table=left,
+        left_columns=(left_col,),
+        right_table=right,
+        right_columns=(right_col,),
+        join_operator="=",
+        cardinality=cardinality,
+        fanout_guard=False,
+    )
+
+
+def _star_graph() -> FakeGraphStore:
+    edges = [
+        ("rel_orders_customers", "orders", "customers", "customer_id", "id", "n:1"),
+        ("rel_orders_items", "orders", "order_items", "id", "order_id", "1:n"),
+        ("rel_orders_products", "orders", "products", "id", "id", "1:1"),
+    ]
+    paths: dict[tuple[str, str], list[JoinPath]] = {}
+    semantics: dict[str, EdgeSemantics] = {}
+    for rel_id, left, right, left_col, right_col, cardinality in edges:
+        paths[(left, right)] = [_star_path(rel_id, left, right)]
+        paths[(right, left)] = [_star_path(rel_id, right, left)]
+        semantics[rel_id] = _star_semantics(rel_id, left, left_col, right, right_col, cardinality)
+    return FakeGraphStore(paths=paths, sem=semantics)
+
+
+def _star_store() -> FakePermissionStore:
+    tables = ("orders", "customers", "order_items", "products")
+    return _store(
+        tables={name: ("*",) for name in tables},
+        catalog=frozenset(tables),
+        columns={
+            "orders": ("id", "customer_id", "total"),
+            "customers": ("id", "name"),
+            "order_items": ("order_id", "qty"),
+            "products": ("id", "name"),
+        },
+    )
+
+
+def _star_context() -> ToolContext:
+    context = tool_context_from_resolved_permissions(
+        _RUN,
+        {name: ["*"] for name in ("orders", "customers", "order_items", "products")},
+    )
+    assert context is not None
+    return context
+
+
+class TestSolveJoinPlanSpanning:
+    def test_three_table_star_is_planned(self) -> None:
+        store = _star_store()
+        validator = SolveSqlValidationService(graph_store=_star_graph())
+        handler = make_validate_sql_handler(permission_store=store, solve_validator=validator)
+
+        observation = handler(
+            ValidateSqlArgs(
+                sql=(
+                    "SELECT orders.id, order_items.qty FROM orders "
+                    "JOIN customers ON orders.customer_id = customers.id "
+                    "JOIN order_items ON orders.id = order_items.order_id"
+                )
+            ),
+            _star_context(),
+        )
+
+        assert observation.ok is True, observation.payload
+        assert observation.payload is not None
+        assert observation.payload["plan"]["tables"] == ["orders", "customers", "order_items"]
+        assert len(observation.payload["plan"]["edges"]) == 2
+
+    def test_four_table_star_is_planned(self) -> None:
+        store = _star_store()
+        validator = SolveSqlValidationService(graph_store=_star_graph())
+        handler = make_validate_sql_handler(permission_store=store, solve_validator=validator)
+
+        observation = handler(
+            ValidateSqlArgs(
+                sql=(
+                    "SELECT orders.id, customers.name, order_items.qty, products.name "
+                    "FROM orders "
+                    "JOIN customers ON orders.customer_id = customers.id "
+                    "JOIN order_items ON orders.id = order_items.order_id "
+                    "JOIN products ON orders.id = products.id"
+                )
+            ),
+            _star_context(),
+        )
+
+        assert observation.ok is True, observation.payload
+        assert observation.payload is not None
+        assert observation.payload["plan"]["tables"] == [
+            "orders",
+            "customers",
+            "order_items",
+            "products",
+        ]
+        assert len(observation.payload["plan"]["edges"]) == 3
+
+    def test_reordered_star_sql_still_builds_spanning_plan(self) -> None:
+        store = _star_store()
+        validator = SolveSqlValidationService(graph_store=_star_graph())
+        handler = make_validate_sql_handler(permission_store=store, solve_validator=validator)
+
+        observation = handler(
+            ValidateSqlArgs(
+                sql=(
+                    "SELECT customers.id, order_items.qty FROM customers "
+                    "JOIN orders ON orders.customer_id = customers.id "
+                    "JOIN order_items ON orders.id = order_items.order_id"
+                )
+            ),
+            _star_context(),
+        )
+
+        assert observation.ok is True, observation.payload
+        assert observation.payload is not None
+        assert set(observation.payload["plan"]["tables"]) == {
+            "customers",
+            "orders",
+            "order_items",
+        }
+        assert len(observation.payload["plan"]["edges"]) == 2
+
+    def test_disconnected_table_still_is_hallucination(self) -> None:
+        store = _star_store()
+        paths = {("orders", "orders"): []}
+        graph = FakeGraphStore(
+            paths=paths,
+            sem={
+                "rel_orders_customers": _star_semantics(
+                    "rel_orders_customers", "orders", "customer_id", "customers", "id", "n:1"
+                )
+            },
+        )
+        validator = SolveSqlValidationService(graph_store=graph)
+        handler = make_validate_sql_handler(permission_store=store, solve_validator=validator)
+
+        observation = handler(
+            ValidateSqlArgs(
+                sql=(
+                    "SELECT orders.id FROM orders "
+                    "JOIN customers ON orders.customer_id = customers.id"
+                )
+            ),
+            _star_context(),
+        )
+
+        assert observation.ok is False
+        assert observation.payload is not None
+        assert "нет активного пути" in " ".join(observation.payload["issues"])

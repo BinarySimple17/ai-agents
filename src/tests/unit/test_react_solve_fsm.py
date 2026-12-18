@@ -449,6 +449,140 @@ def test_non_retryable_tool_failure_degrades(tmp_path: Path) -> None:
     assert solve.status is SolveStatus.DEGRADE
 
 
+def test_long_sql_crosses_payload_limit_and_stays_consistent(tmp_path: Path) -> None:
+    # Critical fix S11005: payload наблюдения обрезается 4000 символов, а SQL
+    # может быть до 20 000 — полный артефакт/финал идут внутренним каналом.
+    long_sql = "SELECT id FROM orders WHERE " + " AND ".join(
+        f"total >= {index}" for index in range(420)
+    )
+    assert 4000 < len(long_sql) < 20000
+    llm = ScriptedLLM(
+        [
+            tool_response("validate_sql", {"sql": long_sql}),
+            tool_response("execute_query", {"sql": long_sql}),
+            tool_response("finish", {"summary": "длинный запрос исполнен"}),
+        ]
+    )
+    executor = FakeExecutor()
+    runtime, _tracer = _build(tmp_path, llm, executor=executor)
+
+    result = _invoke(runtime)
+
+    assert result["outcome"] == "done"
+    solve = _solve(result)
+    assert solve.artifact is not None
+    assert solve.artifact.validated_sql is not None
+    assert len(solve.artifact.validated_sql) > 4000
+    assert solve.artifact.execution is not None
+    assert solve.artifact.execution.sql == solve.artifact.validated_sql
+    assert solve.final is not None
+    assert solve.final.sql == solve.artifact.validated_sql
+    assert solve.final.row_count == 1
+    assert solve.final.truncated is False
+    assert solve.final.incomplete is False
+    assert result["final_answer"]["sql"] == solve.artifact.validated_sql
+    assert len(result["final_answer"]["sql"]) > 4000
+    assert solve.history[0].truncated is True  # payload обрезан, артефакт — нет
+    assert solve.history[0].artifact is None and solve.history[0].final is None
+    serialized_history = json.dumps(
+        [item.model_dump(mode="json") for item in solve.history],
+        ensure_ascii=False,
+    )
+    assert '\\"artifact\\"' not in serialized_history
+    assert '\\"final\\"' not in serialized_history
+
+
+def test_truncated_execution_result_propagates_flags_to_final(tmp_path: Path) -> None:
+    from text_to_sql_agent.application.ports.sql_executor import QueryResult
+
+    llm = ScriptedLLM(
+        [
+            tool_response("validate_sql", {"sql": "SELECT id FROM orders"}),
+            tool_response("execute_query", {"sql": "SELECT id FROM orders"}),
+            tool_response("finish", {"summary": "первые строки"}),
+        ]
+    )
+    executor = FakeExecutor(
+        result=QueryResult(columns=["id"], rows=[{"id": 1}], row_count=1, truncated=True)
+    )
+    runtime, _tracer = _build(tmp_path, llm, executor=executor)
+
+    result = _invoke(runtime)
+
+    assert result["outcome"] == "done"
+    assert result["truncated"] is True
+    assert result["incomplete"] is True
+    solve = _solve(result)
+    assert solve.final is not None
+    assert solve.final.truncated is True and solve.final.incomplete is True
+    assert result["final_answer"]["truncated"] is True
+    assert result["final_answer"]["incomplete"] is True
+
+
+def test_resolved_empty_permissions_are_empty_world_not_identity_failure(
+    tmp_path: Path,
+) -> None:
+    permission_store = FakePermissionStore(tables={}, catalog=frozenset())
+    llm = ScriptedLLM([tool_response("inspect_schema", {"tables": []})])
+    runtime, _tracer = _build(tmp_path, llm, permission_store=permission_store, max_llm_calls=1)
+
+    result = _invoke(runtime)
+
+    solve = _solve(result)
+    observation = solve.history[-1]
+    assert observation.ok is True
+    assert observation.tool == "inspect_schema"
+    assert observation.error_class != "permission_denied"
+    assert observation.payload is not None
+    assert observation.payload["tables"] == []
+    assert solve.counters.tool_calls == 1
+    assert result["outcome"] == "budget_stop"
+
+
+def test_m1_third_attempt_escalates_to_strong_role(tmp_path: Path) -> None:
+    llm = ScriptedLLM(
+        [
+            text_response(),
+            text_response(),
+            tool_response("inspect_schema", {"tables": ["orders"]}),
+        ]
+    )
+    runtime, _tracer = _build(tmp_path, llm, max_llm_calls=3)
+
+    result = _invoke(runtime)
+
+    # Третья попытка — strong и завершает прогон единственным tool-вызовом
+    # (кап 3: после него новый reason не стартует — budget_stop).
+    assert [call["role"] for call in llm.calls] == ["mid", "mid", "strong"]
+    solve = _solve(result)
+    assert solve.counters.m1_failures == 2
+    assert result["outcome"] == "budget_stop"
+
+
+def test_m1_escalation_denied_when_reserve_not_covered(tmp_path: Path) -> None:
+    llm = ScriptedLLM(
+        [
+            text_response(),
+            text_response(),
+            tool_response("inspect_schema", {"tables": ["orders"]}),
+        ]
+    )
+    runtime, tracer = _build(
+        tmp_path, llm, max_llm_calls=5, budget_guard=FakeBudgetGuard(remaining=0.6)
+    )
+
+    result = _invoke(runtime)
+
+    assert result["outcome"] == "degrade"
+    assert [call["role"] for call in llm.calls] == ["mid", "mid"]
+    solve = _solve(result)
+    assert solve.status is SolveStatus.DEGRADE
+    assert solve.counters.m1_failures == 2
+    last_step = [e.payload for e in tracer.events if e.event == EVENT_SOLVE_STEP][-1]
+    assert last_step[PAYLOAD_ROUTE] == ROUTE_DEGRADE
+    assert last_step["error_class"] == "escalation_denied"
+
+
 def test_react_budget_restore_preserves_counters_and_deadline() -> None:
     from text_to_sql_agent.application.services.react_budget import ReactBudget
 

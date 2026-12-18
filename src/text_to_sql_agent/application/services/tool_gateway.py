@@ -127,16 +127,16 @@ def _status_for(observation: ToolObservation) -> str:
 
 
 def _normalize(observation: ToolObservation, *, tool: str) -> ToolObservation:
-    """Пересобрать наблюдение: tool из действия, права и лимиты — по политике."""
-    return ToolObservation(
-        ok=observation.ok,
-        tool=tool,
-        payload=observation.payload,
-        error_class=observation.error_class,
-        message=observation.message,
-        retryable=False if observation.policy_denied else observation.retryable,
-        policy_denied=observation.policy_denied,
-        truncated=observation.truncated,
+    """Пересобрать наблюдение: tool из действия, права и лимиты — по политике.
+
+    `model_copy` сохраняет внутренний типизированный канал (artifact/final):
+    реконструкция из обрезанного payload теряла бы SQL/план длинного запроса.
+    """
+    return observation.model_copy(
+        update={
+            "tool": tool,
+            "retryable": False if observation.policy_denied else observation.retryable,
+        }
     )
 
 

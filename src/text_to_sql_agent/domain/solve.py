@@ -181,6 +181,13 @@ class ToolObservation(BaseModel):
     retryable: bool = False
     policy_denied: bool = False
     truncated: bool = False
+    # Внутренний типизированный канал артефакта/финала (fix S11005): payload
+    # обрезается по MAX_OBSERVATION_PAYLOAD_CHARS (4000), а SQL бывает до
+    # 20 000 символов — реконструкция из обрезанного payload теряла SQL/план.
+    # Поля исключены из сериализации/prompt/трассы; act читает их напрямую и
+    # санитизирует историю (model_copy) перед сохранением в state.
+    artifact: SolveArtifact | None = Field(default=None, exclude=True)
+    final: SolveFinal | None = Field(default=None, exclude=True)
 
     @field_validator("tool")
     @classmethod
@@ -256,9 +263,16 @@ class ToolObservation(BaseModel):
         return data
 
     @classmethod
-    def success(cls, tool: str, payload: dict[str, Any] | None = None) -> ToolObservation:
-        """Успешное наблюдение инструмента."""
-        return cls(ok=True, tool=tool, payload=payload)
+    def success(
+        cls,
+        tool: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        artifact: SolveArtifact | None = None,
+        final: SolveFinal | None = None,
+    ) -> ToolObservation:
+        """Успешное наблюдение инструмента (артефакт/финал — внутренний канал)."""
+        return cls(ok=True, tool=tool, payload=payload, artifact=artifact, final=final)
 
     @classmethod
     def failure(
@@ -320,6 +334,20 @@ class SolveFinal(BaseModel):
         if len(value) > MAX_SOLVE_SQL_CHARS:
             raise ValueError(f"SolveFinal.sql длиннее предела {MAX_SOLVE_SQL_CHARS} символов")
         return value
+
+    @model_validator(mode="after")
+    def _flags_consistent(self) -> SolveFinal:
+        """BL-103: truncated/incomplete имеют смысл только с SQL и результатом.
+
+        Флаги неполноты — факты исполненного запроса (S11005): без SQL и
+        row_count они вводят интерпретатор в заблуждение; гейт finish
+        гарантирует их из SolveExecution.
+        """
+        if self.truncated and (self.sql is None or self.row_count is None):
+            raise ValueError("SolveFinal.truncated требует sql и row_count исполненного запроса")
+        if self.incomplete and (self.sql is None or self.row_count is None):
+            raise ValueError("SolveFinal.incomplete требует sql и row_count исполненного запроса")
+        return self
 
 
 class SolveExecution(BaseModel):
@@ -425,3 +453,10 @@ class SolveState(BaseModel):
         if len(history) > MAX_SOLVE_HISTORY:
             history = history[-MAX_SOLVE_HISTORY:]
         return self.model_copy(update={"history": history})
+
+
+# Forward refs ToolObservation → SolveArtifact/SolveFinal (типизированный
+# внутренний канал наблюдения; model_rebuild после определения всех VO).
+ToolObservation.model_rebuild()
+SolveArtifact.model_rebuild()
+SolveState.model_rebuild()
