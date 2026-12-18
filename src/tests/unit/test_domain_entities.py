@@ -51,6 +51,8 @@ CONTRACT_1_FIELDS = {
     # и маркер приостановки interrupt
     "trace_id",
     "interrupted",
+    # Целевой ReAct-контур (S11005, ruling Q2 canon-check): вложенное состояние solve
+    "solve",
 }
 
 

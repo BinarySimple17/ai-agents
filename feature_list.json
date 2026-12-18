@@ -891,6 +891,34 @@
           "repair": "Проверить план/скелет в трейсе (tables, join_edges), ответ и метрику; при необходимости вернуться к промпту clarify/EntityResolver и повторить."
         }
       ]
+    },
+    {
+      "id": "feat-101",
+      "name": "Каркас FSM + ReAct: контракт solve, Tool Gateway и сквозной путь",
+      "description": "Целевая архитектура ADR-014 (батч 2): типизированные действие/наблюдение/финал solve, каталог инструментов и whitelist, ToolGateway (схема, права, бюджет, аудит), счётчики шагов/итераций и M1; макро-FSM resolve_access → clarify? → solve → interpret с кодовыми переходами и терминалами; ReAct-подграф reason ⇄ act с гейтами; базовые инструменты inspect_schema (снимок), search_knowledge, find_join_paths, validate_sql, execute_query (через gateway), finish; трасса шагов; проводка CLI/API на новый маршрут без AGENT_MODE и старого pipeline; капы и incomplete-флаги.",
+      "behavior": "Скриптованный LLM проводит 2–3 вопроса от входа до ответа через solve; каждый шаг и инструмент видны в трассе; капы (LLM-вызовы/итерации/время/₽) и терминальные исходы done/degrade/budget_stop работают, budget_stop несёт incomplete=true; ACL-отказ ведёт к degrade без ретрая; старый pipeline недоступен из runtime и не выбирается; make check зелёный.",
+      "verification": "./init.sh",
+      "dependencies": [],
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «./init.sh» exited 0 at 2026-12-18T19:58:14+03:00 (scripts/verify-feature.sh)",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run ruff format --check src && uv run lint-imports",
+          "repair": "Fix lint/format and layer-boundary violations, then re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "./init.sh",
+          "repair": "Read the failing test output; fix solve contracts, Tool Gateway, base tools, FSM wiring or terminal handling; re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "scripted e2e через solve (2–3 вопроса) + ручной smoke на живом шлюзе: проверить трассу шагов/инструментов, капы/терминалы и отсутствие старого маршрута",
+          "repair": "Проверить проводку CLI/API, scripted-сценарии и трассу; исправить wiring/tools и повторить."
+        }
+      ]
     }
   ]
 }

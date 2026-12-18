@@ -34,6 +34,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from text_to_sql_agent.domain.entities import RunContext
 
+# k взвешенных путей-кандидатов на пару таблиц (ADR-003 §4): единый ориентир
+# для plan_joins, инструмента find_join_paths и код-сборки плана solve.
+JOIN_PATH_CANDIDATES_K = 3
+
 
 class SchemaGraphError(Exception):
     """Сбой графовой памяти (Neo4j/PG): человекочитаемое сообщение, не traceback."""

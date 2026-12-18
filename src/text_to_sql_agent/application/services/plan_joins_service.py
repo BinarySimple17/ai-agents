@@ -48,6 +48,7 @@ from text_to_sql_agent.application.ports.permission_store import (
     TableMetadata,
 )
 from text_to_sql_agent.application.ports.schema_graph_store import (
+    JOIN_PATH_CANDIDATES_K,
     EdgeSemantics,
     JoinEdge,
     JoinPath,
@@ -65,6 +66,12 @@ from text_to_sql_agent.application.services.clarify_text_guard import find_schem
 from text_to_sql_agent.application.services.entity_resolver import (
     EntityResolution,
     EntityResolver,
+)
+from text_to_sql_agent.application.services.join_plan_mapping import (
+    columns_for_direction as _columns_for_direction,
+)
+from text_to_sql_agent.application.services.join_plan_mapping import (
+    fanout_one_side as _fanout_one_side,
 )
 from text_to_sql_agent.application.services.m1_policy import (
     ESCALATION_ATTEMPT,
@@ -94,8 +101,9 @@ _RETRIEVAL_TOP_K = 8
 # Кап кандидатов-таблиц: пары ≤ 15, бюджет вызовов графа ограничен (caller-side
 # кап до стороннего лимита энумерации путей — BL-011 открыт, P3, не закрывает его)
 _MAX_CANDIDATE_TABLES = 6
-# k взвешенных путей НА ПАРУ (ADR-003 §4: k путей, multigraph)
-_K_PATHS_PER_PAIR = 3
+# k взвешенных путей НА ПАРУ (ADR-003 §4: k путей, multigraph) — общая
+# константа порта, чтобы plan_joins и инструменты solve не разъехались.
+_K_PATHS_PER_PAIR = JOIN_PATH_CANDIDATES_K
 # Топ-5 кандидатов на ранжирование моделью (ADR-007 §4 матрица plan_joins)
 _MAX_RANK_CANDIDATES = 5
 # Ретраи M1 / резерв эскалации / роль попытки 3 — общие константы политики
@@ -1142,46 +1150,6 @@ def _normalize_permissions(
         else:
             normalized[table] = list(columns)
     return normalized
-
-
-def _fanout_one_side(sem: EdgeSemantics) -> str:
-    """Сторона «1» fan-out ребра из cardinality (feat-023, ruling R3 ARCH-GATE
-    S32): «1:n» — левая таблица, «n:1» — правая; guard=False — "" (проверка
-    fan-out не применяется). Guard на «n:m»/«1:1»/пустой cardinality — дрейф
-    реестра: сторона «1» не определена, политика validate_sql была бы
-    невычислимой — fail-closed ValueError (прецедент BL-050(c)), честный FAIL
-    плана, не «не проверили → пропустили».
-    """
-    if not sem.fanout_guard:
-        return ""
-    if sem.cardinality == "1:n":
-        return sem.left_table
-    if sem.cardinality == "n:1":
-        return sem.right_table
-    raise ValueError(
-        f"ребро {sem.rel_id}: fanout_guard=true при cardinality {sem.cardinality!r} — "
-        "сторона «1» не определена; guard-ребро реестра обязано нести cardinality 1:n/n:1"
-    )
-
-
-def _columns_for_direction(
-    edge: JoinEdge, sem: EdgeSemantics
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Ключи джойна по направлению обхода: from_columns принадлежат from_table.
-
-    Для inner направление обхода может быть развёрнуто против left/right реестра
-    (джойн физически симметричен); left-рёбра нормализуются до плана (BL-049).
-    Расхождение таблиц пути и семантики — дрейф, fail-closed ValueError
-    (семантика только что прочитана из реестра).
-    """
-    if edge.from_table == sem.left_table and edge.to_table == sem.right_table:
-        return sem.left_columns, sem.right_columns
-    if edge.from_table == sem.right_table and edge.to_table == sem.left_table:
-        return sem.right_columns, sem.left_columns
-    raise ValueError(
-        f"ребро {edge.rel_id}: направление пути {edge.from_table}→{edge.to_table} "
-        f"не совпадает с реестром {sem.left_table}/{sem.right_table}"
-    )
 
 
 def _parse_ranking(response: LLMResponse, candidate_count: int) -> PathRanking:

@@ -44,11 +44,20 @@ RETURNING source_key
 """
 
 
+# Фиксированное сообщение о повреждённой форме снимка: без деталей JSON/стека
+# (fail-closed: битый снимок не превращается в «пустой мир»).
+_MESSAGE_SNAPSHOT_CORRUPT = "снимок схемы повреждён — columns не объект каталога"
+
+
 def _columns_mapping(raw: Any) -> Mapping[str, Any]:
-    if isinstance(raw, str):
-        loaded = json.loads(raw)
-        return loaded if isinstance(loaded, dict) else {}
-    return raw if isinstance(raw, Mapping) else {}
+    """JSONB columns → объект-маппинг; битая форма/JSON → RightsUnavailableError."""
+    try:
+        loaded = json.loads(raw) if isinstance(raw, str) else raw
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise RightsUnavailableError(_MESSAGE_SNAPSHOT_CORRUPT) from exc
+    if not isinstance(loaded, Mapping):
+        raise RightsUnavailableError(_MESSAGE_SNAPSHOT_CORRUPT)
+    return loaded
 
 
 class PgSchemaSnapshotStore:

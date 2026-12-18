@@ -77,6 +77,12 @@ stateDiagram-v2
 
 ## Чтение схемы
 
+> **S11006:** исполняемый runtime-маршрут — целевой граф FSM + ReAct
+> (`orchestration/react_graph.py`: `resolve_access → clarify? → solve(reason ⇄ act) →
+> interpret` + терминалы `TerminalOutcome`, ADR-014). Изображённый ниже V5-граф
+> (15 узлов) — замороженная линия, в runtime не собирается; полная перерисовка
+> диаграммы — S11013. Полный разбор маршрута — `docs/ARCHITECTURE.md` (факт S11006).
+
 - **Входящие рёбра терминалов `overflow`/`short_circuit` и шаговый цикл — FIX-008 (v1.5):**
   оба терминала живут в шаговом цикле декомпозиции (`execute_sql` шагового контура,
   hw-01 §3.5.4): пустой key-set → `short_circuit` («данных нет», зависимые шаги не

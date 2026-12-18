@@ -164,6 +164,42 @@ PAYLOAD_ERROR_CLASS = "error_class"
 # прогон — событие в JSONL/консоль, ответ пользователю не теряется.
 EVENT_TRACE_WRITE_FAILED = "trace_write_failed"
 
+# ReAct solve (S11004, ADR-014 §4.2/§4.7): шаг инструмента через ToolGateway —
+# аудит каждого вызова. payload: tool, step, status, latency_ms, retryable,
+# policy_denied, truncated, remaining_llm_calls, remaining_rub[, error_class];
+# аргументов/SQL/данных/PII/секретов в событии нет (только имя инструмента и
+# факты). policy_denied=true — основание для строки agent_audit (класс
+# acl_denied собирает PgTraceWriter — тот же канал, что у validate_sql.verdict).
+EVENT_SOLVE_TOOL = "solve.tool"
+PAYLOAD_TOOL = "tool"
+PAYLOAD_STEP = "step"
+PAYLOAD_STATUS = "status"
+PAYLOAD_RETRYABLE = "retryable"
+PAYLOAD_POLICY_DENIED = "policy_denied"
+PAYLOAD_REMAINING_LLM_CALLS = "remaining_llm_calls"
+PAYLOAD_REMAINING_RUB = "remaining_rub"
+# Статусы вызова инструмента в событии solve.tool
+TOOL_STATUS_OK = "ok"
+TOOL_STATUS_DENIED = "denied"  # ACL/политический отказ
+TOOL_STATUS_REJECTED = "rejected"  # неизвестный инструмент/аргументы/кап
+TOOL_STATUS_ERROR = "error"  # ошибка обработчика (ретраибельное наблюдение)
+
+# ReAct solve (S11005, ADR-014 §4.7): шаг петли reason/act — решение кода по
+# типизированному состоянию. payload: node (reason|act), step, route, status,
+# latency_ms[, tool, role, truncated, error_class], m1_failures,
+# remaining_llm_calls, remaining_rub. Сырого SQL, аргументов, строк данных,
+# текста reason/PII/секретов в событии нет; факты инструмента — в solve.tool.
+EVENT_SOLVE_STEP = "solve.step"
+PAYLOAD_ROUTE = "route"
+PAYLOAD_M1_FAILURES = "m1_failures"
+# Кодовые маршруты шага петли (значения payload.route)
+ROUTE_ACT = "act"  # reason: действие разобрано → act
+ROUTE_CONTINUE = "continue"  # act: наблюдение принято → следующий reason
+ROUTE_FINISH = "finish"  # act: гейт finish принят → interpret
+ROUTE_RETRY = "retry"  # reason: невалидное действие → M1-повтор reason
+ROUTE_DEGRADE = "degrade"  # неретраибельный отказ/ACL/исчерпан M1
+ROUTE_BUDGET_STOP = "budget_stop"  # исчерпан кап/дедлайн/₽
+
 # BL-004 (требование владельца): результат тулa показывается строками данных,
 # хоть обрезанными; единый контракт эмиссии (apps.cli) и рендера (ConsoleTracer)
 OBSERVATION_PREVIEW_ROWS = 5
