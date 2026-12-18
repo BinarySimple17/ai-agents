@@ -13,6 +13,7 @@
 import os
 import socket
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -51,6 +52,23 @@ def postgres_available() -> bool:
     if not _reachable(host, port):
         pytest.skip(
             f"PostgreSQL недоступен на {host}:{port} — поднимите инфраструктуру: make infra-up"
+        )
+    return True
+
+
+@pytest.fixture(scope="session")
+def business_available() -> bool:
+    """Доступность business-БД (split, BL-100 п.1): проба второго endpoint'а."""
+    dsn = os.getenv("BUSINESS_POSTGRES_DSN", "").strip()
+    if not dsn:
+        pytest.skip("BUSINESS_POSTGRES_DSN не задан — скопируйте .env.example в .env")
+    parts = urlsplit(dsn)
+    host = parts.hostname or "127.0.0.1"
+    port = parts.port or 5432
+    if not _reachable(host, port):
+        pytest.skip(
+            f"Business PostgreSQL недоступен на {host}:{port} — "
+            "поднимите инфраструктуру: make infra-up"
         )
     return True
 

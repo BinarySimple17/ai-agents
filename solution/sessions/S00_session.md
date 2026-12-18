@@ -23,7 +23,7 @@
 2. **Верификация — гейт каждого шага:** нельзя заявлять выполнение без прогона верификации (`make check` / `./init.sh` / тесты); evidence (команда + вывод) — в отчёт сессии. Фича из `feature_list.json` закрывается только через `make verify-feature F=<id>`, не правкой state руками. Фича может занимать несколько сессий: ровно одна (финальная) закрывает её через `make verify-feature`; промежуточные сессии оставляют её `active` с allowlist в clean-check (`bash scripts/clean-state-check.sh . <id>`), фиксируя продолжение в `progress.md` и «Текущем состоянии» индекса.
 3. **Контрактная дисциплина:** HTTP-поверхности нет (интерфейс CLI, решение D-005). «Контракт» поведения фичи — поле `behavior` в `feature_list.json`: изменение поведения = правка feature_list + тесты в том же PR. Изменение state-схемы узлов — через «Контракты стыка» ниже.
 4. **Секреты:** все параметры через `.env` (не коммитится); `.env.example` коммитится; дефолтов секретов в коде нет; обязательные переменные валидируются на старте (fail-fast, `Settings`).
-5. **Схема БД — только через миграции Alembic** (D-009): файлы — `src/migrations/versions/`, прогон — `make infra-migrate` (`alembic upgrade head`, идемпотентно). Ни один модуль не создаёт таблицы `CREATE TABLE`-кодом или ручным SQL. Новая миграция = новый файл в `versions/`; правка уже применённой миграции — запрещена; демо-данные — data-migration.
+5. **Схема БД — только через миграции Alembic** (D-009; split-истории — S11002): две независимые истории — `src/migrations/control/versions/` (`alembic.ini`, `POSTGRES_DSN`) и `src/migrations/business/versions/` (`alembic-business.ini`, `BUSINESS_POSTGRES_DSN`); прогон — `make infra-migrate` (`scripts/migrate.sh`: два `upgrade head`, идемпотентно). Ни один модуль не создаёт таблицы `CREATE TABLE`-кодом или ручным SQL. Новая миграция = новый файл в `versions/` своей истории; правка уже применённой миграции — запрещена; демо-данные — data-migration.
 6. **Слои кода:** `apps → composition → orchestration → application/services → domain`; `infrastructure` реализует порты `application/ports` (зависимость внутрь); сборка зависимостей — только в `composition`; `domain` — без IO и без LLM. Env — только через `Settings` (никаких `os.environ` в бизнес-коде). Контракты слоёв проверяются `lint-imports` (10 контрактов, S30); исключение — `infrastructure` и `orchestration` независимы, `apps` не импортирует `infrastructure`/`orchestration`/`config` напрямую.
 7. **Тесты — модульно.** Один файл = один компонент; тесты с PostgreSQL/Valkey скипаются с понятной причиной, если инфра не поднята (fixture в `tests/conftest.py`), — `make check` остаётся зелёным без Docker. LLM в тестах — только моки. Композиция через подмену в composition root.
 8. **Деградация вместо падения:** недоступность шлюза/БД/кэша — валидный исход агента (отказ/уточняющий вопрос с incomplete-флагом), не traceback; security-стыки — fail-closed (зависимость недоступна → отказ, не «пропустить»).
@@ -43,7 +43,7 @@
 | Граф связей | Neo4j (Cypher) | контейнер neo4j:5.26.0-community; топология — производный снапшот реестра `agent_relationships` (только active-рёбра), `graph_version` пинится на прогон; хранилище заменяемо за `find_join_paths()` (ADR-006 §4.3; ADR-003 v2.1; D-015) |
 | Neo4j-драйвер | neo4j (официальный Python) | bolt://…; образ запинен |
 | Валидация SQL | sqlglot | AST-whitelist, deny-by-default (hw-01 §3.2) |
-| Миграции БД | Alembic (`src/migrations`) | схема + демо-данные — только миграциями (D-009, правило 5) |
+| Миграции БД | Alembic (`src/migrations/control` + `src/migrations/business`, S11002) | схемы двух плоскостей + демо-данные — только миграциями (D-009, правило 5) |
 | Кэш-клиент | redis-py | протокол Redis, совместим с Valkey |
 | LLM-шлюз | OpenAI SDK → routerai.ru (облако) или локальный LM Studio (D-020: `LLM_BASE_URL` пуст → `http://127.0.0.1:1234/v1`) | роли cheap/mid/strong; облако: qwen/deepseek/glm (hw-01 §4.2), локально — одна модель на все роли |
 | Конфиг | pydantic-settings | fail-fast обязательных переменных |
@@ -73,9 +73,10 @@ src/
 │   ├── config/                # settings.py (pydantic-settings) — единственная точка чтения env
 │   └── composition/           # container.py — единственное место сборки зависимостей
 ├── apps/                      # презентационный слой: cli.py, index_knowledge.py, sync_graph.py, plan_joins_demo.py, bench_retrieval.py
-├── migrations/                # Alembic: env.py, versions/ — единственный способ создать схему (правило 5)
+├── migrations/                # Alembic: control/{env.py,versions/} + business/{env.py,versions/} (S11002)
 └── tests/                     # unit / integration / e2e + conftest.py (скипы БД-тестов без инфры)
-alembic.ini                    # конфиг Alembic (script_location = src/migrations)
+alembic.ini                    # конфиг Alembic: control-история (alembic_version_control)
+alembic-business.ini           # конфиг Alembic: business-история (alembic_version_business)
 ```
 
 | Порт (application/ports) | Реализации (infrastructure) | Вводит сессия |
@@ -124,8 +125,8 @@ alembic.ini                    # конфиг Alembic (script_location = src/mig
 - Инварианты: недоступная таблица не существует в мире агента; валидатор deny-by-default; права читаются из таблиц настроек на каждый запрос; identity — только из проверенного токена (fail-closed); `validate_sql` перезаписывает `state.sql` исполненным текстом (внешний LIMIT добавляет/клампит — ruling R1, литеральные звёзды разворачивает в разрешённые колонки — ruling R2), исходный текст модели к исполнителю не идёт.
 
 ### 4. Миграции ↔ схема (владелец: S02; решения — ADR-003, ADR-005 §4, ADR-006 v1.3 §4, D-009)
-- Формат: миграции Alembic (`src/migrations/versions/`, прогон `make infra-migrate`) — 7 бизнес-таблиц + `agent_permissions`, `agent_user_roles`, `agent_relationships` (контракт ребра R1 — ADR-006 §4.1), `agent_edge_proposals`, `agent_data_sources` + `settings_version` + `query_trace` (роль записи `agent_trace`, INSERT-only) + `agent_audit` (поля S8, append-only) + роли `agent_ro` (read-only, RLS-политики — S13: механизм `SET LOCAL` появляется там; FIX-007), `agent_planner` (планировщик), `agent_trace`, `registry_writer` (владелец реестра); демо-данные — data-migration.
-- Инварианты: `alembic upgrade head` идемпотентен и создаёт схему с нуля; правка применённой миграции запрещена (новый файл); DDL/данные демо-схемы соответствуют [er-data-model.md](../../docs/diagrams/er-data-model.md); пароли ролей — из `.env`, не из кода; снапшот графа (Neo4j, только active-рёбра) ↔ активные строки реестра — reconciliation-тест; `graph_version` — производная ревизии реестра, пин на прогон (ADR-006 §4.3).
+- Формат (S11002, две истории): **control** (`src/migrations/control/versions/`, `alembic.ini`, `POSTGRES_DSN`) — `agent_permissions`, `agent_user_roles`, `agent_relationships` (контракт ребра R1 — ADR-006 §4.1), `agent_edge_proposals`, `agent_data_sources` (+ метаданные 0016), `agent_knowledge` (pgvector/FTS), `settings_version`, `query_trace` (роль записи `agent_trace`, INSERT-only), `agent_audit` (S8, append-only), схема `auth`, control-сиды и 5 control-ролей (`agent_planner`, `agent_trace`, `registry_writer`, `agent_analytics`, `auth_owner`); **business** (`src/migrations/business/versions/`, `alembic-business.ini`, `BUSINESS_POSTGRES_DSN`) — 7 бизнес-таблиц, демо-данные, RLS и роль `agent_ro` (read-only + timeout; FIX-007). Демо-данные — data-migration.
+- Инварианты: `upgrade head` каждой истории идемпотентен и создаёт схему с нуля; правка применённой миграции запрещена (новый файл); DDL/данные демо-схемы соответствуют [er-data-model.md](../../docs/diagrams/er-data-model.md); пароли ролей — из `.env`, не из кода; снапшот графа (Neo4j, только active-рёбра) ↔ активные строки реестра — reconciliation-тест; `graph_version` — производная ревизии реестра, пин на прогон (ADR-006 §4.3).
 
 ### 5. SemanticCache ↔ прогон (владелец: S16; решение — ADR-009; контракт целевой — порт и адаптер не построены)
 - Формат: ключ = (нормализованный вопрос, `rights_hash`, **`graph_version`**, допущения clarify); значение = SQL (кэшируется SQL, не результат; + `query_plan`/`sql_steps` для реплея декомпозиции); lookup — после `clarify`, до `plan_joins`; `put` — оркестратор по факту успеха.

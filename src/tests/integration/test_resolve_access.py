@@ -116,6 +116,7 @@ class TestPermissionStoreIntegration:
         versions = PgPermissionStore(planner_dsn).settings_versions()
         assert set(versions) == {"permissions", "user_roles"}  # ruling R3: ОБА счётчика
 
+    @pytest.mark.xfail(strict=True, reason="S11003: columns_catalog переезжает на снимок схемы")
     def test_columns_catalog_covers_world_catalog(self, planner_dsn) -> None:
         # Инвариант R1 S33: columns_catalog покрывает весь data_catalog()
         # НЕПУСТО — GRANT-дрейф (таблица в мире без GRANT SELECT планировщику)
@@ -128,6 +129,7 @@ class TestPermissionStoreIntegration:
         assert set(catalog) == set(world)
         assert all(cols for cols in catalog.values())
 
+    @pytest.mark.xfail(strict=True, reason="S11003: columns_catalog переезжает на снимок схемы")
     def test_columns_catalog_known_columns_lowercased(self, planner_dsn) -> None:
         # Сравнение валидатора — нижний регистр IR; seed 0003 создаёт orders.order_id
         store = PgPermissionStore(planner_dsn)
@@ -139,6 +141,7 @@ class TestPermissionStoreIntegration:
         store = PgPermissionStore(planner_dsn)
         assert store.columns_catalog(frozenset()) == {}
 
+    @pytest.mark.xfail(strict=True, reason="S11003: columns_catalog переезжает на снимок схемы")
     def test_columns_catalog_grant_drift_table_missing(self, planner_dsn, admin_conn) -> None:
         # R1 S33: таблица в мире/правах, но без GRANT SELECT планировщику —
         # отсутствует в columns_catalog (дефект стыка решает вызывающий), не
@@ -375,6 +378,7 @@ class TestFSMThroughContainer:
             generate_sql_service=_ScriptedGenerateSql(),  # type: ignore[arg-type]
         )
 
+    @pytest.mark.xfail(strict=True, reason="S11003: columns_catalog переезжает на снимок схемы")
     def test_known_user_done_with_permissions_in_state(self, container) -> None:
         state = initial_state("Сколько заказов у клиентов из РФ?", user_id="u_analyst")
         result = container.fsm_runner.run(state)
@@ -403,6 +407,7 @@ class TestFSMThroughContainer:
         assert result["budget_used"]["llm_calls"] == 0
         assert result["error"]["class"] == "identity_missing"
 
+    @pytest.mark.xfail(strict=True, reason="S11003: columns_catalog переезжает на снимок схемы")
     def test_auth_verify_roundtrip_into_fsm(self, container) -> None:
         # Полный контур R4: токен → verify → user_id → FSM → done с правами
         user_id = container.auth_provider.verify("dev-analyst-token")

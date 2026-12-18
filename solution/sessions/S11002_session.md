@@ -1,6 +1,6 @@
 # S11002 — Две истории Alembic, роли и рубежи
 
-Этап: целевая линия, батч 1 — split-минимум (ветка батча `harness/split-minimum` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11001 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: целевая линия, батч 1 — split-минимум (ветка батча `harness/split-minimum` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11001 | Оценка: 1.5 | Статус: ◐ в работе
 Фичи: — (батч 1 целевой линии; фича feat-101+ заводится при старте батча)
 Роль по фиче: — (сессия без фичи, states не меняются)
 
@@ -30,18 +30,28 @@
 4. Демо-данные и RLS — из V5-миграций (0003/0004/0011/0012) как источник фактов; не менять бизнес-схему/имена таблиц.
 5. Тесты слоёв/import-linter не ломать; integration-тесты без инфры скипаются с понятной причиной, но при поднятой инфре обязаны пройти.
 
+## Rulings ARCH-GATE (2026-12-18, canon-check architect: needs-decision)
+
+1. **Точки входа Alembic:** `alembic.ini` (control) и `alembic-business.ini` (business) — по одному на историю; корневые legacy `src/migrations/env.py`, `src/migrations/versions/` и `src/migrations/script.py.mako` удаляются. `make infra-gateway-up` (Makefile) и `scripts/hw06-demo.sh` переводятся на `scripts/migrate.sh`; unit-тест запрещает голый `alembic upgrade head` вне `scripts/migrate.sh`.
+2. **Legacy-том:** `scripts/migrate.sh` fail-closed: при наличии `public.alembic_version` без новой таблицы версий — отказ с инструкцией пересоздать том; автоматический `stamp` не делается (trap 4, без MVP-логики). Строка — в `docs/AGENT-OPERATIONS.md`.
+3. **Окно S11002→S11003:** e2e с `*`-правами fail-closed by design (`columns_catalog` читает control-БД, бизнес-таблиц там нет); тесты, прямо проверяющие `columns_catalog`/доходящие до `validate_sql` с `*`-правами и падающие из-за окна, помечаются `xfail(strict=True, reason="S11003")` (не `skip`), остальные integration-тесты адаптируются под две БД.
+4. **Роли:** control — ровно 5 (`agent_planner`, `agent_trace`, `registry_writer`, `agent_analytics`, `auth_owner`), business — 1 (`agent_ro`: `default_transaction_read_only=on`, `statement_timeout='30s'`, create-if-absent + `ALTER ROLE ... PASSWORD` из env, fail-fast). `REVOKE set_config`: control — FROM PUBLIC, business — FROM PUBLIC, agent_ro.
+5. **Сиды по плоскостям:** control — демо-роли/права/реестр (final-state first-touch), `agent_data_sources` с `display_name`/`description`/`aliases` (0016), `u_boris`; business — 7 таблиц + детерминированные демо-данные + RLS (роль `agent_ro` создаётся до политик). Сиды control — в control baseline.
+6. **Docs sync (same commit, Task 4):** обновить `docs/security.md` §2.1–2.2 (split-роли/истории, убрать «agent_planner на бизнес-таблицах»), `docs/prd.md` (не-цель №1 при реализации), `docs/ARCHITECTURE.md`, `docs/diagrams/er-data-model.md` (разбивка по плоскостям), `docs/diagrams/c4-l2`/`c4-l3`, `solution/sessions/S00_session.md`, ADR-003/ADR-005/ADR-013 — новой редакцией/статус-заметкой без переписывания истории.
+7. **`/readyz` и `make check` с поднятой инфрой** — критерии приёмки S11002 (перенос из S11001); second-lock `SET LOCAL transaction_read_only = on` уже есть (`postgres_executor.py:197`) — не дублировать, покрыть split-интеграцией.
+
 ## Предусловия
 
-- [ ] S11001 закрыта: `test -f solution/sessions/archive/S11001_session.md` → exit 0
-- [ ] `make check` зелёный; рабочая ветка содержит S11001 (split compose/DSN/settings)
-- [ ] `docker compose ps` → control и business PostgreSQL healthy (для integration-самопроверки)
-- [ ] Сессия СТАРТУЕТ: статус в шапке → «◐ в работе», ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A)
+- [x] S11001 закрыта: `test -f solution/sessions/archive/S11001_session.md` → exit 0
+- [x] `make check` зелёный; рабочая ветка содержит S11001 (split compose/DSN/settings)
+- [x] `docker compose ps` → control и business PostgreSQL healthy (для integration-самопроверки)
+- [x] Сессия СТАРТУЕТ: статус в шапке → «◐ в работе», ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A)
 
 ## Задачи
 
 ### Task 1: Control и business baseline-ревизии
 
-Создать `src/migrations/control/` и `src/migrations/business/` (`env.py`, `script.py.mako`, `versions/..._baseline.py`). Control baseline — final-state V5 control-объектов + `0016`-метаданные; business baseline — 7 таблиц, демо-данные, RLS, роль `agent_ro`/гранты, `REVOKE set_config`. Роли — create-if-absent; пароли из env с fail-fast. Убедиться, что control-история не содержит `CREATE TABLE customers/orders/...`, а business — `agent_*`/`query_trace`.
+Создать `src/migrations/control/` и `src/migrations/business/` (`env.py`, `script.py.mako`, `versions/..._baseline.py`), `alembic.ini` (control, `alembic_version_control`) и `alembic-business.ini` (business, `alembic_version_business`); удалить корневые legacy `env.py`/`versions/`/`script.py.mako`. Control baseline — final-state V5 control-объектов + control-сиды (права/роли/реестр first-touch, `agent_data_sources` с metadata 0016, `u_boris`, 5 control-ролей); business baseline — 7 таблиц, демо-данные, RLS, роль `agent_ro` (создаётся до политик; read-only/timeout), гранты, `REVOKE set_config` в обеих историях. Роли — create-if-absent + `ALTER ROLE ... PASSWORD` из env (fail-fast). Убедиться, что control-история не содержит `CREATE TABLE customers/orders/...`, а business — `agent_*`/`query_trace`.
 
 **✅ Самопроверка:**
 
@@ -52,7 +62,7 @@ uv run python -c "from pathlib import Path; print(sorted(p.name for p in Path('s
 
 ### Task 2: Runner миграций и Makefile
 
-Добавить `scripts/migrate.sh` (control → `POSTGRES_DSN`, business → `BUSINESS_POSTGRES_DSN`, печать целей без паролей), переключить `make infra-migrate` на него; убрать legacy `src/migrations/versions/` из активного дерева; обновить/добавить unit-тесты конфигурации Alembic и integration `test_split_migrations.py` (fresh DB: обе истории, повторный прогон no-op; проверка разделения объектов).
+Добавить `scripts/migrate.sh` (control → `POSTGRES_DSN`, business → `BUSINESS_POSTGRES_DSN`, печать целей без паролей; fail-closed на legacy-томе: `public.alembic_version` без новой таблицы версий → отказ с инструкцией), переключить `make infra-migrate`, `make infra-gateway-up` и `scripts/hw06-demo.sh` на него; убрать legacy `src/migrations/versions/` из активного дерева; обновить/добавить unit-тесты конфигурации Alembic (две головы, запрет голого `alembic upgrade head` вне `scripts/migrate.sh`, обновить `test_knowledge_sources.py`) и integration `test_split_migrations.py` (fresh DB: обе истории, повторный прогон no-op; проверка разделения объектов).
 
 **✅ Самопроверка:**
 
@@ -63,13 +73,23 @@ uv run pytest -q src/tests/unit/test_split_migrations_config.py src/tests/integr
 
 ### Task 3: Роли, гранты, RLS и second-lock на split
 
-Проверить миграционные гранты: `agent_ro` читает только 7 бизнес-таблиц (SELECT), не имеет DDL/DML/`set_config`; RLS применяет `app.allowed_tables` из `RunContext.scope`; запрос под `agent_ro` к business проходит, запись/DDL отклоняется (в т.ч. вторым замком `SET LOCAL transaction_read_only = on`). Если в V5-коде второго замка нет — добавить в `PostgresExecutor`; если есть — покрыть split-интеграцией. Проверить, что control-роли не имеют грантов на business-объекты.
+Проверить миграционные гранты: `agent_ro` читает только 7 бизнес-таблиц (SELECT), не имеет DDL/DML/`set_config`; RLS применяет `app.allowed_tables` из `RunContext.scope`; запрос под `agent_ro` к business проходит, запись/DDL отклоняется (в т.ч. вторым замком `SET LOCAL transaction_read_only = on`). Второй замок в `PostgresExecutor` уже есть (`postgres_executor.py:197`) — не дублировать, покрыть split-интеграцией. Проверить, что control-роли не имеют грантов на business-объекты, и `/readyz` с поднятой инфрой. Адаптировать integration-тесты под две БД; тесты окна `columns_catalog` с `*`-правами — `xfail(strict=True, reason="S11003")`.
 
 **✅ Самопроверка:**
 
 ```bash
 uv run pytest -q src/tests/integration/test_execute_sql.py -k "read_only or rls or agent_ro"   # passed при поднятой инфре
 make check   # EXIT=0
+```
+
+### Task 4: Docs sync (ADR-013 §4.6, ruling 6)
+
+Обновить `docs/security.md` §2.1–2.2, `docs/prd.md`, `docs/ARCHITECTURE.md`, `docs/diagrams/er-data-model.md`, `docs/diagrams/c4-l2*.md`, `docs/diagrams/c4-l3*.md`, `solution/sessions/S00_session.md`, ADR-003/ADR-005/ADR-013 (новая редакция/статус-заметка, история не переписывается), `docs/AGENT-OPERATIONS.md` (legacy-том fail-closed).
+
+**✅ Самопроверка:**
+
+```bash
+grep -rn "src/migrations/versions\|agent_planner.*бизнес" docs solution/sessions/S00_session.md  # только исторические/ADR-контекст, нет ложных утверждений
 ```
 
 ## Критерии приёмки
@@ -90,7 +110,7 @@ make check   # EXIT=0
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: ✅ needs-decision → rulings 1–7 зафиксированы в «Rulings ARCH-GATE» (docs sync Task 4, все точки входа Alembic, legacy-том fail-closed, xfail(strict) окна columns_catalog, роли/сиды по плоскостям, /readyz+make check с инфрой); canon-check architect 2026-12-18
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)

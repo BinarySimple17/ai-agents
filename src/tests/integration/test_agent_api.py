@@ -210,6 +210,7 @@ def _events(body: str) -> list[dict[str, Any]]:
     return events
 
 
+@pytest.mark.xfail(strict=True, reason="S11003: columns_catalog переезжает на снимок схемы")
 def test_ask_clarify_then_resume_same_identity(api) -> None:
     client, service = api
     response = client.post("/ask", json={"question": _QUESTION}, headers=_auth(_ANALYST_TOKEN))

@@ -98,10 +98,10 @@ infra-obs-down:
 	docker compose --profile observability --profile observability-alerts rm -sf jaeger prometheus grafana alertmanager
 
 # Инициализация схемы БД — только миграциями Alembic (D-009, S00 правило 5).
-# .env подхватывает uv (--env-file): alembic читает POSTGRES_DSN из окружения,
-# секреты — только из .env (S00 правило 4), не из кода.
+# Две независимые истории (S11002): scripts/migrate.sh применяет control к
+# POSTGRES_DSN и business к BUSINESS_POSTGRES_DSN (preflight legacy-тома).
 infra-migrate:
-	uv run --env-file .env alembic upgrade head
+	bash scripts/migrate.sh
 
 # Пара ключей JWT для сервиса auth (S53): .secrets/ вне git, без перезаписи.
 auth-keys:
@@ -115,7 +115,7 @@ infra-gateway-up: infra-up
 		{ echo "Нет ключей JWT — выполните: make auth-keys (S53)"; exit 2; }
 	# Миграции — до старта сервисов (не через $(MAKE): на Windows путь make с
 	# пробелами/скобками ломает sh-обёртку рецепта).
-	uv run --env-file .env alembic upgrade head
+	bash scripts/migrate.sh
 	docker compose --profile gateway up -d --build --wait
 	@echo "Gateway: http://127.0.0.1:$${GATEWAY_PORT:-8088}/"
 

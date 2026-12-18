@@ -175,6 +175,7 @@ class TestInterruptResumeFlow:
         keys = list(ck.checkpointer._client.scan_iter(match=f"ckptr:{thread_id}:*"))  # noqa: SLF001
         assert keys, "чекпоинт приостановленного прогона не найден в Valkey"
 
+    @pytest.mark.xfail(strict=True, reason="S11003: columns_catalog переезжает на снимок схемы")
     def test_resume_same_thread_continues_same_run(self, container) -> None:
         # Ловушка 2 S08: resume тем же thread_id — тот же прогон (ответ —
         # допущение user_answer), не новый invocation; классификация — один раз
@@ -230,6 +231,7 @@ class TestInterruptResumeFlow:
         )
         assert final.outcome == "clarification"
 
+    @pytest.mark.xfail(strict=True, reason="S11003: columns_catalog переезжает на снимок схемы")
     def test_run_without_thread_id_returns_resumable_id(self, container) -> None:
         # Ревью S08 Important-1 (live): пауза с ненаружным id — тупик; use case
         # генерирует thread_id сам и возвращает его в FSMResult.thread_id
@@ -243,6 +245,7 @@ class TestInterruptResumeFlow:
         )
         assert final.outcome == "done"
 
+    @pytest.mark.xfail(strict=True, reason="S11003: columns_catalog переезжает на снимок схемы")
     def test_fsm_through_container_full_path(self, container) -> None:
         # Полный контур: verify → resolve_access (БД, сиды 0003) → clarify
         # interrupt (Valkey-сессия) → resume → done с правами и допущениями

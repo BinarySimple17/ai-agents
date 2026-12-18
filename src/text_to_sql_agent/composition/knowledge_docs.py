@@ -23,7 +23,16 @@ from text_to_sql_agent.infrastructure.memory.noise_corpus import generate_noise_
 
 # Корень репо: composition/ на уровень глубже, чем apps/ (parents[3] против parents[2] — F5)
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_MIGRATION_0001 = _REPO_ROOT / "src" / "migrations" / "versions" / "20261118_0001_schema_v15.py"
+# S11002: DDL бизнес-таблиц — business-baseline (control-история бизнес-таблиц
+# не содержит; legacy src/migrations/versions/ удалена из активного дерева).
+_BUSINESS_BASELINE = (
+    _REPO_ROOT
+    / "src"
+    / "migrations"
+    / "business"
+    / "versions"
+    / "20261218_0001_business_baseline.py"
+)
 _GLOSSARY_MD = _REPO_ROOT / "docs" / "glossary.md"
 _FEWSHOT_MD = _REPO_ROOT / "docs" / "few_shot.md"
 
@@ -39,7 +48,7 @@ def build_documents(container: Container) -> list[KnowledgeDocument]:
     # SoT бизнес-таблиц — каталог источников (BL-009 M1), не константа
     business_tables = business_tables_from_catalog(service_dsn)
     docs = ddl_documents(
-        _MIGRATION_0001, model_version=model_version, business_tables=business_tables
+        _BUSINESS_BASELINE, model_version=model_version, business_tables=business_tables
     )
     docs += relationship_documents(service_dsn, model_version=model_version)
     docs += markdown_documents(

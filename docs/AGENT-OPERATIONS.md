@@ -17,6 +17,20 @@
 - Release: PR `dev` → `main` + тег версии. Хотфикс: рабочая ветка от `main` → PR → `main`, затем перенос в `dev`.
 - Локальные гварды: `.githooks/pre-commit` (коммит на `main`/`dev` невозможен) и `.githooks/pre-push` (пуш в `main`/`dev` и force-push невозможен); подключаются идемпотентно в `init.sh` (`core.hooksPath`). Серверного уровня НЕТ — GitHub branch protection не включается (платная функция private-репо; решение владельца D-034): контракт держат локальные хуки, а CI (`.github/workflows/ci.yml`, S30) — контур наблюдаемости поверх `./init.sh` («не мержить при красном CI» — процедурно при слиянии, не машинный запрет).
 
+## Миграции split-контура (S11002)
+
+- Единственная точка входа — `scripts/migrate.sh` (`make infra-migrate`): preflight
+  legacy-тома, затем `alembic -c alembic.ini upgrade head` (control → `POSTGRES_DSN`,
+  `alembic_version_control`) и `alembic -c alembic-business.ini upgrade head`
+  (business → `BUSINESS_POSTGRES_DSN`, `alembic_version_business`).
+- **Legacy-том V5 fail-closed:** если в control/business-БД есть `public.alembic_version`
+  старой цепочки и нет таблицы версий новой истории, preflight (`migrations.preflight`)
+  отказывает с инструкцией пересоздать локальный том (`make infra-down && docker
+  compose down -v`, затем `make infra-up && make infra-migrate`). Автоматический
+  `stamp` и `single`-логика не поддерживаются (D-028, ruling ARCH-GATE S11002).
+- Голый `uv run alembic upgrade head` вне `scripts/migrate.sh` запрещён: unit-тест
+  `test_split_migrations_config.py` проверяет Makefile/скрипты/CI.
+
 ## End of Session — полный чеклист закрытия
 
 Нарратив делает агент (шаги 1–4); шаги 5–7 — прогон `make close-session`

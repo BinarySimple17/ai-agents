@@ -27,8 +27,9 @@ _MIGRATION = (
     Path(__file__).resolve().parents[3]
     / "src"
     / "migrations"
+    / "business"
     / "versions"
-    / "20261118_0001_schema_v15.py"
+    / "20261218_0001_business_baseline.py"
 )
 
 # Таблицы демо-схемы (сид каталога agent_data_sources, миграция 0003) —

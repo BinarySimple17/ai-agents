@@ -115,14 +115,13 @@ def test_planner_is_append_only(settings, proposal_store) -> None:
             conn.execute("DELETE FROM agent_edge_proposals")
 
 
-def test_agent_ro_cannot_write_proposals(settings) -> None:
-    """LLM-путь исключён: заявка — settings-plane write кодом узла, не пользовательский SQL
-    (канал исполнения agent_ro остаётся read-only, hw-01 §3.2): сессионный
-    read-only (FIX-007) ловит INSERT раньше грантов."""
+def test_agent_ro_business_plane_has_no_proposals_table(settings) -> None:
+    """S11002 split: agent_ro — business-канал; control-таблицы (включая очередь
+    заявок) в business-БД отсутствуют, а бизнес-канал остаётся read-only."""
     with psycopg.connect(settings.agent_ro_dsn.get_secret_value()) as conn:
+        assert (
+            conn.execute("SELECT to_regclass('public.agent_edge_proposals')").fetchone()[0] is None
+        )
         denied = (psycopg.errors.ReadOnlySqlTransaction, psycopg.errors.InsufficientPrivilege)
         with pytest.raises(denied):
-            conn.execute(
-                "INSERT INTO agent_edge_proposals (left_table, right_table, question_sample) "
-                "VALUES ('x', 'y', 'unit-plan-joins: попытка обхода')"
-            )
+            conn.execute("INSERT INTO customers (name, country) VALUES ('x', 'RU')")
