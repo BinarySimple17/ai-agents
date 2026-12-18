@@ -2,8 +2,10 @@
 # Стек: Python 3.13 + uv; инфраструктура — docker compose (PostgreSQL pgvector+AGE, Valkey).
 
 SHELL := /bin/bash
+# Цепочка refresh-schema последовательна даже при `make -j`: шаги пишут один снимок/знания/граф.
+.NOTPARALLEL:
 
-.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-gateway-up infra-gateway-down auth-keys ingest-schema index-knowledge sync-graph bench-retrieval mini-eval hw06-demo verify-feature vcr archive new-session close-session session-start session-end clean-check
+.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-obs-up infra-obs-alerts-up infra-obs-down infra-migrate infra-gateway-up infra-gateway-down auth-keys ingest-schema refresh-schema index-knowledge sync-graph bench-retrieval mini-eval hw06-demo verify-feature vcr archive new-session close-session session-start session-end clean-check
 
 # Полная установка + верификация с чистого состояния
 # (в Makefile — через `bash init.sh`: на Windows make гоняет рецепты через
@@ -46,6 +48,12 @@ dev:
 # запись в control через POSTGRES_DSN; идемпотентно по revision_hash
 ingest-schema:
 	uv run --env-file .env python -m apps.ingest_schema
+
+# Штатная операторская цепочка refresh (S11014, BL-102): снимок → знания → граф.
+# Пререквизиты make выполняются последовательно, остановка — на первом упавшем
+# шаге (имя цели в выводе make); без $(MAKE) — путь с пробелами ломает sh-обёртку
+# на Windows. Реальный эмбеддер — только внутри index-knowledge, не в ingest.
+refresh-schema: ingest-schema index-knowledge sync-graph
 
 # Индексация кураторских знаний в pgvector (S06, feat-006): DDL/связи/глоссарий/few-shot;
 # идемпотентно по source_ref — повторный запуск обновляет, не дублирует

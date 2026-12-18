@@ -23,6 +23,7 @@ from typing import Any
 import psycopg
 import pytest
 
+from migrations.sql_safety import sql_string_literal
 from text_to_sql_agent.application.ports.permission_store import (
     PermissionStore,
     RightsUnavailableError,
@@ -128,6 +129,10 @@ def test_ingest_snapshot_and_columns_catalog_match_source(
     assert tables == _BUSINESS_TABLES
     assert "REFERENCES" not in ddl and "FOREIGN KEY" not in ddl
     assert len([line for line in ddl.splitlines() if line.startswith("CREATE TABLE ")]) == 7
+    orders_entry = next(entry for entry in columns_doc["tables"] if entry["table"] == "orders")
+    assert orders_entry["description"] == "Заказы клиентов (шапка заказа)"
+    assert "-- Заказы клиентов (шапка заказа)\nCREATE TABLE orders (" in ddl
+    assert "вне кампаний" in ddl and "PII-колонка" in ddl
 
     # Живой fingerprint и снимок совпадают (fresh).
     assert PgCatalogRevision(settings.agent_ro_dsn.get_secret_value()).revision() == revision_hash
@@ -203,7 +208,7 @@ def test_add_column_stale_then_ingest_fresh(
         stale = wrapper.run({"user_id": "u_analyst", "trace_id": "trace-stale-2"})
         assert stale["outcome"] == "fail"
         assert stale["error"]["class"] == SCHEMA_STALE_CLASS
-        assert "make ingest-schema" in stale["error"]["message"]
+        assert "make refresh-schema" in stale["error"]["message"]
         assert follower.calls == 1
         assert tracer.events[-1].payload["action"] == "stale"
 
@@ -223,7 +228,12 @@ def test_comment_drift_changes_revision_and_is_ingested(
     settings, business_admin, control_admin, schema_snapshot_seeded
 ) -> None:
     report_before = ingest_schema_snapshot(settings)
+    original_table_comment = business_admin.execute(
+        "SELECT obj_description('public.products'::regclass, 'pg_class')"
+    ).fetchone()[0]
+    assert original_table_comment
     probe_comment = "S11003 comment-only drift probe"
+    probe_table_comment = "S11014 table-comment drift probe"
     try:
         business_admin.execute(f"COMMENT ON COLUMN products.name IS '{probe_comment}'")
         revision = PgCatalogRevision(settings.agent_ro_dsn.get_secret_value()).revision()
@@ -235,8 +245,23 @@ def test_comment_drift_changes_revision_and_is_ingested(
         name_column = next(col for col in products["columns"] if col["name"] == "name")
         assert name_column["description"] == probe_comment
         assert f"name text NOT NULL -- {probe_comment}" in ddl
+
+        business_admin.execute(
+            f"COMMENT ON TABLE products IS {sql_string_literal(probe_table_comment)}"
+        )
+        table_revision = PgCatalogRevision(settings.agent_ro_dsn.get_secret_value()).revision()
+        assert table_revision != revision
+        table_refreshed = ingest_schema_snapshot(settings)
+        assert table_refreshed.changed is True and table_refreshed.revision_hash == table_revision
+        _hash, columns_doc, ddl = _snapshot_row(control_admin)
+        products = next(entry for entry in columns_doc["tables"] if entry["table"] == "products")
+        assert products["description"] == probe_table_comment
+        assert f"-- {probe_table_comment}\nCREATE TABLE products (" in ddl
     finally:
         business_admin.execute("COMMENT ON COLUMN products.name IS NULL")
+        business_admin.execute(
+            "COMMENT ON TABLE products IS " + sql_string_literal(original_table_comment)
+        )
         restored = ingest_schema_snapshot(settings)
         assert restored.revision_hash == report_before.revision_hash
 
@@ -269,7 +294,7 @@ def test_missing_snapshot_fails_closed(settings, control_admin, schema_snapshot_
         result = wrapper.run({"user_id": "u_analyst", "trace_id": "trace-missing"})
         assert result["outcome"] == "fail"
         assert result["error"]["class"] == SCHEMA_SNAPSHOT_MISSING_CLASS
-        assert "make ingest-schema" in result["error"]["message"]
+        assert "make refresh-schema" in result["error"]["message"]
         assert follower.calls == 0
         assert tracer.events[-1].payload["action"] == "missing"
     finally:
@@ -284,7 +309,7 @@ def test_columns_catalog_missing_snapshot_is_rights_error(
     control_admin.execute("DELETE FROM agent_schema_snapshot WHERE source_key = 'pg'")
     try:
         store = PgPermissionStore(settings.agent_planner_dsn)
-        with pytest.raises(RightsUnavailableError, match="make ingest-schema"):
+        with pytest.raises(RightsUnavailableError, match="make refresh-schema"):
             store.columns_catalog(frozenset({"orders"}))
     finally:
         ingest_schema_snapshot(settings)

@@ -90,6 +90,49 @@ def test_ddl_docs_preserve_snapshot_descriptions() -> None:
     assert "-- сумма заказа" in docs[0].content
 
 
+def test_ddl_docs_use_table_description_from_snapshot_columns() -> None:
+    snapshot = SchemaSnapshot(
+        source_key="pg",
+        schema_name="public",
+        revision_hash="unit",
+        columns={
+            "tables": [
+                {
+                    "table": "orders",
+                    "description": "Заказы клиентов (шапка заказа)",
+                    "columns": [],
+                }
+            ]
+        },
+        ddl="CREATE TABLE orders (\n    order_id integer NOT NULL\n);",
+    )
+    docs = ddl_documents(snapshot, model_version="m", business_tables=("orders",))
+    assert docs[0].content.startswith(
+        "[таблица: orders] Заказы клиентов (шапка заказа)\nDDL демо-схемы"
+    )
+
+
+def test_ddl_docs_table_description_with_foreign_table_rejected_by_guard() -> None:
+    snapshot = SchemaSnapshot(
+        source_key="pg",
+        schema_name="public",
+        revision_hash="unit",
+        columns={
+            "tables": [
+                {
+                    "table": "orders",
+                    "description": "Заказы и customers",
+                    "columns": [],
+                }
+            ]
+        },
+        ddl="CREATE TABLE orders (\n    order_id integer NOT NULL\n);",
+    )
+    docs = ddl_documents(snapshot, model_version="m", business_tables=("orders",))
+    with pytest.raises(ValueError, match="customers"):
+        check_declared_references(docs, business_tables=_TABLES)
+
+
 def test_ddl_docs_missing_table_rejected() -> None:
     snapshot = _snapshot("CREATE TABLE orders (\n    id integer PRIMARY KEY\n);")
     with pytest.raises(ValueError, match="не найдены CREATE TABLE"):

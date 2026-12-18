@@ -142,7 +142,7 @@ class TestSnapshotColumns:
         ],
     )
     def test_corrupted_snapshot_refused(self, raw: str) -> None:
-        with pytest.raises(RightsUnavailableError, match="make ingest-schema"):
+        with pytest.raises(RightsUnavailableError, match="make refresh-schema"):
             _snapshot_columns(raw, {"orders"})
 
 

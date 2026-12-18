@@ -10,6 +10,7 @@ infrastructure НАПРЯМУЮ», находка F1 ARCH-GATE S30 — ауди�
 
 from pathlib import Path
 
+from text_to_sql_agent.application.ports.schema_snapshot import SCHEMA_REFRESH_COMMAND
 from text_to_sql_agent.application.ports.vector_store import (
     DocKind,
     KnowledgeDocument,
@@ -47,7 +48,8 @@ def build_documents(container: Container) -> list[KnowledgeDocument]:
     snapshot = container.schema_snapshot_store.current()
     if snapshot is None:
         raise VectorStoreError(
-            "снимок схемы отсутствует — индексация знаний невозможна; выполните make ingest-schema"
+            "снимок схемы отсутствует — индексация знаний невозможна; выполните "
+            f"{SCHEMA_REFRESH_COMMAND}"
         )
     docs = ddl_documents(snapshot, model_version=model_version, business_tables=business_tables)
     docs += relationship_documents(service_dsn, model_version=model_version)

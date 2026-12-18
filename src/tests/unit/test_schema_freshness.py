@@ -2,7 +2,7 @@
 
 Обёртка `SchemaFreshnessRunner`: fresh → внутренний раннер вызван; stale /
 нет снимка / источник недоступен → терминальный `fail` с `error.class` и
-командой `make ingest-schema`, внутренний раннер не вызван, событие
+командой `make refresh-schema`, внутренний раннер не вызван, событие
 `schema.freshness` записано; `resume` проверку не повторяет; сырая ошибка не
 утекает в пользовательское сообщение.
 """
@@ -105,7 +105,7 @@ def test_stale_fails_closed_with_recovery_command_and_no_runner_call() -> None:
 
     assert result["outcome"] == "fail"
     assert result["error"]["class"] == SCHEMA_STALE_CLASS
-    assert "make ingest-schema" in result["error"]["message"]
+    assert "make refresh-schema" in result["error"]["message"]
     assert runner.runs == []
     payload = tracer.events[0].payload
     assert payload["action"] == "stale"
@@ -123,7 +123,7 @@ def test_missing_snapshot_fails_closed() -> None:
 
     assert result["outcome"] == "fail"
     assert result["error"]["class"] == SCHEMA_SNAPSHOT_MISSING_CLASS
-    assert "make ingest-schema" in result["error"]["message"]
+    assert "make refresh-schema" in result["error"]["message"]
     assert runner.runs == []
     assert tracer.events[0].payload["action"] == "missing"
 
@@ -138,7 +138,7 @@ def test_unavailable_source_fails_closed_and_hides_detail_from_message() -> None
 
     assert result["outcome"] == "fail"
     assert result["error"]["class"] == SCHEMA_SOURCE_UNAVAILABLE_CLASS
-    assert "make ingest-schema" in result["error"]["message"]
+    assert "make refresh-schema" in result["error"]["message"]
     assert "super-secret" not in result["error"]["message"]
     assert runner.runs == []
     assert tracer.events[0].payload["action"] == "unavailable"

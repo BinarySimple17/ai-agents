@@ -1,8 +1,9 @@
 # BL-101 — DDL-комментарии business-baseline не переносятся в снимок схемы
 
-- **Статус:** открыт
+- **Статус:** **закрыт 2026-12-18 (S11014)**
 - **Дата:** 2026-12-18
 - **Сессия-источник:** S11003 (ARCH-GATE R7)
+- **Сессия-закрытие:** S11014
 - **Приоритет:** P2
 
 ## Что обнаружено
@@ -24,8 +25,17 @@ PII-колонка` и т.п.).
 правки ingest-а; регрессионный тест `test_comment_drift_changes_revision_and_is_ingested`
 это фиксирует. Возврат комментариев baseline — отдельной ревизией.
 
-## Критерий закрытия
+## Решение S11014
 
-Вариант (a): аддитивная business-ревизия с `COMMENT ON TABLE/COLUMN` для демо-таблиц
-(ingest уже читает `col_description` в `columns`/`ddl`/хэш); либо (b) решение
-владельца принять потерю с записью в канон.
+Выбран вариант (a): business-ревизия `src/migrations/business/versions/20261218_0002_business_comments.py`
+(`biz_0002_comments`, down `biz_0001_baseline`) задаёт `COMMENT ON TABLE` для 7 демо-таблиц и
+`COMMENT ON COLUMN` для `orders.campaign_id` и `employees.salary`; downgrade — явный `IS NULL`.
+Ingest читает `obj_description` и `col_description`, описания входят в `columns`/`ddl`/`revision_hash`;
+`ddl_documents` выводит табличное описание в заголовке `[таблица: T] <описание>` (ACL-guard проверяет
+и его); comment-only дрейф покрыт unit/integration-тестами. Inline-комментарии `--` из baseline
+в БД не хранятся — их смысл перенесён в `COMMENT ON`.
+
+## Критерий закрытия (выполнен)
+
+Вариант (a) реализован; проверка — `test_split_migrations.py` (upgrade → downgrade -1 → upgrade),
+`test_schema_ingest.py`, `test_schema_ingest_db.py`, `test_knowledge_sources.py`.

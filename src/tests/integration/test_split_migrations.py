@@ -27,6 +27,7 @@ from psycopg.conninfo import make_conninfo
 from migrations.preflight import check_target
 from text_to_sql_agent.application.ports.sql_executor import QueryRequest
 from text_to_sql_agent.domain.entities import RunContext
+from text_to_sql_agent.infrastructure.persistence.pg_catalog_revision import PgCatalogRevision
 from text_to_sql_agent.infrastructure.persistence.postgres_executor import PostgresExecutor
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -92,6 +93,12 @@ def _upgrade(config_file: str, dsn: str) -> None:
     command.upgrade(config, "head")
 
 
+def _downgrade(config_file: str, dsn: str, target: str) -> None:
+    config = Config(str(REPO_ROOT / config_file))
+    config.set_main_option("sqlalchemy.url", dsn.replace("%", "%%"))
+    command.downgrade(config, target)
+
+
 def _version(dsn: str, table: str) -> str | None:
     with psycopg.connect(dsn) as conn:
         row = conn.execute(f"SELECT version_num FROM {table}").fetchone()  # noqa: S608
@@ -120,7 +127,7 @@ def test_fresh_scratch_both_histories_roles_rls_and_idempotent(
         _upgrade("alembic-business.ini", business_dsn)
 
         assert _version(control_dsn, "alembic_version_control") == "ctrl_0002_schema_snapshot"
-        assert _version(business_dsn, "alembic_version_business") == "biz_0001_baseline"
+        assert _version(business_dsn, "alembic_version_business") == "biz_0002_comments"
         assert _public_tables(control_dsn) == _CONTROL_TABLES | {"alembic_version_control"}
         assert _public_tables(business_dsn) == _BUSINESS_TABLES | {"alembic_version_business"}
 
@@ -165,10 +172,51 @@ def test_fresh_scratch_both_histories_roles_rls_and_idempotent(
         _upgrade("alembic.ini", control_dsn)
         _upgrade("alembic-business.ini", business_dsn)
         assert _version(control_dsn, "alembic_version_control") == "ctrl_0002_schema_snapshot"
-        assert _version(business_dsn, "alembic_version_business") == "biz_0001_baseline"
+        assert _version(business_dsn, "alembic_version_business") == "biz_0002_comments"
         with psycopg.connect(business_dsn) as conn:
             assert conn.execute("SELECT count(*) FROM orders").fetchone()[0] == 400
             assert conn.execute("SELECT count(*) FROM customers").fetchone()[0] == 20
+
+        # S11014 (BL-101): комментарии business-ревизии; downgrade -1 снимает их,
+        # повторный upgrade возвращает — fingerprint без комментариев другой.
+        scratch_ro_dsn = make_conninfo(_env_dsn("AGENT_RO_DSN"), dbname=business_name)
+        with psycopg.connect(business_dsn) as conn:
+            assert (
+                conn.execute(
+                    "SELECT obj_description('public.orders'::regclass, 'pg_class')"
+                ).fetchone()[0]
+                == "Заказы клиентов (шапка заказа)"
+            )
+            assert (
+                conn.execute(
+                    "SELECT col_description('public.orders'::regclass, attnum) "
+                    "FROM pg_attribute WHERE attrelid = 'public.orders'::regclass "
+                    "AND attname = 'campaign_id'"
+                ).fetchone()[0]
+                == "NULL — заказ вне кампаний"
+            )
+        commented_hash = PgCatalogRevision(scratch_ro_dsn).revision()
+        _downgrade("alembic-business.ini", business_dsn, "biz_0001_baseline")
+        assert _version(business_dsn, "alembic_version_business") == "biz_0001_baseline"
+        assert PgCatalogRevision(scratch_ro_dsn).revision() != commented_hash
+        with psycopg.connect(business_dsn) as conn:
+            assert (
+                conn.execute(
+                    "SELECT obj_description('public.orders'::regclass, 'pg_class')"
+                ).fetchone()[0]
+                is None
+            )
+            assert (
+                conn.execute(
+                    "SELECT col_description('public.orders'::regclass, attnum) "
+                    "FROM pg_attribute WHERE attrelid = 'public.orders'::regclass "
+                    "AND attname = 'campaign_id'"
+                ).fetchone()[0]
+                is None
+            )
+        _upgrade("alembic-business.ini", business_dsn)
+        assert _version(business_dsn, "alembic_version_business") == "biz_0002_comments"
+        assert PgCatalogRevision(scratch_ro_dsn).revision() == commented_hash
 
         # agent_ro на scratch business-БД: RLS by scope, read-only, set_config revoked.
         ro_dsn = make_conninfo(_env_dsn("AGENT_RO_DSN"), dbname=business_name)

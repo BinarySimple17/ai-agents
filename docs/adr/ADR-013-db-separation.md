@@ -78,8 +78,10 @@ GRANT — поправка владельца к R5), молчаливое ос�
    читают один срез `information_schema.columns` по `public`; fingerprint — sha256
    `domain.schema_fingerprint` (GRANT-дрейфт меняет срез); `SchemaFreshnessRunner`
    сравнивает живой fingerprint с `revision_hash` текущего снимка `agent_schema_snapshot`
-   и при расхождении/отсутствии/недоступности отказывает fail-closed (`make ingest-schema`);
-   `has_*_privilege`-проба и reconciliation-классы MVP в минимальный контур не входят.
+   и при расхождении/отсутствии/недоступности отказывает fail-closed (`make refresh-schema`);
+   **Факт S11014:** `biz_0002_comments` переносит комментарии baseline в `COMMENT ON`,
+   описания таблиц/колонок входят в снимок/DDL/`revision_hash`; `has_*_privilege`-проба и
+   reconciliation-классы MVP в минимальный контур не входят.
 4. **Рубеж 5 внешнего источника** — контракт onboarding-kit (роль `agent_ro` источника:
    read-only, timeout, `GRANT SELECT` по allowlist) + capability-check с честным статусом
    (R7); per-user арбитр прав — опция источника, не дефолт (ADR-011:129-131).

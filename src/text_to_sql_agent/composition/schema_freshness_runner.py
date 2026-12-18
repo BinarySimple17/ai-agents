@@ -6,8 +6,8 @@ composition оборачивает раннер и переводит устар
 — ловушка 5 S11003); `resume` проверку не повторяет (прогон уже стартовал).
 
 Пользовательское сообщение — фиксированный текст с командой восстановления
-`make ingest-schema` (S9); хэши и сыровая ошибка пробы пишутся только в событие
-`schema.freshness` (операторский JSONL/OTel).
+`make refresh-schema` (R9 S11014; S9); хэши и сыровая ошибка пробы пишутся
+только в событие `schema.freshness` (операторский JSONL/OTel).
 """
 
 from __future__ import annotations
@@ -22,13 +22,14 @@ from text_to_sql_agent.application.ports.catalog_revision import (
 from text_to_sql_agent.application.ports.graph_runner import GraphRunner
 from text_to_sql_agent.application.ports.schema_snapshot import (
     BUSINESS_SOURCE_KEY,
+    SCHEMA_REFRESH_COMMAND,
     SchemaSnapshotStore,
 )
 from text_to_sql_agent.application.ports.tracer import EVENT_SCHEMA_FRESHNESS, Tracer
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.memory.errors import shorten_error_message
 
-_RECOVERY_COMMAND = "make ingest-schema"
+_RECOVERY_COMMAND = SCHEMA_REFRESH_COMMAND
 
 SCHEMA_STALE_CLASS = "schema_stale"
 SCHEMA_SNAPSHOT_MISSING_CLASS = "schema_snapshot_missing"

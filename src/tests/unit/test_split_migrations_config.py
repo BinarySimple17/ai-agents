@@ -32,6 +32,14 @@ _BUSINESS_BASELINE = (
     / "versions"
     / "20261218_0001_business_baseline.py"
 )
+_BUSINESS_COMMENTS = (
+    _REPO_ROOT
+    / "src"
+    / "migrations"
+    / "business"
+    / "versions"
+    / "20261218_0002_business_comments.py"
+)
 _BUSINESS_TABLES = {
     "customers",
     "campaigns",
@@ -66,19 +74,40 @@ def test_two_independent_heads_and_version_tables() -> None:
 
     control_script = ScriptDirectory.from_config(control_cfg)
     business_script = ScriptDirectory.from_config(business_cfg)
-    # S11003: control-история получила вторую ревизию снимка схемы.
+    # S11003: control-история получила вторую ревизию снимка схемы;
+    # S11014: business-история получила ревизию COMMENT ON (BL-101).
     assert control_script.get_heads() == ["ctrl_0002_schema_snapshot"]
-    assert business_script.get_heads() == ["biz_0001_baseline"]
+    assert business_script.get_heads() == ["biz_0002_comments"]
     control_head = control_script.get_revision("ctrl_0002_schema_snapshot")
     control_baseline = control_script.get_revision("ctrl_0001_baseline")
+    business_head = business_script.get_revision("biz_0002_comments")
     business_rev = business_script.get_revision("biz_0001_baseline")
     assert control_head is not None and control_head.down_revision == "ctrl_0001_baseline"
     assert control_baseline is not None and control_baseline.down_revision is None
+    assert business_head is not None and business_head.down_revision == "biz_0001_baseline"
     assert business_rev is not None and business_rev.down_revision is None
     snapshot_sql = control_head.path if control_head is not None else ""
     assert snapshot_sql.replace("\\", "/").endswith(
         "src/migrations/control/versions/20261218_0002_schema_snapshot.py"
     )
+
+
+def test_business_comments_migration_maps_all_tables_and_baseline_columns() -> None:
+    module = _load_revision(_BUSINESS_COMMENTS)
+    assert module.revision == "biz_0002_comments"
+    assert module.down_revision == "biz_0001_baseline"
+    assert {(table, column) for table, column in module._BUSINESS_COMMENTS} == {
+        *((table, None) for table in _BUSINESS_TABLES),
+        ("orders", "campaign_id"),
+        ("employees", "salary"),
+    }
+    for (_, _), text in module._BUSINESS_COMMENTS.items():
+        assert all(table not in text for table in _BUSINESS_TABLES)
+        assert "ADR-" not in text and "er-data-model" not in text
+    assert module._comment_sql("orders", "campaign_id", "x") == (
+        "COMMENT ON COLUMN orders.campaign_id IS 'x'"
+    )
+    assert module._comment_sql("orders", None, None) == "COMMENT ON TABLE orders IS NULL"
 
 
 def test_control_and_business_baselines_separate_objects() -> None:

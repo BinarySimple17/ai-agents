@@ -1,9 +1,10 @@
 """Юнит-тесты fingerprint/DDL снимка и composition-ingest (S11003, Task 2).
 
 Проверяются: детерминизм sha256 (порядок строк не влияет; изменение типа/
-nullable/колонки/описания/GRANT-видимого среза меняет хэш; taken_at не входит),
-форма JSONB/DDL без REFERENCES и с описаниями, а также orchestration ingest-а
-(сверка каталога, идемпотентный upsert, отчёт).
+nullable/колонки/описания/описания таблицы/GRANT-видимого среза меняет хэш;
+taken_at не входит), форма JSONB/DDL без REFERENCES и с описаниями таблиц и
+колонок, а также orchestration ingest-а (сверка каталога, идемпотентный upsert,
+отчёт).
 """
 
 from __future__ import annotations
@@ -125,6 +126,7 @@ def test_columns_document_shape_sorted_and_lowercased() -> None:
     document = columns_document(_ROWS)
     assert [entry["table"] for entry in document["tables"]] == ["customers", "orders"]
     orders = next(entry for entry in document["tables"] if entry["table"] == "orders")
+    assert orders["description"] is None
     assert orders["columns"][0] == {
         "name": "order_id",
         "type": "integer",
@@ -136,6 +138,43 @@ def test_columns_document_shape_sorted_and_lowercased() -> None:
     assert table_names(canonical) == ("customers", "orders")
     # JSON-документ сериализуется как есть (для jsonb-параметра адаптера)
     assert json.loads(json.dumps(document)) == document
+
+
+def test_table_description_in_document_fingerprint_and_ddl() -> None:
+    with_table_description = [
+        SchemaColumn(
+            row.table,
+            row.position,
+            row.name,
+            row.data_type,
+            row.nullable,
+            row.description,
+            "Заказы клиентов (шапка заказа)" if row.table.lower() == "orders" else None,
+        )
+        for row in _ROWS
+    ]
+    assert schema_fingerprint(with_table_description) != schema_fingerprint(_ROWS)
+    document = columns_document(with_table_description)
+    orders = next(entry for entry in document["tables"] if entry["table"] == "orders")
+    assert orders["description"] == "Заказы клиентов (шапка заказа)"
+    ddl = render_ddl(with_table_description)
+    assert "-- Заказы клиентов (шапка заказа)\nCREATE TABLE orders (" in ddl
+    # Изменение только табличного описания меняет хэш и DDL (comment-only дрейф).
+    changed_table_description = [
+        SchemaColumn(
+            row.table,
+            row.position,
+            row.name,
+            row.data_type,
+            row.nullable,
+            row.description,
+            "Другое описание заказов" if row.table.lower() == "orders" else None,
+        )
+        for row in _ROWS
+    ]
+    assert schema_fingerprint(changed_table_description) != schema_fingerprint(
+        with_table_description
+    )
 
 
 def test_render_ddl_deterministic_without_references_and_with_descriptions() -> None:
@@ -223,12 +262,22 @@ def test_ingest_report_changed_false_for_same_hash(tmp_path, monkeypatch) -> Non
 
 def test_fingerprint_normalizes_names_types_and_descriptions() -> None:
     noisy = [
-        SchemaColumn(" Orders ", 1, " ORDER_ID ", " integer ", False),
-        SchemaColumn("orders", 2, "total", "numeric(12,2)", False, "  сумма   заказа "),
+        SchemaColumn(
+            " Orders ", 1, " ORDER_ID ", " integer ", False, table_description="  Заказы "
+        ),
+        SchemaColumn(
+            "orders",
+            2,
+            "total",
+            "numeric(12,2)",
+            False,
+            "  сумма   заказа ",
+            " Заказы ",
+        ),
     ]
     clean = [
-        SchemaColumn("orders", 1, "order_id", "integer", False),
-        SchemaColumn("orders", 2, "total", "numeric(12,2)", False, "сумма заказа"),
+        SchemaColumn("orders", 1, "order_id", "integer", False, None, "Заказы"),
+        SchemaColumn("orders", 2, "total", "numeric(12,2)", False, "сумма заказа", "Заказы"),
     ]
     assert schema_fingerprint(noisy) == schema_fingerprint(clean)
     assert columns_document(noisy) == columns_document(clean)

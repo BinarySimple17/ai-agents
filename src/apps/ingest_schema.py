@@ -15,6 +15,8 @@ from text_to_sql_agent.composition.schema_ingest import (
     shorten_error_message,
 )
 
+_NEXT_STEP_HINT = "Следующий шаг: make refresh-schema (index-knowledge → sync-graph)"
+
 
 def main() -> int:
     try:
@@ -28,6 +30,7 @@ def main() -> int:
         f"revision_hash={report.revision_hash}, таблиц={report.tables_count}, "
         f"колонок={report.columns_count}"
     )
+    print(_NEXT_STEP_HINT)
     return 0
 
 

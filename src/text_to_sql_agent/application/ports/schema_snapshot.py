@@ -8,6 +8,9 @@
 Чтение — под `agent_planner` (SELECT-грант control-миграции `ctrl_0002`),
 запись — сервисным `POSTGRES_DSN` (`make ingest-schema`). Ошибка чтения/записи
 — `RightsUnavailableError` (тот же тип стыка, что у каталога прав, fail-closed).
+Снимок — один текущий на источник (S11003/S11014); форма `columns`:
+`{"tables":[{"table", "description", "columns":[...]}]}`, `revision_hash`
+покрывает и колоночные, и табличные описания.
 """
 
 from collections.abc import Mapping
@@ -19,10 +22,14 @@ from typing import Any, Protocol, runtime_checkable
 # `agent_data_sources.ds_id = 'pg'`, мир агента — публичная схема (control-baseline).
 BUSINESS_SOURCE_KEY = "pg"
 DEFAULT_SCHEMA_NAME = "public"
+# Команда восстановления снимка/знаний/графа (S11014, R9): один литерал для
+# freshness-сообщений и columns_catalog, чтобы подсказка не разъехалась.
+SCHEMA_REFRESH_COMMAND = "make refresh-schema"
 
 __all__ = [
     "BUSINESS_SOURCE_KEY",
     "DEFAULT_SCHEMA_NAME",
+    "SCHEMA_REFRESH_COMMAND",
     "SchemaSnapshot",
     "SchemaSnapshotStore",
 ]

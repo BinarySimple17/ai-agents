@@ -25,6 +25,7 @@ from text_to_sql_agent.application.ports.permission_store import (
 from text_to_sql_agent.application.ports.schema_snapshot import (
     BUSINESS_SOURCE_KEY,
     DEFAULT_SCHEMA_NAME,
+    SCHEMA_REFRESH_COMMAND,
 )
 from text_to_sql_agent.domain.text_matching import normalize_matching_text
 
@@ -113,37 +114,37 @@ def _snapshot_columns(raw_columns: Any, requested: set[str]) -> dict[str, frozen
             document = json.loads(raw_columns)
         except (TypeError, ValueError) as exc:
             raise RightsUnavailableError(
-                "снимок схемы повреждён (не JSON) — выполните make ingest-schema"
+                f"снимок схемы повреждён (не JSON) — выполните {SCHEMA_REFRESH_COMMAND}"
             ) from exc
     else:
         document = raw_columns
     if not isinstance(document, dict) or not isinstance(document.get("tables"), list):
         raise RightsUnavailableError(
-            "снимок схемы повреждён (нет tables[]) — выполните make ingest-schema"
+            f"снимок схемы повреждён (нет tables[]) — выполните {SCHEMA_REFRESH_COMMAND}"
         )
     columns: dict[str, set[str]] = {}
     for entry in document["tables"]:
         if not isinstance(entry, dict):
             raise RightsUnavailableError(
-                "снимок схемы повреждён (запись таблицы) — выполните make ingest-schema"
+                f"снимок схемы повреждён (запись таблицы) — выполните {SCHEMA_REFRESH_COMMAND}"
             )
         raw_table = entry.get("table")
         raw_table_columns = entry.get("columns")
         if not isinstance(raw_table, str) or not isinstance(raw_table_columns, list):
             raise RightsUnavailableError(
-                "снимок схемы повреждён (таблица/колонки) — выполните make ingest-schema"
+                f"снимок схемы повреждён (таблица/колонки) — выполните {SCHEMA_REFRESH_COMMAND}"
             )
         table = raw_table.strip().lower()
         if not table:
             raise RightsUnavailableError(
-                "снимок схемы повреждён (пустое имя таблицы) — выполните make ingest-schema"
+                f"снимок схемы повреждён (пустое имя таблицы) — выполните {SCHEMA_REFRESH_COMMAND}"
             )
         if table not in requested:
             continue
         for column_entry in raw_table_columns:
             if not isinstance(column_entry, dict) or not isinstance(column_entry.get("name"), str):
                 raise RightsUnavailableError(
-                    "снимок схемы повреждён (запись колонки) — выполните make ingest-schema"
+                    f"снимок схемы повреждён (запись колонки) — выполните {SCHEMA_REFRESH_COMMAND}"
                 )
             column = column_entry["name"].strip().lower()
             if column:
@@ -248,7 +249,9 @@ class PgPermissionStore:
                 f"снимок схемы в control-БД недоступен: {_shorten(exc)}"
             ) from exc
         if row is None:
-            raise RightsUnavailableError("снимок схемы отсутствует — выполните make ingest-schema")
+            raise RightsUnavailableError(
+                f"снимок схемы отсутствует — выполните {SCHEMA_REFRESH_COMMAND}"
+            )
         return _snapshot_columns(row[0], requested)
 
     def table_metadata(self) -> dict[str, TableMetadata]:

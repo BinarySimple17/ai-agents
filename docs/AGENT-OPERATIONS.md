@@ -30,13 +30,16 @@
   `stamp` и `single`-логика не поддерживаются (D-028, ruling ARCH-GATE S11002).
 - Голый `uv run alembic upgrade head` вне `scripts/migrate.sh` запрещён: unit-тест
   `test_split_migrations_config.py` проверяет Makefile/скрипты/CI.
-- **Снимок схемы (S11003):** `make ingest-schema` читает `information_schema.columns`
-  business под `AGENT_RO_DSN` (read-only) и upsert-ит `agent_schema_snapshot` в control
-  через `POSTGRES_DSN` (`revision_hash`, `columns jsonb`, `ddl`); повторный запуск
-  идемпотентен. Перед прогоном `SchemaFreshnessRunner` сверяет живой fingerprint с
-  `revision_hash`; при stale/отсутствии снимка/недоступности — fail-closed `fail` с
-  командой `make ingest-schema`; знаний/граф ingest не обновляет — после ingest
-  запускайте `make index-knowledge` / `make sync-graph` (ADR-014 §4.6.1(6), BL-102).
+- **Снимок схемы (S11003, S11014):** `make ingest-schema` читает
+  `information_schema.columns` business под `AGENT_RO_DSN` (read-only) и upsert-ит
+  `agent_schema_snapshot` в control через `POSTGRES_DSN` (`revision_hash`, `columns jsonb`,
+  `ddl`; описания таблиц/колонок из `COMMENT ON` входят в снимок и хэш); повторный запуск
+  идемпотентен, CLI печатает подсказку `make refresh-schema`. Перед прогоном
+  `SchemaFreshnessRunner` сверяет живой fingerprint с `revision_hash`; при
+  stale/отсутствии снимка/недоступности — fail-closed `fail` с командой
+  `make refresh-schema`. Штатная цепочка оператора — `make refresh-schema`
+  (`ingest-schema` → `index-knowledge` → `sync-graph`, ADR-014 §4.6.1(6)); знания/граф
+  ingest не обновляет, freshness сверяет только снимок.
 
 ## End of Session — полный чеклист закрытия
 

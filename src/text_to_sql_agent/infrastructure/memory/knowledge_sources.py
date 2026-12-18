@@ -19,7 +19,7 @@ relationship — left+right; markdown — явные метаданные заг
 """
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import psycopg
@@ -137,6 +137,25 @@ def check_declared_references(
 _FK_REFERENCE_RE = re.compile(r"\s*REFERENCES \w+\s*\([^)]*\)")
 
 
+def _table_descriptions(columns: object) -> dict[str, str]:
+    """Описания таблиц из JSONB снимка (`tables[].description`, S11014 R5)."""
+    document = columns if isinstance(columns, Mapping) else {}
+    entries = document.get("tables")
+    if not isinstance(entries, list):
+        return {}
+    descriptions: dict[str, str] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        table = entry.get("table")
+        description = entry.get("description")
+        if isinstance(table, str) and isinstance(description, str):
+            normalized = " ".join(description.split())
+            if table.strip() and normalized:
+                descriptions[table.strip().lower()] = normalized
+    return descriptions
+
+
 def ddl_documents(
     snapshot: SchemaSnapshot, *, model_version: str, business_tables: Sequence[str]
 ) -> list[KnowledgeDocument]:
@@ -146,18 +165,21 @@ def ddl_documents(
     линия защиты: DDL orders не должен проносить customers/campaigns в контекст
     пользователя без прав (хотя рендер снимка FK и не включает). Список таблиц —
     из каталога agent_data_sources (BL-009 M1), не константой: таблица каталога
-    без CREATE TABLE в снимке падает ЗДЕСЬ.
+    без CREATE TABLE в снимке падает ЗДЕСЬ. Табличное описание (S11014 R5) идёт
+    из `snapshot.columns` в заголовок дока и проходит тот же ACL-guard.
     """
     sql = snapshot.ddl
+    descriptions = _table_descriptions(snapshot.columns)
     docs = []
     for table, body in _CREATE_TABLE_RE.findall(sql):
         if table not in business_tables:
             continue
         sanitized = _FK_REFERENCE_RE.sub("", body)
-        content = (
-            f"[таблица: {table}] DDL демо-схемы (PostgreSQL):\n"
-            f"CREATE TABLE {table} (\n{sanitized}\n);"
-        )
+        header = f"[таблица: {table}]"
+        description = descriptions.get(table.lower())
+        if description:
+            header += f" {description}"
+        content = f"{header}\nDDL демо-схемы (PostgreSQL):\nCREATE TABLE {table} (\n{sanitized}\n);"
         docs.append(
             _doc(
                 DocKind.DDL,

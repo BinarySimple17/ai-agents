@@ -4,10 +4,10 @@
 `public` под read-only ролью `agent_ro` (AGENT_RO_DSN): GRANT-дрейфт меняет
 видимый срез → fingerprint, поэтому отдельная привилегий-компонента не нужна
 (R2 ARCH-GATE S11003). `format_type` даёт точный тип колонки (precision/scale
-`numeric(12,2)` и длина `varchar(n)` входят в срез), `col_description` —
-описание колонки (`COMMENT ON`, входит в снимок/DDL/хэш: изменение только
-комментария обновляет ревизию; inline-комментарии миграционного файла в БД не
-хранятся — BL-101).
+`numeric(12,2)` и длина `varchar(n)` входят в срез), `col_description` и
+`obj_description` — описания колонки и таблицы (`COMMENT ON`, входят в
+снимок/DDL/хэш: изменение только комментария обновляет ревизию; inline-комментарии
+миграционного файла в БД не хранятся — BL-101/S11014).
 
 Сбой подключения/пустой срез → `RightsUnavailableError` (fail-closed, S00-8);
 сырой текст ошибки сокращается, DSN/пароли не печатаются.
@@ -36,7 +36,8 @@ SELECT c.table_name,
        c.column_name,
        pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,
        (c.is_nullable = 'YES') AS nullable,
-       pg_catalog.col_description(a.attrelid, a.attnum) AS description
+       pg_catalog.col_description(a.attrelid, a.attnum) AS description,
+       pg_catalog.obj_description(cls.oid, 'pg_class') AS table_description
 FROM information_schema.columns c
 JOIN pg_catalog.pg_class cls
   ON cls.relname = c.table_name
@@ -74,6 +75,7 @@ class PgCatalogRevision:
                 data_type=str(row[3]),
                 nullable=bool(row[4]),
                 description=str(row[5]) if row[5] is not None else None,
+                table_description=str(row[6]) if row[6] is not None else None,
             )
             for row in rows
         )

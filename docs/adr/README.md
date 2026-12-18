@@ -26,7 +26,7 @@
 | [ADR-011](ADR-011-external-sap-datasource.md) | Внешний источник SAP: OAuth за AuthProvider; QuerySpec → ABAP-ручка строит Open SQL | Принято v1.2 |
 | [ADR-012](ADR-012-topology-entry-sync-api.md) | Топология входа: V5 — синхронный `agent-api` (SSE) + frontend (NiceGUI) + auth + Envoy как единственная дверь (S54; прокси `/api/*` снят) как этап; очередь с воркерами — целевая по триггерам роста; local-first | Принято v1.3 |
 | [ADR-013](ADR-013-db-separation.md) | Разделение control plane / data plane: топология двух БД принята; v2 2026-12-18 — целевое ответвление стартует сразу в split-топологии (перенос платформы MVP до кода ReAct); с S11001 split-инфраструктура и DSN-карта в коде | Принято v2 2026-12-18 |
-| [ADR-014](ADR-014-fsm-react-solve-loop.md) | FSM + ReAct: ReAct solve-ядро внутри управляющего FSM и Tool Gateway; ReAct — основной путь, безопасность/лимиты/терминальность — на коде; целевая реализация от V5 | Принято 2026-12-18 |
+| [ADR-014](ADR-014-fsm-react-solve-loop.md) | FSM + ReAct: ReAct solve-ядро внутри управляющего FSM и Tool Gateway; ReAct — основной путь, безопасность/лимиты/терминальность — на коде; целевая реализация от V5; v1.1 2026-12-18 — `make refresh-schema` (снимок → знания → граф), freshness сверяет только снимок | Принято v1.1 2026-12-18 |
 
 Полный порядок чтения и матрица «вопрос → документ» — [arch-package.md](../arch-package.md).
 
