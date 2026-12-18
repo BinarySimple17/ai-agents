@@ -54,7 +54,7 @@ from text_to_sql_agent.application.services.tool_catalog import (
     ToolArgumentsError,
     ToolCatalog,
 )
-from text_to_sql_agent.domain.entities import Trace
+from text_to_sql_agent.domain.entities import RunContext, Trace
 from text_to_sql_agent.domain.solve import (
     SolveAction,
     ToolObservation,
@@ -99,8 +99,17 @@ _LATENCY_DIGITS = 3
 
 
 def _has_resolved_context(context: ToolContext) -> bool:
-    """Есть ли resolved identity (RunContext) и разрешённый контекст прав."""
+    """Runtime-guard: контекст действительно `ToolContext`, identity непустая.
+
+    `ToolContext` — dataclass без runtime-валидации, поэтому проверяем типы
+    явно (защита от невалидированных конструкций/подмены). ACL по таблицам
+    выполняют обработчики, а не шлюз (ruling R6).
+    """
+    if not isinstance(context, ToolContext):
+        return False
     run = context.run
+    if not isinstance(run, RunContext):
+        return False
     if not run.trace_id.strip() or not run.user_id.strip():
         return False
     return isinstance(context.allowed_tables, frozenset)
@@ -192,8 +201,8 @@ class ToolGateway:
                 )
             )
 
-        # 3. Бюджет/дедлайн до вызова
-        cap = budget.exhausted_reason()
+        # 3. Бюджет/дедлайн до вызова (текущая итерация уже оплачена)
+        cap = budget.tool_block_reason()
         if cap is not None:
             return done(
                 ToolObservation.failure(

@@ -33,6 +33,20 @@ MAX_OBSERVATION_PAYLOAD_CHARS = 4000
 MAX_OBSERVATION_MESSAGE_CHARS = 300
 # Предел summary типизированного финала solve.
 MAX_SOLVE_SUMMARY_CHARS = 1000
+# Предел SQL-текста в контрактах solve (аргументы инструментов и SolveFinal):
+# 20 000 символов — щедро для аналитического SELECT, но не позволяет
+# неограниченному тексту раздувать состояние/трассу.
+MAX_SOLVE_SQL_CHARS = 20_000
+
+# Минимальный остаток бюджета для попытки ужать вложенное значение: меньше 8
+# символов — в JSON влезает только «{}»/«[]»/пара кавычек (бесполезный огрызок),
+# поэтому элемент/ключ отбрасывается целиком, а структура остаётся валидной.
+_MIN_TRUNCATED_ITEM_BUDGET = 8
+# JSON-строка добавляет 2 кавычки; многоточие — один символ (U+2026).
+_JSON_STRING_QUOTES = 2
+_ELLIPSIS = "…"
+# Минимальный валидный JSON-скаляр (например, `0`) — один символ.
+_MIN_JSON_SCALAR_CHARS = 1
 
 # Имя поля действия в JSON-аргументах tool call модели: краткий план шага.
 # Единый источник для генерации tool-spec каталога и парсера действия.
@@ -98,9 +112,13 @@ def bound_json_value(value: Any, max_chars: int) -> tuple[Any, bool]:
     if len(_json_text(value)) <= max_chars:
         return value, False
     if isinstance(value, str):
-        cut = value[: max(0, max_chars - 3)] + "…"
+        if max_chars < _JSON_STRING_QUOTES + len(_ELLIPSIS):
+            # В бюджет меньше 3 символов валидная JSON-строка не помещается:
+            # отдаём минимальный валидный скаляр (1 символ) при max_chars >= 1.
+            return (0, True) if max_chars >= _MIN_JSON_SCALAR_CHARS else ("", True)
+        cut = value[: max_chars - _JSON_STRING_QUOTES - len(_ELLIPSIS)] + _ELLIPSIS
         while cut and len(_json_text(cut)) > max_chars:
-            cut = cut[:-2] + "…" if len(cut) > 1 else ""
+            cut = cut[: -len(_ELLIPSIS) - 1] + _ELLIPSIS if len(cut) > len(_ELLIPSIS) else ""
         return cut, True
     if isinstance(value, dict):
         result: dict[str, Any] = {}
@@ -112,7 +130,7 @@ def bound_json_value(value: Any, max_chars: int) -> tuple[Any, bool]:
                 continue
             truncated = True
             remaining = max_chars - len(_json_text({**result, key_str: ""}))
-            if remaining > 8:
+            if remaining >= _MIN_TRUNCATED_ITEM_BUDGET:
                 bounded_item, _ = bound_json_value(item, remaining)
                 if len(_json_text({**result, key_str: bounded_item})) <= max_chars:
                     result[key_str] = bounded_item
@@ -126,7 +144,7 @@ def bound_json_value(value: Any, max_chars: int) -> tuple[Any, bool]:
                 continue
             truncated = True
             remaining = max_chars - len(_json_text(result_list)) - 1
-            if remaining > 8:
+            if remaining >= _MIN_TRUNCATED_ITEM_BUDGET:
                 bounded_item, _ = bound_json_value(item, remaining)
                 if len(_json_text([*result_list, bounded_item])) <= max_chars:
                     result_list.append(bounded_item)
@@ -190,6 +208,26 @@ class ToolObservation(BaseModel):
         if len(normalized) > MAX_OBSERVATION_MESSAGE_CHARS:
             return normalized[: MAX_OBSERVATION_MESSAGE_CHARS - 1] + "…"
         return normalized
+
+    @model_validator(mode="before")
+    @classmethod
+    def _message_truncation(cls, data: Any) -> Any:
+        """Обрезка message выставляет truncated=true — факт наблюдаемости не лжёт."""
+        if not isinstance(data, dict):
+            return data
+        message = data.get("message")
+        if not isinstance(message, str):
+            return data
+        normalized = " ".join(message.split())
+        if len(normalized) > MAX_OBSERVATION_MESSAGE_CHARS:
+            return {
+                **data,
+                "message": normalized[: MAX_OBSERVATION_MESSAGE_CHARS - 1] + _ELLIPSIS,
+                "truncated": True,
+            }
+        if normalized != message:
+            return {**data, "message": normalized}
+        return data
 
     @model_validator(mode="before")
     @classmethod
@@ -270,4 +308,8 @@ class SolveFinal(BaseModel):
         if value is None:
             return None
         value = value.strip()
-        return value or None
+        if not value:
+            return None
+        if len(value) > MAX_SOLVE_SQL_CHARS:
+            raise ValueError(f"SolveFinal.sql длиннее предела {MAX_SOLVE_SQL_CHARS} символов")
+        return value

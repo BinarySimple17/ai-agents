@@ -39,6 +39,12 @@ class _CheckCostArgs(BaseModel):
     sql: str = Field(min_length=1)
 
 
+class _ReservedReasonArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str
+
+
 def test_base_whitelist_is_exact() -> None:
     assert BASE_SOLVE_TOOLS == (
         "inspect_schema",
@@ -78,6 +84,21 @@ class TestWhitelist:
         definitions = base_tool_definitions()
         with pytest.raises(ToolCatalogError):
             ToolCatalog(definitions=(definitions[0], definitions[0]))
+
+    def test_definition_with_reserved_reason_field_rejected(self) -> None:
+        catalog = ToolCatalog(
+            allowed_tools=(*BASE_SOLVE_TOOLS, "reserved_tool"),
+            definitions=base_tool_definitions(),
+        )
+        with pytest.raises(ToolCatalogError):
+            catalog.add_tool(
+                ToolDefinition(
+                    name="reserved_tool",
+                    description="не должен пройти",
+                    args_model=_ReservedReasonArgs,
+                )
+            )
+        assert "reserved_tool" not in catalog.names()
 
     def test_extension_via_explicit_whitelist_only(self) -> None:
         # Будущий инструмент батча 3 подключается явным whitelist'ом, не «на лету».
@@ -132,6 +153,9 @@ class TestArgumentSchemas:
         [
             (INSPECT_SCHEMA, {"tables": "orders"}),
             (INSPECT_SCHEMA, {"tables": ["orders"], "schema": "public"}),
+            (INSPECT_SCHEMA, {"tables": ["public.orders"]}),
+            (INSPECT_SCHEMA, {"tables": ["orders; DROP TABLE orders"]}),
+            (INSPECT_SCHEMA, {"tables": ["a b"]}),
             (INSPECT_SCHEMA, {"unknown": 1}),
             (SEARCH_KNOWLEDGE, {}),
             (SEARCH_KNOWLEDGE, {"query": ""}),
@@ -141,6 +165,8 @@ class TestArgumentSchemas:
             (FIND_JOIN_PATHS, {}),
             (FIND_JOIN_PATHS, {"tables": []}),
             (FIND_JOIN_PATHS, {"tables": [""]}),
+            (FIND_JOIN_PATHS, {"tables": ["public.orders", "customers"]}),
+            (FIND_JOIN_PATHS, {"tables": ["orders; DROP"]}),
             (VALIDATE_SQL, {}),
             (VALIDATE_SQL, {"sql": ""}),
             (VALIDATE_SQL, {"sql": "SELECT 1", "mode": "execute"}),

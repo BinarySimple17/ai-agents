@@ -72,7 +72,7 @@ def parse_solve_action(response: LLMResponse, catalog: ToolCatalog) -> SolveActi
     if not catalog.has(tool):
         raise SolveActionParseError(
             SolveActionParseErrorCode.UNKNOWN_TOOL,
-            f"неизвестный инструмент вне каталога: {tool}",
+            f"неизвестный инструмент вне каталога: {tool!r}",
         )
 
     raw_arguments = call.arguments or ""

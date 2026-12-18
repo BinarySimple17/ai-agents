@@ -29,6 +29,7 @@ from text_to_sql_agent.application.ports.llm_provider import ToolSpec
 from text_to_sql_agent.application.ports.tool import ToolDefinition, ToolHandler
 from text_to_sql_agent.domain.solve import (
     MAX_REASON_CHARS,
+    MAX_SOLVE_SQL_CHARS,
     MAX_SOLVE_SUMMARY_CHARS,
     REASON_FIELD,
 )
@@ -62,17 +63,20 @@ MAX_QUERY_CHARS = 500
 # максимум 10 — потолок «не превращать наблюдение в дамп знаний».
 DEFAULT_SEARCH_TOP_K = 8
 MAX_SEARCH_TOP_K = 10
-# SQL-запрос от модели: 20 000 символов — щедро для аналитического SELECT,
-# но не даёт бесконечно длинному тексту раздувать состояние/трассу.
-MAX_SQL_CHARS = 20_000
 
 # Символы в именах таблиц, которые не являются bare-идентификатором без схемы:
-# схема (`public.orders`) не должна проходить как имя таблицы мира агента.
-# Проверка — в pydantic-валидаторе поля таблицы (регулярка ниже).
+# схема (`public.orders`), разделитель инструкций (`;`) и пробелы не должны
+# проходить как имя таблицы мира агента — сверка прав идёт по bare-имени.
+_BARE_IDENTIFIER_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]*$"
 
 TableName = Annotated[
     str,
-    StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_TABLE_NAME_CHARS),
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=1,
+        max_length=MAX_TABLE_NAME_CHARS,
+        pattern=_BARE_IDENTIFIER_PATTERN,
+    ),
 ]
 
 
@@ -121,7 +125,7 @@ class ValidateSqlArgs(_ToolArgs):
 
     sql: Annotated[
         str,
-        StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_SQL_CHARS),
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_SOLVE_SQL_CHARS),
     ]
 
 
@@ -130,7 +134,7 @@ class ExecuteQueryArgs(_ToolArgs):
 
     sql: Annotated[
         str,
-        StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_SQL_CHARS),
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_SOLVE_SQL_CHARS),
     ]
 
 
@@ -141,7 +145,7 @@ class FinishArgs(_ToolArgs):
         str,
         StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_SOLVE_SUMMARY_CHARS),
     ]
-    sql: str = Field(default="", max_length=MAX_SQL_CHARS)
+    sql: str = Field(default="", max_length=MAX_SOLVE_SQL_CHARS)
 
 
 def base_tool_definitions() -> tuple[ToolDefinition, ...]:
@@ -244,6 +248,11 @@ class ToolCatalog:
             )
         if definition.name in self._definitions:
             raise ToolCatalogError(f"дубликат инструмента в каталоге: {definition.name!r}")
+        if REASON_FIELD in definition.args_model.model_fields:
+            raise ToolCatalogError(
+                f"инструмент {definition.name!r}: поле {REASON_FIELD!r} зарезервировано "
+                "конвертом действия (reason + аргументы инструмента)"
+            )
         self._definitions[definition.name] = definition
 
     def bind_handler(self, name: str, handler: ToolHandler) -> None:

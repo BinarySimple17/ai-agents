@@ -386,6 +386,7 @@ class TestGatewayBudgetAndDeadline:
         gateway = ToolGateway(catalog=catalog, tracer=tracer)
         budget = _budget(max_llm_calls=1)
         budget.record_llm_call()
+        budget.record_llm_call()  # превышение капа (rogue-вызов мимо гейта)
 
         observation = gateway.invoke(_action(INSPECT_SCHEMA, {}), budget=budget, context=_context())
 
@@ -402,12 +403,36 @@ class TestGatewayBudgetAndDeadline:
         gateway = ToolGateway(catalog=catalog)
         budget = _budget(max_llm_calls=1)
         budget.record_step()
+        budget.record_step()  # превышение капа итераций
 
         observation = gateway.invoke(_action(INSPECT_SCHEMA, {}), budget=budget, context=_context())
 
         assert observation.error_class == ERROR_BUDGET_EXHAUSTED
         assert observation.retryable is False
         assert spy.calls == []
+
+    def test_last_iteration_can_call_tool_after_reason_call(self) -> None:
+        # Регресс ревью S11004 Important-1: при капе 1 LLM-вызов единственной
+        # итерации уже потрачен, но её act/finish (в т.ч. finish) обязан пройти.
+        catalog = create_base_tool_catalog()
+        spy = _HandlerSpy()
+        catalog.bind_handler(INSPECT_SCHEMA, spy)
+        gateway = ToolGateway(catalog=catalog)
+        budget = _budget(max_llm_calls=1)
+        budget.record_step()
+        budget.record_llm_call()
+
+        observation = gateway.invoke(_action(INSPECT_SCHEMA, {}), budget=budget, context=_context())
+
+        assert observation.ok is True
+        assert len(spy.calls) == 1
+        assert budget.can_start_step() is False
+        # Попытка начать вторую итерацию без гейта — блок шлюза.
+        budget.record_step()
+        budget.record_llm_call()
+        blocked = gateway.invoke(_action(INSPECT_SCHEMA, {}), budget=budget, context=_context())
+        assert blocked.ok is False
+        assert blocked.error_class == ERROR_BUDGET_EXHAUSTED
 
     def test_deadline_exhausted_before_call(self) -> None:
         catalog = create_base_tool_catalog()

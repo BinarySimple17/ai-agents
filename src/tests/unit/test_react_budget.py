@@ -115,6 +115,21 @@ class TestReactBudgetCaps:
         assert budget.remaining_rub() is None
         assert budget.exhausted_reason() is None
 
+    def test_last_iteration_allows_tool_but_blocks_new_step(self) -> None:
+        budget = _budget(max_llm_calls=1)
+        assert budget.can_start_step() is True
+        assert budget.tool_block_reason() is None
+        budget.record_step()
+        budget.record_llm_call()
+        # Текущая итерация уже оплачена: её act/finish разрешён, новая — нет.
+        assert budget.tool_block_reason() is None
+        assert budget.exhausted_reason() == CAP_STEPS
+        assert budget.can_start_step() is False
+        # Фактическое превышение капа (rogue-вызов мимо гейта) шлюз блокирует.
+        budget.record_step()
+        budget.record_llm_call()
+        assert budget.tool_block_reason() == CAP_STEPS
+
     def test_separate_counters_and_snapshot(self) -> None:
         clock = FakeClock()
         guard = FakeBudgetGuard(remaining=1.5)

@@ -101,10 +101,36 @@ class ReactBudget:
         return max(0.0, self.budget_guard.remaining_rub())
 
     def exhausted_reason(self) -> str | None:
-        """Первый исчерпанный кап (`CAP_*`) или None, если можно продолжать."""
+        """Первый исчерпанный кап (`CAP_*`) для НОВОЙ работы или None.
+
+        ``steps >= max_steps`` / ``llm_calls >= max_llm_calls`` — запрет начинать
+        следующую итерацию/LLM-вызов. Для инструмента в уже начатой итерации
+        используйте ``tool_block_reason()`` (её вызов уже оплачен).
+        """
         if self.steps >= self.max_steps:
             return CAP_STEPS
         if self.llm_calls >= self.max_llm_calls:
+            return CAP_LLM_CALLS
+        if self.elapsed_s() >= self.deadline_s:
+            return CAP_DEADLINE
+        if self.budget_guard is not None and self.budget_guard.remaining_rub() <= 0:
+            return CAP_BUDGET_RUB
+        return None
+
+    def tool_block_reason(self) -> str | None:
+        """Причина отказа инструменту ДО вызова (дедлайн/₽ и превышение капов).
+
+        В отличие от ``exhausted_reason`` (запрет новой итерации), текущая уже
+        начатая итерация не считается исчерпанием: её LLM-вызов ``reason`` и
+        ``record_step`` уже учтены, поэтому ``act``/``finish`` этой итерации
+        разрешены даже при ``llm_calls == max_llm_calls`` (иначе при капе 1
+        единственный вызов модели не мог бы позвать ни одного инструмента).
+        Блокируем только фактическое превышение капа (rogue-вызов мимо гейта)
+        и общие дедлайн/₽.
+        """
+        if self.steps > self.max_steps:
+            return CAP_STEPS
+        if self.llm_calls > self.max_llm_calls:
             return CAP_LLM_CALLS
         if self.elapsed_s() >= self.deadline_s:
             return CAP_DEADLINE

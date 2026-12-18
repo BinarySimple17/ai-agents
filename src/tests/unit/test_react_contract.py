@@ -26,10 +26,12 @@ from text_to_sql_agent.domain.solve import (
     MAX_OBSERVATION_MESSAGE_CHARS,
     MAX_OBSERVATION_PAYLOAD_CHARS,
     MAX_REASON_CHARS,
+    MAX_SOLVE_SQL_CHARS,
     MAX_SOLVE_SUMMARY_CHARS,
     SolveAction,
     SolveFinal,
     ToolObservation,
+    bound_json_value,
 )
 
 _COMPACT_JSON_LIMIT = MAX_OBSERVATION_PAYLOAD_CHARS
@@ -98,6 +100,13 @@ class TestToolObservation:
         assert observation.message is not None
         assert len(observation.message) <= MAX_OBSERVATION_MESSAGE_CHARS
         assert observation.message.endswith("…")
+        assert observation.truncated is True
+
+    def test_short_message_is_not_marked_truncated(self) -> None:
+        observation = ToolObservation.failure(
+            "inspect_schema", error_class="tool_error", message="короткая ошибка"
+        )
+        assert observation.truncated is False
 
     def test_payload_is_truncated_without_breaking_structure(self) -> None:
         payload = {
@@ -129,6 +138,13 @@ class TestToolObservation:
         serialized = json.dumps(observation.payload, ensure_ascii=False, separators=(",", ":"))
         assert len(serialized) <= _COMPACT_JSON_LIMIT
 
+    @pytest.mark.parametrize("max_chars", [1, 2, 3, 10, 50])
+    def test_bound_json_value_respects_tiny_budget(self, max_chars: int) -> None:
+        bounded, truncated = bound_json_value("длинная строка значения " * 5, max_chars)
+        assert truncated is True
+        serialized = json.dumps(bounded, ensure_ascii=False, separators=(",", ":"))
+        assert len(serialized) <= max_chars
+
 
 class TestSolveFinal:
     def test_valid_final_normalizes_sql(self) -> None:
@@ -148,6 +164,10 @@ class TestSolveFinal:
 
     def test_blank_sql_becomes_none(self) -> None:
         assert SolveFinal(summary="итог", sql="   ").sql is None
+
+    def test_too_long_sql_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            SolveFinal(summary="итог", sql="SELECT " + "x" * MAX_SOLVE_SQL_CHARS)
 
     def test_negative_row_count_rejected(self) -> None:
         with pytest.raises(ValidationError):
