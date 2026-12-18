@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S11004 — 2026-12-18: feat-101: фича active, продолжение зафиксировано в progress.md
+- Последняя ✅: S11005 — 2026-12-18: feat-101: фича active, продолжение зафиксировано в progress.md
 
 ## Владельцы треков
 
@@ -120,7 +120,7 @@
 | S11003 | [sessions/archive/S11003_session.md](sessions/archive/S11003_session.md) | Ингест схемы и контроль актуальности | агент | S11002 | — (сессия без фичи, states не меняются) | 1.5 | P0 | ✅ 2026-12-18 |
 | S11014 | [sessions/archive/S11014_session.md](sessions/archive/S11014_session.md) | BL-101/102: комментарии DDL и цепочка ingest | агент | S11003 | — (сессия без фичи, states не меняются) | 1.0 | P2 | ✅ 2026-12-18 |
 | S11004 | [sessions/archive/S11004_session.md](sessions/archive/S11004_session.md) | Контракт solve, Tool Gateway, бюджеты | агент | S11003, S11014 | feat-101 — продолжает | 1.5 | P0 | ✅ 2026-12-18 |
-| S11005 | [sessions/S11005_session.md](sessions/S11005_session.md) | FSM solve и базовые инструменты | агент | S11004 | feat-101 — продолжает | 2.5 | P0 | ⬜ |
+| S11005 | [sessions/archive/S11005_session.md](sessions/archive/S11005_session.md) | FSM solve и базовые инструменты | агент | S11004 | feat-101 — продолжает | 2.5 | P0 | ✅ 2026-12-18 |
 | S11006 | [sessions/S11006_session.md](sessions/S11006_session.md) | Сквозной прогон и терминальность | агент | S11005 | feat-101 — закрывает | 1.5 | P0 | ⬜ |
 
 Статусы: ⬜ не начата · ◐ в работе · ✅ завершена (+дата). Статус обновляется в этой таблице и в шапке файла сессии; при закрытии файл сессии переносится в [sessions/archive/](sessions/archive/) скриптом `make archive` (строка в таблице остаётся как история).

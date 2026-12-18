@@ -1,8 +1,9 @@
 # BL-103 — S11004 review minor: согласованность флагов `SolveFinal`
 
-- **Статус:** открыт
+- **Статус:** **закрыт 2026-12-18 (S11005)**
 - **Дата:** 2026-12-18
 - **Сессия-источник:** S11004 (ревью `code-reviewer`, диапазон `2a92835..599c51b`, Minor-4)
+- **Сессия-закрытие:** S11005
 - **Приоритет:** P3
 
 ## Что обнаружено
@@ -29,4 +30,10 @@ Minor не влияет на безопасность/исполнение — `
 
 ## Закрытие (заполняется при закрытии)
 
-[что решили и куда: feat-XXX / отказано: причина / перенесено: куда]
+Решено в S11005: `SolveFinal` получил `model_validator` `_flags_consistent` —
+`truncated=True`/`incomplete=True` требуют `sql` и `row_count` (флаги неполноты
+— факты исполненного запроса). Кодовый гейт `finish` строит `SolveFinal` из
+`SolveExecution` (`incomplete=execution.truncated`, `sql=validated_sql`,
+`row_count` результата), поэтому согласованность обеспечивается и на уровне VO,
+и в гейте. Регрессионные тесты: `test_react_tools.py::TestReviewRegressions::test_finish_flags_consistency_validator`,
+`TestFinishGate`, `test_react_solve_fsm.py::test_truncated_execution_result_propagates_flags_to_final`.

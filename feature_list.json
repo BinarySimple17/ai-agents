@@ -901,7 +901,7 @@
       "dependencies": [],
       "state": "active",
       "status": "in-progress",
-      "evidence": "S11004 (active, продолжает): 127 unit-тестов на фейках (test_react_contract 42, test_tool_catalog 49, test_tool_gateway 22, test_react_budget 14) + test_pg_trace_writer 18; uv run lint-imports EXIT=0 (10 kept); make check EXIT=0 (1565 passed, 151 skipped, 1 warning); реализация 599c51b, ревью-фиксы efb0f88; продолжение — S11005 (FSM solve + базовые инструменты)",
+      "evidence": "S11005 (active, продолжает): целевой макро-FSM resolve_access → clarify? → solve → interpret + ReAct reason ⇄ act (M1/капы/дедлайн/₽/ACL/finish-гейт) и шесть базовых инструментов за портами (inspect_schema fail-closed, search_knowledge с embed/ACL, find_join_paths, validate_sql/execute_query с код-планом JoinPlan+Skeleton и повторной проверкой перед SQLExecutor, finish-гейт SolveArtifact; BL-103 закрыт); трасса solve.step/solve.tool без SQL/PII; tests: test_react_solve_fsm 17, test_react_tools 38 (+регрессы длинного SQL, spanning-плана 3/4 таблиц, битого снимка, M1-эскалации, roundtrip SolveState в Valkey); make check EXIT=0 (1623 passed, 151 skipped, 1 warning), lint-imports 10/10; реализация fe8756c, ревью 02875d6..fe8756c → fix-волна aba6d5f (Critical/Important/Minor закрыты, повторное ревью fix-волны); продолжение/закрытие — S11006 (проводка CLI/API/e2e, удаление старого pipeline)",
       "layers": [
         {
           "label": "layer-1-static",
