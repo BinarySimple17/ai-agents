@@ -1,6 +1,6 @@
 # S11004 — Контракт solve, Tool Gateway, бюджеты
 
-Этап: целевая линия, батч 2 — каркас FSM + ReAct (ветка батча `feat-101-react-core` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11003, S11014 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: целевая линия, батч 2 — каркас FSM + ReAct (ветка батча `feat-101-react-core` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11003, S11014 | Оценка: 1.5 | Статус: ◐ в работе
 Фичи: feat-101 — Каркас FSM + ReAct: контракт solve, Tool Gateway и сквозной путь; их dependencies уже в passing
 Роль по фиче: продолжает feat-101 — промежуточная, фича остаётся active
 
@@ -23,6 +23,16 @@ S11004 закладывает **контракт и шлюз** ReAct, ещё б�
 - `AGENT_MODE=pipeline|react`, старый pipeline как fallback, прямые OpenAI-тулы вне `ToolGateway`;
 - новые БД-миграции и перенос MVP-обвеса.
 
+### Rulings canon-check (закрывают findings W1–W4 и notes до первого кода)
+
+1. **R1 (W1, модули):** каталог/шлюз/парсер — `application/ports/tool.py`, `application/services/{solve_action_parser,tool_catalog,tool_gateway,react_budget}.py`; VO контрактов solve — `domain/solve.py`. Новый подпакет application не заводится; пустой `infrastructure/tools/` (вне git) удалён как мусор.
+2. **R2 (W2, аудит):** единственный канал — порт `Tracer`; событие `solve.tool` и payload-ключи — константы в `application/ports/tracer.py`. Отказ ACL/политики (`policy_denied=True` в наблюдении/событии) попадает в существующий `agent_audit` через `PgTraceWriter` (сбор refusals по событию) — второй канал аудита не заводится.
+3. **R3 (W3, docs):** `docs/ARCHITECTURE.md`, `docs/observability.md`, `docs/security.md` синхронизируются в том же коммите с кодом (безусловно).
+4. **R4 (W4, счётчики):** `ToolGateway` — stateless; счётчики/лимиты — per-run VO `ReactBudget` (передаётся в шлюз на вызов, живёт в state прогона); ₽ — только через `BudgetGuard`; лимиты LLM/дедлайна — `fsm_max_llm_calls`/`fsm_deadline_s` из `Settings` (composition); M1 — `m1_policy.MAX_ATTEMPTS` без дублей.
+5. **R5 (ошибки):** типизированные `ToolError`/`ToolPolicyDeniedError` в `domain/solve.py`, маппинг по типу; неизвестное исключение → ретраибельное наблюдение без деталей/сырого текста.
+6. **R6 (права):** вторая модель прав не заводится: `RunContext` + `permissions` (`{tables: {table: [columns]}}` из state); шлюз проверяет наличие resolved identity/контекста прав до вызова, ACL-фильтрация таблиц — в инструментах.
+7. **R7 (схемы):** `jsonschema` не добавляется: схемы аргументов — pydantic-модели с `extra="forbid"`, OpenAI-tool-specs — из `model_json_schema()` каталога.
+
 ### Правила для исполнителя
 
 1. Работать только на ветке батча `feat-101-react-core` (от `milestone/target-arch`); `milestone/v5` и `milestone/mvp` не изменять и не мержить.
@@ -34,11 +44,11 @@ S11004 закладывает **контракт и шлюз** ReAct, ещё б�
 
 ## Предусловия
 
-- [ ] S11003 и S11014 закрыты: `test -f solution/sessions/archive/S11003_session.md && test -f solution/sessions/archive/S11014_session.md` → exit 0; батч 1 смержен в `milestone/target-arch`
-- [ ] `git branch --show-current` → `feat-101-react-core`, HEAD содержит `milestone/target-arch` с ADR-014 и планом батчей
-- [ ] `make check` зелёный (baseline);
+- [x] S11003 и S11014 закрыты: `test -f solution/sessions/archive/S11003_session.md && test -f solution/sessions/archive/S11014_session.md` → exit 0; батч 1 смержен в `milestone/target-arch`
+- [x] `git branch --show-current` → `feat-101-react-core`, HEAD содержит `milestone/target-arch` с ADR-014 и планом батчей
+- [x] `make check` зелёный (baseline);
 - [ ] `feat-101` в `feature_list.json` есть; при старте сессии перевести `not_started` → `active` (фича остаётся `active` до S11006; WIP=1 — других активных фич нет)
-- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
+- [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
 
 ## Задачи
 
@@ -112,7 +122,7 @@ make check   # EXIT=0
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: [✅ compliant-with-rulings (canon-check architect, needs-decision → W1–W4 закрыты R1–R7 в файле сессии): слои/контракты соответствуют ADR-014 §4.3–4.6 и import-linter; модули application/ports/tool.py + application/services/{solve_action_parser,tool_catalog,tool_gateway,react_budget}.py, VO domain/solve.py; аудит только через Tracer (EVENT_SOLVE_TOOL); счётчики — per-run VO, шлюз stateless; схемы — pydantic extra=forbid; docs sync тем же коммитом]
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)

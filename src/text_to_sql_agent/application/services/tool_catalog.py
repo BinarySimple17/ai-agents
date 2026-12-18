@@ -1,0 +1,318 @@
+"""Каталог инструментов solve-фазы и whitelist (ADR-014 §4.3; S11004).
+
+Единый реестр именованных инструментов с описанием схемы аргументов:
+- точный whitelist базовых имён (`inspect_schema`, `search_knowledge`,
+  `find_join_paths`, `validate_sql`, `execute_query`, `finish`); неизвестный
+  инструмент, дубликат или пустой whitelist — отказ (`ToolCatalogError`);
+- `check_cost`/`ask_clarification` приходят отдельными сессиями батча 3 через
+  тот же каталог, а не «тулом в промпте»;
+- схемы аргументов — pydantic-модели с `extra="forbid"` (новая зависимость
+  `jsonschema` не нужна; архитектор R7): недостающие/лишние/невалидные поля
+  отклоняются до обработчика;
+- OpenAI-совместимые tool specs для узла `reason` строятся строго из каталога
+  (`ToolSpec` порта `LLMProvider`): к схеме аргументов каждого инструмента
+  добавляется общее поле `reason`, `additionalProperties=false`.
+
+Каталог не расширяется «на лету»: `add_tool` принимает только имя из whitelist
+и только один раз; `openai_tool_specs()` каждый раз отдаёт свежие копии, так что
+мутация результата вызывающим не меняет каталог.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping, Sequence
+from typing import Annotated, Any
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+
+from text_to_sql_agent.application.ports.llm_provider import ToolSpec
+from text_to_sql_agent.application.ports.tool import ToolDefinition, ToolHandler
+from text_to_sql_agent.domain.solve import (
+    MAX_REASON_CHARS,
+    MAX_SOLVE_SUMMARY_CHARS,
+    REASON_FIELD,
+)
+
+# --- Базовый whitelist батча 2 (ADR-014 §4.3; S11004) ---
+INSPECT_SCHEMA = "inspect_schema"
+SEARCH_KNOWLEDGE = "search_knowledge"
+FIND_JOIN_PATHS = "find_join_paths"
+VALIDATE_SQL = "validate_sql"
+EXECUTE_QUERY = "execute_query"
+FINISH = "finish"
+
+BASE_SOLVE_TOOLS: tuple[str, ...] = (
+    INSPECT_SCHEMA,
+    SEARCH_KNOWLEDGE,
+    FIND_JOIN_PATHS,
+    VALIDATE_SQL,
+    EXECUTE_QUERY,
+    FINISH,
+)
+
+# --- Пределы аргументов (именованные константы: «почему такие») ---
+# Мир агента мал (бизнес-схема split-стенда — 7 таблиц); 20 — с запасом на
+# расширение, но защищает от раздутого вызова «дай все таблицы списком».
+MAX_TABLES_PER_CALL = 20
+# Имя таблицы — bare-идентификатор из мира агента; 64 — предел PostgreSQL.
+MAX_TABLE_NAME_CHARS = 64
+# Поисковый запрос — фраза/термин; 500 символов не раздувают эмбеддинг и промпт.
+MAX_QUERY_CHARS = 500
+# top_k поиска знаний: дефолт 8 (баланс полноты/шума, как у ролей retrieval),
+# максимум 10 — потолок «не превращать наблюдение в дамп знаний».
+DEFAULT_SEARCH_TOP_K = 8
+MAX_SEARCH_TOP_K = 10
+# SQL-запрос от модели: 20 000 символов — щедро для аналитического SELECT,
+# но не даёт бесконечно длинному тексту раздувать состояние/трассу.
+MAX_SQL_CHARS = 20_000
+
+# Символы в именах таблиц, которые не являются bare-идентификатором без схемы:
+# схема (`public.orders`) не должна проходить как имя таблицы мира агента.
+# Проверка — в pydantic-валидаторе поля таблицы (регулярка ниже).
+
+TableName = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_TABLE_NAME_CHARS),
+]
+
+
+class ToolCatalogError(Exception):
+    """Ошибка каталога инструментов (неизвестный/дубликат/вне whitelist)."""
+
+
+class UnknownToolError(ToolCatalogError):
+    """Инструмент отсутствует в каталоге/whitelist."""
+
+
+class ToolArgumentsError(ToolCatalogError):
+    """Аргументы инструмента не прошли схему (без сырых значений)."""
+
+
+class _ToolArgs(BaseModel):
+    """База схем аргументов: лишние поля отклоняются (fail-closed)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class InspectSchemaArgs(_ToolArgs):
+    """Аргументы inspect_schema: список таблиц (пусто — обзор доступных)."""
+
+    tables: list[TableName] = Field(default_factory=list, max_length=MAX_TABLES_PER_CALL)
+
+
+class SearchKnowledgeArgs(_ToolArgs):
+    """Аргументы search_knowledge: запрос и потолок выдачи."""
+
+    query: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_QUERY_CHARS),
+    ]
+    top_k: int = Field(default=DEFAULT_SEARCH_TOP_K, ge=1, le=MAX_SEARCH_TOP_K)
+
+
+class FindJoinPathsArgs(_ToolArgs):
+    """Аргументы find_join_paths: таблицы, между которыми ищем кандидатов путей."""
+
+    tables: list[TableName] = Field(min_length=1, max_length=MAX_TABLES_PER_CALL)
+
+
+class ValidateSqlArgs(_ToolArgs):
+    """Аргументы validate_sql: SQL-текст модели для AST-валидации (без исполнения)."""
+
+    sql: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_SQL_CHARS),
+    ]
+
+
+class ExecuteQueryArgs(_ToolArgs):
+    """Аргументы execute_query: SQL-текст модели для валидации и исполнения."""
+
+    sql: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_SQL_CHARS),
+    ]
+
+
+class FinishArgs(_ToolArgs):
+    """Аргументы finish: краткое резюме и (опционально) текущий SQL."""
+
+    summary: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_SOLVE_SUMMARY_CHARS),
+    ]
+    sql: str = Field(default="", max_length=MAX_SQL_CHARS)
+
+
+def base_tool_definitions() -> tuple[ToolDefinition, ...]:
+    """Определения базовых инструментов solve-фазы (S11004)."""
+    return (
+        ToolDefinition(
+            name=INSPECT_SCHEMA,
+            description=(
+                "Вернуть таблицы, колонки, типы и описания из текущего снимка схемы "
+                "в пределах прав пользователя. Пустой tables — обзор доступных таблиц."
+            ),
+            args_model=InspectSchemaArgs,
+        ),
+        ToolDefinition(
+            name=SEARCH_KNOWLEDGE,
+            description=(
+                "Найти бизнес-термины, описания связей и DDL по запросу в знаниях "
+                "в пределах прав пользователя."
+            ),
+            args_model=SearchKnowledgeArgs,
+        ),
+        ToolDefinition(
+            name=FIND_JOIN_PATHS,
+            description=(
+                "Кандидаты путей связей между таблицами из активного графа (только "
+                "доступные таблицы); включает честный однотабличный вариант."
+            ),
+            args_model=FindJoinPathsArgs,
+        ),
+        ToolDefinition(
+            name=VALIDATE_SQL,
+            description=(
+                "Проверить SQL AST-валидатором без исполнения: синтаксис, допустимость "
+                "таблиц/колонок, ACL, запрет DDL/DML и EXPLAIN ANALYZE."
+            ),
+            args_model=ValidateSqlArgs,
+        ),
+        ToolDefinition(
+            name=EXECUTE_QUERY,
+            description=(
+                "Выполнить SELECT под read-only ролью с LIMIT и таймаутом после "
+                "повторной проверки валидации/прав; вернуть компактное наблюдение."
+            ),
+            args_model=ExecuteQueryArgs,
+        ),
+        ToolDefinition(
+            name=FINISH,
+            description=(
+                "Сдать типизированный финал solve: краткое резюме и (при наличии) "
+                "текущий SQL. Кодовый гейт проверит артефакт до перехода в interpret."
+            ),
+            args_model=FinishArgs,
+        ),
+    )
+
+
+# Схема общего поля `reason` в OpenAI tool-spec каждого инструмента (ADR-014 §4.2 п.2).
+_REASON_PROPERTY: dict[str, Any] = {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": MAX_REASON_CHARS,
+    "description": (
+        "Краткий план следующего действия (что и зачем проверяем) — не рассуждение вслух."
+    ),
+}
+
+
+def _safe_validation_summary(error: ValidationError) -> str:
+    """Сводка ошибок схемы без сырых значений (имена полей + тип нарушения)."""
+    parts: list[str] = []
+    for item in error.errors(include_url=False):
+        location = ".".join(str(part) for part in item.get("loc", ())) or "arguments"
+        parts.append(f"{location}: {item.get('type', 'invalid')}")
+    return "; ".join(parts)
+
+
+class ToolCatalog:
+    """Реестр инструментов solve: определения + обработчики, whitelist-контроль."""
+
+    def __init__(
+        self,
+        *,
+        allowed_tools: Collection[str] = BASE_SOLVE_TOOLS,
+        definitions: Sequence[ToolDefinition] | None = None,
+    ) -> None:
+        self._allowed: frozenset[str] = frozenset(allowed_tools)
+        if not self._allowed:
+            raise ToolCatalogError("whitelist инструментов пуст — deny-by-default")
+        self._definitions: dict[str, ToolDefinition] = {}
+        self._handlers: dict[str, ToolHandler] = {}
+        for definition in definitions if definitions is not None else base_tool_definitions():
+            self.add_tool(definition)
+
+    def add_tool(self, definition: ToolDefinition) -> None:
+        """Добавить инструмент: имя только из whitelist и без дубликатов."""
+        if definition.name not in self._allowed:
+            raise ToolCatalogError(
+                f"инструмент вне whitelist каталога: {definition.name!r} "
+                "(расширение набора — отдельное архитектурное решение)"
+            )
+        if definition.name in self._definitions:
+            raise ToolCatalogError(f"дубликат инструмента в каталоге: {definition.name!r}")
+        self._definitions[definition.name] = definition
+
+    def bind_handler(self, name: str, handler: ToolHandler) -> None:
+        """Привязать обработчик к инструменту каталога (повторная привязка запрещена)."""
+        if name not in self._definitions:
+            raise UnknownToolError(f"инструмент не найден в каталоге: {name!r}")
+        if name in self._handlers:
+            raise ToolCatalogError(f"обработчик инструмента уже привязан: {name!r}")
+        self._handlers[name] = handler
+
+    def has(self, name: str) -> bool:
+        """Есть ли инструмент в каталоге (whitelist)."""
+        return name in self._definitions
+
+    def get(self, name: str) -> ToolDefinition | None:
+        """Определение инструмента или None (неизвестное имя)."""
+        return self._definitions.get(name)
+
+    def handler(self, name: str) -> ToolHandler | None:
+        """Обработчик инструмента или None (реализация ещё не привязана)."""
+        return self._handlers.get(name)
+
+    def names(self) -> tuple[str, ...]:
+        """Имена инструментов в порядке регистрации (для трассы/тестов)."""
+        return tuple(self._definitions)
+
+    def validate_arguments(self, name: str, arguments: Mapping[str, Any]) -> BaseModel:
+        """Провалидировать аргументы инструмента по pydantic-схеме (extra=forbid)."""
+        definition = self._definitions.get(name)
+        if definition is None:
+            raise UnknownToolError(f"инструмент не найден в каталоге: {name!r}")
+        if not isinstance(arguments, Mapping):
+            raise ToolArgumentsError("аргументы инструмента обязаны быть JSON-объектом")
+        try:
+            return definition.args_model.model_validate(dict(arguments))
+        except ValidationError as exc:
+            raise ToolArgumentsError(
+                f"аргументы не соответствуют схеме {name}: {_safe_validation_summary(exc)}"
+            ) from None
+
+    def openai_tool_specs(self) -> list[ToolSpec]:
+        """OpenAI-совместимые tool specs для узла `reason` строго из каталога."""
+        specs: list[ToolSpec] = []
+        for definition in self._definitions.values():
+            schema = dict(definition.args_model.model_json_schema())
+            schema.pop("title", None)
+            properties = {REASON_FIELD: dict(_REASON_PROPERTY)}
+            properties.update(schema.get("properties", {}))
+            required = [REASON_FIELD, *schema.get("required", [])]
+            parameters: dict[str, Any] = {
+                **schema,
+                "type": "object",
+                "properties": properties,
+                "required": required,
+                "additionalProperties": False,
+            }
+            specs.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": definition.name,
+                        "description": definition.description,
+                        "parameters": parameters,
+                    },
+                }
+            )
+        return specs
+
+
+def create_base_tool_catalog() -> ToolCatalog:
+    """Каталог с базовым whitelist и описаниями шести инструментов solve."""
+    return ToolCatalog()

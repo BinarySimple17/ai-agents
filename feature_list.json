@@ -899,8 +899,8 @@
       "behavior": "Скриптованный LLM проводит 2–3 вопроса от входа до ответа через solve; каждый шаг и инструмент видны в трассе; капы (LLM-вызовы/итерации/время/₽) и терминальные исходы done/degrade/budget_stop работают, budget_stop несёт incomplete=true; ACL-отказ ведёт к degrade без ретрая; старый pipeline недоступен из runtime и не выбирается; make check зелёный.",
       "verification": "./init.sh",
       "dependencies": [],
-      "state": "not_started",
-      "status": "not-started",
+      "state": "active",
+      "status": "in-progress",
       "evidence": "",
       "layers": [
         {

@@ -1,0 +1,273 @@
+"""Типизированные контракты ReAct solve-фазы (ADR-014 §4.2–4.4; S11004).
+
+Домен без IO, без LLM, без конфига и без знания о LangGraph/OpenAI-разметке:
+value objects действия модели (`SolveAction`), наблюдения инструмента
+(`ToolObservation`) и типизированного финала solve (`SolveFinal`), отдельного
+от `final_answer` интерпретатора. Парсинг ответа LLM и валидация аргументов —
+application-слой (`solve_action_parser.py`, `tool_catalog.py`).
+
+Наблюдение — недоверенные данные: payload ограничен по размеру и обрезается
+рекурсивно (JSON-структура остаётся валидной), сообщение и класс ошибки —
+ограниченной длины. Ошибки инструмента типизированы: политический/ACL-отказ
+(`ToolPolicyDeniedError`) неретраибелен, прочие — ретраибельное наблюдение.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+# Краткий план действия модели (ADR-014 §4.2 п.2: «не рассуждение вслух»):
+# 500 символов — 2–3 предложения; длинный текст — не управляющий сигнал,
+# а попытка протащить свободную прозу в трассу. Превышение — ошибка действия (M1).
+MAX_REASON_CHARS = 500
+# Имя инструмента — идентификатор из каталога; 64 — с запасом длиннее любого
+# базового имени, но не даёт модели неограниченный произвол в поле.
+MAX_TOOL_NAME_CHARS = 64
+# Безопасный предел сериализованного payload наблюдения для модели/трассы:
+# наблюдение — недоверенные данные и не должно раздувать контекст/трейс.
+MAX_OBSERVATION_PAYLOAD_CHARS = 4000
+# Предел сообщения об ошибке наблюдения (одна короткая фраза, без деталей стека).
+MAX_OBSERVATION_MESSAGE_CHARS = 300
+# Предел summary типизированного финала solve.
+MAX_SOLVE_SUMMARY_CHARS = 1000
+
+# Имя поля действия в JSON-аргументах tool call модели: краткий план шага.
+# Единый источник для генерации tool-spec каталога и парсера действия.
+REASON_FIELD = "reason"
+
+
+class ToolError(Exception):
+    """Базовая ошибка инструмента solve-фазы (домен; без деталей инфраструктуры)."""
+
+
+class ToolPolicyDeniedError(ToolError):
+    """ACL/политический отказ инструмента: неретраибельное наблюдение → degrade."""
+
+
+class SolveAction(BaseModel):
+    """Действие модели на шаге ReAct: reason + инструмент + аргументы."""
+
+    model_config = ConfigDict(frozen=True)
+
+    reason: str
+    tool: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("reason")
+    @classmethod
+    def _reason_bounded(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("SolveAction.reason обязан быть непустым (fail-closed)")
+        if len(value) > MAX_REASON_CHARS:
+            raise ValueError(
+                f"SolveAction.reason длиннее предела {MAX_REASON_CHARS} символов — "
+                "краткий план действия, не рассуждение вслух"
+            )
+        return value
+
+    @field_validator("tool")
+    @classmethod
+    def _tool_bounded(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("SolveAction.tool обязан быть непустым (fail-closed)")
+        if len(value) > MAX_TOOL_NAME_CHARS:
+            raise ValueError(f"SolveAction.tool длиннее предела {MAX_TOOL_NAME_CHARS} символов")
+        return value
+
+
+def _json_text(value: Any) -> str:
+    """Компактная JSON-сериализация для измерения размера наблюдения."""
+    return json.dumps(value, ensure_ascii=False, default=str, separators=(",", ":"))
+
+
+def bound_json_value(value: Any, max_chars: int) -> tuple[Any, bool]:
+    """Ужать JSON-значение под `max_chars`, не разрывая структуру.
+
+    Возвращает `(значение, truncated)`: результат валиден как JSON и его
+    компактная сериализация не длиннее `max_chars`. Строки режутся, словари и
+    списки сохраняют структуру (часть элементов/ключей может отбрасываться),
+    скаляры заменяются строковым представлением. failsafe для `max_chars <= 0`.
+    """
+    if max_chars <= 0:
+        return "", True
+    if len(_json_text(value)) <= max_chars:
+        return value, False
+    if isinstance(value, str):
+        cut = value[: max(0, max_chars - 3)] + "…"
+        while cut and len(_json_text(cut)) > max_chars:
+            cut = cut[:-2] + "…" if len(cut) > 1 else ""
+        return cut, True
+    if isinstance(value, dict):
+        result: dict[str, Any] = {}
+        truncated = False
+        for key, item in value.items():
+            key_str = str(key)
+            if len(_json_text({**result, key_str: item})) <= max_chars:
+                result[key_str] = item
+                continue
+            truncated = True
+            remaining = max_chars - len(_json_text({**result, key_str: ""}))
+            if remaining > 8:
+                bounded_item, _ = bound_json_value(item, remaining)
+                if len(_json_text({**result, key_str: bounded_item})) <= max_chars:
+                    result[key_str] = bounded_item
+        return result, truncated
+    if isinstance(value, list):
+        result_list: list[Any] = []
+        truncated = False
+        for item in value:
+            if len(_json_text([*result_list, item])) <= max_chars:
+                result_list.append(item)
+                continue
+            truncated = True
+            remaining = max_chars - len(_json_text(result_list)) - 1
+            if remaining > 8:
+                bounded_item, _ = bound_json_value(item, remaining)
+                if len(_json_text([*result_list, bounded_item])) <= max_chars:
+                    result_list.append(bounded_item)
+            break
+        return result_list, truncated
+    fallback = _json_text(value)
+    return bound_json_value(fallback, max_chars)
+
+
+class ToolObservation(BaseModel):
+    """Типизированное наблюдение инструмента (результат или ошибка).
+
+    `payload` — компактная структура для модели (не сырые данные без нужды);
+    `error_class`/`message` — безопасная сводка ошибки (без деталей
+    инфраструктуры); `retryable` — можно повторить шаг в рамках M1;
+    `policy_denied` — ACL/политический отказ (немедленный degrade без ретрая);
+    `truncated` — payload/сообщение были обрезаны по безопасному лимиту.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    ok: bool
+    tool: str
+    payload: dict[str, Any] | None = None
+    error_class: str | None = None
+    message: str | None = None
+    retryable: bool = False
+    policy_denied: bool = False
+    truncated: bool = False
+
+    @field_validator("tool")
+    @classmethod
+    def _tool_bounded(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("ToolObservation.tool обязан быть непустым (fail-closed)")
+        if len(value) > MAX_TOOL_NAME_CHARS:
+            raise ValueError(f"ToolObservation.tool длиннее предела {MAX_TOOL_NAME_CHARS} символов")
+        return value
+
+    @field_validator("error_class")
+    @classmethod
+    def _error_class_bounded(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("ToolObservation.error_class не может быть пустым при указании")
+        if len(value) > MAX_TOOL_NAME_CHARS:
+            raise ValueError(
+                f"ToolObservation.error_class длиннее предела {MAX_TOOL_NAME_CHARS} символов"
+            )
+        return value
+
+    @field_validator("message")
+    @classmethod
+    def _message_bounded(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = " ".join(value.split())
+        if len(normalized) > MAX_OBSERVATION_MESSAGE_CHARS:
+            return normalized[: MAX_OBSERVATION_MESSAGE_CHARS - 1] + "…"
+        return normalized
+
+    @model_validator(mode="before")
+    @classmethod
+    def _payload_bounded(cls, data: Any) -> Any:
+        """Гарантировать безопасный предел payload на любой конструкции наблюдения."""
+        if not isinstance(data, dict):
+            return data
+        payload = data.get("payload")
+        if payload is None:
+            return data
+        if not isinstance(payload, dict):
+            payload = {"value": payload}
+        if len(_json_text(payload)) > MAX_OBSERVATION_PAYLOAD_CHARS:
+            bounded, _ = bound_json_value(payload, MAX_OBSERVATION_PAYLOAD_CHARS)
+            payload = bounded if isinstance(bounded, dict) else {"value": bounded}
+            return {**data, "payload": payload, "truncated": True}
+        if payload is not data.get("payload"):
+            return {**data, "payload": payload}
+        return data
+
+    @classmethod
+    def success(cls, tool: str, payload: dict[str, Any] | None = None) -> ToolObservation:
+        """Успешное наблюдение инструмента."""
+        return cls(ok=True, tool=tool, payload=payload)
+
+    @classmethod
+    def failure(
+        cls,
+        tool: str,
+        *,
+        error_class: str,
+        message: str | None = None,
+        retryable: bool = False,
+        policy_denied: bool = False,
+    ) -> ToolObservation:
+        """Наблюдение-отказ (ошибка инструмента/шлюза), не падение прогона."""
+        return cls(
+            ok=False,
+            tool=tool,
+            error_class=error_class,
+            message=message,
+            retryable=retryable,
+            policy_denied=policy_denied,
+        )
+
+
+class SolveFinal(BaseModel):
+    """Типизированный финал solve (артефакт `finish`), отдельный от `final_answer`.
+
+    Содержит только факты завершения solve: краткое резюме и (опционально)
+    SQL/число строк/флаги неполноты. Текст для пользователя и `final_answer`
+    формирует interpret-контур; модель не пишет `final_answer` напрямую.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    summary: str
+    sql: str | None = None
+    row_count: int | None = Field(default=None, ge=0)
+    truncated: bool = False
+    incomplete: bool = False
+
+    @field_validator("summary")
+    @classmethod
+    def _summary_bounded(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("SolveFinal.summary обязан быть непустым (fail-closed)")
+        if len(value) > MAX_SOLVE_SUMMARY_CHARS:
+            raise ValueError(
+                f"SolveFinal.summary длиннее предела {MAX_SOLVE_SUMMARY_CHARS} символов"
+            )
+        return value
+
+    @field_validator("sql")
+    @classmethod
+    def _sql_normalized(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None

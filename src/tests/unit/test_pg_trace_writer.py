@@ -19,6 +19,7 @@ import pytest
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_LLM_COMPLETE,
     EVENT_LLM_TIMEOUT,
+    EVENT_SOLVE_TOOL,
     EVENT_TRACE_WRITE_FAILED,
     EVENT_VALIDATE_SQL_VERDICT,
 )
@@ -205,6 +206,30 @@ class TestAuditRow:
         assert len(refusals) == 1  # событие и state — один отказ
         assert refusals[0]["class"] == "acl_denied"
         assert refusals[0]["outcome"] == "degrade"
+
+    def test_solve_tool_policy_denied_writes_audit(self, executed) -> None:
+        writer = PgTraceWriter(_DSN)
+        writer.record(
+            Trace(
+                event=EVENT_SOLVE_TOOL,
+                payload={
+                    "tool": "execute_query",
+                    "step": 2,
+                    "status": "denied",
+                    "latency_ms": 0.2,
+                    "retryable": False,
+                    "policy_denied": True,
+                    "truncated": False,
+                    "remaining_llm_calls": 7,
+                    "remaining_rub": 1.2,
+                    "error_class": "policy_denied",
+                },
+            )
+        )
+        writer.write_run(_state(outcome="degrade", validation=None, budget_used={}))
+        assert len(executed) == 2  # trace + audit
+        refusals = executed[1][1][6].obj
+        assert [item["class"] for item in refusals] == ["acl_denied"]
 
     def test_identity_reject_writes_audit(self, executed) -> None:
         writer = PgTraceWriter(_DSN)

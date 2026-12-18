@@ -33,11 +33,13 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_LLM_COMPLETE,
     EVENT_LLM_REJECT,
     EVENT_LLM_TIMEOUT,
+    EVENT_SOLVE_TOOL,
     EVENT_TRACE_WRITE_FAILED,
     EVENT_VALIDATE_SQL_VERDICT,
     PAYLOAD_ATTEMPT,
     PAYLOAD_CACHE_HIT,
     PAYLOAD_NODE,
+    PAYLOAD_POLICY_DENIED,
     PAYLOAD_TIMEOUT,
     PAYLOAD_TIMEOUT_S,
     PAYLOAD_TTFT_MS,
@@ -185,6 +187,11 @@ class PgTraceWriter:
                         "issues_count": payload.get("issues_count"),
                     }
                 )
+            return
+        if event == EVENT_SOLVE_TOOL and payload.get(PAYLOAD_POLICY_DENIED) is True:
+            # ReAct-шлюз (S11004): политический/ACL-отказ инструмента — в тот же
+            # append-only agent_audit (класс acl_denied), что и denied валидатора.
+            self._refusals.append({"class": _CLASS_ACL_DENIED, "issues_count": None})
             return
         if event == EVENT_LLM_COMPLETE:
             self._append_timing(payload, timeout=False)
