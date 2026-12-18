@@ -1,6 +1,6 @@
 # S11006 — Сквозной прогон и терминальность
 
-Этап: целевая линия, батч 2 — каркас FSM + ReAct (ветка батча `feat-101-react-core` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11005 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: целевая линия, батч 2 — каркас FSM + ReAct (ветка батча `feat-101-react-core` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11005 | Оценка: 1.5 | Статус: ✅ 2026-12-18
 Фичи: feat-101 — Каркас FSM + ReAct: контракт solve, Tool Gateway и сквозной путь; их dependencies уже в passing
 Роль по фиче: закрывает feat-101 — финальная сессия, через make verify-feature
 
@@ -31,12 +31,12 @@ S11004–S11005 построили контракт/шлюз, макро-гра�
 
 ## Предусловия
 
-- [ ] S11005 закрыта: `test -f solution/sessions/archive/S11005_session.md` → exit 0; целевой граф и инструменты в ветке
-- [ ] `git branch --show-current` → `feat-101-react-core`; S11004/S11005 в истории
-- [ ] `feat-101` в `feature_list.json` в `state=active` (или активировать `not_started → active` до `verify-feature`, если ещё нет; WIP=1)
-- [ ] `make check` зелёный (baseline)
-- [ ] Для ручного smoke: Docker-split-инфра доступна, `.env` содержит валидные настройки шлюза; `make infra-up && make infra-migrate && make refresh-schema` выполняются (иначе зафиксировать явный skip и причины)
-- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
+- [x] S11005 закрыта: `test -f solution/sessions/archive/S11005_session.md` → exit 0; целевой граф и инструменты в ветке
+- [x] `git branch --show-current` → `feat-101-react-core`; S11004/S11005 в истории
+- [x] `feat-101` в `feature_list.json` в `state=active` (или активировать `not_started → active` до `verify-feature`, если ещё нет; WIP=1)
+- [x] `make check` зелёный (baseline)
+- [x] Для ручного smoke: Docker-split-инфра доступна, `.env` содержит валидные настройки шлюза; `make infra-up && make infra-migrate && make refresh-schema` выполняются (иначе зафиксировать явный skip и причины)
+- [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
 
 ## Задачи
 
@@ -107,14 +107,23 @@ make check   # EXIT=0
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- ARCH-GATE: [✅ canon-check architect (needs-decision → rulings R1–R11 приняты, ADR не нужен): R1 — `LangGraphRunner(target.app)` собирается в `composition/container.py`, без селектора графа/второго раннера; R2 — тот же checkpointer (Valkey/инъекция) в `build_target_fsm`; R3 — детерминированный `interpret` из санитизированного `finish.summary`/компакта, без LLM вне `ReactBudget` (LLM-интерпретация — отдельное решение/ADR); R4 — один писатель `budget_used` в solve-узлах (`llm_calls` + `BudgetGuard.spent_rub`), тест с ненулевым spent; R5 — безопасные тексты/`cause` для `degrade`/`budget_stop` пишет application-код при `status=DEGRADE|BUDGET_STOP`, `make_terminal`/`TERMINAL_PAYLOADS` не трогать; R6 — `recursion_limit` → `fail` оставить, кап итераций → `budget_stop`+`incomplete` pin-тестом; R7 — `clarify`/interrupt недостижим до S11009 (осознанная регрессия, тест resume); R8 — ReAct-панели SSE → BL-105; R9 — одна фабрика стартового state (`initial_state`), `initial_target_state` удалить; R10 — container строит целевой runtime + только сервисы с живыми не-runtime потребителями (`plan_joins_demo`/`eval_run`), pin-тест; R11 — ARCHITECTURE/state-agent/security синхронизировать тем же коммитом; D-065]
+- REVIEW-GATE: [✅ Ready to merge? Yes — первичное ревью `0260ece..cb2df68`: With fixes (Important — санитизация `finish.summary` от ANSI/Cc/Cf и внутренних маркеров + fallback; Minor — `BUDGET_STOP_CAUSE`, сверка row_count/truncated/incomplete в гейте `interpret`, API-сценарий `/ask` на целевом runtime); все находки закрыты fix-волной `b610b6c` с регрессионными тестами (`test_interpret.py`, `test_react_solve_e2e.py`); повторное ревью `cb2df68..b610b6c`: Ready to merge? Yes, новых Critical/Important нет, 4 Minor → BL-106; `make check` EXIT=0 (1774 passed / 16 skipped / 1 warning, инфра поднята), `lint-imports` 10/10]
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - Task 1: `composition/container.py` собирает только целевой runtime — `build_target_fsm` (с тем же Valkey/инъекционным checkpointer, R2) + `LangGraphRunner(target.app)` в прежней цепочке `SchemaFreshnessRunner → GraphSyncRunner → TraceFinalizerRunner`; CLI/API/frontend/eval работают через `answer_question` только в `solve`, старые V5-узлы/`node_overrides`/`AGENT_MODE` не собираются и не выбираются; `initial_state` — единая фабрика с `solve` (`initial_target_state` удалён, R9); контейнер инстанцирует только сервисы с живыми не-runtime потребителями (`plan_joins_service` — демо, `resolve_access_service` — eval, R10); добавлены инъекции `llm`/`vector_store`/`graph_store`/`budget_guard` для scripted e2e. `test_container_wiring.py` переписан (15 passed): pin целевого графа/отсутствия V5-узлов и старых сервисов, тот же `BudgetGuard`, freshness/sync цепочка, happy/ACL/budget_stop/unknown-user через `answer_question`. Integration `test_resolve_access` переведён на целевой маршрут; V5-механики (clarify interrupt/resume, цикл ремонта, V5-колонки trace) явно отделены в `src/tests/integration/_legacy_v5.py` (правило 4, R7).
+  - Task 2: `application/services/react_solve_nodes.py` — `_stored` стал единым писателем `budget_used` (`llm_calls` + `BudgetGuard.spent_rub`) и формирует безопасные `final_answer`/`cause` терминалов (R4/R5): `degrade` (`rights`/`technical`, фиксированные тексты, SQL=None), `budget_stop` (`incomplete=True`, `cause=BUDGET_STOP_CAUSE`, текст без деталей); `make_interpret_node` — детерминированный гейт после валидного `finish` (`final`/`artifact`: validated_sql+join_plan+execution, совпадение sql/row_count/truncated/incomplete), без LLM вне `ReactBudget` (R3); санитизация `finish.summary` (ANSI/`Cc`/`Cf` через `_sanitize_summary`, fallback `INTERPRET_FALLBACK_TEXT_TEMPLATE` при внутренних маркерах — Important ревью); `route_target_interpret` уводит без `final_answer` в `terminal_fail`; `composition/react_runtime.py` прокидывает `spent_rub` из `BudgetGuard`. Тесты: `test_interpret.py` + целевые классы `TestTargetInterpret`/`TestTargetTerminals` (гейт finish/stale SQL/mismatch фактов, санитизация/fallback, cost writer с ненулевым spent, безопасные тексты degrade/budget_stop).
+  - Task 3: `src/tests/unit/test_react_solve_e2e.py` (7 passed) — скриптованный LLM через runtime-вход `container.answer_question`: (1) однотабличный вопрос → `done`; (2) многошаговый с выбором инструмента по наблюдению (schema → join paths → validate/execute JOIN → finish); (3) ACL-отказ → немедленный `degrade` без ретрая с безопасным текстом; кап итераций → `budget_stop`+`incomplete` (не `fail`, R6); M1-исчерпание → безопасный `degrade`; resume без interrupt → валидный `clarification` (R7); отдельный HTTP-сценарий `/ask` через `AppRuntime`/SSE на целевом runtime (Minor ревью). Проверены трасса `solve.step`/`solve.tool` (8/4 и 10/5 событий), отсутствие SQL/данных/старых узлов/`AGENT_MODE`, `budget_used`/`cost_rub` из `BudgetGuard`.
+  - Task 4: живой smoke: `make infra-up` (split control/business + Valkey + Neo4j Healthy), `make infra-migrate` (обе истории Alembic), `make refresh-schema` (снимок 7 таблиц/31 колонка, 324 документа, граф 7/5, hash `ed2de14c…6b22`); `make dev TOKEN=dev-analyst-token Q="Сколько заказов было в 2025 году?"` → EXIT=0, маршрут `resolve_access -> clarify -> (reason -> act)×8 -> interpret`, исход `done`, в трассе `solve.step`/`solve.tool`/`sql.query`, SQL `SELECT EXTRACT(YEAR FROM order_date) ... LIMIT 1000`, ответ по данным (за 2025 — 0 строк, 400 заказов в 2026), стоимость 0.4326 ₽; секреты/DSN не печатались. Docs синхронизированы: `ARCHITECTURE.md` (факт S11006/компоненты), `state-agent.md` (пометка runtime — целевой граф, V5 заморожен до S11013), `security.md` v2.12 (терминалы solve, бюджет/интерпретация без LLM, PII-граница solve), `observability.md` v1.19; BL-105 (ReAct SSE-панели) в `solution/backlog/`. Коммиты: `cb2df68` (реализация+docs), `b610b6c` (fix-волна ревью).
+  - Самопроверки: `uv run pytest -q src/tests/unit/test_container_wiring.py` → 15 passed; `test_react_solve_fsm.py`+`test_react_tools.py` → 55 passed; `test_interpret.py`+`test_react_solve_e2e.py`+`test_react_solve_fsm.py`+`test_container_wiring.py` → 127 passed; `uv run lint-imports` → 10 kept/0 broken; integration на поднятой инфре → 197 passed / 16 skipped; `make check` (инфра поднята) → EXIT=0, 1774 passed / 16 skipped / 1 warning; scripted gate батча 2: 3 вопроса + терминалы/капы/трасса, старый маршрут недоступен.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - `interpret` — детерминированный из санитизированного `finish.summary`/компакта без LLM-вызова (ruling R3 canon-check D-065; LLM-интерпретация вне `ReactBudget` потребовала бы правки ADR-014/резерва — отдельное решение).
+  - Integration-тесты V5-механик (clarify interrupt/resume, цикл ремонта, V5-колонки `query_trace`) явно вынесены на `tests/integration/_legacy_v5.py` (копия старой сборки в tests, production-код не импортирует) до переноса механик в target (S11008–S11010) — без потери покрытия инвариантов.
+  - До S11009 `clarify` — passthrough (R7): `resume` неизвестного/непрерванного thread даёт валидный `clarification` (`clarify_session_expired`), это осознанная регрессия относительно V5 interrupt до S11009; тест добавлен.
+  - В fix-волне `b610b6c` дополнительно усилены гейт `interpret` (сверка row_count/truncated/incomplete) и санитизация summary (ANSI/Cc/Cf + внутренние маркеры → fallback) по Important/Minor ревью.
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-99NNN-файл в solution/backlog/]
+  - S11007–S11010 (батч 3 по плану): полные `search_knowledge`/`inspect_schema`/`find_join_paths`/EntityResolver, `check_cost` и ремонт SQL (S11008), `ask_clarification`+interrupt/resume (S11009), финальная доводка finish/interpret/терминалов при необходимости LLM-интерпретации (S11010).
+  - S11011–S11013 (батч 4): eval-адаптер/A-B, cleanup и удаление мёртвого V5-кода/`_legacy_v5.py` (S11013).
+  - Беклог: BL-105 (ReAct-панели SSE `run_events`), BL-104 остаётся открытым; в `progress.md` — риски/хвосты.

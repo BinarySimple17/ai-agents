@@ -899,9 +899,9 @@
       "behavior": "Скриптованный LLM проводит 2–3 вопроса от входа до ответа через solve; каждый шаг и инструмент видны в трассе; капы (LLM-вызовы/итерации/время/₽) и терминальные исходы done/degrade/budget_stop работают, budget_stop несёт incomplete=true; ACL-отказ ведёт к degrade без ретрая; старый pipeline недоступен из runtime и не выбирается; make check зелёный.",
       "verification": "./init.sh",
       "dependencies": [],
-      "state": "active",
-      "status": "in-progress",
-      "evidence": "S11005 (active, продолжает): целевой макро-FSM resolve_access → clarify? → solve → interpret + ReAct reason ⇄ act (M1/капы/дедлайн/₽/ACL/finish-гейт) и шесть базовых инструментов за портами (inspect_schema fail-closed, search_knowledge с embed/ACL, find_join_paths, validate_sql/execute_query с код-планом JoinPlan+Skeleton и повторной проверкой перед SQLExecutor, finish-гейт SolveArtifact; BL-103 закрыт); трасса solve.step/solve.tool без SQL/PII; tests: test_react_solve_fsm 17, test_react_tools 38 (+регрессы длинного SQL, spanning-плана 3/4 таблиц, битого снимка, M1-эскалации, roundtrip SolveState в Valkey); make check EXIT=0 (1623 passed, 151 skipped, 1 warning), lint-imports 10/10; реализация fe8756c, ревью 02875d6..fe8756c → fix-волна aba6d5f (Critical/Important/Minor закрыты, повторное ревью fix-волны); продолжение/закрытие — S11006 (проводка CLI/API/e2e, удаление старого pipeline)",
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «./init.sh» exited 0 at 2026-12-18T19:58:14+03:00 (scripts/verify-feature.sh)",
       "layers": [
         {
           "label": "layer-1-static",
