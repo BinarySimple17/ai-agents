@@ -97,7 +97,8 @@ alembic.ini                    # конфиг Alembic (script_location = src/mig
 
 | Сервис | Порт | Зона |
 |---|---|---|
-| PostgreSQL (данные + pgvector) | 5432 | internal (только localhost) |
+| PostgreSQL control (агент, pgvector, trace/auth) | 5432 | internal (только localhost) |
+| PostgreSQL business (демо-данные, `agent_ro`) | 5433 | internal (только localhost) — split, ADR-013 v2 |
 | Neo4j (граф связей) | 7687 (bolt) / 7474 (http) | internal (только localhost) |
 | Valkey | 6379 | internal (только localhost) |
 | LLM-шлюз routerai.ru (облако) | 443 (внешний, HTTPS) | DMZ — единственный наружный вызов |

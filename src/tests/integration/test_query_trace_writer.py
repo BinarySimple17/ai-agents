@@ -23,6 +23,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from psycopg.conninfo import make_conninfo
 from pydantic import SecretStr
 
 from text_to_sql_agent.application.ports.tracer import (
@@ -158,6 +159,7 @@ def _settings(tmp_path: Path, *, trace_dsn: str | None = None) -> Settings:
         model_strong_price_out=0,
         embedding_model="embed-1",
         postgres_dsn=SecretStr(_dsn("POSTGRES_DSN")),
+        business_postgres_dsn=SecretStr(_dsn("BUSINESS_POSTGRES_DSN")),
         agent_ro_dsn=SecretStr(_dsn("AGENT_RO_DSN")),
         agent_trace_dsn=SecretStr(trace_dsn or _dsn("AGENT_TRACE_DSN")),
         valkey_url=os.getenv("VALKEY_URL", "redis://127.0.0.1:6379/0"),
@@ -369,8 +371,10 @@ class TestFailOpen:
     def test_unreachable_trace_db_does_not_break_run(
         self, tmp_path, postgres_available, valkey_available
     ) -> None:
-        # Порт закрыт: соединение отбивается сразу, прогон идёт своим контуром
-        bad_dsn = "postgresql://agent_trace:agent_trace@127.0.0.1:59999/agent"
+        # Неверный пароль на том же control-endpoint: split-валидатор требует
+        # единства control-каналов, поэтому «недоступность» моделируем отказом
+        # аутентификации, не подменой host:port.
+        bad_dsn = make_conninfo(_dsn("AGENT_TRACE_DSN"), password="wrong-password-failopen")
         ck = _container(tmp_path, trace_dsn=bad_dsn)
         try:
             user_id = ck.auth_provider.verify("dev-analyst-token")

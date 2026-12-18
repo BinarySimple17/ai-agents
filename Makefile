@@ -69,15 +69,16 @@ mini-eval:
 hw06-demo:
 	bash scripts/hw06-demo.sh
 
-# --- Инфраструктура (PostgreSQL pgvector+AGE, Valkey) ---
+# --- Инфраструктура (control postgres + business-postgres, Neo4j, Valkey) ---
 
 infra-up:
-	docker compose up -d --build
-	docker compose exec -T postgres pg_isready -U postgres -d agent
+	docker compose up -d --build --wait
+	docker compose exec -T postgres pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-agent}
+	docker compose exec -T business-postgres pg_isready -U $${BUSINESS_POSTGRES_USER:-postgres} -d $${BUSINESS_POSTGRES_DB:-business}
 
-# Оба профиля (D-023/S18 R4): базовая инфра + плоскость телеметрии, если поднята.
-# Профиль gateway (S54) гасится тоже — иначе `make infra-down` оставлял бы дверь
-# висеть. Данные телеметрии и томов не удаляются (`down` без `-v`).
+# Оба профиля (D-023/S18 R4): базовая инфра (включая business-postgres) + плоскость
+# телеметрии, если поднята. Профиль gateway (S54) гасится тоже — иначе `make infra-down`
+# оставлял бы дверь висеть. Данные телеметрии и томов не удаляются (`down` без `-v`).
 infra-down:
 	docker compose --profile gateway --profile observability --profile observability-alerts down
 

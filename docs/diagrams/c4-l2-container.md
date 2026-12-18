@@ -1,6 +1,6 @@
 # C4 Level 2 — Container
 
-- **Статус:** каноническая схема v2.7 (2026-12-04 — S58/feat-033: SSE-поток V5 несёт `status`/`step`/`clarify`/`result`; событие `step` — телеметрия узлов по белому списку). v2.6 (2026-12-04 — S56: as-is приведён к факту — писатель `query_trace`/`agent_audit` построен (S49), кэш вопросов (S16) не построен и не рисуется; целевой N1 — `/metrics` источник `agent-api` (BL-047 закрыт), NetworkPolicy дополнена ingress только от Envoy, «вход и `/metrics` — BL-047» снято как устаревшее. v2.5 (2026-12-03 — S54/feat-031: в блоке V5 дверь `Envoy` — единственный published port `127.0.0.1:${GATEWAY_PORT}`, allow-list маршрутов, `jwt_authn` по cookie `auth_token` на `/api/ask` (и `/api/ask/*`), `/metrics`·`/livez`·`/readyz`·JWKS — 404; серверный прокси `/api/*` во `frontend` снят; `auth`/`agent-api` в `internal`-сети, Prometheus скрейбит `agent-api:8000`. v2.4 (2026-12-03 — S53/feat-030: в блоке V5 сервис `auth` — `/auth/login`, `/auth/jwks.json`, JWT RS256; `agent-api` проверяет подпись `JwtAuthProvider`; пароли — схема `auth` в БД агента. v2.3 (2026-12-02 — S52/feat-029: в блоке V5 появился сервис `frontend` (FastAPI + NiceGUI, один worker) — страницы `/login` и `/`, серверная cookie-сессия, временный прокси `/api/*` до S54; v2.2 — 2026-12-02 — S18/feat-018: Observability Plane built в блоке V5 (Jaeger/Prometheus/Grafana, профиль compose, OTLP/HTTP, конфигурация `infra/observability/`); v2.1 — 2026-12-02 — S50: блок «V5 (построено): синхронный `agent-api`» между as-is MVP и целевым N1 (ADR-012, BL-028); v2.0 — 2026-12-02 — S36: два блока «as-is: MVP на compose» / «целевой контур N1 (не построен)», факт-синхронизация: валидатор в `application/services`, очередь arq — не Streams (BL-053), дедлайн прогона — FSM-гвард `deadline_at`, Streamlit-демо не строится (D-040); v1.9 — 2026-11-21, S09: пул agent_planner +INSERT заявок `agent_edge_proposals`, миграция 0009, D-030; v1.8 — 2026-11-18: развёртывание N1 — `agent-api` FastAPI/uvicorn + `agent-worker` arq, k8s, NetworkPolicy, OTel; v1.7 — Neo4j вместо AGE; v1.6 — решения владельца FIX-005; v1.5 — ревизия 02 + SAP)
+- **Статус:** каноническая схема v2.8 (2026-12-18 — S11001: split-единственная топология — control PostgreSQL 17+pgvector 5432 и business PostgreSQL 17 5433; DSN-карта Settings fail-fast). v2.7 (2026-12-04 — S58/feat-033: SSE-поток V5 несёт `status`/`step`/`clarify`/`result`; событие `step` — телеметрия узлов по белому списку). v2.6 (2026-12-04 — S56: as-is приведён к факту — писатель `query_trace`/`agent_audit` построен (S49), кэш вопросов (S16) не построен и не рисуется; целевой N1 — `/metrics` источник `agent-api` (BL-047 закрыт), NetworkPolicy дополнена ingress только от Envoy, «вход и `/metrics` — BL-047» снято как устаревшее. v2.5 (2026-12-03 — S54/feat-031: в блоке V5 дверь `Envoy` — единственный published port `127.0.0.1:${GATEWAY_PORT}`, allow-list маршрутов, `jwt_authn` по cookie `auth_token` на `/api/ask` (и `/api/ask/*`), `/metrics`·`/livez`·`/readyz`·JWKS — 404; серверный прокси `/api/*` во `frontend` снят; `auth`/`agent-api` в `internal`-сети, Prometheus скрейбит `agent-api:8000`. v2.4 (2026-12-03 — S53/feat-030: в блоке V5 сервис `auth` — `/auth/login`, `/auth/jwks.json`, JWT RS256; `agent-api` проверяет подпись `JwtAuthProvider`; пароли — схема `auth` в БД агента. v2.3 (2026-12-02 — S52/feat-029: в блоке V5 появился сервис `frontend` (FastAPI + NiceGUI, один worker) — страницы `/login` и `/`, серверная cookie-сессия, временный прокси `/api/*` до S54; v2.2 — 2026-12-02 — S18/feat-018: Observability Plane built в блоке V5 (Jaeger/Prometheus/Grafana, профиль compose, OTLP/HTTP, конфигурация `infra/observability/`); v2.1 — 2026-12-02 — S50: блок «V5 (построено): синхронный `agent-api`» между as-is MVP и целевым N1 (ADR-012, BL-028); v2.0 — 2026-12-02 — S36: два блока «as-is: MVP на compose» / «целевой контур N1 (не построен)», факт-синхронизация: валидатор в `application/services`, очередь arq — не Streams (BL-053), дедлайн прогона — FSM-гвард `deadline_at`, Streamlit-демо не строится (D-040); v1.9 — 2026-11-21, S09: пул agent_planner +INSERT заявок `agent_edge_proposals`, миграция 0009, D-030; v1.8 — 2026-11-18: развёртывание N1 — `agent-api` FastAPI/uvicorn + `agent-worker` arq, k8s, NetworkPolicy, OTel; v1.7 — Neo4j вместо AGE; v1.6 — решения владельца FIX-005; v1.5 — ревизия 02 + SAP)
 - **Требования prd.md:** FR-1…FR-14 (контур целиком), NFR-1 (p95/TTFT), NFR-7 (смена провайдера конфигом)
 - **Связанные:** ADR-002 (state machine), ADR-003 (хранилища: PG + Neo4j), ADR-005 (RBAC, AuthProvider, рубеж БД), ADR-006 (реестр-SoT, синк снапшота графа), ADR-007 (роутер моделей), ADR-008 (принудительные форматы), ADR-009 (кэш), ADR-010 (Observability Plane), ADR-013 (разделение control/data plane — после ДЗ-06); code-architecture-draft.md (слои и порты); observability.md (сигналы); security.md §5 (сеть)
 
@@ -18,7 +18,8 @@ graph TB
     end
 
     subgraph DATA ["Data Plane (docker compose, localhost)"]
-        PG[("PostgreSQL 17 + pgvector<br/>7 бизнес-таблиц · agent_permissions · agent_user_roles ·<br/>agent_relationships (реестр-SoT) · agent_edge_proposals · agent_data_sources ·<br/>settings_version · query_trace · agent_audit<br/>роли: agent_planner · agent_ro (read-only, RLS) · agent_trace · registry_writer<br/>миграции — Alembic (D-009)")]
+        PG[("PostgreSQL 17 + pgvector — control plane (5432)<br/>agent_permissions · agent_user_roles ·<br/>agent_relationships (реестр-SoT) · agent_edge_proposals · agent_data_sources ·<br/>settings_version · query_trace · agent_audit · pgvector<br/>роли: agent_planner · agent_trace · registry_writer<br/>миграции — Alembic (D-009, история control — S11002)")]
+        PGB[("PostgreSQL 17 — business plane (5433, split S11001)<br/>7 бизнес-таблиц · роль agent_ro (read-only, RLS)<br/>миграции — Alembic (история business — S11002)")]
         NEO[("Neo4j — граф связей (ADR-003)<br/>производный снапшот active-рёбер;<br/>ensure_synced по ревизии реестра (S35); graph_version — пин на прогон")]
         VK[("Valkey — чекпоинтер сессий clarify<br/>TTL 10 мин (кэш вопросов и очередь — целевое,<br/>не построены)")]
     end
@@ -29,7 +30,7 @@ graph TB
     U -->|"вопрос + токен"| CLI
     CLI --> FSM
     FSM -->|"права, retrieval, EXPLAIN, INSERT заявок (agent_planner)"| PG
-    FSM -->|"исполнение SQL (agent_ro, read-only, RLS + SET LOCAL)"| PG
+    FSM -->|"исполнение SQL (agent_ro, read-only, RLS + SET LOCAL)"| PGB
     FSM -->|"find_join_paths / sync"| NEO
     FSM -->|"чекпоинтер clarify (S08); кэш вопросов S16 — не построен"| VK
     FSM -->|"LLM-вызовы по ролям узлов"| LLM
@@ -54,7 +55,8 @@ graph TB
     end
 
     subgraph DATA ["Data Plane (docker compose, localhost)"]
-        PG[("PostgreSQL 17 + pgvector<br/>то же, что в as-is")]
+        PG[("PostgreSQL 17 + pgvector — control plane (5432)<br/>то же, что в as-is")]
+        PGB[("PostgreSQL 17 — business plane (5433)<br/>7 бизнес-таблиц · agent_ro")]
         NEO[("Neo4j — граф связей")]
         VK[("Valkey — чекпоинтер clarify (TTL 600 s)")]
         TRACE[("query_trace / agent_audit<br/>(писатель S49)")]
@@ -75,9 +77,10 @@ graph TB
     AUTH -->|"пароли (схема auth)"| PG
     CLI --> FSM
     API --> FSM
-    API -->|"readyz: ping"| PG
+    API -->|"readyz: ping"| PGB
     API -->|"readyz: ping"| VK
-    FSM --> PG
+    FSM -->|"права/знания/трейс (control)"| PG
+    FSM -->|"исполнение SQL (agent_ro)"| PGB
     FSM --> NEO
     FSM --> VK
     FSM --> LLM
@@ -168,11 +171,11 @@ graph TB
 - **Очередь в целевом контуре — arq поверх Valkey:** arq хранит задачи в zset и
   строковых ключах, **Streams не используются** (BL-053, решение 2026-11-26).
   Ретраи джобов на уровне очереди не проектировались: ретраи — политика M1 в FSM.
-- **PostgreSQL — единственное хранилище истины** (данные + pgvector + настройки +
-  трейс + аудит). Раздельные psycopg-пулы по ролям: планировщик (`agent_planner` —
-  retrieval, настройки, `EXPLAIN`, INSERT заявок S09), исполнитель (`agent_ro` —
-  read-only, RLS + `SET LOCAL app.user_id`, без служебных схем), трейс (`agent_trace`,
-  INSERT-only), владелец реестра (`registry_writer`). Pooler — только transaction
+- **PostgreSQL — две плоскости (split с S11001, ADR-013 v2):** control (pgvector + настройки +
+  трейс + аудит, порт 5432) и business (7 демо-таблиц, порт 5433). Раздельные psycopg-пулы по ролям:
+  планировщик (`agent_planner` — retrieval, настройки, `EXPLAIN`, INSERT заявок S09), исполнитель
+  (`agent_ro` — read-only на business, RLS + `SET LOCAL app.user_id`, без служебных схем), трейс
+  (`agent_trace`, INSERT-only), владелец реестра (`registry_writer`). Pooler — только transaction
   pooling с `SET LOCAL` (security §2.1).
 - **Neo4j и Valkey — производные:** потеря Valkey — деградация скорости; потеря Neo4j —
   деградация планирования («путь не найден»), данные и семантика — в PG (снапшот

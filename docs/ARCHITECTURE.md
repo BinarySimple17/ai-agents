@@ -17,7 +17,8 @@ V5 `agent-api` (`src/apps/agent_api.py`: `POST /ask` SSE, `POST /ask/{thread_id}
 веб-вход (S52–S54) — `frontend` (NiceGUI) и `auth` (JWT) за дверью `Envoy`: наружу
 публикуется только `127.0.0.1:${GATEWAY_PORT}`, `/api/ask` (и `/api/ask/*`) защищён cookie-JWT, сервисы не
 имеют published-портов (ADR-012 v1.3);
-инфраструктура — compose из трёх сервисов данных (PostgreSQL 17 + pgvector, Neo4j, Valkey);
+инфраструктура — compose из четырёх сервисов данных: control PostgreSQL 17 + pgvector (5432),
+business PostgreSQL 17 (5433, split — единственная топология с S11001, ADR-013 v2), Neo4j, Valkey;
 наблюдаемость — JSONL-трейсер и консольные события + писатель `query_trace`/`agent_audit`
 под INSERT-only ролью `agent_trace` (feat-026/S49: одна строка на прогон, `node_timings`, fail-open;
 аналитический слой — views `v_metrics_*` для роли `agent_analytics`); live-стек OTel — S18
@@ -59,7 +60,7 @@ ADR-014**: FSM + ReAct, где ReAct solve-ядро ведёт содержат�
 | `src/migrations/` | инициализация и эволюция схемы БД — только миграции Alembic (`make infra-migrate`) | alembic + sqlalchemy |
 | `src/tests/` | unit / integration / e2e (БД-тесты скипаются без инфры) | pytest |
 
-Инфраструктура (построено): PostgreSQL 17 + pgvector (официальный образ), Neo4j (граф связей, ADR-003 v2.0) и Valkey — docker compose (три сервиса базовой инфры). **Дверь прод-контура (S54/feat-031):** профиль `gateway` — Envoy (`infra/gateway/envoy.yaml`) + контейнеры `frontend`/`auth`/`agent-api`; публикуется только `127.0.0.1:${GATEWAY_PORT}`, сервисы — в `internal`-сети без портов; `make infra-gateway-up` / `infra-gateway-down`. **Live-наблюдаемость построена (S18/feat-018, ADR-010 v1.5):** профиль compose `observability` — Jaeger (OTLP/HTTP 4318, Badger), Prometheus (скрейп `/metrics` `agent-api:8000` по сети `telemetry`), Grafana (provisioning datasource'ов и дашборда); Alertmanager — опциональный профиль `observability-alerts` (поднимается `make infra-obs-alerts-up`; live-гейт доставки — `OBSERVABILITY_ALERTS=1`); конфигурация — `infra/observability/`; цели `make infra-obs-up` / `infra-obs-down`. Целевое: k8s-развёртывание N1 — ADR-012 (BL-028 закрыт, реализации нет).
+Инфраструктура (построено): control PostgreSQL 17 + pgvector (`postgres`, 5432) и business PostgreSQL 17 (`business-postgres`, 5433) — split с S11001 (ADR-013 v2), Neo4j (граф связей, ADR-003 v2.0) и Valkey — docker compose (четыре сервиса базовой инфры). **Дверь прод-контура (S54/feat-031):** профиль `gateway` — Envoy (`infra/gateway/envoy.yaml`) + контейнеры `frontend`/`auth`/`agent-api`; публикуется только `127.0.0.1:${GATEWAY_PORT}`, сервисы — в `internal`-сети без портов; `make infra-gateway-up` / `infra-gateway-down`. **Live-наблюдаемость построена (S18/feat-018, ADR-010 v1.5):** профиль compose `observability` — Jaeger (OTLP/HTTP 4318, Badger), Prometheus (скрейп `/metrics` `agent-api:8000` по сети `telemetry`), Grafana (provisioning datasource'ов и дашборда); Alertmanager — опциональный профиль `observability-alerts` (поднимается `make infra-obs-alerts-up`; live-гейт доставки — `OBSERVABILITY_ALERTS=1`); конфигурация — `infra/observability/`; цели `make infra-obs-up` / `infra-obs-down`. Целевое: k8s-развёртывание N1 — ADR-012 (BL-028 закрыт, реализации нет).
 
 ## Boundaries & Layer Model
 

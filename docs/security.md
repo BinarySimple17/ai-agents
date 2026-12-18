@@ -165,6 +165,13 @@ GRANT INSERT ON query_trace TO agent_trace;
   входят; `GRANT SELECT` — только `agent_analytics`, грант на базовую таблицу не
   выдаётся. Пароль роли — `AGENT_ANALYTICS_PASSWORD`; DSN — свойство `Settings.agent_analytics_dsn`
   (строкой соединения от `POSTGRES_DSN`; нового env-ключа нет; чтение — только отчёт, не runtime).
+- **Факт S11001/split (ADR-013 v2):** две PostgreSQL-плоскости на разных `host:port`:
+  control (`POSTGRES_DSN`, `AGENT_TRACE_DSN`, производные `agent_planner_dsn`/
+  `auth_owner_dsn`/`agent_analytics_dsn`) и business (`BUSINESS_POSTGRES_DSN` —
+  владелец/миграции, `AGENT_RO_DSN` — read-only исполнитель). `Settings` fail-fast
+  отвергает рассинхрон endpoint'а внутри плоскости и совпадение `host:port` плоскостей;
+  секреты DSN — `SecretStr`, ошибки валидации не печатают значения. Роли/гранты
+  business (`agent_ro`, RLS) — миграция S11002.
 
 ## 3. Guardrails: пороги, реакции, аудит
 
@@ -220,6 +227,7 @@ GRANT INSERT ON query_trace TO agent_trace;
 |---|---|---|---|
 | API-ключ LLM-шлюза (routerai.ru; локальный LM Studio ключ не проверяет — непустой плейсхолдер) | `.env` (в gitignore) | Vault / секрет-хранилище | 90 дней / по инциденту |
 | POSTGRES_PASSWORD | `.env` (генерация при первом старте) | Vault | 180 дней |
+| BUSINESS_POSTGRES_PASSWORD (владелец business-БД, S11001 split) | `.env` (`BUSINESS_POSTGRES_DSN`) | Vault | 180 дней |
 | Valkey (ACL, если включён) | `.env` | Vault | 180 дней |
 | Neo4j (community, локальный контур — ADR-003 v2.0) | `.env` (`NEO4J_PASSWORD`) | Vault | 180 дней |
 | Токены DevTokenAuth | тестовые значения, только дев | — (dev-контур CLI/ДЗ) | по контуру |

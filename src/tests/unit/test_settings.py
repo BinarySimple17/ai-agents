@@ -33,6 +33,7 @@ ENV_NAMES = (
     "POSTGRES_DSN",
     "AGENT_RO_DSN",
     "AGENT_TRACE_DSN",
+    "BUSINESS_POSTGRES_DSN",
     "VALKEY_URL",
     "NEO4J_URI",
     "NEO4J_USER",
@@ -77,8 +78,9 @@ REQUIRED_ENV = {
     "MODEL_STRONG_PRICE_OUT": "939",
     "EMBEDDING_MODEL": "embed-1",
     "POSTGRES_DSN": "postgresql://postgres:postgres@127.0.0.1:5432/agent",
-    "AGENT_RO_DSN": "postgresql://agent_ro:agent_ro@127.0.0.1:5432/agent",
+    "AGENT_RO_DSN": "postgresql://agent_ro:agent_ro@127.0.0.1:5433/business",
     "AGENT_TRACE_DSN": "postgresql://agent_trace:agent_trace@127.0.0.1:5432/agent",
+    "BUSINESS_POSTGRES_DSN": "postgresql://postgres:postgres@127.0.0.1:5433/business",
     "VALKEY_URL": "redis://127.0.0.1:6379/0",
     "NEO4J_URI": "bolt://127.0.0.1:7687",
     "NEO4J_USER": "neo4j",
@@ -135,6 +137,7 @@ def test_secret_never_leaks_into_repr(clean_env):
     # DSN содержат пароль — тоже SecretStr (ревью S03 Important-3)
     assert "postgres:postgres@" not in repr(settings)
     assert "agent_ro:agent_ro@" not in repr(settings)
+    assert "5433/business" not in repr(settings)
 
 
 def test_dev_tokens_never_leak_into_repr(clean_env):
@@ -182,6 +185,7 @@ def test_agent_planner_dsn_swaps_credentials(clean_env):
     _set_required(
         clean_env,
         POSTGRES_DSN="postgresql://postgres:service-pw@dbhost:5433/agentdb",
+        AGENT_TRACE_DSN="postgresql://agent_trace:agent_trace@dbhost:5433/agentdb",
         AGENT_PLANNER_PASSWORD="pl@nner:pw",
     )
     dsn = load_settings().agent_planner_dsn

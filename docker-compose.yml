@@ -31,9 +31,13 @@ x-app-env: &app-env
   # host.docker.internal — LM Studio хоста (D-020). Пусто → локальный эмбеддер хоста.
   # Модель задаётся EMBEDDING_MODEL из .env (любая с dim=1024).
   EMBEDDING_BASE_URL: ${GATEWAY_EMBEDDING_BASE_URL:-http://host.docker.internal:1234/v1}
+  # Split-топология (ADR-013 v2 — единственная): control plane — postgres на 5432,
+  # business plane — business-postgres на 5433 (loopback). DSN-карта согласована с
+  # Settings: control-каналы на postgres, AGENT_RO_DSN/BUSINESS_POSTGRES_DSN на business.
   POSTGRES_DSN: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
-  AGENT_RO_DSN: postgresql://agent_ro:${AGENT_RO_PASSWORD:?AGENT_RO_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
   AGENT_TRACE_DSN: postgresql://agent_trace:${AGENT_TRACE_PASSWORD:?AGENT_TRACE_PASSWORD не задан}@postgres:5432/${POSTGRES_DB:-agent}
+  BUSINESS_POSTGRES_DSN: postgresql://${BUSINESS_POSTGRES_USER:-postgres}:${BUSINESS_POSTGRES_PASSWORD:?BUSINESS_POSTGRES_PASSWORD не задан}@business-postgres:5432/${BUSINESS_POSTGRES_DB:-business}
+  AGENT_RO_DSN: postgresql://agent_ro:${AGENT_RO_PASSWORD:?AGENT_RO_PASSWORD не задан}@business-postgres:5432/${BUSINESS_POSTGRES_DB:-business}
   VALKEY_URL: redis://valkey:6379/0
   NEO4J_URI: bolt://neo4j:7687
   NEO4J_USER: ${NEO4J_USER:-neo4j}
@@ -91,6 +95,26 @@ services:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-agent}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Business plane (ADR-013 v2, S11001): vanilla PostgreSQL 17, отдельный кластер и
+  # volume; loopback 5433 по умолчанию (5432 занят control). Без профилей — split
+  # единственная топология. Роль agent_ro/схему создаёт миграция business (S11002).
+  business-postgres:
+    image: postgres:17
+    container_name: hw-text2sql-business-postgres
+    environment:
+      POSTGRES_DB: ${BUSINESS_POSTGRES_DB:-business}
+      POSTGRES_USER: ${BUSINESS_POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${BUSINESS_POSTGRES_PASSWORD:-postgres}
+    ports:
+      - "127.0.0.1:${BUSINESS_POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - business_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${BUSINESS_POSTGRES_USER:-postgres} -d ${BUSINESS_POSTGRES_DB:-business}"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -371,6 +395,7 @@ services:
 
 volumes:
   pgdata:
+  business_pgdata:
   neo4jdata:
   jaegerdata:
   prometheusdata:

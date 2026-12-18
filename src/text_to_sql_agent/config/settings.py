@@ -14,7 +14,14 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote, urlsplit, urlunsplit
 
-from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator
+from pydantic import (
+    Field,
+    SecretStr,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Дефолт пустого LLM_BASE_URL (решение владельца D-020): локальный OpenAI-совместимый
@@ -23,6 +30,34 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # 2026-11-18). Хост — 127.0.0.1, НЕ localhost: тот же Windows-овощ, что в DSN-правиле
 # S02 — IPv6 ::1 резолвится первым и молча дропается (+60s на коннект).
 LOCAL_LLM_BASE_URL = "http://127.0.0.1:1234/v1"
+
+_DSN_SCHEMES = frozenset({"postgresql", "postgres"})
+_DEFAULT_POSTGRES_PORT = 5432
+
+
+def _dsn_endpoint(dsn: SecretStr, field_name: str) -> tuple[str, int, str]:
+    """``(host, port, db)`` из DSN для split-валидации; ошибки не раскрывают секрет.
+
+    Сообщения содержат только имя поля: DSN несёт пароль, и текст ``ValueError``
+    не должен попадать в трейс/лог с сырым значением.
+    """
+    raw = dsn.get_secret_value()
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except ValueError:
+        raise ValueError(
+            f"{field_name}: некорректный DSN — не удалось разобрать host/port"
+        ) from None
+    if parts.scheme not in _DSN_SCHEMES:
+        raise ValueError(f"{field_name}: схема DSN должна быть postgresql:// или postgres://")
+    host = (parts.hostname or "").strip().lower()
+    if not host:
+        raise ValueError(f"{field_name}: в DSN не указан host")
+    database = parts.path.lstrip("/").strip()
+    if not database:
+        raise ValueError(f"{field_name}: в DSN не указана база данных")
+    return host, port or _DEFAULT_POSTGRES_PORT, database
 
 
 def _parse_secret_pairs(raw: SecretStr, env_name: str) -> dict[str, str]:
@@ -296,11 +331,53 @@ class Settings(BaseSettings):
             )
         return normalized
 
-    # --- PostgreSQL (DSN'ы двух каналов — security.md §2.2; пароль внутри — SecretStr) ---
+    # --- PostgreSQL: две плоскости (ADR-013 v2 — split единственная топология) ---
+    # control plane: права, знания, trace/audit, auth (POSTGRES_DSN, AGENT_TRACE_DSN
+    # и производные свойства agent_planner_dsn/agent_analytics_dsn/auth_owner_dsn).
     postgres_dsn: SecretStr
-    agent_ro_dsn: SecretStr
     agent_trace_dsn: SecretStr
+    # business plane: демо-данные; владелец/миграции (BUSINESS_POSTGRES_DSN) и
+    # read-only исполнитель (AGENT_RO_DSN) — на одном business-endpoint'е.
+    business_postgres_dsn: SecretStr
+    agent_ro_dsn: SecretStr
     valkey_url: str
+
+    @model_validator(mode="after")
+    def _validate_split_dsn_map(self) -> "Settings":
+        """Fail-fast карта DSN: две плоскости на разных host:port.
+
+        Внутри плоскости все каналы должны указывать на один endpoint (host, port, db);
+        control и business должны отличаться host:port (разные БД в одном кластере —
+        роли/владелец/домен сбоя общие, это де-факто single — ADR-013).
+        """
+        control = {
+            "postgres_dsn": _dsn_endpoint(self.postgres_dsn, "postgres_dsn"),
+            "agent_trace_dsn": _dsn_endpoint(self.agent_trace_dsn, "agent_trace_dsn"),
+        }
+        business = {
+            "agent_ro_dsn": _dsn_endpoint(self.agent_ro_dsn, "agent_ro_dsn"),
+            "business_postgres_dsn": _dsn_endpoint(
+                self.business_postgres_dsn, "business_postgres_dsn"
+            ),
+        }
+        if len(set(control.values())) != 1:
+            raise ValueError(
+                "split-карта DSN: control-каналы (postgres_dsn, agent_trace_dsn) "
+                "должны указывать на один endpoint (host, port, db)"
+            )
+        if len(set(business.values())) != 1:
+            raise ValueError(
+                "split-карта DSN: business-каналы (agent_ro_dsn, business_postgres_dsn) "
+                "должны указывать на один endpoint (host, port, db)"
+            )
+        control_netlocs = {(host, port) for host, port, _ in control.values()}
+        business_netlocs = {(host, port) for host, port, _ in business.values()}
+        if control_netlocs & business_netlocs:
+            raise ValueError(
+                "split-карта DSN: control и business должны быть на разных host:port "
+                "(разные БД в одном кластере — де-факто single)"
+            )
+        return self
 
     # --- Neo4j (граф связей, ADR-003) ---
     neo4j_uri: str

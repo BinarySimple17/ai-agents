@@ -15,7 +15,7 @@
 |---|---|---|
 | [ADR-001](ADR-001-build-vs-buy.md) | Своё на LangGraph vs готовое Text-to-SQL (Vanna/LangChain/LlamaIndex) | Принято v1.0 |
 | [ADR-002](ADR-002-fsm-on-code.md) | Оркестрация: workflow-скелет (FSM на коде) с агентным ядром; два уровня предохранителей (per-node M1 + recursion_limit); единый рубеж — ребро FSM (тул-контур удалён — BL-048/D-041); перепланирование `diagnose_error → plan_joins` (S34) | Принято v1.8 |
-| [ADR-003](ADR-003-single-postgres.md) | Хранилища: PostgreSQL (pgvector) + Neo4j (граф); PG — истина, граф — производный снапшот реестра, хранилище заменяемо за find_join_paths() (разделение БД: топология принята — [ADR-013](ADR-013-db-separation.md), реализация после ДЗ-06) | Принято v2.1 |
+| [ADR-003](ADR-003-single-postgres.md) | Хранилища: PostgreSQL (pgvector) + Neo4j (граф); PG — истина, граф — производный снапшот реестра, хранилище заменяемо за find_join_paths() (реализуется с S11001 по [ADR-013](ADR-013-db-separation.md) v2 — split control/business) | Принято v2.1 |
 | [ADR-004](ADR-004-query-decomposition.md) | Декомпозиция тяжёлых запросов (T1 — основной путь; T2 → async/matview/approximate; key-set без LIMIT, кап 50 000; на стенде — заглушка, feat-017) | Принято v1.4 |
 | [ADR-005](ADR-005-rbac-as-data.md) | Права как данные (настройки в БД), рубежи 1–5 (AST+скелет, deny-list схем, ACL колонок соединения, БД: RLS), AuthProvider; cookie `auth_token` — приоритетный источник identity (S54) | Принято v1.9 |
 | [ADR-006](ADR-006-relationship-semantics.md) | Реестр связей — единственный SoT: контракт ребра R1, жизненный цикл draft → CI → active, graph_version, заявки; инвариант — явные JOIN рёбра плана, вложенные тела — ACL + «таблицы ⊆ план» (BL-051(a)); join_operator='=' — контракт v1 (BL-050(c)) | Принято v1.11 |
@@ -25,7 +25,7 @@
 | [ADR-010](ADR-010-observability-stack.md) | Live-наблюдаемость: OTel SDK → Jaeger + Prometheus (/metrics — `agent-api:8000` по сети `telemetry`) → Grafana (+Alertmanager); OTLP/HTTP, sink событий, compose-профили | Принято v1.5 |
 | [ADR-011](ADR-011-external-sap-datasource.md) | Внешний источник SAP: OAuth за AuthProvider; QuerySpec → ABAP-ручка строит Open SQL | Принято v1.2 |
 | [ADR-012](ADR-012-topology-entry-sync-api.md) | Топология входа: V5 — синхронный `agent-api` (SSE) + frontend (NiceGUI) + auth + Envoy как единственная дверь (S54; прокси `/api/*` снят) как этап; очередь с воркерами — целевая по триггерам роста; local-first | Принято v1.3 |
-| [ADR-013](ADR-013-db-separation.md) | Разделение control plane / data plane: топология двух БД принята; v2 2026-12-18 — целевое ответвление стартует сразу в split-топологии (перенос платформы MVP до кода ReAct); до реализации ADR-003 §2/§4 в силе | Принято v2 2026-12-18 |
+| [ADR-013](ADR-013-db-separation.md) | Разделение control plane / data plane: топология двух БД принята; v2 2026-12-18 — целевое ответвление стартует сразу в split-топологии (перенос платформы MVP до кода ReAct); с S11001 split-инфраструктура и DSN-карта в коде | Принято v2 2026-12-18 |
 | [ADR-014](ADR-014-fsm-react-solve-loop.md) | FSM + ReAct: ReAct solve-ядро внутри управляющего FSM и Tool Gateway; ReAct — основной путь, безопасность/лимиты/терминальность — на коде; целевая реализация от V5 | Принято 2026-12-18 |
 
 Полный порядок чтения и матрица «вопрос → документ» — [arch-package.md](../arch-package.md).
