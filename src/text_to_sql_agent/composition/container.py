@@ -1,8 +1,16 @@
 """Composition root — единственное место сборки зависимостей (AGENTS.md Boundaries).
 
-Подмена на фейк в тестах — через этот же корень: тесты строят свои `Settings`
-и передают их в `build_container`, либо собирают компоненты напрямую
-(юнит-тесты адаптера инжектируют мок-клиент в `OpenAIProvider`).
+S11006: исполняемый маршрут один — целевой FSM+ReAct (`build_target_fsm`) в
+обёртках `SchemaFreshnessRunner → GraphSyncRunner → TraceFinalizerRunner`.
+Старый V5 pipeline (`build_fsm_app`) в runtime не собирается и недоступен ни
+по какому флагу/настройке (`AGENT_MODE` не вводится, D-065 R1/R10). Мёртвый
+V5-код остаётся в репозитории до S11013; сервисы с живыми не-runtime
+потребителями (`plan_joins_service` — демо, `resolve_access_service` — eval)
+собираются, остальные старые узлы/сервисы — нет.
+
+Подмена на фейк в тестах — через этот же корень: тесты передают свои
+настройки/фейки (`llm`, `executor`, `permission_store`, `schema_snapshot_store`,
+`graph_store`, `vector_store`, `budget_guard`, `checkpointer`) в `build_container`.
 """
 
 from collections.abc import Sequence
@@ -16,32 +24,17 @@ from text_to_sql_agent.application.ports.catalog_revision import CatalogRevision
 from text_to_sql_agent.application.ports.eval_metrics import EvalMetricsReader
 from text_to_sql_agent.application.ports.llm_provider import LLMProvider
 from text_to_sql_agent.application.ports.permission_store import PermissionStore
-from text_to_sql_agent.application.ports.reranker import Reranker
+from text_to_sql_agent.application.ports.schema_graph_store import SchemaGraphStore
 from text_to_sql_agent.application.ports.schema_snapshot import SchemaSnapshotStore
 from text_to_sql_agent.application.ports.sql_executor import SQLExecutor
 from text_to_sql_agent.application.ports.tracer import Tracer
-from text_to_sql_agent.application.services.build_skeleton_node import make_build_skeleton_node
-from text_to_sql_agent.application.services.clarify_node import make_clarify_node
-from text_to_sql_agent.application.services.clarify_service import ClarifyService
-from text_to_sql_agent.application.services.compact_result_node import make_compact_result_node
-from text_to_sql_agent.application.services.degrade_node import make_degrade_node
-from text_to_sql_agent.application.services.degrade_service import DegradeService
-from text_to_sql_agent.application.services.diagnose_error_node import make_diagnose_error_node
-from text_to_sql_agent.application.services.diagnose_error_service import DiagnoseService
+from text_to_sql_agent.application.ports.vector_store import VectorStore
 from text_to_sql_agent.application.services.entity_resolver import EntityResolver
-from text_to_sql_agent.application.services.execute_sql_node import make_execute_sql_node
-from text_to_sql_agent.application.services.generate_sql_node import make_generate_sql_node
-from text_to_sql_agent.application.services.generate_sql_service import GenerateSqlService
-from text_to_sql_agent.application.services.interpret_result_node import make_interpret_result_node
-from text_to_sql_agent.application.services.interpret_result_service import InterpretService
-from text_to_sql_agent.application.services.plan_joins_node import make_plan_joins_node
 from text_to_sql_agent.application.services.plan_joins_service import PlanJoinsService
-from text_to_sql_agent.application.services.resolve_access_node import make_resolve_access_node
 from text_to_sql_agent.application.services.resolve_access_service import ResolveAccessService
-from text_to_sql_agent.application.services.validate_sql_node import make_validate_sql_node
-from text_to_sql_agent.application.services.validate_sql_service import ValidateSqlService
 from text_to_sql_agent.application.use_cases.answer_question import AnswerQuestion
 from text_to_sql_agent.composition.graph_sync_runner import GraphSyncRunner
+from text_to_sql_agent.composition.react_runtime import TargetFsmRuntime, build_target_fsm
 from text_to_sql_agent.composition.schema_freshness_runner import SchemaFreshnessRunner
 from text_to_sql_agent.composition.trace_finalizer_runner import (
     RunFinalizer,
@@ -69,39 +62,29 @@ from text_to_sql_agent.infrastructure.persistence.pg_schema_snapshot_store impor
     PgSchemaSnapshotStore,
 )
 from text_to_sql_agent.infrastructure.persistence.postgres_executor import PostgresExecutor
-from text_to_sql_agent.infrastructure.rerank.noop import NoopReranker
 from text_to_sql_agent.infrastructure.token_budget import TokenBudgetGuard
-from text_to_sql_agent.orchestration.interrupt_gate import LangGraphInterruptGate
-from text_to_sql_agent.orchestration.routing import FSMGuardCaps
-from text_to_sql_agent.orchestration.runner import LangGraphRunner, build_fsm_runner
+from text_to_sql_agent.orchestration.runner import LangGraphRunner
 
 
 @dataclass(slots=True)
 class Container:
-    """Собранные зависимости приложения (наполняется по мере сессий)."""
+    """Собранные зависимости приложения (целевой runtime S11006)."""
 
     settings: Settings
     llm: LLMProvider
     tracer: Tracer
     budget_guard: BudgetGuard
     executor: SQLExecutor
-    vector_store: PgVectorStore
-    # Реранкер (D-026 доп. 6): заглушка сохраняет порядок; реальный адаптер — отдельное
-    # решение владельца (внешний вызов только через LLM-шлюз, бюджет ADR-007)
-    reranker: Reranker
-    graph_store: Neo4jGraphStore
-    edge_proposal_store: PgEdgeProposalStore
+    vector_store: VectorStore
+    # Живой не-runtime потребитель — демо plan_joins (ADR-014:140, D-065 R10)
     plan_joins_service: PlanJoinsService
-    generate_sql_service: GenerateSqlService
-    validate_sql_service: ValidateSqlService
-    clarify_service: ClarifyService
-    diagnose_service: DiagnoseService
-    interpret_service: InterpretService
-    degrade_service: DegradeService
+    graph_store: SchemaGraphStore
+    edge_proposal_store: PgEdgeProposalStore
     auth_provider: AuthProvider
     # Права как публичный доступ CLI (S31 Task 3): снапшот прав прогона для
     # схемы промпта — ТЕ ЖЕ экземпляр и канал, что у тула и resolve_access
     permission_store: PermissionStore
+    # Живой не-runtime потребитель — eval_run (список таблиц пользователя)
     resolve_access_service: ResolveAccessService
     # Снимок схемы в control (S11003): чтение/запись + живая ревизия business
     # под AGENT_RO_DSN; обёртка freshness — перед FSM-прогоном
@@ -113,6 +96,8 @@ class Container:
     # Сессии interrupt (S08, ruling R2): ValkeyCheckpointer в проде;
     # MemorySaver/фейк в тестах — контракт сейвера задан LangGraph (Any)
     checkpointer: Any
+    # Целевой ReAct-контур (S11006): каталог, шлюз и скомпилированный граф
+    target_fsm: TargetFsmRuntime
     fsm_runner: LangGraphRunner
     answer_question: AnswerQuestion
     # Читатель метрик eval-отчёта (S55/feat-032): None — DSN agent_analytics не
@@ -165,22 +150,18 @@ def build_container(
     console_trace: bool = False,
     knowledge_writer: bool = False,
     rrf_alpha_dense: float | None = None,
-    reranker: Reranker | None = None,
     permission_store: PermissionStore | None = None,
     schema_snapshot_store: SchemaSnapshotStore | None = None,
     catalog_revision: CatalogRevision | None = None,
     checkpointer: object | None = None,
-    clarify_service: ClarifyService | None = None,
-    diagnose_service: DiagnoseService | None = None,
-    interpret_service: InterpretService | None = None,
-    degrade_service: DegradeService | None = None,
-    plan_joins_service: PlanJoinsService | None = None,
-    generate_sql_service: GenerateSqlService | None = None,
-    validate_sql_service: ValidateSqlService | None = None,
     executor: SQLExecutor | None = None,
     tracer_sink: Tracer | None = None,
     tracer_sinks: Sequence[Tracer] = (),
     run_finalizers: Sequence[RunFinalizer] = (),
+    llm: LLMProvider | None = None,
+    vector_store: VectorStore | None = None,
+    graph_store: SchemaGraphStore | None = None,
+    budget_guard: BudgetGuard | None = None,
 ) -> Container:
     """Дефолтная сборка; `settings=None` → fail-fast чтение окружения.
 
@@ -189,13 +170,11 @@ def build_container(
     только офлайн-индексатор (make index-knowledge): runtime-контур не держит
     сервисный DSN записи в память знаний (ruling W1, ревью S06 Important-2).
     `checkpointer` — сессии interrupt-механики (S08/feat-008, ruling R2 ARCH-GATE):
-    None → ValkeyCheckpointer (TTL из Settings); инъекция фейка — юнит-тесты без
-    инфры (S00 правило 7, прецедент permission_store). `clarify_service` /
-    `plan_joins_service` / `generate_sql_service` / `validate_sql_service` —
-    инъекции скриптовых сервисов юнит-тестов wiring и integration-прогонов без
-    LLM (S00 правило 7 — LLM в тестах только моки; реальный контур собирает
-    сервисы со швом бюджета Q7). `executor` — инъекция SQLExecutor (S14: узел
-    execute_sql в FSM — юнит-тесты без БД; None → PostgresExecutor agent_ro).
+    None → ValkeyCheckpointer (TTL из Settings); тот же экземпляр получает
+    целевой граф (R2 S11006) — `session_owner`/`resume` работают поверх него.
+    Инъекции `llm`/`executor`/`permission_store`/`schema_snapshot_store`/
+    `graph_store`/`vector_store`/`budget_guard` — юнит-тесты и scripted e2e без
+    инфры/LLM (S00 правило 7) — попадают в целевой runtime.
 
     `tracer_sinks` — дополнительные приёмники событий (S18: OTel-спаны и
     JSON-логи) в порядке цепочки; `run_finalizers` — приёмники снимка
@@ -232,13 +211,15 @@ def build_container(
     # цепочки; очередь привязывается на время прогона (SseSinkTracer.bind).
     if tracer_sink is not None:
         tracer = TeeTracer(tracer, tracer_sink)
-    llm = OpenAIProvider(settings, tracer=tracer)
+    llm = llm or OpenAIProvider(settings, tracer=tracer)
     # BudgetGuard (S15/feat-015, ruling R4 ARCH-GATE): read-side снапшот над
     # резидентным аккумулятором адаптера S03 — порт не расширяет LLMProvider;
-    # исключение ДО вызова поднимает адаптер, кап-гвард рёбер — llm_guard
-    budget_guard = TokenBudgetGuard(
+    # исключение ДО вызова поднимает адаптер, кап-гвард рёбер — llm_guard.
+    # S11006: единственный источник ₽ и для solve-узлов (budget_used/cost_rub);
+    # фейковый LLM без budget_used_rub получает 0.0 (тесты инъектируют гвард).
+    budget_guard = budget_guard or TokenBudgetGuard(
         cap_rub=settings.budget_per_request_rub,
-        spent_getter=lambda: llm.budget_used_rub,
+        spent_getter=lambda: float(getattr(llm, "budget_used_rub", 0.0)),
         resetter=llm.reset_request_budget,
     )
     # Канал SQL — строго AGENT_RO_DSN (security §2.1); сервисный POSTGRES_DSN — не здесь.
@@ -254,29 +235,31 @@ def build_container(
     # rrf_alpha_dense — вес dense-ноги RRF: None = канон D-026 доп. 6 (0.5); явное
     # значение — для измерительных контуров (bench: α=1.0 = pure dense, I3 ревью —
     # адаптер собирается ТОЛЬКО здесь, не в apps)
-    vector_store_kwargs = (
-        {}
-        if rrf_alpha_dense is None
-        else {
-            "rrf_alpha_dense": rrf_alpha_dense,
-        }
-    )
-    vector_store = PgVectorStore(
-        settings.agent_planner_dsn,
-        write_dsn=settings.postgres_dsn.get_secret_value() if knowledge_writer else None,
-        expected_model_version=settings.embedding_model,
-        **vector_store_kwargs,
-    )
+    if vector_store is None:
+        vector_store_kwargs = (
+            {}
+            if rrf_alpha_dense is None
+            else {
+                "rrf_alpha_dense": rrf_alpha_dense,
+            }
+        )
+        vector_store = PgVectorStore(
+            settings.agent_planner_dsn,
+            write_dsn=settings.postgres_dsn.get_secret_value() if knowledge_writer else None,
+            expected_model_version=settings.embedding_model,
+            **vector_store_kwargs,
+        )
     # Графовая память (S07): Neo4j — только топология, реестр/семантика — PG.
     # Чтение реестра — agent_planner (BL-003 п.3: GRANT SELECT на вьюху active
     # из миграции 0002; registry_writer без SELECT не трогается, роль синка
     # не вводится — наименьшие привилегии, один read-путь с рантаймом).
-    graph_store = Neo4jGraphStore(
-        settings.neo4j_uri,
-        settings.neo4j_user,
-        settings.neo4j_password.get_secret_value(),
-        planner_dsn=settings.agent_planner_dsn,
-    )
+    if graph_store is None:
+        graph_store = Neo4jGraphStore(
+            settings.neo4j_uri,
+            settings.neo4j_user,
+            settings.neo4j_password.get_secret_value(),
+            planner_dsn=settings.agent_planner_dsn,
+        )
     # Очередь заявок (S09 Task 4): запись — INSERT-only под agent_planner
     # (миграция 0009, ruling Q1 ARCH-GATE S09); append-only через отсутствие
     # UPDATE/DELETE/SELECT-грантов.
@@ -295,149 +278,47 @@ def build_container(
     catalog_revision = catalog_revision or PgCatalogRevision(
         settings.agent_ro_dsn.get_secret_value()
     )
-    # Узел plan_joins (S09 сервис, подключение к FSM — S10/feat-010): retrieval +
-    # граф + ранжирование. Шов бюджета (ruling Q7 S09) переведён на порт
-    # BudgetGuard (S15/BL-015): тот же Callable, источник — снапшот прогона.
-    # S99042: EntityResolver получает метаданные каталога через тот же порт прав.
-    if plan_joins_service is None:
-        plan_joins_service = PlanJoinsService(
-            llm=llm,
-            vector_store=vector_store,
-            graph_store=graph_store,
-            edge_proposals=edge_proposal_store,
-            budget_remaining_roubles=budget_guard.remaining_rub,
-            entity_resolver=EntityResolver(),
-            table_metadata=permission_store.table_metadata,
-        )
-    # Узел generate_sql (S10/feat-010): наполнение скелета deepseek/mid; ретраи
-    # M1 с эскалацией mid→strong при остатке с резервом (ruling R7 ARCH-GATE —
-    # тот же шов бюджета, что у plan_joins/clarify)
-    # Реранкер (D-026 доп. 6): заглушка NoopReranker — порядок поиска сохраняется;
-    # реальный адаптер включается заменой реализации в этой сборке
-    reranker = reranker or NoopReranker()
-    if generate_sql_service is None:
-        generate_sql_service = GenerateSqlService(
-            llm=llm,
-            vector_store=vector_store,
-            budget_remaining_roubles=budget_guard.remaining_rub,
-            reranker=reranker,
-        )
+    # Демо plan_joins (ADR-014:140) — единственный живой не-runtime потребитель
+    # старого сервиса; старые узлы/`node_overrides` не собираются (R10).
+    plan_joins_service = PlanJoinsService(
+        llm=llm,
+        vector_store=vector_store,
+        graph_store=graph_store,
+        edge_proposals=edge_proposal_store,
+        budget_remaining_roubles=budget_guard.remaining_rub,
+        entity_resolver=EntityResolver(),
+        table_metadata=permission_store.table_metadata,
+    )
     resolve_access_service = ResolveAccessService(permission_store)
     # Identity (S05 + S53): адаптер выбирается настройкой AUTH_PROVIDER; jwt без
     # публичного ключа — отказ сборки, тихого отката в dev нет (R3/R5 S53).
     auth_provider = _build_auth_provider(settings)
-    # Рубеж безопасности (S11/feat-011): валидация детерминированная (БЕЗ LLM);
-    # каталог мира — тот же PermissionStore (data_catalog, SoT agent_data_sources
-    # — BL-009) на каждый запрос, инъекция фейка — юнит-тесты wiring
-    if validate_sql_service is None:
-        validate_sql_service = ValidateSqlService()
-    # Узел clarify (S08/feat-008): классификация однозначности + interrupt-
-    # механика. Шов бюджета — ruling Q7 (переведён на порт BudgetGuard, S15).
-    if clarify_service is None:
-        clarify_service = ClarifyService(
-            llm=llm,
-            vector_store=vector_store,
-            budget_remaining_roubles=budget_guard.remaining_rub,
-        )
-    # Разбор ошибок (S14/feat-014): qwen/cheap + futile-классы без LLM (ADR-005);
-    # шов бюджета — ruling Q7 (тот же, что plan_joins/clarify/generate_sql);
-    # S33: шов каталога колонок (semantics-подсказка из фактических колонок мира)
-    if diagnose_service is None:
-        diagnose_service = DiagnoseService(
-            llm=llm,
-            budget_remaining_roubles=budget_guard.remaining_rub,
-            columns_catalog=permission_store.columns_catalog,
-        )
-    # Финальный контур (S15/feat-015): compact_result — код; interpret_result —
-    # strong по компакту (final_answer + ₽-снапшот guard'а R6); degrade — отказ
-    # бизнес-понятиями (mid + санитайзер R1). Инъекции — юнит-тесты wiring
-    if interpret_service is None:
-        interpret_service = InterpretService(llm=llm)
-    if degrade_service is None:
-        degrade_service = DegradeService(llm=llm)
     # Сессии interrupt (S08, ruling R2 ARCH-GATE): Valkey + TTL из Settings;
-    # инъекция фейка/MemorySaver — юнит-тесты без инфры (S00 правило 7)
+    # инъекция фейка/MemorySaver — юнит-тесты без инфры (S00 правило 7).
+    # S11006/R2: тот же экземпляр передаётся целевому графу.
     checkpointer = checkpointer or ValkeyCheckpointer(
         settings.valkey_url, ttl_s=settings.clarify_session_ttl_s
     )
-    # FSM-каркас (S04/feat-004): граф на заглушках-транзитах; содержательные
-    # сервисы подменяются в последующих сессиях вехи V4 (S05/S08/S10/S11/S14/S15)
-    # — сборка остаётся здесь (composition — единственное место сборки). Гвард
-    # глобальных капов — из Settings (≤ 10 вызовов / ≤ 2 ₽), дедлайн и
-    # recursion_limit раннер берёт из Settings (комментарии «почему» — там же).
-    fsm_runner = build_fsm_runner(
+    # Единственный исполняемый маршрут (S11006, ADR-014 §4.6, D-065 R1/R10):
+    # целевой ReAct-граф; старый V5 pipeline не собирается и не выбирается.
+    target_fsm = build_target_fsm(
+        settings=settings,
+        permission_store=permission_store,
+        snapshot_store=schema_snapshot_store,
+        vector_store=vector_store,
+        graph_store=graph_store,
+        executor=executor,
+        llm=llm,
+        budget_guard=budget_guard,
         tracer=tracer,
-        caps=FSMGuardCaps(
-            max_llm_calls=settings.fsm_max_llm_calls,
-            budget_rub=settings.budget_per_request_rub,
-        ),
         checkpointer=checkpointer,
+        resolve_access_service=resolve_access_service,
+    )
+    fsm_runner = LangGraphRunner(
+        target_fsm.app,
         deadline_s=settings.fsm_deadline_s,
         recursion_limit=settings.fsm_recursion_limit,
-        # S05/feat-005: resolve_access — содержательный узел (права из настроек);
-        # S08/feat-008: clarify — классификация + interrupt (шлюз-адаптер —
-        # orchestration, ruling R2); S10/feat-010: plan_joins (сервис S09) →
-        # build_skeleton (код) → generate_sql (наполнение mid); S11/feat-011:
-        # validate_sql — рубеж безопасности (детерминированный, без LLM);
-        # заглушки остаются для юнит-тестов каркаса (test_graph строит граф сам)
-        node_overrides={
-            "resolve_access": make_resolve_access_node(resolve_access_service, tracer=tracer),
-            # BL-082 (R6 S15) + D-053: LLM-узлы получают ₽-снапшот и тот же
-            # llm_cap (остаток капа = лимит вызовов визита)
-            "clarify": make_clarify_node(
-                clarify_service,
-                LangGraphInterruptGate(),
-                budget_guard=budget_guard,
-                tracer=tracer,
-                llm_cap=settings.fsm_max_llm_calls,
-            ),
-            "plan_joins": make_plan_joins_node(
-                plan_joins_service,
-                budget_guard=budget_guard,
-                tracer=tracer,
-                llm_cap=settings.fsm_max_llm_calls,
-            ),
-            "build_skeleton": make_build_skeleton_node(tracer=tracer),
-            "generate_sql": make_generate_sql_node(
-                generate_sql_service,
-                budget_guard=budget_guard,
-                tracer=tracer,
-                llm_cap=settings.fsm_max_llm_calls,
-            ),
-            # S14/feat-014: execute_sql — исполнение S13 + probe COUNT при 0 строк
-            # (маршрут — routing.route_execute_sql: дефект → degrade, ошибка →
-            # diagnose_error, потерянный джойн → diagnose_error, пусто → compact_result)
-            "execute_sql": make_execute_sql_node(executor, tracer=tracer),
-            # S14/feat-014: diagnose_error — разбор + назначение ретрая генератору
-            # (диагноз qwen/cheap; futile-классы — код без LLM; замыкает цикл
-            # самокоррекции ADR-002 §4: generate → validate → execute → diagnose → generate)
-            "diagnose_error": make_diagnose_error_node(
-                diagnose_service,
-                budget_guard=budget_guard,
-                tracer=tracer,
-                llm_cap=settings.fsm_max_llm_calls,
-            ),
-            # S15/feat-015: компакт (код) → объяснение (strong) → done; отказ
-            # правами — degrade (формулировка mid + шаблон-fallback) → degrade-
-            # терминал; ₽-снапшот budget_guard (R6) в обоих узлах
-            "compact_result": make_compact_result_node(tracer=tracer),
-            "interpret_result": make_interpret_result_node(
-                interpret_service,
-                budget_guard=budget_guard,
-                tracer=tracer,
-                llm_cap=settings.fsm_max_llm_calls,
-            ),
-            "degrade": make_degrade_node(degrade_service, budget_guard=budget_guard, tracer=tracer),
-            "validate_sql": make_validate_sql_node(
-                validate_sql_service,
-                catalog_provider=permission_store.data_catalog,
-                # S33 R2: фактические колонки мира (information_schema под
-                # agent_planner) — чтение на каждый визит только при '*'-правах;
-                # тот же PermissionStore, тот же DSN
-                columns_catalog_provider=permission_store.columns_catalog,
-                tracer=tracer,
-            ),
-        },
+        tracer=tracer,
     )
     # Свежесть снимка схемы (S11003) — перед прогоном: живой fingerprint
     # business-схемы vs revision_hash снимка; stale/нет снимка/недоступна →
@@ -468,22 +349,16 @@ def build_container(
         budget_guard=budget_guard,
         executor=executor,
         vector_store=vector_store,
-        reranker=reranker,
+        plan_joins_service=plan_joins_service,
         graph_store=graph_store,
         edge_proposal_store=edge_proposal_store,
-        plan_joins_service=plan_joins_service,
-        generate_sql_service=generate_sql_service,
-        validate_sql_service=validate_sql_service,
-        clarify_service=clarify_service,
-        diagnose_service=diagnose_service,
-        interpret_service=interpret_service,
-        degrade_service=degrade_service,
         auth_provider=auth_provider,
         permission_store=permission_store,
         resolve_access_service=resolve_access_service,
         schema_snapshot_store=schema_snapshot_store,
         catalog_revision=catalog_revision,
         checkpointer=checkpointer,
+        target_fsm=target_fsm,
         fsm_runner=fsm_runner,
         trace_writer=trace_writer,
         answer_question=answer_question,

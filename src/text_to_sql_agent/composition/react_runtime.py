@@ -125,18 +125,23 @@ def build_target_fsm(
     )
     resolve_service = resolve_access_service or ResolveAccessService(permission_store)
     resolve_node = make_resolve_access_node(resolve_service, tracer=tracer)
+    # Единственный источник ₽ (BudgetGuard, R4 S11006): расход пишется в
+    # state.budget_used самими solve-узлами; без гварда контура — 0.0.
+    spent_rub = budget_guard.spent_rub if budget_guard is not None else (lambda: 0.0)
     reason_node = make_reason_node(
         llm=llm,
         catalog=react.catalog,
         restore_budget=react.restore_budget,
         tracer=tracer,
         clock=effective_clock,
+        spent_rub=spent_rub,
     )
     act_node = make_act_node(
         gateway=react.gateway,
         restore_budget=react.restore_budget,
         tracer=tracer,
         clock=effective_clock,
+        spent_rub=spent_rub,
     )
     app = build_target_fsm_app(
         resolve_access_node=resolve_node,

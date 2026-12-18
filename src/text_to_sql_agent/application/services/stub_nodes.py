@@ -38,6 +38,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from text_to_sql_agent.domain.entities import AgentState
+from text_to_sql_agent.domain.solve import SolveState
 
 State = Mapping[str, Any]
 
@@ -288,8 +289,8 @@ STUB_NODES: dict[str, Any] = {
 }
 
 
-def initial_state(question: str, user_id: str = "") -> "AgentState":
-    """Стартовый state прогона: контракт стыка 1, дефолты нейтральны.
+def initial_state(question: str, user_id: str = "", *, trace_id: str | None = None) -> "AgentState":
+    """Единая фабрика стартового state прогона (контракт стыка 1, S11006/R9).
 
     ``user_id`` — verified identity (ruling R4 ARCH-GATE S05: AuthProvider.verify
     в точке входа ДО прогона; пусто — узел resolve_access fail-closed → rejected).
@@ -298,6 +299,8 @@ def initial_state(question: str, user_id: str = "") -> "AgentState":
     clarify_question/interrupted/trace_id — interrupt-механика и корреляция
     прогона (rulings R1–R3 ARCH-GATE S08: trace_id/interrupted ставит раннер,
     clarify_question — узел clarify при неоднозначном вердикте).
+    S11006: единственная фабрика и для целевого ReAct-маршрута — поле ``solve``
+    стартует пустым `SolveState` (второй фабрики `initial_target_state` нет).
     """
     return {
         "question": question,
@@ -328,6 +331,7 @@ def initial_state(question: str, user_id: str = "") -> "AgentState":
         "visited_nodes": [],
         "outcome": None,
         "deadline_at": None,
-        "trace_id": None,
+        "trace_id": trace_id,
         "interrupted": False,
+        "solve": SolveState(),
     }

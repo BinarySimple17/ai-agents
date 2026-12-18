@@ -26,6 +26,7 @@ import psycopg
 import pytest
 from pydantic import SecretStr
 
+from tests.integration._legacy_v5 import build_legacy_v5_container as build_container
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_LLM_COMPLETE,
     EVENT_VALIDATE_SQL_VERDICT,
@@ -47,7 +48,6 @@ from text_to_sql_agent.application.services.plan_joins_service import (
     PlanJoinsResult,
     PlanOutcome,
 )
-from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.config.settings import Settings
 from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
 from text_to_sql_agent.infrastructure.observability.pg_trace_writer import PgTraceWriter

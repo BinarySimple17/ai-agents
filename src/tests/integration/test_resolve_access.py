@@ -362,17 +362,22 @@ class TestFSMThroughContainer:
 
     @pytest.fixture()
     def container(self, tmp_path, postgres_available, schema_snapshot_seeded):
-        # clarify/plan_joins/generate_sql — скриптовые сервисы (реальные узлы
-        # зовут LLM; здесь проверяется resolve_access); checkpointer — MemorySaver
-        # (живой Valkey — test_clarify_resume)
+        # S11006: исполняемый маршрут — целевой ReAct-граф; LLM — скрипт
+        # validate→execute→finish по доступной u_analyst таблице orders
+        # (S00-7: реальный шлюз не вызывается); checkpointer — MemorySaver.
         from langgraph.checkpoint.memory import MemorySaver
 
+        from tests.unit.react_fakes import ScriptedLLM, tool_response
+
+        script = [
+            tool_response("validate_sql", {"sql": "SELECT count(*) FROM orders"}),
+            tool_response("execute_query", {"sql": "SELECT count(*) FROM orders"}),
+            tool_response("finish", {"summary": "Итог по заказам получен."}),
+        ]
         return build_container(
             _settings(tmp_path),
             checkpointer=MemorySaver(),
-            clarify_service=_ScriptedClarify(),  # type: ignore[arg-type]
-            plan_joins_service=_ScriptedPlanJoins(),  # type: ignore[arg-type]
-            generate_sql_service=_ScriptedGenerateSql(),  # type: ignore[arg-type]
+            llm=ScriptedLLM(script),
         )
 
     def test_known_user_done_with_permissions_in_state(self, container) -> None:

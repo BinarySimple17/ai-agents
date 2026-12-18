@@ -17,11 +17,11 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from apps.agent_api import create_app
+from tests.integration._legacy_v5 import build_legacy_v5_container as build_container
 from text_to_sql_agent.application.services.clarify_service import (
     ClarifyOutcome,
     ClarifyResult,
 )
-from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.composition.runtime import AppRuntime
 from text_to_sql_agent.config.settings import Settings
 from text_to_sql_agent.infrastructure.observability.sse_sink_tracer import SseSinkTracer

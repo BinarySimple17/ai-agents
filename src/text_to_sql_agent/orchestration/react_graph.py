@@ -130,6 +130,6 @@ def build_target_fsm_app(
     graph.add_conditional_edges(
         "interpret",
         route_target_interpret,
-        {"terminal_done": "terminal_done"},
+        {"terminal_done": "terminal_done", "terminal_fail": "terminal_fail"},
     )
     return graph.compile(checkpointer=checkpointer)

@@ -79,7 +79,13 @@ def route_target_solve(state: State) -> str:
 
 
 def route_target_interpret(state: State) -> str:
-    """interpret → terminal_done (минимальный ответ S11005)."""
+    """interpret → terminal_done (валидный finish) | terminal_fail (нет ответа).
+
+    S11006: успешный `execute_query` сам по себе не даёт `done` — interpret
+    обязан собрать `final_answer` из валидного `finish`-артефакта (R5/R3).
+    """
+    if state.get("final_answer") is None:
+        return "terminal_fail"
     return "terminal_done"
 
 

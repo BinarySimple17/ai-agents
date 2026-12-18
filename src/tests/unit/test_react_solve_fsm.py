@@ -44,9 +44,7 @@ from text_to_sql_agent.application.ports.tracer import (
     ROUTE_RETRY,
     TOOL_STATUS_DENIED,
 )
-from text_to_sql_agent.application.services.react_solve_nodes import (
-    initial_target_state,
-)
+from text_to_sql_agent.application.services.stub_nodes import initial_state
 from text_to_sql_agent.composition.react_runtime import build_target_fsm
 from text_to_sql_agent.config.settings import Settings
 from text_to_sql_agent.domain.solve import SolveState, SolveStatus
@@ -144,7 +142,7 @@ def _build(
 
 
 def _invoke(runtime, *, user_id: str = "analyst", **extra_state):
-    state = initial_target_state("Сколько заказов?", user_id, trace_id="trace-1")
+    state = initial_state("Сколько заказов?", user_id, trace_id="trace-1")
     state.update(extra_state)
     return runtime.app.invoke(
         state,

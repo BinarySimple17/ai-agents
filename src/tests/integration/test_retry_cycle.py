@@ -19,12 +19,12 @@ import pytest
 from langgraph.checkpoint.memory import MemorySaver
 from pydantic import SecretStr
 
+from tests.integration._legacy_v5 import build_legacy_v5_container as build_container
 from text_to_sql_agent.application.services.generate_sql_service import (
     GenerateSqlOutcome,
     GenerateSqlResult,
 )
 from text_to_sql_agent.application.services.stub_nodes import initial_state
-from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.config.settings import Settings
 
 _DEMO_TOKENS = "u_analyst:dev-analyst-token,u_logist:dev-logist-token"

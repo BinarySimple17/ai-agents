@@ -122,6 +122,16 @@ _REASON_SYSTEM_PROMPT = (
 
 _MESSAGE_IDENTITY_MISSING = "identity прогона отсутствует — вызов инструмента невозможен"
 
+# Безопасные пользовательские тексты терминалов (S11006/R5): без имён таблиц,
+# инструментов и деталей инфраструктуры; формируются кодом без LLM-вызова.
+DEGRADE_CAUSE_RIGHTS = "rights"
+DEGRADE_CAUSE_TECHNICAL = "technical"
+DEGRADE_TEXT_RIGHTS = "Нет доступа к запрошенным данным в рамках ваших прав."
+DEGRADE_TEXT_TECHNICAL = "Не удалось подготовить корректный ответ по этому вопросу."
+BUDGET_STOP_TEXT = "Не удалось завершить анализ в пределах бюджета запроса."
+INTERPRET_WITHOUT_FINISH_CLASS = "interpret_without_finish"
+INTERPRET_WITHOUT_FINISH_MESSAGE = "интерпретация запрошена без валидного finish-артефакта"
+
 
 def _coerce_solve(state: State) -> SolveState:
     raw = state.get("solve")
@@ -179,9 +189,76 @@ def _emit_step(
         return
 
 
-def _stored(solve: SolveState, budget: ReactBudget, **updates: Any) -> dict[str, Any]:
+def _assumptions_payload(state: State) -> list[dict[str, Any]]:
+    """Допущения/ответы уточнения из state в payload контракта ответа."""
+    payload: list[dict[str, Any]] = []
+    for assumption in state.get("assumptions") or []:
+        if isinstance(assumption, Assumption):
+            payload.append(assumption.model_dump(mode="json"))
+        elif isinstance(assumption, Mapping):
+            payload.append(dict(assumption))
+    return payload
+
+
+def _terminal_answer(
+    *,
+    text: str,
+    cause: str,
+    cost_rub: float,
+    assumptions: list[dict[str, Any]],
+    incomplete: bool,
+) -> dict[str, Any]:
+    """Безопасный final_answer терминала: без SQL, внутренних имён и секретов."""
+    return {
+        "text": text,
+        "sql": None,
+        "assumptions": assumptions,
+        "usage_notes": [],
+        "row_count": 0,
+        "truncated": False,
+        "approximate": False,
+        "incomplete": incomplete,
+        "cost_rub": cost_rub,
+        "cause": cause,
+        "has_variant": False,
+    }
+
+
+def _stored(
+    solve: SolveState,
+    budget: ReactBudget,
+    spent_rub: Callable[[], float] | None,
+    assumptions: list[dict[str, Any]],
+    **updates: Any,
+) -> dict[str, Any]:
+    """Обновление solve + единый писатель budget_used + тексты терминалов (S11006)."""
+    degrade_cause = updates.pop("degrade_cause", None)
     updated = solve.model_copy(update={"counters": _counters_for_state(budget), **updates})
-    return {"solve": updated}
+    cost = spent_rub() if spent_rub is not None else 0.0
+    result: dict[str, Any] = {
+        "solve": updated,
+        "budget_used": {"llm_calls": budget.llm_calls, "rub": cost},
+    }
+    if updated.status is SolveStatus.DEGRADE:
+        cause = degrade_cause or DEGRADE_CAUSE_TECHNICAL
+        text = DEGRADE_TEXT_RIGHTS if cause == DEGRADE_CAUSE_RIGHTS else DEGRADE_TEXT_TECHNICAL
+        result["final_answer"] = _terminal_answer(
+            text=text,
+            cause=cause,
+            cost_rub=cost,
+            assumptions=assumptions,
+            incomplete=False,
+        )
+    elif updated.status is SolveStatus.BUDGET_STOP:
+        result["final_answer"] = _terminal_answer(
+            text=BUDGET_STOP_TEXT,
+            cause="budget",
+            cost_rub=cost,
+            assumptions=assumptions,
+            incomplete=True,
+        )
+        result["incomplete"] = True
+    return result
 
 
 def _role_for_attempt(attempt: int, budget: ReactBudget) -> Role | None:
@@ -246,12 +323,18 @@ def make_reason_node(
     restore_budget: Callable[[dict[str, Any] | None], ReactBudget],
     tracer: Tracer | None = None,
     clock: Callable[[], float] = time.monotonic,
+    spent_rub: Callable[[], float] | None = None,
 ) -> Callable[[State], dict[str, Any]]:
     """Фабрика узла reason: LLM-вызов с tool specs + разбор действия + M1."""
 
     def node(state: State) -> dict[str, Any]:
         solve = _coerce_solve(state)
         budget = restore_budget(solve.counters.model_dump())
+        assumptions = _assumptions_payload(state)
+
+        def store(solve_obj: SolveState, **updates: Any) -> dict[str, Any]:
+            return _stored(solve_obj, budget, spent_rub, assumptions, **updates)
+
         started = clock()
         if not budget.can_start_step():
             _emit_step(
@@ -265,7 +348,7 @@ def make_reason_node(
                 budget=budget,
                 error_class="budget_exhausted",
             )
-            return _stored(solve, budget, status=SolveStatus.BUDGET_STOP, pending_action=None)
+            return store(solve, status=SolveStatus.BUDGET_STOP, pending_action=None)
 
         budget.record_step()
         attempt = budget.m1_failures + 1
@@ -282,7 +365,7 @@ def make_reason_node(
                 budget=budget,
                 error_class="escalation_denied",
             )
-            return _stored(solve, budget, status=SolveStatus.DEGRADE, pending_action=None)
+            return store(solve, status=SolveStatus.DEGRADE, pending_action=None)
 
         messages = _build_messages(state, solve, catalog)
         budget.record_llm_call()
@@ -301,7 +384,7 @@ def make_reason_node(
                 role=role,
                 error_class="budget_exceeded",
             )
-            return _stored(solve, budget, status=SolveStatus.BUDGET_STOP, pending_action=None)
+            return store(solve, status=SolveStatus.BUDGET_STOP, pending_action=None)
         except LLMProviderError:
             _emit_step(
                 tracer,
@@ -315,7 +398,7 @@ def make_reason_node(
                 role=role,
                 error_class="llm_error",
             )
-            return _stored(solve, budget, status=SolveStatus.DEGRADE, pending_action=None)
+            return store(solve, status=SolveStatus.DEGRADE, pending_action=None)
 
         try:
             action = parse_solve_action(response, catalog)
@@ -346,7 +429,7 @@ def make_reason_node(
                     role=role,
                     error_class=error_code,
                 )
-                return _stored(solve, budget, status=None, pending_action=None)
+                return store(solve, status=None, pending_action=None)
             if decision is M1Decision.BUDGET_STOP:
                 _emit_step(
                     tracer,
@@ -360,7 +443,7 @@ def make_reason_node(
                     role=role,
                     error_class=error_code,
                 )
-                return _stored(solve, budget, status=SolveStatus.BUDGET_STOP, pending_action=None)
+                return store(solve, status=SolveStatus.BUDGET_STOP, pending_action=None)
             _emit_step(
                 tracer,
                 node=SOLVE_NODE_REASON,
@@ -373,7 +456,7 @@ def make_reason_node(
                 role=role,
                 error_class=error_code,
             )
-            return _stored(solve, budget, status=SolveStatus.DEGRADE, pending_action=None)
+            return store(solve, status=SolveStatus.DEGRADE, pending_action=None)
 
         _emit_step(
             tracer,
@@ -387,7 +470,7 @@ def make_reason_node(
             tool=action.tool,
             role=role,
         )
-        return _stored(solve, budget, status=None, pending_action=action)
+        return store(solve, status=None, pending_action=action)
 
     return node
 
@@ -398,12 +481,18 @@ def make_act_node(
     restore_budget: Callable[[dict[str, Any] | None], ReactBudget],
     tracer: Tracer | None = None,
     clock: Callable[[], float] = time.monotonic,
+    spent_rub: Callable[[], float] | None = None,
 ) -> Callable[[State], dict[str, Any]]:
     """Фабрика узла act: ToolGateway → наблюдение → артефакт → кодовая ветка."""
 
     def node(state: State) -> dict[str, Any]:
         solve = _coerce_solve(state)
         budget = restore_budget(solve.counters.model_dump())
+        assumptions = _assumptions_payload(state)
+
+        def store(solve_obj: SolveState, **updates: Any) -> dict[str, Any]:
+            return _stored(solve_obj, budget, spent_rub, assumptions, **updates)
+
         started = clock()
         action = solve.pending_action
         if action is None:
@@ -418,7 +507,12 @@ def make_act_node(
                 budget=budget,
                 error_class="missing_action",
             )
-            return _stored(solve, budget, status=SolveStatus.DEGRADE, pending_action=None)
+            return store(
+                solve,
+                status=SolveStatus.DEGRADE,
+                pending_action=None,
+                degrade_cause=DEGRADE_CAUSE_TECHNICAL,
+            )
         user_id = str(state.get("user_id") or "").strip()
         trace_id = str(state.get("trace_id") or "").strip()
         context: ToolContext | None = None
@@ -451,7 +545,12 @@ def make_act_node(
                     policy_denied=True,
                 )
             )
-            return _stored(solve, budget, status=SolveStatus.DEGRADE, pending_action=None)
+            return store(
+                solve,
+                status=SolveStatus.DEGRADE,
+                pending_action=None,
+                degrade_cause=DEGRADE_CAUSE_RIGHTS,
+            )
 
         observation = gateway.invoke(
             action,
@@ -479,6 +578,7 @@ def make_act_node(
                 artifact = observation_artifact
 
         status: SolveStatus | None = None
+        degrade_cause = DEGRADE_CAUSE_TECHNICAL
         route: str
         step_status: str
         error_class = observation.error_class
@@ -494,6 +594,9 @@ def make_act_node(
             step_status = TOOL_STATUS_REJECTED
         elif observation.policy_denied or (not observation.ok and not observation.retryable):
             status = SolveStatus.DEGRADE
+            degrade_cause = (
+                DEGRADE_CAUSE_RIGHTS if observation.policy_denied else DEGRADE_CAUSE_TECHNICAL
+            )
             route = ROUTE_DEGRADE
             step_status = TOOL_STATUS_DENIED if observation.policy_denied else TOOL_STATUS_ERROR
         elif action.tool == FINISH and observation.ok:
@@ -520,9 +623,8 @@ def make_act_node(
                     truncated=observation.truncated,
                     error_class=error_class,
                 )
-                return _stored(
+                return store(
                     solve,
-                    budget,
                     status=status,
                     final=final,
                     pending_action=None,
@@ -549,45 +651,65 @@ def make_act_node(
             truncated=observation.truncated,
             error_class=error_class,
         )
-        return _stored(
+        return store(
             solve,
-            budget,
             status=status,
             pending_action=None,
             artifact=artifact,
+            degrade_cause=degrade_cause,
         )
 
     return node
 
 
 def make_interpret_node() -> Callable[[State], dict[str, Any]]:
-    """Минимальный interpret S11005: детерминированный payload финального ответа.
+    """Целевой interpret S11006: детерминированный ответ из валидного finish-артефакта.
 
-    Полная бизнес-интерпретация и доводка терминалов — S11006; здесь код
-    собирает `final_answer` из типизированного `SolveFinal` и фактов прогона.
+    Гейт (R5/R3 canon-check S11006): интерпретация разрешена только после
+    валидного `finish` — `solve.final` и `solve.artifact` согласованы (SQL
+    валидирован, план есть, исполнение привязано к тому же SQL). Текст —
+    санитизированное `finish.summary` (одна строка, без управления/имён
+    инфраструктуры), LLM не вызывается (бюджет не расходуется вне ReactBudget).
+    Без валидного финала узел возвращает `final_answer=None` + безопасную
+    ошибку, и ребро уводит прогон в `terminal_fail` (не `done`).
     """
 
     def node(state: State) -> dict[str, Any]:
         solve = _coerce_solve(state)
         final = solve.final
-        if final is None:
-            return {"final_answer": None}
-        assumptions_payload: list[dict[str, Any]] = []
-        for assumption in state.get("assumptions") or []:
-            if isinstance(assumption, Assumption):
-                assumptions_payload.append(assumption.model_dump(mode="json"))
-            elif isinstance(assumption, Mapping):
-                assumptions_payload.append(dict(assumption))
+        artifact = solve.artifact
+        valid_finish = (
+            final is not None
+            and artifact is not None
+            and artifact.validated_sql is not None
+            and artifact.join_plan is not None
+            and artifact.execution is not None
+            and artifact.execution.sql == artifact.validated_sql
+            and final.sql == artifact.execution.sql
+        )
+        if not valid_finish:
+            return {
+                "final_answer": None,
+                "error": {
+                    "class": INTERPRET_WITHOUT_FINISH_CLASS,
+                    "message": INTERPRET_WITHOUT_FINISH_MESSAGE,
+                },
+            }
+        assert final is not None
+        text = " ".join(final.summary.split())
+        cost_rub = float((state.get("budget_used") or {}).get("rub", 0.0))
         final_answer = {
-            "text": final.summary,
+            "text": text,
             "sql": final.sql,
-            "assumptions": assumptions_payload,
+            "assumptions": _assumptions_payload(state),
             "usage_notes": [],
-            "row_count": final.row_count,
+            "row_count": final.row_count or 0,
             "truncated": final.truncated,
             "approximate": False,
             "incomplete": final.incomplete,
-            "cost_rub": (state.get("budget_used") or {}).get("rub", 0.0),
+            "cost_rub": cost_rub,
+            "cause": None,
+            "has_variant": False,
         }
         return {
             "final_answer": final_answer,
@@ -598,42 +720,3 @@ def make_interpret_node() -> Callable[[State], dict[str, Any]]:
         }
 
     return node
-
-
-def initial_target_state(
-    question: str, user_id: str = "", *, trace_id: str | None = None
-) -> dict[str, Any]:
-    """Стартовый state целевого графа (S11005): базовые нейтральные поля + solve."""
-    return {
-        "question": question,
-        "user_id": user_id,
-        "rewritten_question": None,
-        "assumptions": [],
-        "clarify_question": None,
-        "clarify_rounds": 0,
-        "permissions": {},
-        "graph_version": None,
-        "join_plan": None,
-        "skeleton": None,
-        "skeleton_hash": None,
-        "sql": None,
-        "validation": None,
-        "rows": None,
-        "row_count": None,
-        "compact": None,
-        "final_answer": None,
-        "error": None,
-        "diagnosis": None,
-        "retry_count": 0,
-        "budget_used": {"llm_calls": 0, "rub": 0.0},
-        "route_flags": {},
-        "truncated": False,
-        "approximate": False,
-        "incomplete": False,
-        "visited_nodes": [],
-        "outcome": None,
-        "deadline_at": None,
-        "trace_id": trace_id,
-        "interrupted": False,
-        "solve": SolveState(),
-    }

@@ -1,0 +1,314 @@
+"""Scripted e2e целевого маршрута S11006 (без БД/реального LLM/Docker).
+
+Вход — `container.answer_question` (runtime-путь CLI/API/eval): цепочка
+freshness → graph sync → целевой граф `resolve_access → clarify? → solve →
+interpret`. Скриптованный LLM проводит 2–3 вопроса до терминала; проверяются
+трасса каждого шага/инструмента, влияние наблюдения на следующее действие,
+капы и терминальные исходы, ACL-отказ без ретрая, `budget_stop` с
+`incomplete=True`, недоступность старого маршрута и resume (R7).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from langgraph.checkpoint.memory import MemorySaver
+from pydantic import SecretStr
+
+from tests.unit.fakes import FakeExecutor, FakePermissionStore, RecordingTracer
+from tests.unit.react_fakes import (
+    FakeGraphStore,
+    FakeSnapshotStore,
+    FakeVectorStore,
+    ScriptedLLM,
+    make_schema_snapshot,
+    text_response,
+    tool_response,
+)
+from text_to_sql_agent.application.ports.tracer import EVENT_SOLVE_STEP, EVENT_SOLVE_TOOL
+from text_to_sql_agent.composition.container import build_container
+from text_to_sql_agent.config.settings import Settings
+
+_LEGACY_NODES = {
+    "plan_joins",
+    "build_skeleton",
+    "plan_query",
+    "generate_sql",
+    "generate_step_sql",
+    "validate_sql",
+    "check_cost",
+    "execute_sql",
+    "merge_results",
+    "compact_result",
+    "diagnose_error",
+    "degrade",
+    "interpret_result",
+}
+_JOIN_SQL = "SELECT orders.id FROM orders JOIN customers ON orders.customer_id = customers.id"
+
+
+def _settings(tmp_path: Path, *, max_llm_calls: int = 10, deadline_s: float = 90.0) -> Settings:
+    return Settings(
+        _env_file=None,
+        llm_api_key=SecretStr("sk-test"),
+        model_cheap="cheap",
+        model_mid="mid",
+        model_strong="strong",
+        budget_per_request_rub=2.0,
+        model_cheap_price_in=0,
+        model_cheap_price_out=0,
+        model_mid_price_in=0,
+        model_mid_price_out=0,
+        model_strong_price_in=0,
+        model_strong_price_out=0,
+        embedding_model="embed-1",
+        postgres_dsn=SecretStr("postgresql://postgres:pw@127.0.0.1:5432/agent"),
+        business_postgres_dsn=SecretStr("postgresql://postgres:pw@127.0.0.1:5433/business"),
+        agent_ro_dsn=SecretStr("postgresql://agent_ro:pw@127.0.0.1:5433/business"),
+        agent_trace_dsn=SecretStr("postgresql://agent_trace:pw@127.0.0.1:5432/agent"),
+        valkey_url="redis://127.0.0.1:6379/0",
+        neo4j_uri="bolt://127.0.0.1:7687",
+        neo4j_user="neo4j",
+        neo4j_password=SecretStr("pw"),
+        agent_ro_password=SecretStr("agent_ro"),
+        agent_planner_password=SecretStr("agent_planner"),
+        agent_trace_password=SecretStr("agent_trace"),
+        registry_writer_password=SecretStr("registry_writer"),
+        trace_jsonl_path=tmp_path / "trace.jsonl",
+        trace_db_enabled=False,
+        fsm_max_llm_calls=max_llm_calls,
+        fsm_deadline_s=deadline_s,
+    )
+
+
+class _Revision:
+    def revision(self) -> str:
+        return "hash-1"
+
+
+class _Guard:
+    def __init__(self, *, spent: float = 0.0, remaining: float = 1.5) -> None:
+        self._spent = spent
+        self._remaining = remaining
+
+    def spent_rub(self) -> float:
+        return self._spent
+
+    def remaining_rub(self) -> float:
+        return self._remaining
+
+    def reset(self) -> None:
+        pass
+
+
+def _build(
+    tmp_path: Path,
+    responses: list[Any],
+    *,
+    permission_store: FakePermissionStore | None = None,
+    executor: FakeExecutor | None = None,
+    max_llm_calls: int = 10,
+    deadline_s: float = 90.0,
+    guard: _Guard | None = None,
+):
+    llm = ScriptedLLM(responses)
+    sink = RecordingTracer()
+    container = build_container(
+        _settings(tmp_path, max_llm_calls=max_llm_calls, deadline_s=deadline_s),
+        checkpointer=MemorySaver(),
+        llm=llm,
+        vector_store=FakeVectorStore(),
+        graph_store=FakeGraphStore(),
+        executor=executor or FakeExecutor(),
+        permission_store=permission_store or FakePermissionStore(),
+        schema_snapshot_store=FakeSnapshotStore(make_schema_snapshot()),
+        catalog_revision=_Revision(),
+        budget_guard=guard or _Guard(),
+        tracer_sinks=[sink],
+    )
+    return container, llm, sink
+
+
+def test_e2e_simple_question_reaches_done_with_trace(tmp_path: Path) -> None:
+    # Вопрос 1: однотабличный путь через runtime-вход: resolve_access → clarify →
+    # solve (reason⇄act) → interpret → done; каждый шаг/инструмент в трассе.
+    seen: list[str] = []
+
+    def step(tool: str, args: dict[str, Any], *, expect: str | None = None):
+        def _answer(calls):
+            content = calls[-1]["messages"][-1]["content"]
+            seen.append(content)
+            if expect is not None:
+                assert expect in content
+            return tool_response(tool, args)
+
+        return _answer
+
+    container, llm, sink = _build(
+        tmp_path,
+        [
+            step("inspect_schema", {"tables": ["orders"]}, expect="Наблюдений пока нет"),
+            step("validate_sql", {"sql": "SELECT id FROM orders"}, expect="orders"),
+            step("execute_query", {"sql": "SELECT id FROM orders"}, expect="LIMIT 1000"),
+            step("finish", {"summary": "Найдены заказы."}, expect="execute_query"),
+        ],
+        executor=FakeExecutor(),
+    )
+    result = container.answer_question.run("Сколько заказов?", user_id="tester", thread_id="q1")
+
+    assert result.outcome == "done"
+    assert len(llm.calls) == 4
+    assert "inspect_schema" in seen[0]
+    assert "orders" in seen[1]
+    assert set(result.visited_nodes) & _LEGACY_NODES == set()
+    assert {"resolve_access", "clarify", "reason", "act", "interpret"} <= set(result.visited_nodes)
+    answer = result.answer
+    assert answer is not None
+    assert answer["text"] == "Найдены заказы."
+    assert "LIMIT 1000" in answer["sql"]
+    assert answer["row_count"] == 1
+    assert answer["incomplete"] is False
+
+    names = sink.names()
+    assert names.count(EVENT_SOLVE_STEP) == 8
+    assert names.count(EVENT_SOLVE_TOOL) == 4
+    step_payloads = [e.payload for e in sink.events if e.event == EVENT_SOLVE_STEP]
+    assert [p["step"] for p in step_payloads][-1] == 4
+    required = {"node", "step", "route", "status", "remaining_llm_calls"}
+    assert all(required <= set(p) for p in step_payloads)
+    serialized = json.dumps([e.payload for e in sink.events], ensure_ascii=False, default=str)
+    for forbidden in ("SELECT", "orders", "Найдены", "LIMIT"):
+        assert forbidden not in serialized
+
+
+def test_e2e_multistep_question_observation_changes_action(tmp_path: Path) -> None:
+    # Вопрос 2: многошаговый с выбором инструмента по наблюдению: схема →
+    # пути графа → валидация/исполнение JOIN → finish.
+    observations_seen: list[str] = []
+
+    def find_paths(calls):
+        content = calls[-1]["messages"][-1]["content"]
+        observations_seen.append(content)
+        assert "rel_orders_customers" in content or "orders" in content
+        return tool_response("find_join_paths", {"tables": ["orders", "customers"]})
+
+    def validate_join(calls):
+        content = calls[-1]["messages"][-1]["content"]
+        observations_seen.append(content)
+        assert "join_paths" in content or "orders" in content
+        return tool_response("validate_sql", {"sql": _JOIN_SQL})
+
+    def execute_join(calls):
+        observations_seen.append(calls[-1]["messages"][-1]["content"])
+        return tool_response("execute_query", {"sql": _JOIN_SQL})
+
+    def finish(calls):
+        return tool_response("finish", {"summary": "По заказам построен отчёт."})
+
+    container, llm, sink = _build(
+        tmp_path,
+        [
+            tool_response("inspect_schema", {"tables": ["orders", "customers"]}),
+            find_paths,
+            validate_join,
+            execute_join,
+            finish,
+        ],
+    )
+    result = container.answer_question.run("Заказы и клиенты", user_id="tester", thread_id="q2")
+
+    assert result.outcome == "done"
+    assert len(llm.calls) == 5
+    assert len(observations_seen) == 3
+    assert result.answer is not None and "JOIN" in result.answer["sql"].upper()
+    assert result.answer["text"] == "По заказам построен отчёт."
+    names = sink.names()
+    assert names.count(EVENT_SOLVE_STEP) == 10
+    assert names.count(EVENT_SOLVE_TOOL) == 5
+    tool_payloads = [e.payload for e in sink.events if e.event == EVENT_SOLVE_TOOL]
+    assert {p["tool"] for p in tool_payloads} == {
+        "inspect_schema",
+        "find_join_paths",
+        "validate_sql",
+        "execute_query",
+        "finish",
+    }
+    assert set(result.visited_nodes) & _LEGACY_NODES == set()
+
+
+def test_e2e_acl_denial_degrades_without_retry_and_safe_answer(tmp_path: Path) -> None:
+    # Вопрос 3: путь с отказом прав — немедленный degrade без ретрая, безопасный
+    # текст, SQL не показывается, старый маршрут не вызывается.
+    permission_store = FakePermissionStore(
+        tables={"orders": ("*",)},
+        catalog=frozenset({"orders", "customers"}),
+    )
+    container, llm, sink = _build(
+        tmp_path,
+        [tool_response("validate_sql", {"sql": "SELECT id FROM customers"})],
+        permission_store=permission_store,
+    )
+    result = container.answer_question.run("Покажи клиентов", user_id="tester", thread_id="q3")
+
+    assert result.outcome == "degrade"
+    assert len(llm.calls) == 1  # ретрай после ACL-отказа запрещён
+    assert result.state["incomplete"] is False
+    answer = result.answer
+    assert answer is not None
+    assert answer["sql"] is None
+    assert answer["cause"] == "rights"
+    assert answer["incomplete"] is False
+    for leak in ("customers", "orders", "permission_denied", "policy_denied", "tool"):
+        assert leak not in answer["text"]
+    tool_payloads = [e.payload for e in sink.events if e.event == EVENT_SOLVE_TOOL]
+    assert len(tool_payloads) == 1
+    assert tool_payloads[0]["policy_denied"] is True
+    assert set(result.visited_nodes) & _LEGACY_NODES == set()
+
+
+def test_e2e_cap_iterations_yields_budget_stop_not_fail(tmp_path: Path) -> None:
+    # R6: исчерпание капа итераций (ReactBudget.max_steps=fsm_max_llm_calls) →
+    # budget_stop + incomplete, не fail/GraphRecursionError.
+    responses = [tool_response("inspect_schema", {"tables": ["orders"]}) for _ in range(2)]
+    container, llm, _sink = _build(tmp_path, responses, max_llm_calls=2)
+    result = container.answer_question.run("Долгий вопрос", user_id="tester", thread_id="q4")
+
+    assert result.outcome == "budget_stop"
+    assert result.state["incomplete"] is True
+    assert len(llm.calls) == 2
+    answer = result.answer
+    assert answer is not None
+    assert answer["incomplete"] is True
+    assert answer["sql"] is None
+    assert answer["cause"] == "budget"
+
+
+def test_e2e_m1_exhaustion_degrades_with_safe_template(tmp_path: Path) -> None:
+    # M1 исчерпан (3 невалидных действия) → degrade с безопасным текстом,
+    # без LLM-вызовов интерпретации
+    container, llm, _sink = _build(tmp_path, [text_response(), text_response(), text_response()])
+    result = container.answer_question.run("Сложный вопрос", user_id="tester", thread_id="q5")
+
+    assert result.outcome == "degrade"
+    assert len(llm.calls) == 3
+    answer = result.answer
+    assert answer is not None
+    assert answer["sql"] is None
+    assert answer["cause"] == "technical"
+    assert answer["incomplete"] is False
+    serialized = json.dumps(answer, ensure_ascii=False, default=str)
+    for leak in ("orders", "customers", "solve", "no_tool_call", "M1", "tool"):
+        assert leak.lower() not in serialized.lower()
+
+
+def test_e2e_resume_without_interrupt_is_valid_clarification_terminal(tmp_path: Path) -> None:
+    # R7: до S11009 clarify — passthrough; resume по неизвестному/непрерванному
+    # thread даёт валидный clarification-терминал (не исключение/traceback).
+    container, llm, _sink = _build(tmp_path, [])
+    result = container.answer_question.resume("за 2025", thread_id="missing", question="Заказы?")
+
+    assert result.outcome == "clarification"
+    assert result.state["error"]["class"] == "clarify_session_expired"
+    assert llm.calls == []
