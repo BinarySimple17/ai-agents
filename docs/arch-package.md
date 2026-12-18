@@ -69,7 +69,7 @@
 | [adr/ADR-010](adr/ADR-010-observability-stack.md) | live-наблюдаемость: OTel SDK → Jaeger (трейсы) + Prometheus (скрейп /metrics `agent-api:8000`) → Grafana; OTLP/HTTP, sink событий, compose-профили | принято v1.5 |
 | [adr/ADR-011](adr/ADR-011-external-sap-datasource.md) | внешний источник SAP: OAuth за AuthProvider; QuerySpec → ручка на ABAP строит Open SQL и проверяет права | принято v1.2 |
 | [adr/ADR-012](adr/ADR-012-topology-entry-sync-api.md) | топология входа: V5 — синхронный `agent-api` (SSE, `/metrics`) + frontend/auth/Envoy как этап; очередь+воркеры — целевая по триггерам; local-first (D-020) | принято v1.3 |
-| [adr/ADR-013](adr/ADR-013-db-separation.md) | разделение control plane / data plane: топология двух БД принята, реализация волнами 0–3 после ДЗ-06 (BL-067) | принято 2026-12-02 |
+| [adr/ADR-013](adr/ADR-013-db-separation.md) | разделение control plane / data plane: топология двух БД принята; v2 2026-12-18 — целевое ответвление стартует сразу в split-топологии, перенос платформы MVP до кода ReAct | принято v2 2026-12-18 |
 | [adr/ADR-014](adr/ADR-014-fsm-react-solve-loop.md) | FSM + ReAct: ReAct solve-ядро и Tool Gateway внутри управляющего FSM; один основной путь, безопасность/лимиты/терминальность — на коде | принято 2026-12-18 |
 | [diagrams/c4-l1-context.md](diagrams/c4-l1-context.md) | системный контекст (as-is-интерфейс — CLI + веб-вход через Envoy) | принято v1.5 |
 | [diagrams/c4-l2-container.md](diagrams/c4-l2-container.md) | контейнеры: as-is MVP на compose / построенный V5 (Envoy + frontend/auth/agent-api) / целевой N1 (agent-worker arq, k8s, NetworkPolicy — не построены), Data Plane + Observability Plane | принято v2.6 |
