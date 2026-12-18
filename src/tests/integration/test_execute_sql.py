@@ -45,7 +45,7 @@ def _ro_dsn() -> str:
 
 
 @pytest.fixture(scope="session")
-def ro_dsn(postgres_available) -> str:
+def ro_dsn(business_available) -> str:
     return _ro_dsn()
 
 

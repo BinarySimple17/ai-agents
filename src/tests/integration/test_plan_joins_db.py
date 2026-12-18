@@ -24,8 +24,8 @@ _QUESTION = "unit-plan-joins: вопрос без активного пути м
 
 
 @pytest.fixture(scope="module")
-def settings(postgres_available):
-    """Доступность инфры ДО load_settings() (ревью S07 Critical-1 — без Docker скип)."""
+def settings(postgres_available, business_available):
+    """Доступность обеих плоскостей ДО load_settings() (split, S11002)."""
     return load_settings()
 
 

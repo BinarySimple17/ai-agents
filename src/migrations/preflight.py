@@ -20,6 +20,7 @@ import psycopg
 LEGACY_VERSION_TABLE = "alembic_version"
 CONTROL_VERSION_TABLE = "alembic_version_control"
 BUSINESS_VERSION_TABLE = "alembic_version_business"
+_CONNECT_TIMEOUT_S = 5  # fail-fast: недоступный DSN не должен вешать preflight
 
 _LEGACY_ERROR = (
     "{plane}: обнаружен legacy-том V5 (таблица {legacy} без {current}). "
@@ -56,7 +57,7 @@ def check_target(
 ) -> None:
     """Отказ на legacy-томе плоскости; пустой/новый том проходит."""
     dsn = _require_dsn(env_var)
-    with psycopg.connect(dsn) as conn:
+    with psycopg.connect(dsn, connect_timeout=_CONNECT_TIMEOUT_S) as conn:
         has_legacy = _table_exists(conn, legacy_table)
         has_current = _table_exists(conn, version_table)
     if has_legacy and not has_current:

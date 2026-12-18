@@ -210,7 +210,7 @@ def auth_client(settings: Settings, tmp_path: Path) -> TestClient:
 
 
 @pytest.fixture()
-def agent_api(settings: Settings):
+def agent_api(settings: Settings, business_available):
     service = _ScriptedClarify()
     sink = SseSinkTracer()
     container = build_container(

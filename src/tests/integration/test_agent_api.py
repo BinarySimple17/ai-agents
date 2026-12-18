@@ -154,7 +154,7 @@ def _settings(tmp_path: Path, *, ttl_s: int = 600, rate_limit_user: int = 10) ->
 
 
 @pytest.fixture()
-def api(tmp_path, postgres_available, valkey_available):
+def api(tmp_path, postgres_available, business_available, valkey_available):
     service = _ScriptedClarify()
     sink = SseSinkTracer()
     settings = _settings(tmp_path)
@@ -210,7 +210,9 @@ def _events(body: str) -> list[dict[str, Any]]:
     return events
 
 
-@pytest.mark.xfail(strict=True, reason="S11003: columns_catalog переезжает на снимок схемы")
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="S11003: columns_catalog переезжает на снимок схемы"
+)
 def test_ask_clarify_then_resume_same_identity(api) -> None:
     client, service = api
     response = client.post("/ask", json={"question": _QUESTION}, headers=_auth(_ANALYST_TOKEN))

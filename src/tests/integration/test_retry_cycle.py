@@ -192,8 +192,14 @@ def _container(tmp_path: Path, generate: _QueueGenerateSql) -> Any:
 class TestRetryCycleLive:
     """Task 4: цикл generate → validate → execute → diagnose → generate на живой БД."""
 
-    @pytest.mark.xfail(strict=True, reason="S11003: columns_catalog переезжает на снимок схемы")
-    def test_execute_error_retry_succeeds_on_attempt2(self, tmp_path, postgres_available) -> None:
+    @pytest.mark.xfail(
+        strict=True,
+        raises=AssertionError,
+        reason="S11003: columns_catalog переезжает на снимок схемы",
+    )
+    def test_execute_error_retry_succeeds_on_attempt2(
+        self, tmp_path, postgres_available, business_available
+    ) -> None:
         """Сломанный SQL проходит валидатор, падает при исполнении — ретрай чинит."""
         generate = _QueueGenerateSql([_sql(_BAD_SQL), _sql(_GOOD_SQL)])
         container = _container(tmp_path, generate)
@@ -211,8 +217,14 @@ class TestRetryCycleLive:
         assert result["row_count"] == 1
         assert result["rows"][0]["orders_total"] > 0
 
-    @pytest.mark.xfail(strict=True, reason="S11003: columns_catalog переезжает на снимок схемы")
-    def test_exhaustion_is_valid_degrade_not_traceback(self, tmp_path, postgres_available) -> None:
+    @pytest.mark.xfail(
+        strict=True,
+        raises=AssertionError,
+        reason="S11003: columns_catalog переезжает на снимок схемы",
+    )
+    def test_exhaustion_is_valid_degrade_not_traceback(
+        self, tmp_path, postgres_available, business_available
+    ) -> None:
         """Все попытки ломаются при исполнении — fuse ≤ 3 → валидный degrade."""
         generate = _QueueGenerateSql([_sql(_BAD_SQL)] * 5)
         container = _container(tmp_path, generate)
@@ -223,9 +235,13 @@ class TestRetryCycleLive:
         assert generate.seen_attempts == [1, 2, 3]  # per-node fuse, не бесконечный цикл
         assert result["error"] is not None
 
-    @pytest.mark.xfail(strict=True, reason="S11003: columns_catalog переезжает на снимок схемы")
+    @pytest.mark.xfail(
+        strict=True,
+        raises=AssertionError,
+        reason="S11003: columns_catalog переезжает на снимок схемы",
+    )
     def test_empty_result_probe_lost_join_retries_to_success(
-        self, tmp_path, postgres_available
+        self, tmp_path, postgres_available, business_available
     ) -> None:
         """0 строк → probe COUNT (живой канал agent_ro): данные в таблицах есть,
         джойн пуст → diagnose → ретрай → строка получена (state-agent v1.7)."""

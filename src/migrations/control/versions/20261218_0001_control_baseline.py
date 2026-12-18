@@ -27,6 +27,8 @@ import os
 
 from alembic import op
 
+from migrations.sql_safety import dollar_quote, sql_string_literal
+
 revision = "ctrl_0001_baseline"
 down_revision = None
 branch_labels = None
@@ -390,7 +392,7 @@ _REVOKE_SET_CONFIG_SQL = (
 
 def _sql_literal(value: str) -> str:
     """Экранирование строкового литерала для SQL (пароль из .env)."""
-    return "'" + value.replace("'", "''") + "'"
+    return sql_string_literal(value)
 
 
 def _create_role_sql(role: str) -> str:
@@ -403,13 +405,14 @@ def _create_role_sql(role: str) -> str:
             "(fail-fast: пароли ролей только из .env — S00 правило 4)."
         )
     literal = _sql_literal(password)
-    return (
-        "DO $$ BEGIN "
+    body = (
+        "BEGIN "
         f"IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{role}') THEN "
         f"CREATE ROLE {role} LOGIN PASSWORD {literal} NOSUPERUSER NOINHERIT; "
         f"ELSE ALTER ROLE {role} WITH LOGIN PASSWORD {literal}; "
-        "END IF; END $$;"
+        "END IF; END;"
     )
+    return f"DO {dollar_quote(body)};"
 
 
 def upgrade() -> None:

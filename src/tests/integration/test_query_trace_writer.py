@@ -20,10 +20,10 @@ import json
 import os
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import psycopg
 import pytest
-from psycopg.conninfo import make_conninfo
 from pydantic import SecretStr
 
 from text_to_sql_agent.application.ports.tracer import (
@@ -223,9 +223,13 @@ def _fetch_trace(trace_id: str) -> list[tuple]:
 
 
 class TestTerminalRun:
-    @pytest.mark.xfail(strict=True, reason="S11003: columns_catalog переезжает на снимок схемы")
+    @pytest.mark.xfail(
+        strict=True,
+        raises=AssertionError,
+        reason="S11003: columns_catalog переезжает на снимок схемы",
+    )
     def test_one_row_status_and_node_timings(
-        self, tmp_path, postgres_available, valkey_available, cleanup_trace
+        self, tmp_path, postgres_available, business_available, valkey_available, cleanup_trace
     ) -> None:
         ck = _container(tmp_path)
         try:
@@ -338,9 +342,13 @@ class TestAuditRun:
 
 
 class TestClarifyResume:
-    @pytest.mark.xfail(strict=True, reason="S11003: columns_catalog переезжает на снимок схемы")
+    @pytest.mark.xfail(
+        strict=True,
+        raises=AssertionError,
+        reason="S11003: columns_catalog переезжает на снимок схемы",
+    )
     def test_pause_writes_no_row_resume_writes_one(
-        self, tmp_path, postgres_available, valkey_available, cleanup_trace
+        self, tmp_path, postgres_available, business_available, valkey_available, cleanup_trace
     ) -> None:
         ck = _container(tmp_path, clarify_outcome=ClarifyOutcome.CLARIFY)
         thread_id = uuid.uuid4().hex
@@ -369,14 +377,27 @@ class TestClarifyResume:
 
 
 class TestFailOpen:
-    @pytest.mark.xfail(strict=True, reason="S11003: columns_catalog переезжает на снимок схемы")
+    @pytest.mark.xfail(
+        strict=True,
+        raises=AssertionError,
+        reason="S11003: columns_catalog переезжает на снимок схемы",
+    )
     def test_unreachable_trace_db_does_not_break_run(
-        self, tmp_path, postgres_available, valkey_available
+        self, tmp_path, postgres_available, business_available, valkey_available
     ) -> None:
         # Неверный пароль на том же control-endpoint: split-валидатор требует
         # единства control-каналов, поэтому «недоступность» моделируем отказом
         # аутентификации, не подменой host:port.
-        bad_dsn = make_conninfo(_dsn("AGENT_TRACE_DSN"), password="wrong-password-failopen")
+        parts = urlsplit(_dsn("AGENT_TRACE_DSN"))
+        bad_dsn = urlunsplit(
+            (
+                parts.scheme,
+                f"{parts.username}:wrong-password-failopen@{parts.hostname}:{parts.port}",
+                parts.path,
+                parts.query,
+                parts.fragment,
+            )
+        )
         ck = _container(tmp_path, trace_dsn=bad_dsn)
         try:
             user_id = ck.auth_provider.verify("dev-analyst-token")

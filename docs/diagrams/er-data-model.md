@@ -304,7 +304,8 @@ erDiagram
   кросс-табличный few-shot «orders+campaigns» скрыт от пользователя без прав на
   campaigns; ADR-005 «граница знаний = граница прав», NFR-4 ACL-leak = 0);
   `'{}'` — общий документ. Каналы (ruling W1 ARCH-GATE S06): чтение — роль
-  `agent_planner` (гранты 0002/0005), запись — только офлайн-индексация под
+  `agent_planner` (гранты control-baseline S11002: SELECT на `agent_knowledge`
+  и control-таблицы), запись — только офлайн-индексация под
   сервисным DSN (`make index-knowledge` — флаг knowledge_writer контейнера,
   ревью S06 I2), replace-семантика полной коллекции (upsert + транзакционное
   удаление устаревших `source_ref` её неймспейсов — BL-009 M3, ruling N1 S26);

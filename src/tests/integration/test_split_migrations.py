@@ -186,14 +186,16 @@ def test_fresh_scratch_both_histories_roles_rls_and_idempotent(
 
         # Второй замок read-only — PostgresExecutor поверх split business-БД.
         executor = PostgresExecutor(ro_dsn)
-        result = executor.execute(
-            QueryRequest(sql="SELECT count(*) AS n FROM orders"),
-            ctx=RunContext(
-                trace_id="it-split-executor",
-                user_id="it-split",
-                scope={"tables": ["orders"]},
-            ),
+        ctx = RunContext(
+            trace_id="it-split-executor",
+            user_id="it-split",
+            scope={"tables": ["orders"]},
         )
+        ro_state = executor.execute(
+            QueryRequest(sql="SELECT current_setting('transaction_read_only') AS ro"), ctx=ctx
+        )
+        assert ro_state.rows == [{"ro": "on"}]
+        result = executor.execute(QueryRequest(sql="SELECT count(*) AS n FROM orders"), ctx=ctx)
         assert result.rows == [{"n": 400}]
         assert result.truncated is False
 

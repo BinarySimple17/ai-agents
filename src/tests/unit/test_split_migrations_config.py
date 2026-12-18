@@ -101,15 +101,19 @@ def test_roles_and_password_env_fail_fast(monkeypatch: pytest.MonkeyPatch) -> No
     assert business._BUSINESS_ROLES == {"agent_ro": "AGENT_RO_PASSWORD"}
 
     for module, roles in ((control, control._CONTROL_ROLES), (business, business._BUSINESS_ROLES)):
-        role, env_var = next(iter(roles.items()))
-        monkeypatch.delenv(env_var, raising=False)
-        with pytest.raises(RuntimeError, match=env_var):
-            module._create_role_sql(role)
-        monkeypatch.setenv(env_var, "p'w")
-        sql = module._create_role_sql(role)
-        assert "CREATE ROLE" in sql and "ALTER ROLE" in sql
-        assert "'p''w'" in sql  # SQL-литерал экранирован
+        for role, env_var in roles.items():
+            monkeypatch.delenv(env_var, raising=False)
+            with pytest.raises(RuntimeError, match=env_var):
+                module._create_role_sql(role)
+            # Пароль с dollar-quote и одинарной кавычкой не ломает DO-блок:
+            # dollar_quote выбирает тег, отсутствующий в теле (ревью S11002 I-1).
+            monkeypatch.setenv(env_var, "pa$$word'; $q$")
+            sql = module._create_role_sql(role)
+            assert "CREATE ROLE" in sql and "ALTER ROLE" in sql
+            assert "'pa$$word''; $q$'" in sql
+            assert "DO $q1$" in sql and sql.endswith("$q1$;")
         assert module._sql_literal("a'b") == "'a''b'"
+        assert module._sql_literal("pa$$word") == "'pa$$word'"
 
 
 def test_describe_dsn_hides_credentials() -> None:
