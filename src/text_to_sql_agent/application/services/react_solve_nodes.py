@@ -139,6 +139,9 @@ _REASON_SYSTEM_PROMPT = (
 )
 
 _MESSAGE_IDENTITY_MISSING = "identity прогона отсутствует — вызов инструмента невозможен"
+# Успешный обработчик ask_clarification обязан вернуть ClarifyRequest; иначе —
+# защитный дефект стыка (не даём модели/пользователю скрытый текст).
+INVALID_CLARIFICATION_REQUEST_CLASS = "invalid_clarification_request"
 
 # Безопасные пользовательские тексты терминалов (S11006/R5): без имён таблиц,
 # инструментов и деталей инфраструктуры; формируются кодом без LLM-вызова.
@@ -653,7 +656,7 @@ def make_act_node(
             status = SolveStatus.DEGRADE
             route = ROUTE_DEGRADE
             step_status = TOOL_STATUS_ERROR
-            error_class = "invalid_clarification_request"
+            error_class = INVALID_CLARIFICATION_REQUEST_CLASS
         elif (
             action.tool == ASK_CLARIFICATION and observation.ok and observation_clarify is not None
         ):

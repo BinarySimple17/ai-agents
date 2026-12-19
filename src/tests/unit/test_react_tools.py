@@ -907,6 +907,33 @@ class TestAskClarification:
         assert observation.clarify_request.question == "За какой период?"
         assert observation.clarify_request.assumptions == ("год или квартал",)
 
+    @pytest.mark.parametrize(
+        "assumption",
+        [
+            "Уточнить фильтр по orders",
+            "Вызвать solve.step для уточнения",
+            "\x1b[31m\x1b[0m",
+        ],
+    )
+    def test_invalid_assumption_is_retryable_observation(self, assumption: str) -> None:
+        handler = make_ask_clarification_handler()
+
+        observation = handler(
+            ClarifyArgs(
+                question="За какой период нужны заказы?",
+                assumptions=[assumption],
+            ),
+            _context(),
+        )
+
+        assert observation.ok is False
+        assert observation.error_class == ERROR_CLARIFICATION_REJECTED
+        assert observation.retryable is True
+        assert observation.policy_denied is False
+        assert observation.clarify_request is None
+        assert "orders" not in (observation.message or "")
+        assert "solve.step" not in (observation.message or "")
+
 
 def test_build_base_tool_handlers_covers_all_eight_tools() -> None:
     from tests.unit.react_fakes import FakeCostEstimator

@@ -179,7 +179,12 @@ ClarifyAssumptionText = Annotated[
 
 
 class ClarifyArgs(_ToolArgs):
-    """Аргументы ask_clarification: один бизнес-вопрос + допущения (S11009)."""
+    """Аргументы ask_clarification: один бизнес-вопрос + допущения (S11009).
+
+    Лимиты схемы проверяют сырой ввод ДО санитайзера (fail-closed на раздутый
+    ввод); очищенный бизнес-текст и schema-mentions дополнительно проверяет
+    обработчик. ``assumptions`` — до ``MAX_CLARIFY_ASSUMPTIONS`` коротких строк.
+    """
 
     question: Annotated[
         str,

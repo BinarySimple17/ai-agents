@@ -35,6 +35,7 @@ from text_to_sql_agent.application.ports.tracer import (
 from text_to_sql_agent.application.services.clarify_contract import (
     CLARIFY_EMPTY_ANSWER_CLASS,
     CLARIFY_ROUNDS_EXHAUSTED_CLASS,
+    CLARIFY_SESSION_EXPIRED_CLASS,
     MAX_CLARIFY_ANSWER_CHARS,
     MAX_CLARIFY_ROUNDS,
 )
@@ -53,6 +54,7 @@ from text_to_sql_agent.orchestration.react_routing import (
     route_target_solve,
 )
 from text_to_sql_agent.orchestration.routing import FLAG_CLARIFICATION_NEEDED
+from text_to_sql_agent.orchestration.runner import RESUME_NO_INTERRUPT_CLASS
 
 _VALID_SQL = "SELECT id FROM orders"
 _QUESTION = "За какой период нужны заказы?"
@@ -276,6 +278,7 @@ def test_empty_answer_fail_closed_clarification_without_extra_llm(tmp_path: Path
     assert final.state["error"]["class"] == CLARIFY_EMPTY_ANSWER_CLASS
     assert final.state["clarify_rounds"] == 0
     assert final.state["clarify_question"] is None
+    assert _solve(final).status is None
     assert [a for a in final.state["assumptions"] if a.source == "user_answer"] == []
     assert len(llm.calls) == 1
 
@@ -305,6 +308,34 @@ def test_invalid_schema_question_is_retryable_observation_without_interrupt(
     assert not any(e.event == EVENT_CLARIFY_INTERRUPT for e in tracer.events)
 
 
+def test_invalid_assumption_is_retryable_observation_without_interrupt(
+    tmp_path: Path,
+) -> None:
+    responses = [
+        tool_response(
+            "ask_clarification",
+            {"question": _QUESTION, "assumptions": ["Уточнить фильтр по orders"]},
+        ),
+        tool_response("validate_sql", {"sql": _VALID_SQL}),
+        tool_response("execute_query", {"sql": _VALID_SQL}),
+        tool_response("finish", {"summary": "Готово."}),
+    ]
+    container, llm, tracer = _build(tmp_path, responses)
+
+    result = container.answer_question.run("Заказы?", user_id="tester", thread_id="invalid-2")
+
+    assert result.outcome == "done"
+    assert len(llm.calls) == 4
+    solve = _solve(result)
+    assert solve.history[0].tool == "ask_clarification"
+    assert solve.history[0].error_class == ERROR_CLARIFICATION_REJECTED
+    assert solve.history[0].retryable is True
+    assert solve.history[0].policy_denied is False
+    assert result.state["clarify_question"] is None
+    assert result.state["clarify_rounds"] == 0
+    assert not any(e.event == EVENT_CLARIFY_INTERRUPT for e in tracer.events)
+
+
 def test_unknown_thread_and_repeated_resume_contract(tmp_path: Path) -> None:
     responses = [
         tool_response("ask_clarification", {"question": _QUESTION}),
@@ -319,7 +350,7 @@ def test_unknown_thread_and_repeated_resume_contract(tmp_path: Path) -> None:
     )
 
     assert expired.outcome == "clarification"
-    assert expired.state["error"]["class"] == "clarify_session_expired"
+    assert expired.state["error"]["class"] == CLARIFY_SESSION_EXPIRED_CLASS
     assert llm.calls == []
 
     paused = container.answer_question.run("Заказы?", user_id="tester", thread_id="owner-1")
@@ -333,7 +364,7 @@ def test_unknown_thread_and_repeated_resume_contract(tmp_path: Path) -> None:
     repeated = container.answer_question.resume("ещё ответ", thread_id="owner-1")
 
     assert repeated.outcome == "fail"
-    assert repeated.state["error"]["class"] == "resume_without_interrupt"
+    assert repeated.state["error"]["class"] == RESUME_NO_INTERRUPT_CLASS
     assert len(llm.calls) == calls_before
 
 

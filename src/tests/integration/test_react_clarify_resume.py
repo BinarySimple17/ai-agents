@@ -247,9 +247,15 @@ def test_expired_ttl_resume_is_clarification_terminal_without_llm(
         container.close()
 
 
-def test_foreign_thread_is_not_resumed_original_session_still_works(
+def test_unknown_thread_is_not_resumed_original_session_still_works(
     tmp_path: Path, valkey_available
 ) -> None:
+    """Неизвестный thread не резюмируется; владелец исходной сессии — `_USER_ID`.
+
+    Проверка отказа «чужому пользователю» по `session_owner` живёт на границе
+    HTTP (`apps/agent_api.py`, существующие API-тесты); здесь проверяется, что
+    неизвестный thread не продолжает чужой прогон, а исходная сессия жива.
+    """
     container, llm, _tracer, _settings_obj = _build(tmp_path, _flow_responses())
     try:
         thread_id = uuid4().hex
@@ -257,12 +263,15 @@ def test_foreign_thread_is_not_resumed_original_session_still_works(
             "Сколько заказов?", user_id=_USER_ID, thread_id=thread_id
         )
         assert paused.paused is True
+        assert _owner(container, thread_id) == _USER_ID
+        unknown_thread_id = uuid4().hex
+        assert _owner(container, unknown_thread_id) is None
 
-        foreign = container.answer_question.resume(
-            _ANSWER, thread_id=uuid4().hex, question="Сколько заказов?"
+        unknown = container.answer_question.resume(
+            _ANSWER, thread_id=unknown_thread_id, question="Сколько заказов?"
         )
-        assert foreign.outcome == "clarification"
-        assert foreign.state["error"]["class"] == "clarify_session_expired"
+        assert unknown.outcome == "clarification"
+        assert unknown.state["error"]["class"] == "clarify_session_expired"
         assert len(llm.calls) == 1
 
         resumed = container.answer_question.resume(_ANSWER, thread_id=thread_id)

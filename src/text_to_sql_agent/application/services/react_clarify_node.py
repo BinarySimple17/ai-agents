@@ -6,8 +6,9 @@
 на resume получает ответ пользователя, добавляет его как
 `Assumption(source="user_answer")`, инкрементирует `clarify_rounds`, очищает
 вопрос/флаг и сбрасывает `solve.status=None`, возвращая прогон в тот же solve
-(история/артефакт/кандидаты/счётчики сохраняются). Пустой/слишком длинный
-ответ — безопасная санитизация и fail-closed терминал clarification.
+(история/артефакт/кандидаты/счётчики сохраняются). Пустой ответ — fail-closed
+терминал clarification; слишком длинный ответ санитизируется и обрезается до
+`MAX_CLARIFY_ANSWER_CHARS`, после чего прогон продолжается.
 """
 
 from __future__ import annotations
@@ -45,6 +46,14 @@ def _reset_solve_status(raw: Any) -> SolveState | None:
     return solve.model_copy(update={"status": None})
 
 
+def _with_solve_reset(state: State, updates: dict[str, Any]) -> dict[str, Any]:
+    """Добавить сброс `solve.status=None` (SolveState сохраняется) к обновлению узла."""
+    solve = _reset_solve_status(state.get("solve"))
+    if solve is not None:
+        return {**updates, "solve": solve}
+    return updates
+
+
 def make_target_clarify_node(gate: InterruptGate) -> Callable[[State], dict[str, Any]]:
     """Фабрика целевого clarify-узла: interrupt/resume через порт, без LLM/SQL."""
 
@@ -57,37 +66,46 @@ def make_target_clarify_node(gate: InterruptGate) -> Callable[[State], dict[str,
             return {"route_flags": {**flags, CLARIFICATION_NEEDED_FLAG: False}}
         question = sanitize_visible_text(str(raw_question))
         if not question:
-            return {
-                "clarify_question": None,
-                "route_flags": {**flags, CLARIFICATION_NEEDED_FLAG: True},
-                "error": {
-                    "class": CLARIFY_EMPTY_QUESTION_CLASS,
-                    "message": CLARIFY_EMPTY_QUESTION_MESSAGE,
+            return _with_solve_reset(
+                state,
+                {
+                    "clarify_question": None,
+                    "route_flags": {**flags, CLARIFICATION_NEEDED_FLAG: True},
+                    "error": {
+                        "class": CLARIFY_EMPTY_QUESTION_CLASS,
+                        "message": CLARIFY_EMPTY_QUESTION_MESSAGE,
+                    },
                 },
-            }
+            )
         rounds = state.get("clarify_rounds") or 0
         if rounds >= MAX_CLARIFY_ROUNDS:
-            return {
-                "clarify_question": None,
-                "route_flags": {**flags, CLARIFICATION_NEEDED_FLAG: True},
-                "error": {
-                    "class": CLARIFY_ROUNDS_EXHAUSTED_CLASS,
-                    "message": CLARIFY_ROUNDS_EXHAUSTED_MESSAGE,
+            return _with_solve_reset(
+                state,
+                {
+                    "clarify_question": None,
+                    "route_flags": {**flags, CLARIFICATION_NEEDED_FLAG: True},
+                    "error": {
+                        "class": CLARIFY_ROUNDS_EXHAUSTED_CLASS,
+                        "message": CLARIFY_ROUNDS_EXHAUSTED_MESSAGE,
+                    },
                 },
-            }
+            )
         answer = gate.ask(question)
         cleaned = sanitize_visible_text(answer if isinstance(answer, str) else str(answer or ""))
         if len(cleaned) > MAX_CLARIFY_ANSWER_CHARS:
             cleaned = cleaned[: MAX_CLARIFY_ANSWER_CHARS - 1] + "…"
         if not cleaned:
-            return {
-                "clarify_question": None,
-                "route_flags": {**flags, CLARIFICATION_NEEDED_FLAG: True},
-                "error": {
-                    "class": CLARIFY_EMPTY_ANSWER_CLASS,
-                    "message": CLARIFY_EMPTY_ANSWER_MESSAGE,
+            return _with_solve_reset(
+                state,
+                {
+                    "clarify_question": None,
+                    "route_flags": {**flags, CLARIFICATION_NEEDED_FLAG: True},
+                    "error": {
+                        "class": CLARIFY_EMPTY_ANSWER_CLASS,
+                        "message": CLARIFY_EMPTY_ANSWER_MESSAGE,
+                    },
                 },
-            }
+            )
         assumptions = [
             *(state.get("assumptions") or []),
             Assumption(source="user_answer", text=cleaned),
@@ -101,9 +119,6 @@ def make_target_clarify_node(gate: InterruptGate) -> Callable[[State], dict[str,
             "route_flags": {**flags, CLARIFICATION_NEEDED_FLAG: False},
             "error": None,
         }
-        updated_solve = _reset_solve_status(state.get("solve"))
-        if updated_solve is not None:
-            result["solve"] = updated_solve
-        return result
+        return _with_solve_reset(state, result)
 
     return node
