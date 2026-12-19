@@ -151,7 +151,7 @@ _REASON_SYSTEM_PROMPT = (
     "выбирай только запрошенные колонки без служебных полей. "
     "JOIN пиши буквально по plans из find_join_paths: FROM — первая таблица plan.tables, "
     "далее join_edges по порядку с их join_type (inner/left) и парами ON из from_columns/"
-    "to_columns; обязательные предикаты ребра (mandatory_predicates) — в WHERE; "
+    "to_columns; готовые SQL-предикаты mandatory_predicates — в WHERE буквально; "
     "связи не выдумывай. "
     "Связь таблиц плана не заменяй подзапросом/NOT EXISTS — валидатор ждёт явные JOIN "
     "по join_edges. "

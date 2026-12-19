@@ -21,6 +21,7 @@ from tests.unit.react_fakes import (
     RightsUnavailableError,
     ScriptedLLM,
     VectorStoreError,
+    default_semantics,
     make_schema_snapshot,
     order_document,
     secret_document,
@@ -292,6 +293,40 @@ class TestFindJoinPaths:
         assert "secret" not in json.dumps(payload, ensure_ascii=False)
         assert graph.calls[0]["allowed"] == frozenset({"orders", "customers"})
         assert graph.calls[0]["k"] >= 1
+
+    def test_plans_render_mandatory_predicates_as_sql_literals(self) -> None:
+        # S11012: обязательные предикаты отдаются готовыми SQL-предикатами
+        # (qualified/оба таблицы ребра, строки/булевы/NULL), а не сырым словарём.
+        sem = default_semantics()
+        edge = sem["rel_orders_customers"].model_copy(
+            update={
+                "mandatory_predicates": {
+                    "orders.status": "active",
+                    "deleted": False,
+                    "archived_at": None,
+                }
+            }
+        )
+        graph = FakeGraphStore(sem={**sem, "rel_orders_customers": edge})
+        handler = make_find_join_paths_handler(graph)
+
+        observation = handler(
+            FindJoinPathsArgs(tables=["orders", "customers"]),
+            _context({"orders": ["*"], "customers": ["*"]}),
+        )
+
+        assert observation.ok is True
+        assert observation.payload is not None
+        plan = observation.payload["plans"][0]
+        assert plan["mandatory_predicates"] == {
+            "rel_orders_customers": [
+                "orders.status = 'active'",
+                "orders.deleted = FALSE",
+                "customers.deleted = FALSE",
+                "orders.archived_at IS NULL",
+                "customers.archived_at IS NULL",
+            ]
+        }
 
     def test_disconnected_pair_still_has_single_table_options(self) -> None:
         handler = make_find_join_paths_handler(FakeGraphStore(paths={}))
@@ -719,6 +754,9 @@ class TestExecuteQueryProbeFinal:
         )
 
     def test_probe_returns_compact_sample_and_validation_only_artifact(self) -> None:
+        from text_to_sql_agent.domain.result_compact import MAX_COMPACT_ROWS
+
+        assert PROBE_SAMPLE_ROWS == MAX_COMPACT_ROWS
         total = PROBE_SAMPLE_ROWS + 5
         handler, executor = self._handler(
             QueryResult(
@@ -942,6 +980,32 @@ class TestFinishGate:
         assert observation.ok is True
         assert observation.payload is not None
         assert observation.payload["final"]["summary"] == "Найдено 10 строк."
+
+    def test_finish_rejects_schema_mention_with_digits_before_sanitize(self) -> None:
+        # S11012 review: guard схемных имён проверяет нормализованный текст до
+        # разделения склеенных токенов — events2024 не должен обходить guard.
+        handler = make_finish_handler()
+
+        observation = handler(
+            FinishArgs(summary="В таблице events2024 найдено 10 строк."),
+            _context({"events2024": ["*"]}, artifact=self._executed()),
+        )
+
+        assert observation.ok is False
+        assert observation.error_class == ERROR_FINISH_GATE_FAILED
+        assert observation.payload == {"issues": ["summary:schema_mention"]}
+
+    def test_finish_sanitizes_clean_business_summary_preserving_codes(self) -> None:
+        handler = make_finish_handler()
+
+        observation = handler(
+            FinishArgs(summary="\x1b[31mНайдено\x1b[0m   10   строк для B2B."),
+            _context(artifact=self._executed()),
+        )
+
+        assert observation.ok is True
+        assert observation.payload is not None
+        assert observation.payload["final"]["summary"] == "Найдено 10 строк для B2B."
 
     def test_finish_rejects_foreign_sql_argument(self) -> None:
         handler = make_finish_handler()

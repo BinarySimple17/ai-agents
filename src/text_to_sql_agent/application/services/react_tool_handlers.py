@@ -85,6 +85,7 @@ from text_to_sql_agent.application.services.plan_candidates import (
 )
 from text_to_sql_agent.application.services.safe_text import (
     contains_internal_marker,
+    normalize_visible_text,
     sanitize_visible_text,
 )
 from text_to_sql_agent.application.services.solve_sql_validation import (
@@ -117,6 +118,7 @@ from text_to_sql_agent.application.services.validate_sql_service import (
 from text_to_sql_agent.domain.join_plan import MAX_JOIN_PLAN_TABLES, JoinPlan
 from text_to_sql_agent.domain.query_plan import QueryPlan, query_plan_matches_join_plan
 from text_to_sql_agent.domain.result_compact import MAX_COMPACT_ROWS, compact_rows
+from text_to_sql_agent.domain.skeleton import render_plan_mandatory_predicates
 from text_to_sql_agent.domain.solve import (
     ClarifyRequest,
     SolveArtifact,
@@ -510,10 +512,7 @@ def _query_plan_payload(query_plan: QueryPlan) -> dict[str, Any]:
             for edge in join_plan.edges
         ]
     if join_plan.mandatory_predicates:
-        payload["mandatory_predicates"] = {
-            rel_id: dict(predicates)
-            for rel_id, predicates in join_plan.mandatory_predicates.items()
-        }
+        payload["mandatory_predicates"] = render_plan_mandatory_predicates(join_plan)
     return payload
 
 
@@ -1022,7 +1021,7 @@ def make_ask_clarification_handler() -> ToolHandler:
 
     def handler(arguments: ClarifyArgs, context: ToolContext) -> ToolObservation:
         identifiers = world_identifiers(context.permissions)
-        question = sanitize_visible_text(arguments.question)
+        question = normalize_visible_text(arguments.question)
         issue = _clarify_text_issue(question, identifiers)
         if issue is not None:
             return _failure(
@@ -1032,9 +1031,10 @@ def make_ask_clarification_handler() -> ToolHandler:
                 retryable=True,
                 payload={"issues": [f"question:{issue}"]},
             )
+        question = sanitize_visible_text(question)
         assumptions: list[str] = []
         for index, raw in enumerate(arguments.assumptions):
-            cleaned = sanitize_visible_text(raw)
+            cleaned = normalize_visible_text(raw)
             assumption_issue = _clarify_text_issue(cleaned, identifiers)
             if assumption_issue is not None:
                 return _failure(
@@ -1044,7 +1044,7 @@ def make_ask_clarification_handler() -> ToolHandler:
                     retryable=True,
                     payload={"issues": [f"assumptions:{index}:{assumption_issue}"]},
                 )
-            assumptions.append(cleaned)
+            assumptions.append(sanitize_visible_text(cleaned))
         request = ClarifyRequest(question=question, assumptions=tuple(assumptions))
         return ToolObservation.success(
             ASK_CLARIFICATION,
@@ -1132,8 +1132,8 @@ def make_finish_handler() -> ToolHandler:
         # и внутренние маркеры отклоняем на finish (ретраибельно), чтобы модель
         # переформулировала ответ, а не получила безопасный fallback без значения.
         identifiers = world_identifiers(context.permissions)
-        cleaned_summary = sanitize_visible_text(arguments.summary)
-        summary_issue = _clarify_text_issue(cleaned_summary, identifiers)
+        normalized_summary = normalize_visible_text(arguments.summary)
+        summary_issue = _clarify_text_issue(normalized_summary, identifiers)
         if summary_issue is not None:
             return _failure(
                 FINISH,
@@ -1142,6 +1142,7 @@ def make_finish_handler() -> ToolHandler:
                 retryable=True,
                 payload={"issues": [f"summary:{summary_issue}"]},
             )
+        cleaned_summary = sanitize_visible_text(normalized_summary)
         execution = artifact.execution
         final = SolveFinal(
             summary=cleaned_summary,

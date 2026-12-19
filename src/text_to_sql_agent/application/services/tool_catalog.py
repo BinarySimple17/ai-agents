@@ -257,7 +257,8 @@ def base_tool_definitions() -> tuple[ToolDefinition, ...]:
                 "для таблиц из мира пользователя: пути ориентированы по реестру и "
                 "учитывают явные сущности вопроса; связи не выдумываются. В plans — "
                 "join_edges (join_type, таблицы и пары ON в порядке цепочки) и "
-                "mandatory_predicates: используй их буквально при написании JOIN."
+                "mandatory_predicates: готовые SQL-предикаты рёбер (таблица.колонка = "
+                "литерал) — включи их в WHERE буквально, не переписывая."
             ),
             args_model=FindJoinPathsArgs,
         ),

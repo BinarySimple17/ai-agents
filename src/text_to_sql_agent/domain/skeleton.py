@@ -240,6 +240,22 @@ def _normalize_fragment(text: str) -> str:
 normalize_sql_fragment = _normalize_fragment
 
 
+def render_plan_mandatory_predicates(plan: JoinPlan) -> dict[str, list[str]]:
+    """Готовые SQL-предикаты mandatory_predicates по рёбрам (S11012).
+
+    Единый доменный рендер для наблюдения модели и сборки скелета: qualified
+    ключ — на указанную таблицу, неквалифицированный — на обе таблицы ребра;
+    строки/булевы/NULL получают SQL-литералы. Пустые рёбра не попадают в dict.
+    """
+    rendered: dict[str, list[str]] = {}
+    for rel_id, raw in plan.mandatory_predicates.items():
+        edge = _edge_by_rel(plan, rel_id)
+        predicates = _edge_predicates(edge, raw)
+        if predicates:
+            rendered[rel_id] = predicates
+    return rendered
+
+
 def _join_section(edge: JoinPlanEdge) -> str:
     """Готовая JOIN-строка ребра: тип/направление/ключи — из плана, не из модели."""
     conditions = " AND ".join(

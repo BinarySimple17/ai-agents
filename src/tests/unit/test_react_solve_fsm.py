@@ -450,6 +450,70 @@ def test_finish_gate_rejects_until_validated_and_executed(tmp_path: Path) -> Non
     assert result["final_answer"]["text"] == "итог"
 
 
+def test_finish_summary_guard_exhaustion_degrades_by_m1(tmp_path: Path) -> None:
+    # S11012: новый summary-guard finish — ретраибельный finish_gate_failed;
+    # три схемных summary подряд после успешного execute → degrade, не цикл.
+    llm = ScriptedLLM(
+        [
+            tool_response("execute_query", {"sql": "SELECT id FROM orders"}),
+            *[
+                tool_response("finish", {"summary": "В таблице orders есть строки."})
+                for _ in range(3)
+            ],
+        ]
+    )
+    runtime, _tracer = _build(tmp_path, llm)
+
+    result = _invoke(runtime)
+
+    assert result["outcome"] == "degrade"
+    assert result["incomplete"] is True
+    solve = _solve(result)
+    assert solve.counters.m1_failures == 3
+    assert solve.status is SolveStatus.DEGRADE
+    finish_errors = [
+        observation
+        for observation in solve.history
+        if observation.tool == "finish" and not observation.ok
+    ]
+    assert len(finish_errors) == 3
+    assert all(item.payload == {"issues": ["summary:schema_mention"]} for item in finish_errors)
+    assert result["final_answer"]["sql"] is None
+
+
+def test_finish_sql_arg_mismatch_after_execute_exhausts_m1(tmp_path: Path) -> None:
+    # S11012/q03-подобный сценарий: final исполнен, но модель передаёт в finish
+    # свой SQL без LIMIT — ретраибельный sql:mismatch с адресной подсказкой;
+    # три отказа подряд исчерпывают M1 → degrade, гейт не ослаблен.
+    llm = ScriptedLLM(
+        [
+            tool_response("execute_query", {"sql": "SELECT id FROM orders"}),
+            *[
+                tool_response(
+                    "finish",
+                    {"summary": "Заказы получены.", "sql": "SELECT id FROM orders"},
+                )
+                for _ in range(3)
+            ],
+        ]
+    )
+    runtime, _tracer = _build(tmp_path, llm)
+
+    result = _invoke(runtime)
+
+    assert result["outcome"] == "degrade"
+    solve = _solve(result)
+    assert solve.counters.m1_failures == 3
+    finish_errors = [
+        observation
+        for observation in solve.history
+        if observation.tool == "finish" and not observation.ok
+    ]
+    assert len(finish_errors) == 3
+    assert all(item.payload == {"issues": ["sql:mismatch"]} for item in finish_errors)
+    assert all("оставь sql пустым" in (item.message or "") for item in finish_errors)
+
+
 def test_finish_gate_exhaustion_degrades_by_m1(tmp_path: Path) -> None:
     # S11010/R5: отказ finish-гейта учитывается в M1; три невалидных finish
     # подряд → degrade (incomplete=True), а не бесконечный цикл до LLM-капа.
