@@ -47,6 +47,12 @@ _CONTROL_CATEGORIES = frozenset({"Cc", "Cf"})
 # CSI (`\x1b[...m`) и OSC (`\x1b]0;title\x07`/ST) снимаются целиком: иначе
 # после удаления ESC у OSC оставался бы видимый остаток `]0;title` (BL-106).
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[ -/]*[@-~]")
+# DSN/адреса инфраструктуры в бизнес-тексте — утечка внутренней конфигурации
+# (S11010/R2): сообщение модели не должно нести строку подключения.
+_DSN_LIKE_RE = re.compile(
+    r"\b(?:postgres(?:ql)?|mysql|redis|rediss|bolt|neo4j(?:\+s)?|https?)://\S+",
+    re.IGNORECASE,
+)
 
 
 def sanitize_visible_text(text: str) -> str:
@@ -59,9 +65,11 @@ def sanitize_visible_text(text: str) -> str:
 
 
 def contains_internal_marker(text: str) -> bool:
-    """Содержит ли текст внутреннее имя инструмента/служебный маркер трассы."""
+    """Содержит ли текст внутреннее имя инструмента/служебный маркер/DSN."""
     lowered = text.lower()
     if any(marker.lower() in lowered for marker in _INTERNAL_MARKERS):
+        return True
+    if _DSN_LIKE_RE.search(text):
         return True
     return any(
         re.search(rf"\b{re.escape(marker.lower())}\b", lowered)

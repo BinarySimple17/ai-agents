@@ -48,6 +48,9 @@ from text_to_sql_agent.application.services.clarify_contract import (
     CLARIFY_ROUNDS_EXHAUSTED_CLASS,
     MAX_CLARIFY_ROUNDS,
 )
+from text_to_sql_agent.application.services.react_solve_nodes import (
+    INTERPRET_INCOMPLETE_NOTE_TEMPLATE,
+)
 from text_to_sql_agent.application.services.stub_nodes import initial_state
 from text_to_sql_agent.composition.react_runtime import build_target_fsm
 from text_to_sql_agent.config.settings import Settings
@@ -421,7 +424,6 @@ def test_finish_gate_rejects_until_validated_and_executed(tmp_path: Path) -> Non
             tool_response("validate_sql", {"sql": "SELECT id FROM orders"}),
             tool_response("finish", {"summary": "рано 2"}),
             tool_response("execute_query", {"sql": "SELECT id FROM orders"}),
-            tool_response("finish", {"summary": "итог", "sql": "SELECT total FROM orders"}),
             tool_response("finish", {"summary": "итог"}),
         ]
     )
@@ -430,21 +432,42 @@ def test_finish_gate_rejects_until_validated_and_executed(tmp_path: Path) -> Non
     result = _invoke(runtime)
 
     assert result["outcome"] == "done"
-    assert len(llm.calls) == 6
+    assert len(llm.calls) == 5
     solve = _solve(result)
-    assert solve.counters.tool_calls == 6
+    assert solve.counters.tool_calls == 5
     finish_errors = [
         observation
         for observation in solve.history
         if observation.tool == "finish" and not observation.ok
     ]
-    assert len(finish_errors) == 3
+    assert len(finish_errors) == 2
     assert all(item.error_class == "finish_gate_failed" for item in finish_errors)
+    assert solve.counters.m1_failures == 2
     assert solve.final is not None and solve.final.summary == "итог"
     assert solve.final.row_count == 1
     assert solve.final.truncated is False
     assert solve.final.incomplete is False
     assert result["final_answer"]["text"] == "итог"
+
+
+def test_finish_gate_exhaustion_degrades_by_m1(tmp_path: Path) -> None:
+    # S11010/R5: отказ finish-гейта учитывается в M1; три невалидных finish
+    # подряд → degrade (incomplete=True), а не бесконечный цикл до LLM-капа.
+    llm = ScriptedLLM([tool_response("finish", {"summary": "рано"}) for _ in range(3)])
+    runtime, _tracer = _build(tmp_path, llm)
+
+    result = _invoke(runtime)
+
+    assert result["outcome"] == "degrade"
+    assert result["incomplete"] is True
+    assert len(llm.calls) == 3
+    assert [call["role"] for call in llm.calls] == ["mid", "mid", "strong"]
+    solve = _solve(result)
+    assert solve.counters.m1_failures == 3
+    assert solve.status is SolveStatus.DEGRADE
+    assert result["final_answer"]["sql"] is None
+    assert result["final_answer"]["incomplete"] is True
+    assert result["final_answer"]["cause"] == "technical"
 
 
 def test_non_retryable_tool_failure_degrades(tmp_path: Path) -> None:
@@ -574,6 +597,9 @@ def test_truncated_execution_result_propagates_flags_to_final(tmp_path: Path) ->
     assert solve.final.truncated is True and solve.final.incomplete is True
     assert result["final_answer"]["truncated"] is True
     assert result["final_answer"]["incomplete"] is True
+    assert result["final_answer"]["text"] == (
+        "первые строки " + INTERPRET_INCOMPLETE_NOTE_TEMPLATE.format(row_count=1)
+    )
 
 
 def test_resolved_empty_permissions_are_empty_world_not_identity_failure(

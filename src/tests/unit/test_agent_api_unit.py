@@ -101,11 +101,14 @@ class _FakeAnswerQuestion:
         self._delay_s = delay_s
         self.calls: list[tuple[str, Any]] = []
         self.records_status = True
+        self.extra_events: list[Trace] = []
 
     def run(self, question: str, *, user_id: str = "", thread_id: str | None = None) -> FSMResult:
         self.calls.append(("run", question, user_id, thread_id))
         if self.records_status:
             self._sink.record(Trace(event="graph.node", payload={"node": "generate_sql"}))
+        for trace in self.extra_events:
+            self._sink.record(trace)
         if self._delay_s:
             time.sleep(self._delay_s)
         result = self._results.pop(0)
@@ -333,6 +336,64 @@ def test_ask_streams_step_frames_without_delaying_terminal(tmp_path: Path) -> No
     # Обратная совместимость: состав status-кадра не изменился (ровно node).
     status_frames = [event for event in events if event["type"] == "status"]
     assert all(set(frame) == {"type", "node"} for frame in status_frames)
+
+
+def test_ask_streams_solve_step_fact_frame_whitelisted(tmp_path: Path) -> None:
+    result = _result(
+        "done",
+        state={
+            "final_answer": _DONE_ANSWER,
+            "trace_id": "trace-1",
+            "visited_nodes": ["resolve_access", "reason", "act", "interpret"],
+        },
+    )
+    runtime, container = _runtime(tmp_path, [result])
+    container.answer_question.extra_events.append(
+        Trace(
+            event="solve.step",
+            payload={
+                "node": "act",
+                "step": 2,
+                "route": "finish",
+                "status": "ok",
+                "latency_ms": 12,
+                "tool": "finish",
+                "role": "mid",
+                "remaining_llm_calls": 3,
+                "remaining_rub": 1.0,
+                "sql": "SELECT id FROM orders",
+                "rows": [{"id": 1}],
+                "user_id": _USER,
+                "detail": "сырой payload",
+            },
+        )
+    )
+    container.answer_question.extra_events.append(
+        Trace(event="solve.tool", payload={"tool": "finish", "status": "ok", "step": 2})
+    )
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.post("/ask", json={"question": "вопрос"}, headers=_auth())
+    assert response.status_code == 200
+    events = _events(response.text)
+    step_frames = [
+        event for event in events if event["type"] == "step" and event.get("node") == "act"
+    ]
+    assert step_frames == [
+        {
+            "type": "step",
+            "node": "act",
+            "duration_ms": 12,
+            "verdict": "finish",
+            "tool": "finish",
+            "step": 2,
+            "remaining_llm_calls": 3,
+            "remaining_rub": 1.0,
+        }
+    ]
+    assert events[-1]["type"] == "result"
+    serialized = json.dumps(step_frames, ensure_ascii=False)
+    for forbidden in ("SELECT", "orders", _USER, "сырой payload", '"rows"', '"role"'):
+        assert forbidden not in serialized
 
 
 def test_ask_clarify_closes_stream_with_thread_and_trace(tmp_path: Path) -> None:

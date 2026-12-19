@@ -32,8 +32,10 @@ from text_to_sql_agent.application.ports.llm_provider import (
 from text_to_sql_agent.application.services.stub_nodes import initial_state
 from text_to_sql_agent.domain.entities import TERMINAL_OUTCOMES, AgentState, TerminalOutcome
 
-DEGRADE_MESSAGE_TEMPLATE = "шлюз LLM недоступен: {error}"
-BUDGET_STOP_MESSAGE_TEMPLATE = "исчерпан бюджет прогона: {error}"
+# Безопасные фиксированные тексты fallback-путей (S11010/R8): сырое исключение
+# шлюза не попадает в пользовательский error.message (класс — отдельным полем).
+DEGRADE_MESSAGE_TEMPLATE = "шлюз LLM недоступен — повторите запрос позже"
+BUDGET_STOP_MESSAGE_TEMPLATE = "исчерпан бюджет прогона — результат неполный"
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,7 +155,7 @@ class AnswerQuestion:
 def _with_error(
     outcome: TerminalOutcome,
     state: dict[str, Any],
-    template: str,
+    message: str,
     exc: Exception,
     thread_id: str = "",
 ) -> FSMResult:
@@ -162,6 +164,6 @@ def _with_error(
         thread_id=thread_id,
         state={
             **state,
-            "error": {"class": type(exc).__name__, "message": template.format(error=exc)},
+            "error": {"class": type(exc).__name__, "message": message},
         },
     )

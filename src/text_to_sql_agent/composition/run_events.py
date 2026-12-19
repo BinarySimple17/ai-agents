@@ -24,10 +24,12 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_LLM_COMPLETE,
     EVENT_PLAN_JOINS_VERDICT,
     EVENT_SKELETON_BUILT,
+    EVENT_SOLVE_STEP,
     EVENT_VALIDATE_SQL_VERDICT,
     PAYLOAD_CANDIDATE_TABLES,
     PAYLOAD_COST_RUB,
     PAYLOAD_COUNTS,
+    PAYLOAD_ERROR_CLASS,
     PAYLOAD_EXIT_KIND,
     PAYLOAD_JOIN_EDGES,
     PAYLOAD_JOIN_FROM,
@@ -35,8 +37,13 @@ from text_to_sql_agent.application.ports.tracer import (
     PAYLOAD_LATENCY_MS,
     PAYLOAD_NODE,
     PAYLOAD_OUTCOME,
+    PAYLOAD_REMAINING_LLM_CALLS,
+    PAYLOAD_REMAINING_RUB,
     PAYLOAD_RETRY_COUNT,
+    PAYLOAD_ROUTE,
+    PAYLOAD_STEP,
     PAYLOAD_TABLES,
+    PAYLOAD_TOOL,
     PAYLOAD_VERDICT,
 )
 
@@ -45,6 +52,8 @@ STEP_PHASE_EXIT = "exit"
 
 # Поля кадра `step` — и только они (openapi `StepEvent`). Новый ключ здесь —
 # осознанное расширение контракта, а не побочный эффект проекции.
+# S11010/BL-105: +tool/step/error_class/remaining_llm_calls/remaining_rub
+# (аддитивное расширение openapi 1.4.0 для проекции `solve.step`).
 STEP_KEYS: frozenset[str] = frozenset(
     {
         "node",
@@ -56,6 +65,11 @@ STEP_KEYS: frozenset[str] = frozenset(
         "join_edges",
         "fields",
         "cost_rub",
+        "tool",
+        "step",
+        "error_class",
+        "remaining_llm_calls",
+        "remaining_rub",
     }
 )
 
@@ -125,6 +139,22 @@ def build_step_event(trace: Any) -> dict[str, Any] | None:
         if isinstance(cost, bool) or not isinstance(cost, (int, float)):
             return None
         step = {"cost_rub": float(cost)}
+    elif event == EVENT_SOLVE_STEP:
+        # BL-105/S11010/R7: кадр-факт шага ReAct без phase (reason/act уже дают
+        # graph.node/exit); solve.tool в SSE не проецируется — остаётся трассой.
+        node = _as_text(payload.get(PAYLOAD_NODE))
+        if node is None:
+            return None
+        step = {
+            "node": node,
+            "duration_ms": _as_int(payload.get(PAYLOAD_LATENCY_MS)),
+            "verdict": _as_text(payload.get(PAYLOAD_ROUTE)),
+            "tool": _as_text(payload.get(PAYLOAD_TOOL)),
+            "step": _as_int(payload.get(PAYLOAD_STEP)),
+            "error_class": _as_text(payload.get(PAYLOAD_ERROR_CLASS)),
+            "remaining_llm_calls": _as_int(payload.get(PAYLOAD_REMAINING_LLM_CALLS)),
+            "remaining_rub": _as_number(payload.get(PAYLOAD_REMAINING_RUB)),
+        }
     else:
         return None
 
@@ -147,6 +177,13 @@ def _as_int(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return value
+
+
+def _as_number(value: Any) -> float | None:
+    """Число (int/float, не bool) → float; иное — None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
 
 
 def _name_rows(names: Any) -> list[dict[str, Any]] | None:

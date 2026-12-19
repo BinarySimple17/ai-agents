@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Text-to-SQL Agent API
-  version: 1.3.0
+  version: 1.4.0
   summary: Синхронный HTTP-вход агента (этап V5) — SSE-прогон FSM и служебные маршруты
   description: |
     Контракт `agent-api` v1 (feat-027, S50; BL-047 этап 1, D-045/ADR-012).
@@ -429,10 +429,12 @@ components:
       type: object
       additionalProperties: false
       description: |
-        Шаг прогона для живой консоли (v1.3.0, S58). Белый список: полей вне
-        схемы не бывает. Промпты модели, `user_id`, сырые тексты ошибок БД и
-        имена таблиц вне прав пользователя не передаются; `llm.complete`
-        проецируется только в `cost_rub`.
+        Шаг прогона для живой консоли (v1.3.0, S58; v1.4.0, S11010/BL-105 —
+        аддитивно добавлены поля шага ReAct `solve.step`). Белый список: полей
+        вне схемы не бывает. Промпты модели, `user_id`, сырые тексты ошибок БД,
+        SQL/аргументы/строки данных и имена таблиц вне прав пользователя не
+        передаются; `llm.complete` проецируется только в `cost_rub`; кадр
+        `solve.step` — факт без `phase` (`reason`/`act` уже дают enter/exit).
       properties:
         type:
           const: step
@@ -497,6 +499,25 @@ components:
         cost_rub:
           type: number
           description: Стоимость последнего LLM-вызова; клиент суммирует инкременты
+        tool:
+          type: string
+          description: |
+            Имя инструмента из каталога (`solve.step`, S11010) — без аргументов,
+            SQL и строк данных
+        step:
+          type: integer
+          minimum: 0
+          description: Номер шага ReAct (`solve.step`, S11010)
+        error_class:
+          type: string
+          description: Класс ошибки шага ReAct без сырого текста (`solve.step`, S11010)
+        remaining_llm_calls:
+          type: integer
+          minimum: 0
+          description: Остаток LLM-вызовов на шаге ReAct (`solve.step`, S11010)
+        remaining_rub:
+          type: number
+          description: Остаток бюджета в рублях на шаге ReAct (`solve.step`, S11010)
       example:
         type: step
         node: generate_sql

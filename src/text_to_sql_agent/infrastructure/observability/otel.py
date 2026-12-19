@@ -53,12 +53,15 @@ from prometheus_client import CollectorRegistry, generate_latest
 
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_AGENT_START,
+    EVENT_CLARIFY_INTERRUPT,
     EVENT_GRAPH_NODE,
     EVENT_LLM_BREAKER_OPEN,
     EVENT_LLM_COMPLETE,
     EVENT_LLM_REJECT,
     EVENT_LLM_TIMEOUT,
     EVENT_RATE_LIMITED,
+    EVENT_SOLVE_STEP,
+    EVENT_SOLVE_TOOL,
     EVENT_SQL_QUERY,
     EVENT_VALIDATE_SQL_VERDICT,
     PAYLOAD_DATASOURCE,
@@ -66,11 +69,17 @@ from text_to_sql_agent.application.ports.tracer import (
     PAYLOAD_LATENCY_MS,
     PAYLOAD_NODE,
     PAYLOAD_OUTCOME,
+    PAYLOAD_POLICY_DENIED,
+    PAYLOAD_REMAINING_RUB,
     PAYLOAD_ROLE,
+    PAYLOAD_ROUTE,
     PAYLOAD_ROW_COUNT,
+    PAYLOAD_STATUS,
     PAYLOAD_TIMEOUT_S,
+    PAYLOAD_TOOL,
     PAYLOAD_TRUNCATED,
     PAYLOAD_TTFT_MS,
+    ROUTE_FINISH,
 )
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.observability.privacy import public_payload
@@ -96,6 +105,9 @@ _BATCH_SCHEDULE_DELAY_MS = 2000.0
 # Гистограммы покрывают пороги §4: латентность — порог 20 s (NFR-1), TTFT — 3 s.
 _LLM_LATENCY_BUCKETS_S: tuple[float, ...] = (0.25, 0.5, 1, 2, 3, 5, 8, 10, 15, 20, 25, 30, 60)
 _LLM_TTFT_BUCKETS_S: tuple[float, ...] = (0.1, 0.25, 0.5, 1, 2, 3, 4, 5, 10)
+# Бакеты остатка бюджета на finish (S11010/R6): от исчерпания до типового капа 2 ₽.
+_REACT_REMAINING_RUB_BUCKETS: tuple[float, ...] = (0.0, 0.1, 0.25, 0.5, 1.0, 2.0)
+_CLARIFY_OUTCOME_PAUSED = "paused"
 
 # Канон §2.3: validator эмитит только hallucination/deny (join/step заведены, но
 # не эмитятся — сноска observability §2.3, ruling R2). Outcome валидатора —
@@ -269,6 +281,34 @@ class OtelTelemetry:
             "agent_rate_limited_total",
             description="Rejected requests due to per-user rate limit",
         )
+        # S11010/R6: метрики ReAct-шага (ADR-014 §4.7) — низкая кардинальность,
+        # только кодовые поля (node/route/tool/status/class), без user_id/PII.
+        self._react_steps = meter.create_counter(
+            "agent_react_steps_total",
+            description="ReAct solve steps by node and route",
+        )
+        self._react_tool_calls = meter.create_counter(
+            "agent_react_tool_calls_total",
+            description="ReAct tool calls by tool and status",
+        )
+        self._react_errors = meter.create_counter(
+            "agent_react_errors_total",
+            description="ReAct solve failures by error class",
+        )
+        self._react_acl_denied = meter.create_counter(
+            "agent_acl_denied_total",
+            description="ACL/policy denials in ReAct tool calls (target 0)",
+        )
+        self._clarify_total = meter.create_counter(
+            "agent_clarify_total",
+            description="Clarify pauses by outcome",
+        )
+        self._react_remaining_rub = meter.create_histogram(
+            "agent_react_remaining_rub",
+            unit="rub",
+            description="Remaining budget at solve finish (rub)",
+            explicit_bucket_boundaries_advisory=_REACT_REMAINING_RUB_BUCKETS,
+        )
         self._breaker_gauge = meter.create_observable_gauge(
             "agent_breaker_open",
             callbacks=[self._observe_breaker],
@@ -378,6 +418,12 @@ class OtelTelemetry:
                 self._record_sql(run, payload)
             elif event == EVENT_VALIDATE_SQL_VERDICT:
                 self._record_validator_verdict(payload)
+            elif event == EVENT_SOLVE_STEP:
+                self._record_solve_step(payload)
+            elif event == EVENT_SOLVE_TOOL:
+                self._record_solve_tool(payload)
+            elif event == EVENT_CLARIFY_INTERRUPT:
+                self._clarify_total.add(1, _labels(outcome=_CLARIFY_OUTCOME_PAUSED))
             elif event == EVENT_LLM_BREAKER_OPEN:
                 self._add_span_event(run, event)
 
@@ -574,6 +620,27 @@ class OtelTelemetry:
         label = _VALIDATOR_REJECT_LABELS.get(outcome)
         if label is not None:
             self._validator_rejects.add(1, {"class": label})
+
+    def _record_solve_step(self, payload: Mapping[str, Any]) -> None:
+        """solve.step → счётчики шагов/ошибок/остатка ₽ (без SQL/текстов)."""
+        node = str(payload.get(PAYLOAD_NODE) or "unknown")
+        route = str(payload.get(PAYLOAD_ROUTE) or "unknown")
+        self._react_steps.add(1, _labels(node=node, route=route))
+        error_class = payload.get(PAYLOAD_ERROR_CLASS)
+        if isinstance(error_class, str) and error_class:
+            self._react_errors.add(1, _labels(**{"class": error_class}))
+        if route == ROUTE_FINISH:
+            remaining = _float(payload.get(PAYLOAD_REMAINING_RUB))
+            if remaining is not None:
+                self._react_remaining_rub.record(remaining, _labels())
+
+    def _record_solve_tool(self, payload: Mapping[str, Any]) -> None:
+        """solve.tool → счётчики вызовов/ACL-отказов и цель 0 (без аргументов/PII)."""
+        tool = str(payload.get(PAYLOAD_TOOL) or "unknown")
+        status = str(payload.get(PAYLOAD_STATUS) or "unknown")
+        self._react_tool_calls.add(1, _labels(tool=tool, status=status))
+        if payload.get(PAYLOAD_POLICY_DENIED) is True:
+            self._react_acl_denied.add(1, _labels(tool=tool))
 
     def _add_span_event(self, run: _RunState, name: str) -> None:
         span = run.node_span or run.root

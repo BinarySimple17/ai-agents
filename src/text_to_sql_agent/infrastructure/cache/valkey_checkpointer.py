@@ -65,6 +65,7 @@ _CHECKPOINT_MSGPACK_TYPES: tuple[tuple[str, str], ...] = (
     ("text_to_sql_agent.domain.join_plan", "JoinPlanEdge"),
     ("text_to_sql_agent.domain.skeleton", "Skeleton"),
     ("text_to_sql_agent.domain.result_compact", "ResultCompact"),
+    ("text_to_sql_agent.domain.result_compact", "ColumnAggregate"),
     ("text_to_sql_agent.domain.sql_validation", "ValidationVerdict"),
     ("text_to_sql_agent.domain.sql_validation", "SqlSource"),
     ("text_to_sql_agent.domain.sql_validation", "SqlColumn"),

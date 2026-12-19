@@ -54,6 +54,7 @@ from text_to_sql_agent.application.services.react_solve_nodes import (
     DEGRADE_TEXT_RIGHTS,
     DEGRADE_TEXT_TECHNICAL,
     INTERPRET_FALLBACK_TEXT_TEMPLATE,
+    INTERPRET_INCOMPLETE_NOTE_TEMPLATE,
     INTERPRET_WITHOUT_FINISH_CLASS,
     make_interpret_node,
 )
@@ -1136,13 +1137,22 @@ class _SpentGuard:
         pass
 
 
+def _target_compact(row_count: int = 1, *, truncated: bool = False) -> ResultCompact:
+    return ResultCompact(row_count=row_count, sample=[], truncated=truncated)
+
+
 def _target_artifact(
     sql: str = _TARGET_SQL, *, row_count: int = 1, truncated: bool = False
 ) -> SolveArtifact:
     return SolveArtifact(
         validated_sql=sql,
         join_plan=JoinPlan(tables=["orders"], edges=[], graph_version=1),
-        execution=SolveExecution(sql=sql, row_count=row_count, truncated=truncated),
+        execution=SolveExecution(
+            sql=sql,
+            row_count=row_count,
+            truncated=truncated,
+            compact=_target_compact(row_count, truncated=truncated),
+        ),
     )
 
 
@@ -1388,6 +1398,116 @@ class TestTargetInterpretEdgeCases:
         final = SolveFinal(summary="неполно", sql=_TARGET_SQL, row_count=1, incomplete=True)
         state = {
             "solve": SolveState(final=final, artifact=_target_artifact(row_count=1)),
+            "budget_used": {"rub": 0.0},
+        }
+        updates = node(state)
+        assert updates["final_answer"] is None
+        assert route_target_interpret({**state, **updates}) == "terminal_fail"
+
+
+class TestTargetInterpretS11010:
+    """S11010/R1–R2: compact-дисклеймер, guard схемы/DSN, санитизация допущений."""
+
+    def test_truncated_result_adds_disclaimer_and_flags(self) -> None:
+        node = make_interpret_node()
+        final = SolveFinal(
+            summary="Найдено 2 заказа.",
+            sql=_TARGET_SQL,
+            row_count=2,
+            truncated=True,
+            incomplete=True,
+        )
+        state = {
+            "solve": SolveState(
+                final=final, artifact=_target_artifact(row_count=2, truncated=True)
+            ),
+            "budget_used": {"rub": 0.0},
+        }
+        updates = node(state)
+        answer = updates["final_answer"]
+        assert answer is not None
+        note = INTERPRET_INCOMPLETE_NOTE_TEMPLATE.format(row_count=2)
+        assert answer["text"] == f"Найдено 2 заказа. {note}"
+        assert answer["row_count"] == 2
+        assert answer["truncated"] is True
+        assert answer["incomplete"] is True
+        assert updates["incomplete"] is True
+        assert route_target_interpret({**state, **updates}) == "terminal_done"
+
+    def test_schema_mention_in_summary_falls_back_to_safe_text(self) -> None:
+        node = make_interpret_node()
+        final = SolveFinal(summary="По таблице orders найдено 2.", sql=_TARGET_SQL, row_count=2)
+        state = {
+            "solve": SolveState(final=final, artifact=_target_artifact(row_count=2)),
+            "budget_used": {"rub": 0.0},
+            "permissions": {"orders": ["*"]},
+        }
+        updates = node(state)
+        answer = updates["final_answer"]
+        assert answer is not None
+        assert answer["text"] == INTERPRET_FALLBACK_TEXT_TEMPLATE.format(row_count=2)
+        assert "orders" not in answer["text"]
+
+    def test_dsn_in_summary_falls_back_to_safe_text(self) -> None:
+        node = make_interpret_node()
+        final = SolveFinal(
+            summary="Подключение postgresql://agent:pw@db:5432/business выполнено.",
+            sql=_TARGET_SQL,
+            row_count=1,
+        )
+        state = {
+            "solve": SolveState(final=final, artifact=_target_artifact(row_count=1)),
+            "budget_used": {"rub": 0.0},
+        }
+        updates = node(state)
+        answer = updates["final_answer"]
+        assert answer is not None
+        assert answer["text"] == INTERPRET_FALLBACK_TEXT_TEMPLATE.format(row_count=1)
+        assert "postgresql" not in answer["text"]
+
+    def test_assumptions_are_sanitized_in_answer(self) -> None:
+        node = make_interpret_node()
+        final = SolveFinal(summary="Итог.", sql=_TARGET_SQL, row_count=1)
+        state = {
+            "solve": SolveState(final=final, artifact=_target_artifact(row_count=1)),
+            "budget_used": {"rub": 0.0},
+            "assumptions": [
+                {"source": "user_answer", "text": "\x1b[31m2025\x1b[0m год"},
+            ],
+        }
+        updates = node(state)
+        answer = updates["final_answer"]
+        assert answer is not None
+        assert answer["assumptions"] == [{"source": "user_answer", "text": "2025 год"}]
+
+    def test_interpret_rejects_execution_without_compact(self) -> None:
+        node = make_interpret_node()
+        artifact = SolveArtifact(
+            validated_sql=_TARGET_SQL,
+            join_plan=JoinPlan(tables=["orders"], edges=[], graph_version=1),
+            execution=SolveExecution(sql=_TARGET_SQL, row_count=1),
+        )
+        final = SolveFinal(summary="итог", sql=_TARGET_SQL, row_count=1)
+        state = {
+            "solve": SolveState(final=final, artifact=artifact),
+            "budget_used": {"rub": 0.0},
+        }
+        updates = node(state)
+        assert updates["final_answer"] is None
+        assert updates["error"]["class"] == INTERPRET_WITHOUT_FINISH_CLASS
+        assert route_target_interpret({**state, **updates}) == "terminal_fail"
+
+    def test_history_payload_final_is_not_trusted(self) -> None:
+        from text_to_sql_agent.domain.solve import ToolObservation
+
+        node = make_interpret_node()
+        history = [
+            ToolObservation.success(
+                "finish", {"final": {"summary": "из истории", "row_count": 999}}
+            )
+        ]
+        state = {
+            "solve": SolveState(history=history),
             "budget_used": {"rub": 0.0},
         }
         updates = node(state)

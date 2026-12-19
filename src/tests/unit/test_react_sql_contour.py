@@ -350,6 +350,7 @@ def test_repair_exhaustion_degrades_with_safe_text(tmp_path: Path) -> None:
     result = container.answer_question.run("Заказы?", user_id="tester", thread_id="repair-exhaust")
 
     assert result.outcome == "degrade"
+    assert result.state["incomplete"] is True
     assert len(llm.calls) == 3
     assert [call["role"] for call in llm.calls] == ["mid", "mid", "strong"]
     solve = _solve(result)
@@ -360,6 +361,7 @@ def test_repair_exhaustion_degrades_with_safe_text(tmp_path: Path) -> None:
     assert answer["text"] == DEGRADE_TEXT_TECHNICAL
     assert answer["sql"] is None
     assert answer["cause"] == "technical"
+    assert answer["incomplete"] is True
     for leak in ("nope", "orders", "sql_validation_failed", "SELECT"):
         assert leak not in answer["text"]
     step_payloads = [event.payload for event in tracer.events if event.event == EVENT_SOLVE_STEP]

@@ -58,6 +58,10 @@ from text_to_sql_agent.application.ports.tracer import (
     TOOL_STATUS_REJECTED,
     Tracer,
 )
+from text_to_sql_agent.application.services.clarify_text_guard import (
+    find_schema_mentions,
+    world_identifiers,
+)
 from text_to_sql_agent.application.services.m1_policy import (
     ESCALATION_ATTEMPT,
     ESCALATION_RESERVE_ROUBLES,
@@ -67,6 +71,9 @@ from text_to_sql_agent.application.services.react_budget import (
     M1Decision,
     ReactBudget,
     decide_invalid_action,
+)
+from text_to_sql_agent.application.services.react_tool_handlers import (
+    ERROR_FINISH_GATE_FAILED,
 )
 from text_to_sql_agent.application.services.safe_text import (
     contains_internal_marker as _contains_internal_marker,
@@ -100,6 +107,7 @@ from text_to_sql_agent.domain.solve import (
     SolveState,
     SolveStatus,
     ToolObservation,
+    final_matches_artifact,
 )
 
 State = Mapping[str, Any]
@@ -156,6 +164,10 @@ BUDGET_STOP_CAUSE = "budget"
 # Безопасный детерминированный текст, если summary модели пуст/содержит
 # служебные маркеры: результат и число строк — из компакта, без имён инструментов.
 INTERPRET_FALLBACK_TEXT_TEMPLATE = "Результат запроса получен: строк — {row_count}."
+# Дисклеймер неполного (S11010/R2): truncated/incomplete не выдаются за полный ответ.
+INTERPRET_INCOMPLETE_NOTE_TEMPLATE = (
+    "Результат неполный: показана только часть найденных строк (строк — {row_count})."
+)
 
 
 def _coerce_solve(state: State) -> SolveState:
@@ -220,9 +232,15 @@ def _assumptions_payload(state: State) -> list[dict[str, Any]]:
     payload: list[dict[str, Any]] = []
     for assumption in state.get("assumptions") or []:
         if isinstance(assumption, Assumption):
-            payload.append(assumption.model_dump(mode="json"))
+            item = assumption.model_dump(mode="json")
         elif isinstance(assumption, Mapping):
-            payload.append(dict(assumption))
+            item = dict(assumption)
+        else:
+            continue
+        text = item.get("text")
+        if isinstance(text, str):
+            item["text"] = _sanitize_summary(text)
+        payload.append(item)
     return payload
 
 
@@ -261,6 +279,7 @@ def _stored(
 ) -> dict[str, Any]:
     """Обновление solve + единый писатель budget_used + тексты терминалов (S11006)."""
     degrade_cause = updates.pop("degrade_cause", None)
+    degrade_incomplete = bool(updates.pop("degrade_incomplete", False))
     updated = solve.model_copy(update={"counters": _counters_for_state(budget), **updates})
     cost = spent_rub() if spent_rub is not None else 0.0
     result: dict[str, Any] = {
@@ -279,8 +298,9 @@ def _stored(
             cause=cause,
             cost_rub=cost,
             assumptions=assumptions,
-            incomplete=False,
+            incomplete=degrade_incomplete,
         )
+        result["incomplete"] = degrade_incomplete
     elif updated.status is SolveStatus.BUDGET_STOP:
         result["final_answer"] = _terminal_answer(
             text=BUDGET_STOP_TEXT,
@@ -399,7 +419,12 @@ def make_reason_node(
                 budget=budget,
                 error_class="escalation_denied",
             )
-            return store(solve, status=SolveStatus.DEGRADE, pending_action=None)
+            return store(
+                solve,
+                status=SolveStatus.DEGRADE,
+                pending_action=None,
+                degrade_incomplete=True,
+            )
 
         messages = _build_messages(state, solve, catalog)
         budget.record_llm_call()
@@ -490,7 +515,12 @@ def make_reason_node(
                 role=role,
                 error_class=error_code,
             )
-            return store(solve, status=SolveStatus.DEGRADE, pending_action=None)
+            return store(
+                solve,
+                status=SolveStatus.DEGRADE,
+                pending_action=None,
+                degrade_incomplete=True,
+            )
 
         _emit_step(
             tracer,
@@ -642,9 +672,24 @@ def make_act_node(
                     attempt=budget.record_sql_failure(),
                     budget_exhausted=not budget.can_start_step(),
                 )
+        # S11010/R5: отказ finish-гейта — ретраибельная ошибка действия в M1
+        # (не бесконечный цикл до LLM-капа); исчерпание попыток → degrade.
+        finish_decision: M1Decision | None = None
+        if (
+            action.tool == FINISH
+            and not observation.ok
+            and observation.error_class == ERROR_FINISH_GATE_FAILED
+            and observation.retryable
+            and not observation.policy_denied
+        ):
+            finish_decision = decide_invalid_action(
+                attempt=budget.record_m1_failure(),
+                budget_exhausted=not budget.can_start_step(),
+            )
 
         status: SolveStatus | None = None
         degrade_cause = DEGRADE_CAUSE_TECHNICAL
+        degrade_incomplete = False
         route: str
         step_status: str
         error_class = observation.error_class
@@ -672,11 +717,15 @@ def make_act_node(
                 tool=action.tool,
                 truncated=observation.truncated,
             )
+            # S11010/R3a: уточнение меняет контекст вопроса — прошлое исполнение
+            # инвалидируется (валидированные SQL/план сохраняются), finish после
+            # ответа требует свежего execute_query.
+            clarified_artifact = artifact.without_execution() if artifact is not None else None
             return store(
                 solve,
                 status=SolveStatus.CLARIFY,
                 pending_action=None,
-                artifact=artifact,
+                artifact=clarified_artifact,
                 plan_candidates=plan_candidates,
                 clarify_question=observation_clarify.question,
             )
@@ -703,11 +752,22 @@ def make_act_node(
         elif repair_decision is M1Decision.DEGRADE:
             status = SolveStatus.DEGRADE
             degrade_cause = DEGRADE_CAUSE_TECHNICAL
+            degrade_incomplete = True
+            route = ROUTE_DEGRADE
+            step_status = TOOL_STATUS_ERROR
+        elif finish_decision is M1Decision.BUDGET_STOP:
+            status = SolveStatus.BUDGET_STOP
+            route = ROUTE_BUDGET_STOP
+            step_status = TOOL_STATUS_REJECTED
+        elif finish_decision is M1Decision.DEGRADE:
+            status = SolveStatus.DEGRADE
+            degrade_cause = DEGRADE_CAUSE_TECHNICAL
+            degrade_incomplete = True
             route = ROUTE_DEGRADE
             step_status = TOOL_STATUS_ERROR
         elif action.tool == FINISH and observation.ok:
             final = observation_final
-            if final is None:
+            if not final_matches_artifact(final, artifact, require_compact=True):
                 status = SolveStatus.DEGRADE
                 route = ROUTE_DEGRADE
                 step_status = TOOL_STATUS_ERROR
@@ -765,40 +825,31 @@ def make_act_node(
             artifact=artifact,
             plan_candidates=plan_candidates,
             degrade_cause=degrade_cause,
+            degrade_incomplete=degrade_incomplete,
         )
 
     return node
 
 
 def make_interpret_node() -> Callable[[State], dict[str, Any]]:
-    """Целевой interpret S11006: детерминированный ответ из валидного finish-артефакта.
+    """Целевой interpret S11006/S11010: детерминированный ответ из finish-артефакта.
 
-    Гейт (R5/R3 canon-check S11006): интерпретация разрешена только после
-    валидного `finish` — `solve.final` и `solve.artifact` согласованы (SQL
-    валидирован, план есть, исполнение привязано к тому же SQL). Текст —
-    санитизированное `finish.summary` (одна строка, без управления/имён
-    инфраструктуры), LLM не вызывается (бюджет не расходуется вне ReactBudget).
-    Без валидного финала узел возвращает `final_answer=None` + безопасную
-    ошибку, и ребро уводит прогон в `terminal_fail` (не `done`).
+    Гейт (S11010/R1–R2): интерпретация разрешена только после валидного
+    `finish` — типизированные `solve.final` и `solve.artifact` согласованы,
+    исполнение привязано к тому же SQL и несёт типизированный `compact` без
+    sample. Текст — санитизированное `finish.summary` (если оно бизнес-уровня,
+    без внутренних маркеров/схемных имён/DSN), иначе безопасный fallback; при
+    `truncated`/`incomplete` добавляется код-дисклеймер неполного. LLM не
+    вызывается (бюджет не расходуется вне ReactBudget, D-065 R3). Без
+    валидного финала узел возвращает `final_answer=None` + безопасную ошибку,
+    и ребро уводит прогон в `terminal_fail` (не `done`).
     """
 
     def node(state: State) -> dict[str, Any]:
         solve = _coerce_solve(state)
         final = solve.final
         artifact = solve.artifact
-        valid_finish = (
-            final is not None
-            and artifact is not None
-            and artifact.validated_sql is not None
-            and artifact.join_plan is not None
-            and artifact.execution is not None
-            and artifact.execution.sql == artifact.validated_sql
-            and final.sql == artifact.execution.sql
-            and final.row_count == artifact.execution.row_count
-            and final.truncated == artifact.execution.truncated
-            and final.incomplete == artifact.execution.truncated
-        )
-        if not valid_finish:
+        if not final_matches_artifact(final, artifact, require_compact=True):
             return {
                 "final_answer": None,
                 "error": {
@@ -806,23 +857,38 @@ def make_interpret_node() -> Callable[[State], dict[str, Any]]:
                     "message": INTERPRET_WITHOUT_FINISH_MESSAGE,
                 },
             }
-        assert final is not None
+        assert final is not None and artifact is not None and artifact.execution is not None
+        compact = artifact.execution.compact
+        assert compact is not None
+        raw_permissions = state.get("permissions")
+        identifiers = world_identifiers(
+            raw_permissions if isinstance(raw_permissions, Mapping) else None
+        )
         cleaned = _sanitize_summary(final.summary)
+        summary_safe = (
+            bool(cleaned)
+            and not _contains_internal_marker(cleaned)
+            and not find_schema_mentions(cleaned, identifiers)
+        )
         text = (
             cleaned
-            if cleaned and not _contains_internal_marker(cleaned)
-            else INTERPRET_FALLBACK_TEXT_TEMPLATE.format(row_count=final.row_count or 0)
+            if summary_safe
+            else INTERPRET_FALLBACK_TEXT_TEMPLATE.format(row_count=compact.row_count)
         )
+        incomplete = bool(final.incomplete or compact.truncated)
+        if incomplete:
+            note = INTERPRET_INCOMPLETE_NOTE_TEMPLATE.format(row_count=compact.row_count)
+            text = f"{text} {note}"
         cost_rub = float((state.get("budget_used") or {}).get("rub", 0.0))
         final_answer = {
             "text": text,
             "sql": final.sql,
             "assumptions": _assumptions_payload(state),
             "usage_notes": [],
-            "row_count": final.row_count or 0,
-            "truncated": final.truncated,
-            "approximate": False,
-            "incomplete": final.incomplete,
+            "row_count": compact.row_count,
+            "truncated": compact.truncated,
+            "approximate": compact.approximate,
+            "incomplete": incomplete,
             "cost_rub": cost_rub,
             "cause": None,
             "has_variant": False,
@@ -830,9 +896,9 @@ def make_interpret_node() -> Callable[[State], dict[str, Any]]:
         return {
             "final_answer": final_answer,
             "sql": final.sql,
-            "row_count": final.row_count,
-            "truncated": final.truncated,
-            "incomplete": final.incomplete,
+            "row_count": compact.row_count,
+            "truncated": compact.truncated,
+            "incomplete": incomplete,
         }
 
     return node

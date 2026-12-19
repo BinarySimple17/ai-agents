@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from text_to_sql_agent.domain.join_plan import JoinPlan
 from text_to_sql_agent.domain.query_plan import QueryPlan
+from text_to_sql_agent.domain.result_compact import ResultCompact
 
 # Краткий план действия модели (ADR-014 §4.2 п.2: «не рассуждение вслух»):
 # 500 символов — 2–3 предложения; длинный текст — не управляющий сигнал,
@@ -426,7 +427,10 @@ class SolveExecution(BaseModel):
     """Факт исполнения валидированного SQL (артефакт `execute_query`, S11005).
 
     ``sql`` — исполненный проверенный текст (после переписей валидатора);
-    ``row_count``/``truncated`` — компактные факты результата канала.
+    ``row_count``/``truncated`` — компактные факты результата канала;
+    ``compact`` — типизированный компакт результата для интерпретации
+    (S11010): только агрегаты/флаги/счётчик, без ``sample`` — сырые строки
+    не попадают в state/чекпоинт/промпт и не раздувают их.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -434,6 +438,18 @@ class SolveExecution(BaseModel):
     sql: str = Field(min_length=1, max_length=MAX_SOLVE_SQL_CHARS)
     row_count: int = Field(ge=0)
     truncated: bool = False
+    compact: ResultCompact | None = None
+
+    @model_validator(mode="after")
+    def _compact_consistent(self) -> SolveExecution:
+        if self.compact is not None:
+            if self.compact.sample:
+                raise ValueError(
+                    "SolveExecution.compact не хранит sample — сырые строки не в state"
+                )
+            if self.compact.row_count != self.row_count or self.compact.truncated != self.truncated:
+                raise ValueError("SolveExecution.compact не согласован с фактами исполнения")
+        return self
 
 
 class SolveArtifact(BaseModel):
@@ -519,6 +535,7 @@ class SolveArtifact(BaseModel):
         truncated: bool,
         query_plan: QueryPlan | None = None,
         required_tables: Sequence[str] = (),
+        compact: ResultCompact | None = None,
     ) -> SolveArtifact:
         """Успешное исполнение проверенного SQL (перепроверка — в execute_query)."""
         effective_plan = query_plan
@@ -529,8 +546,50 @@ class SolveArtifact(BaseModel):
         return SolveArtifact(
             validated_sql=validated_sql,
             query_plan=effective_plan,
-            execution=SolveExecution(sql=validated_sql, row_count=row_count, truncated=truncated),
+            execution=SolveExecution(
+                sql=validated_sql,
+                row_count=row_count,
+                truncated=truncated,
+                compact=compact,
+            ),
         )
+
+    def without_execution(self) -> SolveArtifact:
+        """Сбросить факт исполнения (уточнение изменило контекст — нужен новый SQL)."""
+        return self.model_copy(update={"execution": None})
+
+
+def final_matches_artifact(
+    final: SolveFinal | None,
+    artifact: SolveArtifact | None,
+    *,
+    require_compact: bool = False,
+) -> bool:
+    """Сверка типизированного finish-финала с артефактом исполнения (S11010).
+
+    Факты (SQL/row_count/truncated/incomplete) обязаны совпадать с исполнением
+    и (если передан) компактом; ``require_compact`` — для interpret, которому
+    нужен типизированный компакт фактического результата.
+    """
+    if final is None or artifact is None:
+        return False
+    if artifact.validated_sql is None or artifact.query_plan is None or artifact.execution is None:
+        return False
+    execution = artifact.execution
+    if execution.sql != artifact.validated_sql or final.sql != execution.sql:
+        return False
+    if final.row_count != execution.row_count:
+        return False
+    if final.truncated != execution.truncated or final.incomplete != execution.truncated:
+        return False
+    compact = execution.compact
+    if require_compact and compact is None:
+        return False
+    if compact is not None and (
+        compact.row_count != final.row_count or compact.truncated != final.truncated
+    ):
+        return False
+    return True
 
 
 class SolveStatus(StrEnum):

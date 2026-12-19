@@ -300,15 +300,56 @@ def test_e2e_m1_exhaustion_degrades_with_safe_template(tmp_path: Path) -> None:
     result = container.answer_question.run("Сложный вопрос", user_id="tester", thread_id="q5")
 
     assert result.outcome == "degrade"
+    assert result.state["incomplete"] is True
     assert len(llm.calls) == 3
     answer = result.answer
     assert answer is not None
     assert answer["sql"] is None
     assert answer["cause"] == "technical"
-    assert answer["incomplete"] is False
+    assert answer["incomplete"] is True
     serialized = json.dumps(answer, ensure_ascii=False, default=str)
     for leak in ("orders", "customers", "solve", "no_tool_call", "M1", "tool"):
         assert leak.lower() not in serialized.lower()
+
+
+def test_e2e_q8_single_table_orders_without_join_or_raw_rows(tmp_path: Path) -> None:
+    # Батч 3/q8: однотабличный вопрос по orders — zero-edge план без JOIN,
+    # компакт фактического исполнения без сырых строк в state/history.
+    container, llm, sink = _build(
+        tmp_path,
+        [
+            tool_response("inspect_schema", {"tables": ["orders"]}),
+            tool_response("find_join_paths", {"tables": ["orders"]}),
+            tool_response("validate_sql", {"sql": "SELECT id FROM orders"}),
+            tool_response("execute_query", {"sql": "SELECT id FROM orders"}),
+            tool_response("finish", {"summary": "Выручка по заказам получена."}),
+        ],
+    )
+    result = container.answer_question.run(
+        "Выручка и число заказов по месяцам 2026 года", user_id="tester", thread_id="q8"
+    )
+
+    assert result.outcome == "done"
+    assert len(llm.calls) == 5
+    answer = result.answer
+    assert answer is not None
+    assert answer["text"] == "Выручка по заказам получена."
+    assert "JOIN" not in (answer["sql"] or "").upper()
+    solve = result.state["solve"]
+    assert solve.artifact is not None and solve.artifact.query_plan is not None
+    assert solve.artifact.query_plan.single_table is True
+    assert solve.artifact.query_plan.join_plan.edges == []
+    assert solve.artifact.execution is not None
+    assert solve.artifact.execution.compact is not None
+    assert solve.artifact.execution.compact.sample == []
+    serialized_history = json.dumps(
+        [item.model_dump(mode="json") for item in solve.history], ensure_ascii=False
+    )
+    assert '"rows"' not in serialized_history
+    serialized_events = json.dumps(
+        [event.payload for event in sink.events], ensure_ascii=False, default=str
+    )
+    assert "SELECT" not in serialized_events and '"rows"' not in serialized_events
 
 
 def test_e2e_resume_without_interrupt_is_valid_clarification_terminal(tmp_path: Path) -> None:

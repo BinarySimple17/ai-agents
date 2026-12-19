@@ -464,7 +464,8 @@ class TestExecuteQuery:
         assert observation.payload is not None
         assert observation.payload["sql"] == executed_sql
         assert observation.payload["columns"] == ["id"]
-        assert observation.payload["rows"] == [{"id": 1}]
+        assert "rows" not in observation.payload
+        assert observation.payload["compact"]["row_count"] == 1
         assert observation.payload["row_count"] == 1
         assert observation.payload["truncated"] is False
         assert observation.payload["plan"]["tables"] == ["orders"]
@@ -713,9 +714,14 @@ class TestExecuteQueryProbeFinal:
         payload = observation.payload
         assert payload is not None
         assert payload["mode"] == "final"
-        assert len(payload["rows"]) == 10
+        assert "rows" not in payload  # S11010/R1: сырые строки не идут в state/промпт
+        compact = payload["compact"]
+        assert compact["row_count"] == 10
+        assert compact["sample"] == []
+        assert compact["truncated"] is False
         assert observation.artifact is not None
         assert observation.artifact.execution is not None
+        assert observation.artifact.execution.compact is not None
         finish = make_finish_handler()
         accepted = finish(FinishArgs(summary="итог"), _context(artifact=observation.artifact))
         assert accepted.ok is True
@@ -777,6 +783,8 @@ class TestFinishGate:
         return JoinPlan(tables=["orders"], edges=[], graph_version=7)
 
     def _executed(self, *, truncated: bool = False) -> SolveArtifact:
+        from text_to_sql_agent.domain.result_compact import ResultCompact
+
         plan = self._plan()
         return (
             SolveArtifact()
@@ -786,6 +794,11 @@ class TestFinishGate:
                 plan,
                 row_count=10,
                 truncated=truncated,
+                compact=ResultCompact(
+                    row_count=10,
+                    sample=[],
+                    truncated=truncated,
+                ),
             )
         )
 
@@ -835,6 +848,53 @@ class TestFinishGate:
 
         assert observation.ok is False
         assert observation.error_class == ERROR_FINISH_GATE_FAILED
+
+    def test_finish_rejects_stale_artifact_without_execution(self) -> None:
+        handler = make_finish_handler()
+        artifact = self._executed(truncated=True).without_execution()
+
+        observation = handler(FinishArgs(summary="итог"), _context(artifact=artifact))
+
+        assert observation.ok is False
+        assert observation.error_class == ERROR_FINISH_GATE_FAILED
+
+    def test_finish_rejects_execution_without_compact(self) -> None:
+        handler = make_finish_handler()
+        artifact = SolveArtifact(
+            validated_sql="SELECT id FROM orders LIMIT 1000",
+            join_plan=self._plan(),
+            execution=SolveExecution(
+                sql="SELECT id FROM orders LIMIT 1000", row_count=10, truncated=False
+            ),
+        )
+
+        observation = handler(FinishArgs(summary="итог"), _context(artifact=artifact))
+
+        assert observation.ok is False
+        assert observation.error_class == ERROR_FINISH_GATE_FAILED
+
+    def test_solve_execution_compact_rejects_sample_and_mismatch(self) -> None:
+        from text_to_sql_agent.domain.result_compact import ResultCompact
+
+        with pytest.raises(ValidationError):
+            SolveExecution(
+                sql="SELECT id FROM orders LIMIT 1000",
+                row_count=10,
+                compact=ResultCompact(row_count=10, sample=[{"id": 1}]),
+            )
+        with pytest.raises(ValidationError):
+            SolveExecution(
+                sql="SELECT id FROM orders LIMIT 1000",
+                row_count=10,
+                compact=ResultCompact(row_count=9, sample=[]),
+            )
+        with pytest.raises(ValidationError):
+            SolveExecution(
+                sql="SELECT id FROM orders LIMIT 1000",
+                row_count=10,
+                truncated=False,
+                compact=ResultCompact(row_count=10, sample=[], truncated=True),
+            )
 
     def test_artifact_rejects_stale_execution(self) -> None:
         with pytest.raises(ValidationError):

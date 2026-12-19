@@ -93,6 +93,14 @@ stateDiagram-v2
 > `clarify_empty_answer`, `clarify_session_expired` (TTL/неизвестный thread),
 > `fail`/`resume_without_interrupt` (повторный resume без паузы). Ниже — V5-схема
 > для исторического контекста (D-069; полная диаграмма — S11013).
+>
+> **S11010:** `finish`-гейт сверяет типизированный `SolveFinal` с артефактом
+> (`QueryPlan`/`JoinPlan` + SQL + исполнение + `ResultCompact` без `sample`);
+> `interpret` строит детерминированный бизнес-ответ из компакта и
+> санитизированного summary/допущений, маркирует `truncated`/`incomplete`;
+> уточнение сбрасывает `artifact.execution` (нужен свежий `execute_query`);
+> `degrade` исчерпания M1/ремонта несёт `incomplete=True`; SSE-кадр `step`
+> получает проекцию `solve.step` по белому списку (openapi 1.4.0).
 
 - **Входящие рёбра терминалов `overflow`/`short_circuit` и шаговый цикл — FIX-008 (v1.5):**
   оба терминала живут в шаговом цикле декомпозиции (`execute_sql` шагового контура,

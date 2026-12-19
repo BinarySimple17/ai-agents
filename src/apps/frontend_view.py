@@ -42,13 +42,17 @@ STAGE_LABELS: dict[str, str] = {
     "diagnose_error": "Диагностика ошибки",
     "interpret_result": "Формулировка ответа",
     "degrade": "Подготовка отказа",
+    # S11010/R7: подписи шагов целевого ReAct-маршрута (SSE `solve.step`)
+    "reason": "Планирование действия",
+    "act": "Выполнение инструмента",
 }
 
-# Порядок содержательных узлов FSM (state-agent.md v1.9, 15 узлов) — ось дерева
-# этапов: статическая карта механизма, а не пройденный маршрут. Ветки стоят рядом
-# с точкой появления: clarify — эскалация после проверки прав (plan_joins →
-# clarify), generate_step_sql — шаговый цикл после одиночной генерации,
-# diagnose_error — петля ретрая, degrade — запасной выход.
+# Порядок содержательных узлов FSM (state-agent.md v1.9, 15 узлов + шаги
+# целевого ReAct reason/act, S11010) — ось дерева этапов: статическая карта
+# механизма, а не пройденный маршрут. Ветки стоят рядом с точкой появления:
+# clarify — эскалация после проверки прав (plan_joins → clarify),
+# generate_step_sql — шаговый цикл после одиночной генерации, diagnose_error —
+# петля ретрая, reason/act — ReAct-петля solve, degrade — запасной выход.
 STAGE_ORDER: tuple[str, ...] = (
     "resolve_access",
     "clarify",
@@ -63,6 +67,8 @@ STAGE_ORDER: tuple[str, ...] = (
     "merge_results",
     "compact_result",
     "diagnose_error",
+    "reason",
+    "act",
     "interpret_result",
     "degrade",
 )

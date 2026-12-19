@@ -321,6 +321,7 @@ def test_solve_state_full_roundtrip_is_typed_without_unregistered_warning(
 
     from text_to_sql_agent.domain.join_plan import JoinPlan
     from text_to_sql_agent.domain.query_plan import QueryPlan
+    from text_to_sql_agent.domain.result_compact import ColumnAggregate, ResultCompact
     from text_to_sql_agent.domain.solve import (
         SolveAction,
         SolveArtifact,
@@ -334,10 +335,15 @@ def test_solve_state_full_roundtrip_is_typed_without_unregistered_warning(
     sql = "SELECT id FROM orders LIMIT 1000"
     plan = JoinPlan(tables=["orders"], edges=[], graph_version=7)
     query_plan = QueryPlan(join_plan=plan, required_tables=("orders",))
+    compact = ResultCompact(
+        row_count=2,
+        sample=[],
+        aggregates={"total": ColumnAggregate(sum=3.0, avg=1.5, min=1.0, max=2.0)},
+    )
     artifact = (
         SolveArtifact()
         .with_validation(sql, query_plan=query_plan)
-        .with_execution(sql, row_count=2, truncated=False, query_plan=query_plan)
+        .with_execution(sql, row_count=2, truncated=False, query_plan=query_plan, compact=compact)
     )
     state = SolveState(
         history=[
@@ -367,6 +373,9 @@ def test_solve_state_full_roundtrip_is_typed_without_unregistered_warning(
     assert len(state_back.plan_candidates) == 1
     assert isinstance(state_back.plan_candidates[0], QueryPlan)
     assert state_back.plan_candidates[0] == query_plan
+    assert isinstance(state_back.artifact.execution.compact, ResultCompact)
+    assert state_back.artifact.execution.compact == compact
+    assert isinstance(state_back.artifact.execution.compact.aggregates["total"], ColumnAggregate)
     assert state_back.final == state.final
     assert state_back.artifact == state.artifact
     assert state_back.history == state.history

@@ -116,6 +116,7 @@ from text_to_sql_agent.application.services.validate_sql_service import (
 )
 from text_to_sql_agent.domain.join_plan import MAX_JOIN_PLAN_TABLES, JoinPlan
 from text_to_sql_agent.domain.query_plan import QueryPlan, query_plan_matches_join_plan
+from text_to_sql_agent.domain.result_compact import compact_rows
 from text_to_sql_agent.domain.solve import (
     ClarifyRequest,
     SolveArtifact,
@@ -910,24 +911,41 @@ def make_execute_query_handler(
         assert check.join_plan is not None and check.query_plan is not None
         mode = arguments.mode
         rows = result.rows[:PROBE_SAMPLE_ROWS] if mode == "probe" else result.rows
-        payload = {
-            "mode": mode,
-            "sql": check.sql,
-            "plan": check.join_plan.model_dump(mode="json") if check.join_plan else None,
-            "query_plan": _query_plan_payload(check.query_plan),
-            "columns": list(result.columns),
-            "row_count": result.row_count,
-            "truncated": result.truncated,
-            "rows": _json_safe(rows),
-        }
+        safe_rows = _json_safe(rows)
         if mode == "probe":
+            payload = {
+                "mode": mode,
+                "sql": check.sql,
+                "plan": check.join_plan.model_dump(mode="json") if check.join_plan else None,
+                "query_plan": _query_plan_payload(check.query_plan),
+                "columns": list(result.columns),
+                "row_count": result.row_count,
+                "truncated": result.truncated,
+                "rows": safe_rows,
+            }
             artifact = SolveArtifact().with_validation(check.sql, query_plan=check.query_plan)
         else:
+            # Финал: типизированный компакт без sample — сырые строки не идут
+            # в state/чекпоинт/промпт; счётчик/флаги/агрегаты согласованы с исполнением.
+            compact = compact_rows(
+                safe_rows, truncated=result.truncated, approximate=False
+            ).model_copy(update={"sample": []})
+            payload = {
+                "mode": mode,
+                "sql": check.sql,
+                "plan": check.join_plan.model_dump(mode="json") if check.join_plan else None,
+                "query_plan": _query_plan_payload(check.query_plan),
+                "columns": list(result.columns),
+                "row_count": result.row_count,
+                "truncated": result.truncated,
+                "compact": compact.model_dump(mode="json"),
+            }
             artifact = SolveArtifact().with_execution(
                 check.sql,
                 row_count=result.row_count,
                 truncated=result.truncated,
                 query_plan=check.query_plan,
+                compact=compact,
             )
         return ToolObservation.success(EXECUTE_QUERY, payload, artifact=artifact)
 
@@ -1006,7 +1024,11 @@ def make_finish_handler() -> ToolHandler:
                 message=_MESSAGE_FINISH_GATE_FAILED,
                 retryable=True,
             )
-        if artifact.execution is None or artifact.execution.sql != artifact.validated_sql:
+        if (
+            artifact.execution is None
+            or artifact.execution.sql != artifact.validated_sql
+            or artifact.execution.compact is None
+        ):
             return _failure(
                 FINISH,
                 error_class=ERROR_FINISH_GATE_FAILED,

@@ -158,6 +158,35 @@ def _solve(result: Any) -> SolveState:
     return solve
 
 
+def test_clarify_invalidates_prior_execution_and_requires_fresh_execute(tmp_path: Path) -> None:
+    # S11010/R3a: исполнение до уточнения не годится для finish после resume —
+    # ответ меняет контекст вопроса; нужен свежий execute_query.
+    responses = [
+        tool_response("validate_sql", {"sql": _VALID_SQL}),
+        tool_response("execute_query", {"sql": _VALID_SQL}),
+        tool_response("ask_clarification", {"question": _QUESTION}),
+        tool_response("finish", {"summary": "старый результат"}),
+        tool_response("execute_query", {"sql": _VALID_SQL}),
+        tool_response("finish", {"summary": "свежий результат"}),
+    ]
+    container, llm, _tracer = _build(tmp_path, responses)
+
+    paused = container.answer_question.run("Заказы?", user_id="tester", thread_id="stale-1")
+    assert paused.paused is True
+    assert _solve(paused).artifact is not None
+    assert _solve(paused).artifact.execution is None
+
+    resumed = container.answer_question.resume(_ANSWER, thread_id="stale-1", question="Заказы?")
+
+    assert resumed.outcome == "done"
+    assert len(llm.calls) == 6
+    solve = _solve(resumed)
+    finish_errors = [item for item in solve.history if item.tool == "finish" and not item.ok]
+    assert len(finish_errors) == 1
+    assert finish_errors[0].error_class == "finish_gate_failed"
+    assert resumed.answer is not None and resumed.answer["text"] == "свежий результат"
+
+
 def test_pause_and_resume_preserves_solve_state_and_answer_reaches_reason(
     tmp_path: Path,
 ) -> None:
@@ -257,6 +286,7 @@ def test_two_rounds_then_third_question_is_exhausted_terminal(tmp_path: Path) ->
     assert third.outcome == "clarification"
     assert third.state["error"]["class"] == CLARIFY_ROUNDS_EXHAUSTED_CLASS
     assert third.state["clarify_question"] is None
+    assert third.state["question"] == "Заказы?"
     assert third.state["clarify_rounds"] == MAX_CLARIFY_ROUNDS
     assert len(llm.calls) == 3
     answers = [a.text for a in third.state["assumptions"] if a.source == "user_answer"]

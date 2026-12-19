@@ -19,6 +19,8 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_LLM_COMPLETE,
     EVENT_PLAN_JOINS_VERDICT,
     EVENT_SKELETON_BUILT,
+    EVENT_SOLVE_STEP,
+    EVENT_SOLVE_TOOL,
     EVENT_VALIDATE_SQL_VERDICT,
 )
 from text_to_sql_agent.composition.run_events import STEP_KEYS, build_step_event
@@ -35,6 +37,11 @@ _FORBIDDEN_KEYS = {
     "sql",
     "answer",
     "question",
+    "rows",
+    "arguments",
+    "args",
+    "role",
+    "policy_denied",
 }
 
 
@@ -173,6 +180,55 @@ def test_llm_complete_projects_cost_only() -> None:
     assert step == {"cost_rub": 0.0123}
 
 
+def test_solve_step_projects_whitelist_fact_frame_without_phase() -> None:
+    step = _step(
+        EVENT_SOLVE_STEP,
+        {
+            "node": "act",
+            "step": 3,
+            "route": "finish",
+            "status": "ok",
+            "latency_ms": 42,
+            "tool": "finish",
+            "role": "mid",
+            "error_class": "finish_gate_failed",
+            "remaining_llm_calls": 7,
+            "remaining_rub": 1.25,
+            "m1_failures": 1,
+            "sql_failures": 2,
+            "truncated": True,
+            "user_id": "u_analyst",
+            "sql": "SELECT id FROM orders",
+            "rows": [{"id": 1}],
+            "prompt": "сырой промпт",
+            "answer": "ответ",
+        },
+    )
+    assert step == {
+        "node": "act",
+        "duration_ms": 42,
+        "verdict": "finish",
+        "tool": "finish",
+        "step": 3,
+        "error_class": "finish_gate_failed",
+        "remaining_llm_calls": 7,
+        "remaining_rub": 1.25,
+    }
+    assert "phase" not in step  # кадр-факт; enter/exit дают graph.node/exit
+
+
+def test_solve_step_requires_node_and_solve_tool_is_not_projected() -> None:
+    assert _step(EVENT_SOLVE_STEP, {"route": "act", "sql": "SELECT 1"}) is None
+    assert _step(EVENT_SOLVE_STEP, {"node": "", "route": "act"}) is None
+    assert (
+        _step(
+            EVENT_SOLVE_TOOL,
+            {"tool": "finish", "status": "ok", "step": 1, "sql": "SELECT 1"},
+        )
+        is None
+    )
+
+
 @pytest.mark.parametrize(
     "event",
     [
@@ -211,6 +267,18 @@ def test_every_step_stays_inside_whitelist() -> None:
         _step(EVENT_EXECUTE_PROBE, {"counts": {"a": 1}, "verdict": "empty"}),
         _step(EVENT_SKELETON_BUILT, {"tables": ["a", "b"], "join_edges": []}),
         _step(EVENT_LLM_COMPLETE, {"cost_rub": 0.5}),
+        _step(
+            EVENT_SOLVE_STEP,
+            {
+                "node": "reason",
+                "step": 1,
+                "route": "act",
+                "latency_ms": 10,
+                "tool": "inspect_schema",
+                "remaining_llm_calls": 9,
+                "remaining_rub": 1.9,
+            },
+        ),
     ]
     for step in traces:
         assert step is not None

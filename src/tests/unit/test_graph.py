@@ -967,7 +967,11 @@ class TestAnswerQuestion:
             runner=_StubRunner(error=BudgetExceededError("кап 2 ₽")), llm=llm
         ).run(QUESTION)
         assert result.outcome == "budget_stop"
-        assert "кап 2 ₽" in result.state["error"]["message"]
+        assert result.state["incomplete"] is True
+        assert result.state["error"]["class"] == "BudgetExceededError"
+        assert result.state["error"]["message"] == "исчерпан бюджет прогона — результат неполный"
+        assert "кап 2 ₽" not in result.state["error"]["message"]
+        assert result.answer is None
 
     def test_provider_unavailable_maps_to_degrade(self) -> None:
         # S00-8: недоступность шлюза — валидный исход, не traceback
@@ -976,6 +980,9 @@ class TestAnswerQuestion:
         ).run(QUESTION)
         assert result.outcome == "degrade"
         assert result.state["error"]["class"] == "LLMRequestError"
+        assert result.state["error"]["message"] == "шлюз LLM недоступен — повторите запрос позже"
+        assert "ретраи исчерпаны" not in result.state["error"]["message"]
+        assert result.answer is None
 
     def test_missing_outcome_is_fail_not_silent(self) -> None:
         # Дефект сборки графа (раннер вернул state без outcome) — честный fail

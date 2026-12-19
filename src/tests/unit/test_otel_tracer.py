@@ -18,9 +18,12 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_AGENT_START,
+    EVENT_CLARIFY_INTERRUPT,
     EVENT_GRAPH_NODE,
     EVENT_LLM_COMPLETE,
     EVENT_RATE_LIMITED,
+    EVENT_SOLVE_STEP,
+    EVENT_SOLVE_TOOL,
     EVENT_SQL_QUERY,
     EVENT_VALIDATE_SQL_VERDICT,
 )
@@ -160,6 +163,73 @@ def test_metrics_mapping(telemetry: OtelTelemetry, exporter: InMemorySpanExporte
     # Пользовательские идентификаторы — не лейблы (кардинальность §2.3).
     assert 'user_id="u_analyst"' not in text
     assert _TRACE_ID not in text
+
+
+def test_react_metrics_mapping_has_no_pii_or_sql(telemetry: OtelTelemetry) -> None:
+    _record(
+        telemetry,
+        EVENT_AGENT_START,
+        question=_QUESTION,
+        trace_id=_TRACE_ID,
+        user_id="u_analyst",
+        mode="fsm",
+    )
+    _record(
+        telemetry,
+        EVENT_SOLVE_STEP,
+        node="act",
+        step=2,
+        route="finish",
+        status="ok",
+        latency_ms=15,
+        tool="execute_query",
+        error_class=None,
+        remaining_llm_calls=7,
+        remaining_rub=1.25,
+        sql=_SQL,
+        rows=[{"id": 1}],
+    )
+    _record(
+        telemetry,
+        EVENT_SOLVE_STEP,
+        node="act",
+        step=3,
+        route="degrade",
+        status="error",
+        latency_ms=5,
+        tool="validate_sql",
+        error_class="finish_gate_failed",
+        remaining_llm_calls=6,
+        remaining_rub=1.1,
+    )
+    _record(
+        telemetry,
+        EVENT_SOLVE_TOOL,
+        tool="validate_sql",
+        status="denied",
+        policy_denied=True,
+        step=3,
+        sql=_SQL,
+    )
+    _record(
+        telemetry,
+        EVENT_CLARIFY_INTERRUPT,
+        thread_id="thread-1",
+        user_id="u_analyst",
+        question=_QUESTION,
+    )
+    text = telemetry.render()
+    assert 'agent_react_steps_total{node="act",route="finish"} 1.0' in text
+    assert 'agent_react_steps_total{node="act",route="degrade"} 1.0' in text
+    assert 'agent_react_errors_total{class="finish_gate_failed"} 1.0' in text
+    assert 'agent_react_tool_calls_total{status="denied",tool="validate_sql"} 1.0' in text
+    assert 'agent_acl_denied_total{tool="validate_sql"} 1.0' in text
+    assert 'agent_clarify_total{outcome="paused"} 1.0' in text
+    assert "agent_react_remaining_rub_bucket" in text
+    assert "u_analyst" not in text
+    assert _TRACE_ID not in text
+    assert _SQL not in text
+    assert _QUESTION not in text
 
 
 def test_rate_limited_metric_without_run(
