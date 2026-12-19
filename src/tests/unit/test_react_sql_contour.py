@@ -37,16 +37,23 @@ from text_to_sql_agent.application.ports.sql_executor import (
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_SOLVE_STEP,
     EVENT_SOLVE_TOOL,
+    PAYLOAD_NODE,
     PAYLOAD_SQL_FAILURES,
+    PAYLOAD_TOOL,
     ROUTE_DEGRADE,
 )
-from text_to_sql_agent.application.services.react_solve_nodes import DEGRADE_TEXT_TECHNICAL
+from text_to_sql_agent.application.services.react_budget import ReactBudget
+from text_to_sql_agent.application.services.react_solve_nodes import (
+    DEGRADE_TEXT_TECHNICAL,
+    make_act_node,
+)
 from text_to_sql_agent.application.services.stub_nodes import initial_state
 from text_to_sql_agent.application.services.tool_catalog import CHECK_COST
+from text_to_sql_agent.application.services.tool_gateway import ERROR_UNKNOWN_TOOL
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.composition.react_runtime import build_target_fsm
 from text_to_sql_agent.config.settings import Settings
-from text_to_sql_agent.domain.solve import SolveState
+from text_to_sql_agent.domain.solve import SolveAction, SolveState, ToolObservation
 
 _VALID_SQL = "SELECT id FROM orders"
 _REPAIR_SQL_1 = "SELECT total FROM orders"
@@ -490,6 +497,12 @@ def test_check_cost_error_is_sql_repair_observation_and_success_resets(tmp_path:
     assert solve.history[0].error_class == "syntax"
     step_payloads = [event.payload for event in tracer.events if event.event == EVENT_SOLVE_STEP]
     assert any(payload[PAYLOAD_SQL_FAILURES] == 1 for payload in step_payloads)
+    cost_steps = [
+        payload[PAYLOAD_SQL_FAILURES]
+        for payload in step_payloads
+        if payload.get(PAYLOAD_NODE) == "act" and payload.get(PAYLOAD_TOOL) == "check_cost"
+    ]
+    assert cost_steps == [1, 0]
 
 
 def test_check_cost_after_final_requires_fresh_final_execution(tmp_path: Path) -> None:
@@ -573,6 +586,49 @@ def test_gateway_tool_error_does_not_count_sql_repair(tmp_path: Path) -> None:
     step_payloads = [event.payload for event in tracer.events if event.event == EVENT_SOLVE_STEP]
     assert all(payload[PAYLOAD_SQL_FAILURES] == 0 for payload in step_payloads)
     assert all(payload["route"] != ROUTE_DEGRADE for payload in step_payloads)
+
+
+def test_gateway_unknown_tool_observation_does_not_count_sql_repair() -> None:
+    class _StubGateway:
+        def invoke(self, action: Any, *, budget: Any, context: Any, step: Any = None):
+            return ToolObservation(
+                ok=False,
+                tool="validate_sql",
+                error_class=ERROR_UNKNOWN_TOOL,
+                message="инструмент не входит в каталог solve",
+                retryable=True,
+            )
+
+    budgets: list[ReactBudget] = []
+
+    def _restore(counters: Any) -> ReactBudget:
+        budget = ReactBudget(max_llm_calls=10, deadline_s=90.0)
+        budget.steps = 1
+        budgets.append(budget)
+        return budget
+
+    node = make_act_node(gateway=_StubGateway(), restore_budget=_restore)
+    action = SolveAction(reason="проверяю", tool="validate_sql", arguments={"sql": _VALID_SQL})
+    state = {
+        "solve": SolveState(pending_action=action),
+        "user_id": "tester",
+        "trace_id": "trace-unknown-tool",
+        "permissions": {"orders": ["*"]},
+        "rewritten_question": "Заказы?",
+    }
+
+    update = node(state)
+
+    solve = update["solve"]
+    if not isinstance(solve, SolveState):
+        solve = SolveState.model_validate(solve)
+    assert solve.status is None
+    assert solve.pending_action is None
+    assert solve.counters.sql_failures == 0
+    assert solve.counters.m1_failures == 0
+    assert solve.history[-1].error_class == ERROR_UNKNOWN_TOOL
+    assert budgets[-1].sql_failures == 0
+    assert budgets[-1].m1_failures == 0
 
 
 def test_fanout_case_error_is_observation_for_safe_repair(tmp_path: Path) -> None:
