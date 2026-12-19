@@ -211,7 +211,19 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     assert "допущениям/ответам уточнения" in system
     assert "Не вызывай probe после final" in system
     assert "NOT EXISTS" in system
+    assert "несколько tool_calls" in system
+    assert "не оборачивай план в WITH/CTE" in system
+    assert "однотабличный план" in system
+    assert "ask_clarification до SQL" in system
+    assert "ко ВСЕМ метрикам" in system
+    assert "LEFT JOIN плана" in system
+    assert "NULL-ключа" in system
+    for forbidden in ("postgresql://", "Traceback", "agent_ro"):
+        assert forbidden not in system
     specs = {spec["function"]["name"]: spec["function"] for spec in first["tools"]}
+    join_description = specs["find_join_paths"]["description"]
+    assert "однотабличный план" in join_description
+    assert "не оборачивай в CTE" in join_description
     summary = specs["finish"]["parameters"]["properties"]["summary"]["description"]
     assert "бизнеса" in summary.lower()
     assert "без имён таблиц" in summary.lower()
