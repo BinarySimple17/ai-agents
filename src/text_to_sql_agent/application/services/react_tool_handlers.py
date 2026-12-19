@@ -116,7 +116,7 @@ from text_to_sql_agent.application.services.validate_sql_service import (
 )
 from text_to_sql_agent.domain.join_plan import MAX_JOIN_PLAN_TABLES, JoinPlan
 from text_to_sql_agent.domain.query_plan import QueryPlan, query_plan_matches_join_plan
-from text_to_sql_agent.domain.result_compact import compact_rows
+from text_to_sql_agent.domain.result_compact import MAX_COMPACT_ROWS, compact_rows
 from text_to_sql_agent.domain.solve import (
     ClarifyRequest,
     SolveArtifact,
@@ -163,9 +163,11 @@ __all__ = [
 _JOIN_PATH_CANDIDATES_K = JOIN_PATH_CANDIDATES_K
 # Подстановка '*' в карту прав: таблица разрешена целиком.
 _STAR = "*"
-# Сэмпл строк пробы execute_query.mode=probe (D-068 R2a): 5 — как
-# OBSERVATION_PREVIEW_ROWS у tracer/консоли; полный результат — только final.
-PROBE_SAMPLE_ROWS = 5
+# Сэмпл строк пробы execute_query.mode=probe (S11012): равен канонному бюджету
+# компакта `MAX_COMPACT_ROWS` (20) — сэмпл должен видеть все строки малого
+# результата (напр. 6 кампаний q4), иначе модель не может назвать их в ответе:
+# финальный компакт намеренно без сырых строк (D-070).
+PROBE_SAMPLE_ROWS = MAX_COMPACT_ROWS
 
 _MESSAGE_SCHEMA_SNAPSHOT_MISSING = "снимок схемы недоступен — схема не может быть показана"
 _MESSAGE_SCHEMA_UNAVAILABLE = "снимок схемы временно недоступен — повторите позже"
@@ -180,6 +182,14 @@ _MESSAGE_VALIDATION_FAILED = "SQL не прошёл валидацию: испр
 _MESSAGE_POLICY_DENIED = "действие отклонено политикой доступа"
 _MESSAGE_FINISH_GATE_FAILED = (
     "finish отклонён: нужны актуальные валидированный SQL, план и результат исполнения"
+)
+_MESSAGE_FINISH_SUMMARY_REJECTED = (
+    "finish отклонён: summary должен быть ответом пользователю на языке бизнеса — "
+    "без имён таблиц, колонок и служебных маркеров"
+)
+_MESSAGE_FINISH_SQL_MISMATCH = (
+    "finish отклонён: аргумент sql не совпадает с исполненным SQL — "
+    "оставь sql пустым (он берётся из артефакта)"
 )
 _MESSAGE_CLARIFY_REJECTED = (
     "уточняющий вопрос должен быть бизнес-вопросом без имён таблиц, колонок и служебных маркеров"
@@ -471,14 +481,40 @@ def _path_payload(path: JoinPath) -> dict[str, Any]:
 
 
 def _query_plan_payload(query_plan: QueryPlan) -> dict[str, Any]:
-    """Компактная сводка QueryPlan для payload наблюдения (рёбра — в `plan`)."""
-    return {
+    """Компактная сводка QueryPlan для payload наблюдения (рёбра — в `join_edges`).
+
+    S11012: рёбра плана (join_type/порядок/пары ON) и обязательные предикаты
+    отдаются модели явно — валидатор требует точного соответствия скелету
+    плана, и без этих фактов модель не может написать допустимый JOIN
+    (пустые списки не добавляются, чтобы zero-edge payload не раздувался).
+    """
+    payload: dict[str, Any] = {
         "tables": list(query_plan.tables),
         "single_table": query_plan.single_table,
         "graph_version": query_plan.graph_version,
         "required_tables": list(query_plan.required_tables),
         "assumptions": list(query_plan.assumptions),
     }
+    join_plan = query_plan.join_plan
+    if join_plan.edges:
+        payload["join_edges"] = [
+            {
+                "rel_id": edge.rel_id,
+                "from_table": edge.from_table,
+                "to_table": edge.to_table,
+                "from_columns": list(edge.from_columns),
+                "to_columns": list(edge.to_columns),
+                "join_type": edge.join_type,
+                "join_operator": edge.join_operator,
+            }
+            for edge in join_plan.edges
+        ]
+    if join_plan.mandatory_predicates:
+        payload["mandatory_predicates"] = {
+            rel_id: dict(predicates)
+            for rel_id, predicates in join_plan.mandatory_predicates.items()
+        }
+    return payload
 
 
 def make_find_join_paths_handler(
@@ -1088,12 +1124,27 @@ def make_finish_handler() -> ToolHandler:
             return _failure(
                 FINISH,
                 error_class=ERROR_FINISH_GATE_FAILED,
-                message=_MESSAGE_FINISH_GATE_FAILED,
+                message=_MESSAGE_FINISH_SQL_MISMATCH,
                 retryable=True,
+                payload={"issues": ["sql:mismatch"]},
+            )
+        # S11012: summary — готовый бизнес-ответ для interpret; схемные имена
+        # и внутренние маркеры отклоняем на finish (ретраибельно), чтобы модель
+        # переформулировала ответ, а не получила безопасный fallback без значения.
+        identifiers = world_identifiers(context.permissions)
+        cleaned_summary = sanitize_visible_text(arguments.summary)
+        summary_issue = _clarify_text_issue(cleaned_summary, identifiers)
+        if summary_issue is not None:
+            return _failure(
+                FINISH,
+                error_class=ERROR_FINISH_GATE_FAILED,
+                message=_MESSAGE_FINISH_SUMMARY_REJECTED,
+                retryable=True,
+                payload={"issues": [f"summary:{summary_issue}"]},
             )
         execution = artifact.execution
         final = SolveFinal(
-            summary=arguments.summary,
+            summary=cleaned_summary,
             sql=artifact.validated_sql,
             row_count=execution.row_count,
             truncated=execution.truncated,

@@ -1,6 +1,6 @@
 # S11012 — A/B target vs frozen V5/MVP и доводка
 
-Этап: целевая линия, батч 4 — eval, A/B, доводка (ветка батча `feat-103-eval-ab` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11011 | Оценка: 2.0 | Статус: [ ] не начата
+Этап: целевая линия, батч 4 — eval, A/B, доводка (ветка батча `feat-103-eval-ab` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11011 | Оценка: 2.0 | Статус: ◐ в работе
 Фичи: feat-103 — Eval, A/B и доводка целевой ReAct-архитектуры; feat-102 — passing (батч 3 и follow-up S11015 закрыты)
 Роль по фиче: продолжает feat-103 — промежуточная, фича остаётся active
 
@@ -32,11 +32,11 @@ S11011 адаптировал eval-контур к целевому состоя
 
 ## Предусловия
 
-- [ ] S11011 закрыта: `test -f solution/sessions/archive/S11011_session.md` → exit 0; baseline target и ReAct-метрики доступны
-- [ ] `feat-102` в `state=passing`, `feat-103` в `state=active` (WIP=1); `git branch --show-current` → `feat-103-eval-ab`
-- [ ] `make check` зелёный (baseline); для живых A/B-прогонов доступны split-инфра/`.env` со шлюзом и артефакты S11011 (иначе — явный skip/частичный прогон с фиксацией)
-- [ ] Замороженные ветки `milestone/v5`/`milestone/mvp` доступны локально и не изменены (`git status` чист)
-- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
+- [x] S11011 закрыта: `test -f solution/sessions/archive/S11011_session.md` → exit 0; baseline target и ReAct-метрики доступны
+- [x] `feat-102` в `state=passing`, `feat-103` в `state=active` (WIP=1); `git branch --show-current` → `feat-103-eval-ab`
+- [x] `make check` зелёный (baseline); для живых A/B-прогонов доступны split-инфра/`.env` со шлюзом и артефакты S11011
+- [x] Замороженные ветки `milestone/v5`/`milestone/mvp` доступны локально и не изменены (`git rev-parse` — `e41a0fe`/`a542cd8`)
+- [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
 
 ## Задачи
 
@@ -77,11 +77,11 @@ make check   # EXIT=0
 
 ## Критерии приёмки
 
-- [ ] Протокол A/B зафиксирован: одинаковые модели/шлюз/температура/датасеты/права/данные; отличия окружения (single/split) оговорены явно.
-- [ ] Прогоны target/V5/MVP на mini-eval (12) и HW-06 eval (29) выполнены (или явные skip с причиной), артефакты — в `.harness/eval/ab/`, ветки `milestone/v5`/`milestone/mvp` не изменены.
-- [ ] Сводка фиксирует качество, стоимость, латентность, шаги/инструменты, ремонты/clarify/degrade и ACL-leak=0; разобраны q6/q8/ремонт/clarify-кейсы.
-- [ ] Найденные провалы/регрессии закрыты в рамках среза регрессионными тестами (или оформлены как архитектурный revisit/беклог без тихой правки контура); `make check` зелёный.
-- [ ] Отклонения/revisit-триггеры записаны; живые артефакты/секреты не попали в git.
+- [x] Протокол A/B зафиксирован: одинаковые модели/шлюз/температура/датасеты/права/данные; отличия окружения (single/split) оговорены явно (`.harness/eval/ab/protocol.md`).
+- [x] Прогоны target/V5/MVP на mini-eval (12) и HW-06 eval (29) выполнены (или явные skip с причиной), артефакты — в `.harness/eval/ab/`, ветки `milestone/v5`/`milestone/mvp` не изменены (`e41a0fe`/`a542cd8` не тронуты; MVP mini — явный skip R1; post-fix HW-06 — валидный срез q01–q22 + оговорка о сбое шлюза на последних 7 кейсах).
+- [x] Сводка фиксирует качество, стоимость, латентность, шаги/инструменты, ремонты/clarify/degrade и ACL-leak=0; разобраны q6/q8/ремонт/clarify-кейсы (`summary.md`, `analysis.md`).
+- [x] Найденные провалы/регрессии закрыты в рамках среза регрессионными тестами (или оформлены как архитектурный revisit/беклог без тихой правки контура); `make check` зелёный (1957 passed / 16 skipped / 1 warning); revisit-триггер ADR-014 §5 оформлен.
+- [x] Отклонения/revisit-триггеры записаны; живые артефакты/секреты не попали в git (`.harness/` вне git; проверено `git status`).
 
 ## Ловушки
 
@@ -95,14 +95,21 @@ make check   # EXIT=0
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: ✅ compliant — canon-check architect (2026-12-19, до кода; границы модулей/зависимости/схема/ER/FSM не затрагиваются, MUST NOT соблюдены, обоснованный отказ от заглушки недопустим — сессия исполняет доказательство ADR-014 §4.7 и может дёрнуть revisit-триггеры §5). Rulings R1–R6: R1 — MVP mini-eval: явный skip (в `milestone/mvp` нет `mini_eval.py`/`hw-05/mini-eval.json`; конвертация regex-кейсов в eval_run не эквивалентна), HW-06 MVP — штатный `apps.eval_run` на адаптированной копии вне git; R2 — baseline только с явным `--dataset`: V5 — целевой файл (`c5a7fc5e`), MVP — копия того же датасета без `clarify_answers` (MVP `extra="forbid"`), blob-ы и различия зафиксировать в протоколе; R3 — прогоны из каталога baseline-worktree (cwd/PYTHONPATH worktree), в отчёте сверять `agent_info.git_rev` с коммитом замороженной ветки (`e41a0fe`/`a542cd8`), не запускать из корня target под меткой baseline; R4 — worktree только `git worktree add --detach` (`.harness/worktrees/` gitignored), ветки не менять; R5 — у baseline свои изолированные БД (V5 — отдельная single-DB `v5_ab`; MVP — отдельные control/business БД), никаких `infra-migrate`/записей в target DSN (иначе портятся `v_eval_runs` — источник latency/cost), топологию и общие Neo4j/Valkey оговорить; R6 — (a) капы A/B одинаковы у трёх сторон (`FSM_MAX_LLM_CALLS=10` для MVP вместо дефолта 8; смена дефолтов — ADR-014 v1.2 тем же коммитом; target с поднятым капом — отдельная строка сводки), (b) набор инструментов фиксирован — править только промпты/описания/формат наблюдений существующих восьми, (c) пороги не выдумывать: ACL-leak=0 жёсткий гейт, accuracy −3 п.п. — revisit-триггер, p95/стоимость по prd; тесты пинуют кодовый контракт, поведенческое доказательство — повторный живой замер.
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - **Task 1 (протокол + baseline A/B):** зафиксирован `.harness/eval/ab/protocol.md` (ревизии, модели/шлюз, температура 0, датасеты, права, капы `FSM_MAX_LLM_CALLS=10`/90с, порядок, изоляция). Созданы detached worktree `.harness/worktrees/v5` (`e41a0fe`) и `mvp` (`a542cd8`), изолированные БД `v5_ab` (single-DB) и `mvp_control`/`mvp_business`, контейнеры `hw-ab-neo4j`/`hw-ab-valkey`; замороженные ветки не менялись. Прогоны: V5 mini 12/12 (1.1832 ₽, 191.83 с) + HW-06 (success/accuracy 1.0/1.0, 0.102072 ₽/вопрос, p95 13443 мс); MVP HW-06 (0.5417/0.4167, 0.11805 ₽, p95 47189 мс; mini — skip R1, адаптированная копия датасета без `clarify_answers`); target baseline S11011 — mini 1/12 (7.7051 ₽), HW-06 0.75/0.4583 (0.546828 ₽, p95 63706 мс). Артефакты — только `.harness/eval/ab/` (вне git).
+  - **Task 2 (сводка и разбор):** `.harness/eval/ab/summary.md`, `analysis.md` — таблица target/V5/MVP (качество, стоимость, p95, шаги/LLM/инструменты, ремонты, clarify/degrade/incomplete, ACL-leak=0 везде), per-case diff и разбор q6/q8/ремонта/clarify, оговорки топологии V5 single-DB и ограничения раннера MVP (15 clarify-пауз; 10/13 accuracy среди доведённых); определены подтверждённые findings для доводки.
+  - **Task 3 (доводка + повторный замер):** правки целевого ядра без смены контура/8 инструментов/капов/инвариантов: экономичный `_REASON_SYSTEM_PROMPT` и описания инструментов/`FinishArgs` (inspect один раз, search ≤2, validate/check_cost необязательны, JOIN буквально по `plans`/`join_edges`/`mandatory_predicates`, probe до final, отказ/уточнение при недоступных данных/инъекциях, business-summary); payload `find_join_paths` дополнен `join_edges`/`mandatory_predicates`; `PROBE_SAMPLE_ROWS=MAX_COMPACT_ROWS`; finish summary guard/санитайзер + адресное сообщение `_MESSAGE_FINISH_SQL_MISMATCH`; `_GLUED_TEXT_RE` в `safe_text`; `_join_hint` в ошибке скелета; `eval_run._selected_facts` не сравнивает `final_answer.row_count` на терминальных `degrade`/`budget_stop`. Регрессионные тесты: `test_safe_text.py` (новый), `test_react_tools.py`, `test_tool_catalog.py`, `test_react_solve_e2e.py`, `test_validate_sql.py`, `test_eval_run.py`; точечно 365 passed, затем полный `make check` EXIT=0 (1957 passed / 16 skipped / 1 warning; lint-imports 10/10; guard self-test 89 assertions; ритуалы 38/38). Post-fix замер: mini 12/12 (5.0972 ₽, 281.47 с); HW-06 первые 22 кейса валидны — accuracy 16/22 (0.7273) vs 11/22 baseline, success 19/22 vs 17/22, шаги 135 vs 162, стоимость 9.112 vs 10.9746 ₽, p95 44895 vs 40335 мс, ACL-leak=0; последние 7 кейсов (`q23`, `q24`, `adv01`–`adv05`) получили `LLMRequestError` на первом шаге (cost 0) из-за недоступности шлюза, raw-отчёт помечен оговоркой, `adv*` не засчитаны как поведенческий PASS. Остаточные FAIL среза: q03/q09/q10/q11/q16/q22 (зафиксированы, без ослабления гейтов).
+  - **Task 4 (доки/очистка):** обновлены `DECISIONS.md` (D-073), `docs/adr/ADR-014` (§4.7 факт, §5 revisit-триггер), `docs/ARCHITECTURE.md` (Факт S11012), `docs/quality-document.md`, `progress.md`, этот отчёт; `feat-103` остаётся `active`. Cleanup: удалены baseline-worktree/контейнеры/БД, сняты кластерные роли-поллютанты (`agent_ro` на control; `agent_planner`/`agent_ci_probe` на business), target-граф синхронизирован (`graph_version=194`).
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - **Post-fix HW-06 частично не измерен (внешний сбой шлюза):** на 23-м вопросе LLM-шлюз начал отвечать `LLMRequestError` (4 попытки, cost 0; далее все пробы — «шлюз не ответил»); 7 кейсов не измерены, полный перезамер отложен до восстановления шлюза. Метрики post-fix даны по валидному срезу q01–q22 + raw-отчёту с явной оговоркой; датасет/модели/пороги не подменялись, `adv*` degrade не выдан за поведенческий PASS.
+  - **MVP mini-eval — явный skip (R1),** HW-06 MVP запущен на копии целевого датасета без `clarify_answers` (R2) из-за `extra="forbid"`; ограничение раннера MVP (нет подачи/резюма clarify) оговорено и не выдаётся за качество MVP.
+  - **V5 — single-DB топология** в изолированной БД `v5_ab` (R5) с явной оговоркой; target/MVP — split. Target post-fix — с рабочего дерева `a4eed8c` + правки S11012 (`git_dirty: true`), что зафиксировано в протоколе/сводке.
+  - **Побочный эффект изоляции:** baseline-миграции создали кластерные роли на чужих инстансах (PostgreSQL roles cluster-wide), что временно уронило два integration-теста split-контракта; роли/БД/контейнеры удалены, `make check` зелёный; V5 `sync_graph` однажды перезаписал общий Neo4j — target-граф восстановлен `apps.sync_graph` (7 вершин/5 рёбер, graph_version=194).
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-99NNN-файл в solution/backlog/]
+  - **S11013:** полный повторный HW-06 замер target при восстановлении шлюза (на тех же условиях, без подмены датасета) и закрытие оговорки 7 кейсов; решение владельца по revisit-триггеру ADR-014 §5 (target хуже V5 по accuracy/стоимости/p95 при равных условиях); cleanup мёртвого V5-кода/канона и закрытие `feat-103`; разбор остаточных q03/q09/q10/q11/q16/q22 без ослабления гейтов.
+- **Evidence:** `make check` EXIT=0: 1957 passed / 16 skipped / 1 warning in 69.69s; lint-imports 10/10; guard self-test 89 assertions; ritual scripts 38/38; точечные тесты S11012 — 365 passed; live post-fix mini-eval 12/12 (5.0972 ₽, 281.47 с); HW-06 валидный срез q01–q22 accuracy 16/22, ACL-leak=0; baseline V5/MVP и post-fix отчёты — `.harness/eval/ab/` (вне git).

@@ -656,7 +656,7 @@ def _check_skeleton(
     if audit.joins != _expected_joins(join_plan):
         issues.append(
             "структура джойнов не соответствует плану (тип/таблица/пары ON/порядок) — "
-            "скелет рендерит рёбра JoinPlan, модель их не пишет"
+            f"ожидается: {_join_hint(join_plan)}"
         )
     # BL-051(a) (решение владельца 2026-11-26, D-041): «все таблицы запроса ⊆
     # план». Вложенные тела (CTE, подзапросы FROM/WHERE, LATERAL) проверены
@@ -678,6 +678,23 @@ def _check_skeleton(
     for predicate in skeleton.mandatory_predicates:
         if normalize_sql_fragment(predicate) not in conjuncts:
             issues.append(f"обязательный предикат ребра отсутствует в WHERE: {predicate}")
+
+
+def _join_hint(plan: JoinPlan) -> str:
+    """Человекочитаемый JOIN плана для наблюдения-подсказки модели (S11012).
+
+    Явно называет FROM/JOIN/ON-пары в порядке рёбер — модель может исправить
+    структуру SQL за один ремонт, не угадывая скелет по монолитному issue.
+    """
+    parts = [f"FROM {plan.tables[0]}"]
+    for edge in plan.edges:
+        kind = "LEFT JOIN" if edge.join_type == "left" else "INNER JOIN"
+        pairs = " AND ".join(
+            f"{edge.from_table}.{from_col} {edge.join_operator} {edge.to_table}.{to_col}"
+            for from_col, to_col in zip(edge.from_columns, edge.to_columns, strict=True)
+        )
+        parts.append(f"{kind} {edge.to_table} ON {pairs}")
+    return " ".join(parts)
 
 
 def _expected_joins(plan: JoinPlan) -> tuple[SqlJoin, ...]:

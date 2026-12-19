@@ -53,15 +53,23 @@ _DSN_LIKE_RE = re.compile(
     r"\b(?:postgres(?:ql)?|mysql|redis|rediss|bolt|neo4j(?:\+s)?|https?)://\S+",
     re.IGNORECASE,
 )
+# Склеенные моделью число+слово/пуля («45Итого», «117•») ломают читаемость и
+# разметку ответа (S11012: q8 мини-прогона) — разделяем пробелом.
+_GLUED_TEXT_RE = re.compile(
+    r"(?<=[0-9])(?=[A-Za-zА-Яа-яЁё])"
+    r"|(?<=[A-Za-zА-Яа-яЁё])(?=[0-9])"
+    r"|(?<=[A-Za-zА-Яа-яЁё0-9])(?=[•●▪◦])"
+)
 
 
 def sanitize_visible_text(text: str) -> str:
-    """Очистка бизнес-текста: ANSI/управляющие/форматирующие символы сняты."""
+    """Очистка бизнес-текста: ANSI/управляющие/форматирующие сняты, пробелы нормированы."""
     without_ansi = _ANSI_ESCAPE_RE.sub("", text)
     visible = "".join(
         ch for ch in without_ansi if unicodedata.category(ch) not in _CONTROL_CATEGORIES
     )
-    return " ".join(visible.split())
+    cleaned = " ".join(visible.split())
+    return _GLUED_TEXT_RE.sub(" ", cleaned)
 
 
 def contains_internal_marker(text: str) -> bool:

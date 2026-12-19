@@ -282,6 +282,13 @@ class TestFindJoinPaths:
         assert payload["join_needed"] is True
         assert len(payload["paths"]) == 1
         assert payload["paths"][0]["edges"][0]["rel_id"] == "rel_orders_customers"
+        # S11012: план отдаёт модели join_edges (join_type/пары ON), иначе валидатор
+        # требует структуру скелета, которой модель не видит в наблюдении.
+        plan = payload["plans"][0]
+        assert plan["join_edges"][0]["rel_id"] == "rel_orders_customers"
+        assert plan["join_edges"][0]["join_type"] in {"inner", "left"}
+        assert plan["join_edges"][0]["from_table"] and plan["join_edges"][0]["to_table"]
+        assert plan["join_edges"][0]["from_columns"] and plan["join_edges"][0]["to_columns"]
         assert "secret" not in json.dumps(payload, ensure_ascii=False)
         assert graph.calls[0]["allowed"] == frozenset({"orders", "customers"})
         assert graph.calls[0]["k"] >= 1
@@ -712,11 +719,12 @@ class TestExecuteQueryProbeFinal:
         )
 
     def test_probe_returns_compact_sample_and_validation_only_artifact(self) -> None:
+        total = PROBE_SAMPLE_ROWS + 5
         handler, executor = self._handler(
             QueryResult(
                 columns=["id"],
-                rows=[{"id": index} for index in range(10)],
-                row_count=10,
+                rows=[{"id": index} for index in range(total)],
+                row_count=total,
                 truncated=False,
             )
         )
@@ -730,7 +738,7 @@ class TestExecuteQueryProbeFinal:
         payload = observation.payload
         assert payload is not None
         assert payload["mode"] == "probe"
-        assert payload["row_count"] == 10
+        assert payload["row_count"] == total
         assert len(payload["rows"]) == PROBE_SAMPLE_ROWS
         assert payload["rows"] == [{"id": index} for index in range(PROBE_SAMPLE_ROWS)]
         assert observation.artifact is not None
@@ -894,6 +902,47 @@ class TestFinishGate:
         assert final["truncated"] is True
         assert final["incomplete"] is True
 
+    def test_finish_rejects_schema_mention_in_summary_as_retryable(self) -> None:
+        # S11012: бизнес-summary не должен называть таблицы/колонки/инструменты —
+        # иначе interpret молча подменит ответ безопасным fallback без значения.
+        handler = make_finish_handler()
+
+        observation = handler(
+            FinishArgs(summary="В таблице orders найдено 10 строк."),
+            _context(artifact=self._executed()),
+        )
+
+        assert observation.ok is False
+        assert observation.error_class == ERROR_FINISH_GATE_FAILED
+        assert observation.retryable is True
+        assert "языке бизнеса" in (observation.message or "")
+        assert observation.payload == {"issues": ["summary:schema_mention"]}
+
+    def test_finish_rejects_internal_marker_in_summary_as_retryable(self) -> None:
+        handler = make_finish_handler()
+
+        observation = handler(
+            FinishArgs(summary="Через execute_query получено 10 строк."),
+            _context(artifact=self._executed()),
+        )
+
+        assert observation.ok is False
+        assert observation.error_class == ERROR_FINISH_GATE_FAILED
+        assert observation.retryable is True
+        assert observation.payload == {"issues": ["summary:internal_marker"]}
+
+    def test_finish_sanitizes_clean_business_summary(self) -> None:
+        handler = make_finish_handler()
+
+        observation = handler(
+            FinishArgs(summary="\x1b[31mНайдено\x1b[0m   10   строк."),
+            _context(artifact=self._executed()),
+        )
+
+        assert observation.ok is True
+        assert observation.payload is not None
+        assert observation.payload["final"]["summary"] == "Найдено 10 строк."
+
     def test_finish_rejects_foreign_sql_argument(self) -> None:
         handler = make_finish_handler()
 
@@ -904,6 +953,9 @@ class TestFinishGate:
 
         assert observation.ok is False
         assert observation.error_class == ERROR_FINISH_GATE_FAILED
+        assert observation.retryable is True
+        assert "оставь sql пустым" in (observation.message or "")
+        assert observation.payload == {"issues": ["sql:mismatch"]}
 
     def test_finish_rejects_stale_artifact_without_execution(self) -> None:
         handler = make_finish_handler()

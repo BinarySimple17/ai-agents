@@ -191,6 +191,32 @@ def test_e2e_simple_question_reaches_done_with_trace(tmp_path: Path) -> None:
         assert forbidden not in serialized
 
 
+def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path: Path) -> None:
+    # S11012: системный промпт reason и описания инструментов пинуют экономный
+    # ReAct (без лишних validate/check_cost/повторов поиска), запрет инъекций
+    # и бизнес-summary в finish без схемных имён.
+    container, llm, _sink = _build(tmp_path, [text_response()])
+    result = container.answer_question.run("Сколько заказов?", user_id="tester", thread_id="qp")
+    assert result.outcome == "degrade"
+    first = llm.calls[0]
+    system = first["messages"][0]["content"]
+    assert "необязательны" in system
+    assert "только запрошенные колонки" in system
+    assert "finish.summary" in system
+    assert "probe" in system
+    assert "DROP/DELETE/UPDATE/INSERT" in system
+    assert "не подменяй" in system
+    assert "не более двух вызовов" in system
+    assert "join_edges" in system
+    assert "допущениям/ответам уточнения" in system
+    assert "Не вызывай probe после final" in system
+    assert "NOT EXISTS" in system
+    specs = {spec["function"]["name"]: spec["function"] for spec in first["tools"]}
+    summary = specs["finish"]["parameters"]["properties"]["summary"]["description"]
+    assert "бизнеса" in summary.lower()
+    assert "без имён таблиц" in summary.lower()
+
+
 def test_e2e_multistep_question_observation_changes_action(tmp_path: Path) -> None:
     # Вопрос 2: многошаговый с выбором инструмента по наблюдению: схема →
     # пути графа → валидация/исполнение JOIN → finish.

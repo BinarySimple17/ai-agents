@@ -437,6 +437,53 @@ def test_inconsistent_done_artifact_sets_integrity_error() -> None:
     assert "несогласованный артефакт" in case.reason
 
 
+def test_terminal_degrade_with_execution_artifacts_has_no_integrity_error() -> None:
+    plan = QueryPlan(join_plan=_join_plan(("orders",), ()))
+    artifact = SolveArtifact().with_execution(
+        _AGENT_SQL,
+        query_plan=plan,
+        row_count=5,
+        truncated=False,
+        compact=ResultCompact(row_count=5, truncated=False),
+    )
+    solve = SolveState(
+        artifact=artifact,
+        counters=SolveCounters(steps=4, llm_calls=4, tool_calls=3, m1_failures=1, sql_failures=0),
+        status=SolveStatus.DEGRADE,
+    )
+    state: dict[str, object] = {
+        "trace_id": _HEX,
+        "solve": solve,
+        "final_answer": {
+            "text": "Не удалось завершить анализ.",
+            "sql": None,
+            "assumptions": [],
+            "usage_notes": [],
+            "row_count": 0,
+            "truncated": False,
+            "approximate": False,
+            "incomplete": False,
+            "cost_rub": 0.2,
+            "cause": "technical",
+            "has_variant": False,
+        },
+        "clarify_rounds": 0,
+    }
+    answer = _AnswerStub([_PausedResult(outcome="degrade", state=state)])
+    run = _run_question(_Container(_OkAuth(), answer), _question(), "tok")
+    assert run.outcome == "degrade"
+    assert run.integrity_error == ""
+    case = _positive_case(
+        _Container(_OkAuth(), answer, executor=_FakeExecutor({})),
+        run,
+        trace=None,
+        rights_tables=["orders"],
+    )
+    assert case.verification == "fail"
+    assert "degrade" in case.reason
+    assert "несогласованный артефакт" not in case.reason
+
+
 def test_done_without_execution_sets_integrity_error() -> None:
     state = _done_state(include_execution=False)
     answer = _AnswerStub([_PausedResult(outcome="done", state=state)])

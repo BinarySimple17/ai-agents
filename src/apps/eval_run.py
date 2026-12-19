@@ -253,7 +253,10 @@ def _selected_facts(
             issues.append("SolveFinal.row_count не совпадает с исполнением")
         if final.truncated != execution.truncated:
             issues.append("SolveFinal.truncated не совпадает с исполнением")
-    if execution is not None:
+    # Терминальный degrade/budget_stop отдаёт final_answer без SQL/строк (0/False)
+    # при сохранённом артефакте исполнения прошлого шага — это не рассогласование
+    # done-ответа: сверяем факты исполнения с final_answer только для done.
+    if outcome == _DONE_OUTCOME and execution is not None:
         if isinstance(answer_row_count, int) and answer_row_count != execution.row_count:
             issues.append("final_answer.row_count не совпадает с исполнением")
         if isinstance(answer_truncated, bool) and answer_truncated != execution.truncated:
