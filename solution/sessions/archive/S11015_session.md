@@ -1,6 +1,6 @@
 # S11015 — BL-107/108: классы SQL-ошибок и тестовая гигиена
 
-Этап: целевая линия, follow-up батча 3 — закрытие BL-107/BL-108 (ветка `feat-102-react-tools`) | Владелец: агент | Зависимости: S11010 | Оценка: 0.5 | Статус: ◐ в работе
+Этап: целевая линия, follow-up батча 3 — закрытие BL-107/BL-108 (ветка `feat-102-react-tools`) | Владелец: агент | Зависимости: S11010 | Оценка: 0.5 | Статус: ✅ 2026-12-19
 Фичи: — (сессия без фичи, states не меняются)
 Роль по фиче: — (сессия без фичи, states не меняются)
 
@@ -70,10 +70,10 @@ make check   # EXIT=0
 
 ## Критерии приёмки
 
-- [ ] BL-107: явный ruling архитектора по `UNKNOWN`/`CONNECTION` зафиксирован в ADR/решении; код и синхронные unit/scripted-тесты обоих инструментов (`check_cost`/`execute_query`) соответствуют ruling; docs синхронизированы.
-- [ ] BL-108: TTL-тест без фиксированного `sleep`/приватного `_client` (polling с верхним пределом и/или публичный шов), проверяет истечение ключей; `clarify_rounds_exhausted` проверяет `_solve(third).status is None`; интеграционные/unit-тесты зелёные или явный skip без Valkey.
-- [ ] `solution/backlog/BL-107-*.md` и `BL-108-*.md` закрыты и архивированы (по правилам `backlog/README.md`), строки реестра обновлены, `DECISIONS.md`/`progress.md`/`quality-document.md` синхронизированы.
-- [ ] `make check` зелёный; code-reviewer пройден (REVIEW-GATE), отчёт заполнен; `make close-session S=S11015` выполнен/готов; merge — по команде владельца.
+- [x] BL-107: явный ruling архитектора по `UNKNOWN`/`CONNECTION` зафиксирован в ADR/решении; код и синхронные unit/scripted-тесты обоих инструментов (`check_cost`/`execute_query`) соответствуют ruling; docs синхронизированы.
+- [x] BL-108: TTL-тест без фиксированного `sleep`/приватного `_client` (polling с верхним пределом и/или публичный шов), проверяет истечение ключей; `clarify_rounds_exhausted` проверяет `_solve(third).status is None`; интеграционные/unit-тесты зелёные или явный skip без Valkey.
+- [x] `solution/backlog/BL-107-*.md` и `BL-108-*.md` закрыты и архивированы (по правилам `backlog/README.md`), строки реестра обновлены, `DECISIONS.md`/`progress.md`/`quality-document.md` синхронизированы.
+- [x] `make check` зелёный; code-reviewer пройден (REVIEW-GATE), отчёт заполнен; `make close-session S=S11015` выполнен/готов; merge — по команде владельца.
 
 ## Ловушки
 
@@ -85,13 +85,18 @@ make check   # EXIT=0
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: [✅ requires decision → rulings R1–R8 приняты (canon-check architect, 2026-12-19; D-071): R1 — `CONNECTION` non-retryable/не-SQL-попытка в `_sql_channel_failure` (оба инструмента; именованный `frozenset` READ_ONLY+CONNECTION, семантика как `_FUTILE_CLASSES` V5); R2 — `UNKNOWN` остаётся `retryable=True` (смешанный класс: `DataError` исправим, у модели есть ход), не менять enum; R3 — `act` уже даёт `DEGRADE` technical/`incomplete=False`, счётчики не растут, артефакт None; R4 — `policy_denied=False`, ACL-метрики/ADR-005 не трогаются; R5 — тексты/события/поля SSE без изменений; R6 — тесты: scripted CONNECTION для `execute_query`/`check_cost` (degrade, 1 LLM без эскалации, `sql_failures=0`/`m1_failures=0`, cause technical/`incomplete=False`, artifact None, `solve.tool retryable=False policy_denied=False`, `solve.step route=degrade`), handler-тесты обоих инструментов и фиксация UNKNOWN/TIMEOUT/SYNTAX/SEMANTICS ретраибельными, READ_ONLY non-retryable; R7 — тот же коммит: ADR-014 §4.5, security.md, observability.md, ARCHITECTURE.md, quality-document.md, D-071 (новый ADR не нужен); R8 — BL-108: новый метод адаптера/порт не добавлять; polling публичного `get_tuple` с именованными константами верхней границы/интервала; проверки «ключи есть» → `get_tuple is not None`; «все ключи исчезли» — unit `test_valkey_checkpointer.py` через существующий фейковый `scan_iter`; `assert _solve(third).status is None` в `test_react_clarify.py` добавить; V5-тесты не трогать. Evidence: `solution/sessions/S11015_session.md`, `solution/backlog/BL-107-*.md`, `BL-108-*.md`, ADR-014 §4.5, DECISIONS.md D-071]
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: [✅ Ready to merge? Yes — code-reviewer (2026-12-19), диапазон b025d9a..f99ab79: Critical 0 / Important 0 / Minor 2 (ссылки backlog/README после архивации и полнота TTL-теста wr-ключей); Minors закрыты fix-волной 9da1d41 и close-коммитом (README → archive/)]
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов]
+  - **Task 1 — BL-107 (коммит `f99ab79`):** canon-check architect (needs-decision → R1–R8, D-071): `CONNECTION` non-retryable/не-SQL-попытка в `react_tool_handlers._sql_channel_failure` для `check_cost`/`execute_query` (именованный `_NON_REPAIRABLE_SQL_FAILURE_CLASSES` = READ_ONLY+CONNECTION, семантика `_FUTILE_CLASSES` V5), `UNKNOWN` остаётся ретраибельным; немедленный `degrade(technical)`/`incomplete=False`, счётчики 0, `policy_denied=False`; тесты handler (`test_react_tools.py` +2) и scripted (`test_react_sql_contour.py` +2 CONNECTION, +4 параметризованных UNKNOWN/TIMEOUT/SYNTAX/SEMANTICS с `sql_failures` [1,0]); docs ADR-014 §4.5, security v2.17, observability v1.24, ARCHITECTURE (Факт S11015), DECISIONS D-071.
+  - **Task 2 — BL-108 (`f99ab79`):** `test_react_clarify_resume.py` — TTL polling публичного `get_tuple` с константами `_TTL_POLL_TIMEOUT_S=10.0`/`_TTL_POLL_INTERVAL_S=0.05`, без `sleep(1.8)` и `_client`; проверки наличия — `_has_checkpoint` (`get_tuple is not None`); исчезновение всех ключей (включая `wr` после `put_writes`) — unit `test_valkey_checkpointer.py` на фейковом `scan_iter`; `assert _solve(third).status is None` в `test_react_clarify.py`; новых методов адаптера/порта нет.
+  - **Task 3 — ревью/закрытие:** `make check` EXIT=0 — `1919 passed, 16 skipped, 1 warning`, `lint-imports` 10/10, self-test ритуалов 38/38; code-reviewer `b025d9a..f99ab79` — Critical 0 / Important 0 / Minor 2, Ready to merge? Yes; Minors закрыты `9da1d41` (TTL wr-ключи) и close-коммитом (ссылки `archive/BL-107`/`archive/BL-108` в `backlog/README.md`); BL-107/BL-108 закрыты и архивированы; `progress.md`, `docs/quality-document.md`, `DECISIONS.md` синхронизированы; `make close-session S=S11015` выполнен.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - **BL-107 (D-071 R2):** `UNKNOWN` оставлен ретраибельным (смешанный класс: `DataError` может зависеть от SQL; у модели есть следующий ход), non-retryable только `CONNECTION` (и существующий `READ_ONLY`), не оба класса из исходного заголовка BL-107; новый ADR не заводился — достаточно D-071.
+  - **BL-108 (R8):** вместо нового публичного метода адаптера/порта — polling публичного `get_tuple`; проверка «все ключи исчезли» вынесена в unit на фейковом `scan_iter`, т.к. публичный контракт этого не выражает.
+  - **Ревью-волна:** оба Minor закрыты сразу (`9da1d41` + close-коммит), а не перенесены в беклог; ссылки backlog-реестра переведены на `archive/` в close-коммите вместе с переносом файлов `make archive`.
+  - **Merge:** ветка `feat-102-react-tools` не мержилась в `milestone/target-arch` — по команде владельца/плану.
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-99NNN-файл в solution/backlog/]
+  - **Батч 4 (S11011–S11013):** eval/A-B, доводка и cleanup V5 — вне скоупа S11015; `test_clarify_resume.py` (V5) с приватным `_client` не трогался по R8; предсуществующая ссылка BL-105 в `backlog/README.md:122` осталась вне изменённых строк (файл уже в archive/).
