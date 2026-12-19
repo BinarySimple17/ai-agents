@@ -1,6 +1,6 @@
 # S11008 — SQL-контур: validate, check_cost, execute, ремонт
 
-Этап: целевая линия, батч 3 — инструменты, ремонт, уточнение (ветка батча `feat-102-react-tools` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11007 | Оценка: 2.0 | Статус: [ ] не начата
+Этап: целевая линия, батч 3 — инструменты, ремонт, уточнение (ветка батча `feat-102-react-tools` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11007 | Оценка: 2.0 | Статус: ◐ в работе
 Фичи: feat-102 — Инструменты ReAct: контекст и план, SQL-ремонт и уточнение; их dependencies уже в passing
 Роль по фиче: продолжает feat-102 — промежуточная, фича остаётся active
 
@@ -36,11 +36,11 @@ S11007 дал полные контекстные/плановые инстру�
 
 ## Предусловия
 
-- [ ] S11007 закрыта: `test -f solution/sessions/archive/S11007_session.md` → exit 0; `QueryPlan`/полные контекстные инструменты в ветке
-- [ ] `git branch --show-current` → `feat-102-react-tools`; S11006/S11007 в истории
-- [ ] `feat-102` в `feature_list.json` в `state=active`; других активных фич нет
-- [ ] `make check` зелёный (baseline); для second-lock интеграции при возможности `docker compose ps` → split-БД healthy (иначе зафиксировать skip)
-- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
+- [x] S11007 закрыта: `test -f solution/sessions/archive/S11007_session.md` → exit 0; `QueryPlan`/полные контекстные инструменты в ветке
+- [x] `git branch --show-current` → `feat-102-react-tools`; S11006/S11007 в истории
+- [x] `feat-102` в `feature_list.json` в `state=active`; других активных фич нет
+- [x] `make check` зелёный (baseline): `./init.sh` EXIT=0 (1822 passed / 16 skipped / 1 warning); `docker compose ps` → business-postgres/neo4j/postgres/valkey healthy
+- [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
 
 ## Задачи
 
@@ -98,7 +98,7 @@ make check   # EXIT=0
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: [✅ canon-check architect (needs-decision → rulings R1–R5 приняты, новый ADR не нужен): R1 — отдельный порт `QueryCostEstimator` (`application/ports/query_cost.py`: `estimate(sql, *, ctx) -> QueryCostEstimate` с компактными агрегатами `total_cost`/`estimated_rows`/`node_count`/`node_types`/`warnings_count`; ошибки — существующие `SQLExecutionError`/`SQLFailureClass`) + адаптер `PostgresQueryCostEstimator` на том же `AGENT_RO_DSN` с общей преамбулой second-lock/timeout/GUC/`prepare=True`, только `EXPLAIN (FORMAT JSON)` без `ANALYZE`, сырой план/строки не покидают адаптер; `SQLExecutor` не расширять, `InstrumentedSQLExecutor` не применять; `check_cost` идёт через существующий `_check_sql` (SELECT-only AST, ACL, candidates), инъекция опционального `cost_estimator` в `build_container`/`build_target_fsm`/`build_base_tool_handlers`; при `None` — `handler_unavailable`; R2 — `execute_query.mode: Literal["probe","final"]="final"` (дефолт сохраняет текущее поведение): `probe` — тот же payload с сэмплом строк ≤ именованной константы и validation-only артефакт (`with_validation`, не finishable), `final` — как сейчас (`with_execution`); `SQL_TOOLS` (validate/check_cost/execute) — любой неуспех SQL-инструмента инвалидирует `artifact=None`, успех validate/check_cost/probe даёт validation-only, только final добавляет execution; R3 — отдельные счётчики: `ReactBudget.sql_failures` + `SolveCounters.sql_failures` (default 0, ge 0, сериализация/restore/снапшот, old checkpoints → 0), не смешивать с накопительным `m1_failures`; +1 на SQL-инструменте с `not ok and retryable` (кроме policy_denied/бюджетных), сброс — `ok` любого SQL-инструмента; решение `decide_invalid_action(attempt=record_sql_failure(), budget_exhausted=not can_start_step())` (приоритет budget_stop > degrade technical), роль в reason — `max(m1_failures, sql_failures)+1` через `_role_for_attempt` (3-я попытка — роль вверх при резерве, иначе `escalation_denied`), число чисел — из `m1_policy`; R4 — новых событий Tracer нет, ключ `sql_failures` в `solve.step` (рядом с `m1_failures`), `git`/docs observability строкой; R5 — синхрон docs тем же коммитом: security.md (`SQLExecutor` единственный клиент data plane → SQLExecutor + read-only QueryCostEstimator, канал/инструменты/таблица), ADR-014 §4.4 поправкой о порте, ARCHITECTURE.md (шесть → семь инструментов), observability.md, quality-document.md; новый ADR не нужен (check_cost уже в ADR-014 §4.3). Evidence: план `solution/sessions/S11008_session.md` против ADR-014 §4.3–4.5/security/observability, отчёт canon-check 2026-12-19; D-068]
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)
