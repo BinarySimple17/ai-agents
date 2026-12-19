@@ -949,6 +949,36 @@
           "repair": "Проверить трассу и состояния solve/FSM на сценарных кейсах; исправить контур и повторить."
         }
       ]
+    },
+    {
+      "id": "feat-103",
+      "name": "Eval, A/B и доводка целевой ReAct-архитектуры",
+      "description": "Батч 4 целевой архитектуры ADR-014: адаптация eval-раннеров/отчётов к целевому состоянию solve/SolveArtifact/SolveFinal/QueryPlan и ReAct-счётчикам; безопасный eval-only доступ к строкам фактического исполнения агента без переисполнения его SQL и без утечек строк в state/трассу/SSE/логи; baseline target на 12-вопросном mini-eval и 29-вопросном HW-06 eval; A/B target против замороженных milestone/v5 и milestone/mvp на одном наборе моделей/окружении (качество, стоимость, латентность, шаги/инструменты, восстановления, clarify/degrade, ACL-leak=0); точечная доводка промптов/инструментов по findings; запись отклонений и revisit-триггеров ADR-014; удаление мёртвого V5 pipeline/legacy-кода и legacy-тестов без потери используемых инструментов/демо/примитивов; синхронизация ARCHITECTURE/диаграмм/prd/security/observability/RISKS/quality/DECISIONS/feature_list; финальные проверки и code-reviewer; решение о выпуске — за владельцем.",
+      "behavior": "Eval-раннеры читают целевое состояние solve (SQL/план/артефакт/строки агента через eval-only канал) и строят отчёт с ReAct-метриками на целевом ядре; 12-вопросный mini-eval и HW-06 eval прогнаны с живым шлюзом, артефакты сохранены вне git (.harness/eval/); выполнен A/B target против замороженных milestone/v5 и milestone/mvp на одном наборе моделей/окружении с зафиксированными качеством, стоимостью, латентностью, шагами/инструментами, восстановлениями, clarify/degrade и ACL-leak=0; findings и revisit-триггеры записаны; мёртвый старый pipeline/legacy-код удалён без потери используемых инструментов/демо/тестов; канон-доки и feature_list синхронизированы; make check зелёный; code-reviewer пройден; решение о выпуске зафиксировано за владельцем.",
+      "verification": "./init.sh",
+      "dependencies": [
+        "feat-102"
+      ],
+      "state": "not_started",
+      "status": "not-started",
+      "evidence": "",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run ruff format --check src && uv run lint-imports",
+          "repair": "Fix lint/format and layer-boundary violations after eval adaptation/cleanup, then re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "./init.sh",
+          "repair": "Read the failing test output; fix eval adapter/report, target behavior or cleanup regressions; re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "живой прогон mini-eval 12 и HW-06 eval на целевом ядре + A/B против замороженных V5/MVP на одном окружении; сохранить отчёты/метрики в .harness/eval/ и зафиксировать сводку в отчёте сессии",
+          "repair": "Проверить dataset/модели/права/инфру и отчёты; устранить расхождения адаптера или целевого ядра и повторить сравнение."
+        }
+      ]
     }
   ]
 }
