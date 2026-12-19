@@ -1,6 +1,6 @@
 # S11010 — finish, interpret, терминалы
 
-Этап: целевая линия, батч 3 — инструменты, ремонт, уточнение (ветка батча `feat-102-react-tools` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11009 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: целевая линия, батч 3 — инструменты, ремонт, уточнение (ветка батча `feat-102-react-tools` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11009 | Оценка: 1.5 | Статус: ◐ в работе
 Фичи: feat-102 — Инструменты ReAct: контекст и план, SQL-ремонт и уточнение; их dependencies уже в passing
 Роль по фиче: закрывает feat-102 — финальная сессия, через make verify-feature
 
@@ -33,11 +33,11 @@
 
 ## Предусловия
 
-- [ ] S11009 закрыта: `test -f solution/sessions/archive/S11009_session.md` → exit 0; `ask_clarification`/interrupt/resume в ветке
-- [ ] `git branch --show-current` → `feat-102-react-tools`; S11007–S11009 в истории
-- [ ] `feat-102` в `feature_list.json` в `state=active` (или активировать `not_started → active`, если ещё нет; WIP=1)
-- [ ] `make check` зелёный (baseline); для живого smoke при возможности Docker-split-инфра и `.env` с шлюзом готовы (иначе явный skip)
-- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
+- [x] S11009 закрыта: `test -f solution/sessions/archive/S11009_session.md` → exit 0; `ask_clarification`/interrupt/resume в ветке
+- [x] `git branch --show-current` → `feat-102-react-tools`; S11007–S11009 в истории
+- [x] `feat-102` в `feature_list.json` в `state=active` (или активировать `not_started → active`, если ещё нет; WIP=1)
+- [x] `make check` зелёный (baseline); для живого smoke при возможности Docker-split-инфра и `.env` с шлюзом готовы (иначе явный skip)
+- [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
 
 ## Задачи
 
@@ -116,7 +116,7 @@ make verify-feature F=feat-102   # feat-102 → passing, evidence записан
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: [✅ canon-check architect (needs-decision → rulings R1–R10 приняты, блокеров нет, новый ADR не нужен; D-070): R1 — типизированный `SolveExecution.compact: ResultCompact` без `sample` (row_count/truncated/агрегаты; в `_CHECKPOINT_MSGPACK_TYPES` добавить `ColumnAggregate`, round-trip-тест); `interpret` читает типизированные `solve.final`/`solve.artifact` (не `payload["final"]` из истории), сырые строки/сэмпл не в state/чекпоинте; R2 — LLM в `interpret` не возвращать (D-065 R3), детерминированный текст из санитизированного summary/допущений + код-дисклеймер при truncated/incomplete, guard схемы/DSN/маркеров, кодовые числа (row_count) синхронны с компактом; R3a — при `SolveStatus.CLARIFY` сбрасывается только `artifact.execution` (валидированные SQL/план сохраняются), `finish` требует свежего `execute_query` после уточнения (уточнение D-069 R5 в D-070); R4 — `degrade(technical)` от исчерпания M1/ремонта/резерва → `incomplete=True` и `state.incomplete`, права/неретраибельный политический отказ → `False`; R5 — `finish_gate_failed` учитывается в `m1_failures` через `decide_invalid_action` (retry → degrade на пределе M1), перекрёстная сверка `observation_final` с артефактом в `act`; R6 — метрики ReAct в `OtelTelemetry` (steps{node,route}, tool_calls{tool,status}, failures{class}, acl_denied, clarify{outcome}, remaining_rub histogram на finish; низкая кардинальность, без user_id/PII); R7 — SSE: проецировать только `solve.step` (solve.tool остаётся трассой/метриками), кадр-факт без phase: node, verdict←route, duration_ms, tool, step, error_class, remaining_llm_calls, remaining_rub; `StepEvent`/openapi 1.4.0 аддитивно (`STEP_KEYS`), подписи reason/act во frontend, без role/policy_denied/счётчиков; R8 — контракт `AnswerQuestion`/раннера по форме не менять (fallback без final_answer: outcome + error.class + state.incomplete; фикс-безопасные тексты ошибок без сырого исключения), pin-тесты обоих исключений; R9 — `final_answer` для clarification/fail/rejected не заводить, пауза сохраняет `clarify_question`+`assumptions` (тест); R10 — evidence включает `./init.sh` с поднятой инфрой (иначе Valkey/SQL-тесты скипаются), живой smoke — при доступности, иначе явный skip в «Отклонения»/`progress.md`; BL-106 закрыт (регресс-тесты санитайзера сохранить), `test_react_terminals.py` создать; Evidence: план `solution/sessions/S11010_session.md` против ADR-014 §4.1–4.7/security/observability/otel/run_events/openapi, отчёт canon-check 2026-12-19; D-070]
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)
