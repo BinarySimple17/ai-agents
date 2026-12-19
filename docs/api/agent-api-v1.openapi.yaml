@@ -421,10 +421,10 @@ components:
           const: status
         node:
           type: string
-          description: Имя содержательного узла FSM (e.g. `resolve_access`, `generate_sql`)
+          description: Имя содержательного узла FSM (e.g. `resolve_access`, `solve`)
       example:
         type: status
-        node: generate_sql
+        node: solve
     StepEvent:
       type: object
       additionalProperties: false
@@ -460,8 +460,8 @@ components:
               узла (0 — не входил под гейт; 1 = первый повтор);
             - `solve.step`: `max(m1_failures, sql_failures)` — номер повтора
               ReAct-шага по M1/SQL-счётчикам (как в политике ролей); передаётся
-              только на событиях retry/degrade/budget_stop/ошибки, на обычных
-              шагах поле отсутствует
+              только на событиях retry/degrade/budget_stop/ошибки при ненулевых
+              счётчиках, на обычных шагах и при нулевых счётчиках поле отсутствует
         verdict:
           type: string
           description: |
@@ -532,7 +532,7 @@ components:
           description: Остаток бюджета в рублях на шаге ReAct (`solve.step`, S11010)
       example:
         type: step
-        node: generate_sql
+        node: reason
         phase: exit
         duration_ms: 812
         attempt: 1
@@ -590,7 +590,7 @@ components:
         outcome: done
         thread_id: 4f2c9a0b8e7d4c1f9a6b3d2e1f0a9b8c
         trace_id: 9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e
-        route: [resolve_access, clarify, plan_joins, build_skeleton, generate_sql, validate_sql, execute_sql, compact_result, interpret_result]
+        route: [resolve_access, reason, interpret]
         answer:
           text: "В отделе продаж 24 сотрудника."
           sql: "SELECT count(*) AS cnt FROM employees WHERE department_id = 3 LIMIT 1000"
