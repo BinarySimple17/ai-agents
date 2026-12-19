@@ -90,8 +90,12 @@ from text_to_sql_agent.application.services.tool_catalog import (
     ValidateSqlArgs,
 )
 from text_to_sql_agent.application.services.tool_gateway import ERROR_BUDGET_EXHAUSTED
+from text_to_sql_agent.application.services.validate_sql_service import (
+    SqlAuditError,
+    build_sql_audit,
+)
 from text_to_sql_agent.domain.join_plan import MAX_JOIN_PLAN_TABLES, JoinPlan
-from text_to_sql_agent.domain.query_plan import QueryPlan
+from text_to_sql_agent.domain.query_plan import QueryPlan, query_plan_matches_join_plan
 from text_to_sql_agent.domain.solve import SolveArtifact, SolveFinal, ToolObservation
 from text_to_sql_agent.domain.sql_validation import ValidationOutcome
 
@@ -131,6 +135,7 @@ _MESSAGE_CATALOG_UNAVAILABLE = "каталог мира недоступен —
 _MESSAGE_KNOWLEDGE_UNAVAILABLE = "хранилище знаний временно недоступно"
 _MESSAGE_EMBEDDING_UNAVAILABLE = "поисковый вектор недоступен — повторите позже"
 _MESSAGE_GRAPH_UNAVAILABLE = "граф связей временно недоступен — пути не получены"
+_MESSAGE_GRAPH_CHANGED = "граф связей изменился во время планирования — повторите вызов"
 _MESSAGE_VALIDATION_FAILED = "SQL не прошёл валидацию: исправьте запрос по issues"
 _MESSAGE_POLICY_DENIED = "действие отклонено политикой доступа"
 _MESSAGE_FINISH_GATE_FAILED = (
@@ -567,11 +572,15 @@ def make_find_join_paths_handler(
                 for path in found_paths:
                     if len(path.tables) > MAX_JOIN_PLAN_TABLES:
                         continue
+                    # Жёсткий фильтр R1 S11007: кандидат обязан покрывать все
+                    # обязательные таблицы; без покрывающего пути кандидатов нет
+                    # (короткий путь без якоря модели не предлагается).
+                    if required_tables and not required_tables.issubset(path.tables):
+                        continue
                     oriented_path = orient_chain(path, sem_by_rel)
                     if oriented_path is not None:
                         oriented.append(oriented_path)
-                covering = [path for path in oriented if required_tables.issubset(path.tables)]
-                pool = covering if covering else oriented
+                pool = oriented
                 pool.sort(key=lambda path: path_sort_key(path, sem_by_rel))
                 for path in pool:
                     try:
@@ -586,14 +595,38 @@ def make_find_join_paths_handler(
                     query_plan = QueryPlan(join_plan=join_plan, required_tables=required_tuple)
                     path_entries.append((path, query_plan, _path_payload(path)))
 
-        combined_plans = [entry[1] for entry in path_entries] + single_table_plans
+        # Пин версии графа после чтения путей и семантики (как V5): конкурентный
+        # sync-graph не должен смешать пути vN с семантикой/планом vN+1 — иначе
+        # QueryPlan-кандидаты разойдутся с SQL-планом validate_sql по версии.
+        try:
+            pinned_version = graph_store.graph_version()
+        except SchemaGraphError:
+            return _failure(
+                FIND_JOIN_PATHS,
+                error_class=ERROR_GRAPH_UNAVAILABLE,
+                message=_MESSAGE_GRAPH_UNAVAILABLE,
+                retryable=True,
+            )
+        if pinned_version != graph_version:
+            return _failure(
+                FIND_JOIN_PATHS,
+                error_class=ERROR_GRAPH_UNAVAILABLE,
+                message=_MESSAGE_GRAPH_CHANGED,
+                retryable=True,
+            )
         if required_tables:
-            covering_plans = [
-                plan for plan in combined_plans if required_tables <= set(plan.tables)
+            single_table_plans = [
+                plan for plan in single_table_plans if required_tables.issubset(plan.tables)
             ]
-            if covering_plans:
-                combined_plans = covering_plans
-        combined_plans = combined_plans[:MAX_PLAN_CANDIDATES]
+        path_plans = [entry[1] for entry in path_entries]
+        if path_plans and single_table_plans:
+            # Общий кап 5, но однотабличный вариант не вытесняется целиком:
+            # резервируем слот под честный fallback (ADR-014 §4.3).
+            selected_paths = path_plans[: MAX_PLAN_CANDIDATES - 1]
+            selected_singles = single_table_plans[: MAX_PLAN_CANDIDATES - len(selected_paths)]
+            combined_plans = selected_paths + selected_singles
+        else:
+            combined_plans = (path_plans + single_table_plans)[:MAX_PLAN_CANDIDATES]
         kept_ids = {id(plan) for plan in combined_plans}
         path_entries = [entry for entry in path_entries if id(entry[1]) in kept_ids]
         single_table_plans = [plan for plan in single_table_plans if id(plan) in kept_ids]
@@ -832,6 +865,44 @@ def make_finish_handler() -> ToolHandler:
                 retryable=True,
             )
         if artifact.execution is None or artifact.execution.sql != artifact.validated_sql:
+            return _failure(
+                FINISH,
+                error_class=ERROR_FINISH_GATE_FAILED,
+                message=_MESSAGE_FINISH_GATE_FAILED,
+                retryable=True,
+            )
+        query_plan = artifact.query_plan
+        # R1 S11007: артефактный QueryPlan обязан покрывать обязательные таблицы
+        # и совпадать с текущими кандидатами find_join_paths (модель могла
+        # перезапросить пути с другим набором таблиц после execute_query).
+        if not query_plan.covers_required() or (
+            context.plan_candidates
+            and not any(
+                candidate.covers_required()
+                and query_plan_matches_join_plan(candidate, query_plan.join_plan)
+                for candidate in context.plan_candidates
+            )
+        ):
+            return _failure(
+                FINISH,
+                error_class=ERROR_FINISH_GATE_FAILED,
+                message=_MESSAGE_FINISH_GATE_FAILED,
+                retryable=True,
+            )
+        # План артефакта согласован с таблицами исполненного SQL (legacy-конструктор
+        # или ручная сборка не должны проходить гейт с чужим планом).
+        try:
+            audit = build_sql_audit(artifact.validated_sql)
+        except SqlAuditError:
+            return _failure(
+                FINISH,
+                error_class=ERROR_FINISH_GATE_FAILED,
+                message=_MESSAGE_FINISH_GATE_FAILED,
+                retryable=True,
+            )
+        sql_tables = {qualified.split(".", 1)[-1].lower() for qualified in audit.tables}
+        plan_tables = {table.split(".", 1)[-1].lower() for table in query_plan.tables}
+        if sql_tables != plan_tables:
             return _failure(
                 FINISH,
                 error_class=ERROR_FINISH_GATE_FAILED,

@@ -196,9 +196,14 @@ def build_solve_join_plan(
 
 
 def _match_candidate(plan: JoinPlan, candidates: Sequence[QueryPlan]) -> QueryPlan | None:
-    """Кандидат `find_join_paths`, совпавший с SQL-планом (таблицы + graph_version)."""
+    """Кандидат `find_join_paths`, совпавший с SQL-планом (таблицы + graph_version).
+
+    Кандидат с непокрытыми `required_tables` недействителен (R1 S11007): SQL-план
+    без обязательного якоря не должен становиться артефактом даже при усечённом
+    списке кандидатов.
+    """
     for candidate in candidates:
-        if query_plan_matches_join_plan(candidate, plan):
+        if candidate.covers_required() and query_plan_matches_join_plan(candidate, plan):
             return candidate
     return None
 
@@ -294,13 +299,22 @@ class SolveSqlValidationService:
             return SolveSqlCheck(verdict=result.verdict, sql=result.sql)
         matched = _match_candidate(plan, candidates)
         if candidates and matched is None:
+            version_only = any(
+                frozenset(candidate.tables) == frozenset(plan.tables)
+                and candidate.graph_version != plan.graph_version
+                for candidate in candidates
+            )
+            issue = (
+                "кандидаты плана find_join_paths собраны по другой версии графа: "
+                "повторите find_join_paths"
+                if version_only
+                else "SQL не соответствует кандидатам плана find_join_paths: "
+                "используйте таблицы одного из предложенных путей"
+            )
             return SolveSqlCheck(
                 verdict=ValidationVerdict(
                     outcome=ValidationOutcome.HALLUCINATION,
-                    issues=(
-                        "SQL не соответствует кандидатам плана find_join_paths: "
-                        "используйте таблицы одного из предложенных путей",
-                    ),
+                    issues=(issue,),
                     enforced_limit=ROW_LIMIT,
                 ),
                 sql=result.sql,

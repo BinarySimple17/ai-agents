@@ -42,14 +42,18 @@ from text_to_sql_agent.application.ports.vector_store import (
     VectorStoreError,
 )
 from text_to_sql_agent.application.services.entity_resolver import EntityResolver
+from text_to_sql_agent.application.services.join_plan_mapping import (
+    columns_for_direction as _columns_for_direction,
+)
+from text_to_sql_agent.application.services.join_plan_mapping import (
+    fanout_one_side as _fanout_one_side,
+)
 from text_to_sql_agent.application.services.plan_joins_node import make_plan_joins_node
 from text_to_sql_agent.application.services.plan_joins_service import (
     PathRanking,
     PlanJoinsResult,
     PlanJoinsService,
     PlanOutcome,
-    _columns_for_direction,
-    _fanout_one_side,
     _parse_ranking,
 )
 from text_to_sql_agent.domain.entities import RunContext

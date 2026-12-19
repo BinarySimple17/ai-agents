@@ -65,12 +65,6 @@ from text_to_sql_agent.application.services.entity_resolver import (
     EntityResolution,
     EntityResolver,
 )
-from text_to_sql_agent.application.services.join_plan_mapping import (
-    columns_for_direction as _columns_for_direction,  # noqa: F401 — реэкспорт S11007
-)
-from text_to_sql_agent.application.services.join_plan_mapping import (
-    fanout_one_side as _fanout_one_side,  # noqa: F401 — реэкспорт S11007
-)
 from text_to_sql_agent.application.services.m1_policy import (
     ESCALATION_ATTEMPT,
     ESCALATION_RESERVE_ROUBLES,
@@ -80,9 +74,6 @@ from text_to_sql_agent.application.services.m1_policy import (
     visit_limit_note,
 )
 from text_to_sql_agent.application.services.plan_candidates import (
-    GLOSSARY_SOURCE_REF_PREFIX,
-    GLOSSARY_TERM_STEM_CHARS,
-    MAX_CANDIDATE_TABLES,
     MAX_PLAN_CANDIDATES,
     build_join_plan_from_edges,
 )
@@ -113,9 +104,6 @@ from text_to_sql_agent.domain.join_plan import (
 
 # top_k retrieval: баланс полноты/шума (решение S24 #1а — top_k 8 поверх шумного корпуса)
 _RETRIEVAL_TOP_K = 8
-# Кап кандидатов-таблиц: пары ≤ 15, бюджет вызовов графа ограничен (caller-side
-# кап до стороннего лимита энумерации путей — BL-011 открыт, P3, не закрывает его)
-_MAX_CANDIDATE_TABLES = MAX_CANDIDATE_TABLES
 # k взвешенных путей НА ПАРУ (ADR-003 §4: k путей, multigraph) — общая
 # константа порта, чтобы plan_joins и инструменты solve не разъехались.
 _K_PATHS_PER_PAIR = JOIN_PATH_CANDIDATES_K
@@ -131,12 +119,6 @@ _MAX_PROPOSALS_PER_RUN = 3
 # Точность веса в payload промпта: NUMERIC реестра несёт лишние знаки,
 # 4 достаточно для сопоставимости кандидатов (ревью M6 — именованная константа)
 _PAYLOAD_WEIGHT_PRECISION = 4
-# S99041 EXP5: термин глоссария, встречающийся в вопросе, задаёт таблицу-якорь,
-# без которой путь не покроет фильтр из определения (q6: «выручка» → orders.status).
-# Совпадение по первому слову термина и основе 5 букв — компромисс под русские
-# окончания без морфологического словаря (AGENTS.md: KISS).
-_GLOSSARY_SOURCE_REF_PREFIX = GLOSSARY_SOURCE_REF_PREFIX
-_GLOSSARY_TERM_STEM_CHARS = GLOSSARY_TERM_STEM_CHARS
 # Роль попытки 1 — матрица ADR-007 §4: план_joins = дешёвая модель (ранжирование
 # готовых кандидатов — классификационная задача, ошибка дёшево исправима ретраем)
 _RANKING_ROLE_START: Role = "cheap"

@@ -169,10 +169,16 @@ def hit_edge_ids(documents: Sequence[KnowledgeDocument]) -> list[str]:
 
 
 def is_renderable(edges: Sequence[JoinEdge], sem_by_rel: Mapping[str, EdgeSemantics]) -> bool:
-    """Ориентация рендерима: left по реестру + nullable-инвариант цепочки."""
+    """Ориентация рендерима: left по реестру + nullable-инвариант цепочки.
+
+    Отсутствующая семантика — не рендеримо (fail-closed), без `KeyError`:
+    частичный ответ `path_semantics` не должен ронять инструмент/валидатор.
+    """
     steps: list[JoinChainStep] = []
     for edge in edges:
-        sem = sem_by_rel[edge.rel_id]
+        sem = sem_by_rel.get(edge.rel_id)
+        if sem is None:
+            return False
         if sem.join_type == JOIN_LEFT and (
             edge.from_table != sem.left_table or edge.to_table != sem.right_table
         ):
@@ -239,6 +245,9 @@ def build_join_plan_from_edges(
     цепочка или отсутствие семантики — ValueError (fail-closed, без плана).
     """
     edges_list = list(edges)
+    for edge in edges_list:
+        if edge.rel_id not in sem_by_rel:
+            raise ValueError(f"семантика ребра {edge.rel_id} недоступна — план не собран")
     if edges_list and not is_renderable(edges_list, sem_by_rel):
         raise ValueError(
             "не найден рендеримый порядок цепочки: LEFT-рёбра развёрнуты против "
@@ -248,9 +257,7 @@ def build_join_plan_from_edges(
     assumptions: list[str] = []
     mandatory: dict[str, dict[str, object]] = {}
     for edge in edges_list:
-        sem = sem_by_rel.get(edge.rel_id)
-        if sem is None:
-            raise ValueError(f"семантика ребра {edge.rel_id} недоступна — план не собран")
+        sem = sem_by_rel[edge.rel_id]
         from_columns, to_columns = columns_for_direction(edge, sem)
         plan_edges.append(
             JoinPlanEdge(

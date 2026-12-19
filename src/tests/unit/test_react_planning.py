@@ -52,9 +52,12 @@ from text_to_sql_agent.application.services.plan_candidates import (
     orient_edges,
 )
 from text_to_sql_agent.application.services.react_tool_handlers import (
+    ERROR_FINISH_GATE_FAILED,
     ERROR_GRAPH_UNAVAILABLE,
     ERROR_SQL_VALIDATION_FAILED,
+    make_execute_query_handler,
     make_find_join_paths_handler,
+    make_finish_handler,
     make_inspect_schema_handler,
     make_search_knowledge_handler,
     make_validate_sql_handler,
@@ -63,7 +66,9 @@ from text_to_sql_agent.application.services.solve_sql_validation import (
     SolveSqlValidationService,
 )
 from text_to_sql_agent.application.services.tool_catalog import (
+    ExecuteQueryArgs,
     FindJoinPathsArgs,
+    FinishArgs,
     InspectSchemaArgs,
     SearchKnowledgeArgs,
     ValidateSqlArgs,
@@ -74,6 +79,7 @@ from text_to_sql_agent.domain.entities import RunContext
 from text_to_sql_agent.domain.join_plan import JoinPlan
 from text_to_sql_agent.domain.query_plan import QueryPlan, query_plan_matches_join_plan
 from text_to_sql_agent.domain.solve import SolveArtifact, SolveExecution, SolveState
+from text_to_sql_agent.domain.sql_validation import ValidationOutcome
 
 _RUN = RunContext(trace_id="trace-planning", user_id="analyst")
 _ALL_PERMISSIONS = {"orders": ["*"], "order_items": ["*"], "products": ["*"], "customers": ["*"]}
@@ -99,10 +105,12 @@ def _context(
     *,
     question: str = "",
     plan_candidates: tuple[QueryPlan, ...] = (),
+    artifact: SolveArtifact | None = None,
 ) -> ToolContext:
     context = tool_context_from_permissions(
         _RUN,
         {"tables": permissions if permissions is not None else _ALL_PERMISSIONS},
+        artifact=artifact,
         question=question,
         plan_candidates=plan_candidates,
     )
@@ -698,10 +706,74 @@ class TestFindJoinPathsTarget:
         assert second.ok is True and second.payload is not None
         assert len(first.payload["plans"]) == 5
         assert first.query_plans is not None and len(first.query_plans) == 5
+        # Однотабличный fallback не вытесняется капом путей целиком
+        assert first.payload["single_table"]
+        assert any(plan["single_table"] for plan in first.payload["plans"])
         assert first.payload["plans"] == second.payload["plans"]
         assert [plan["tables"] for plan in first.payload["plans"]] == [
             plan["tables"] for plan in second.payload["plans"]
         ]
+
+    def test_no_covering_path_returns_no_uncovered_candidates(self) -> None:
+        short = _path(("e_products_items", "order_items", "products", 1.0), weight=1.0)
+        graph = FakeGraphStore(
+            paths={
+                ("products", "order_items"): [short],
+                ("order_items", "products"): [short],
+            },
+            sem={"e_products_items": _semantics()["e_products_items"]},
+        )
+        observation = self._handler(graph=graph)(
+            FindJoinPathsArgs(tables=["products", "order_items"]),
+            _context(question="Топ-5 товаров по выручке"),
+        )
+        assert observation.ok is True
+        assert observation.payload is not None
+        payload = observation.payload
+        assert payload["required_tables"] == ["orders", "products"]
+        assert payload["plans"] == []
+        assert payload["paths"] == []
+        assert payload["single_table"] == []
+        assert observation.query_plans == ()
+
+    def test_partial_semantics_does_not_crash_or_use_unbacked_path(self) -> None:
+        class _PartialSemanticsGraph(FakeGraphStore):
+            def path_semantics(self, edge_ids: list[str], *, ctx: Any) -> list[EdgeSemantics]:
+                return [self._sem[rel_id] for rel_id in edge_ids if rel_id in self._sem]
+
+        graph = _PartialSemanticsGraph(
+            paths=_graph_paths(),
+            sem={"e_orders_items": _semantics()["e_orders_items"]},
+        )
+        observation = self._handler(graph=graph)(
+            FindJoinPathsArgs(tables=["orders", "order_items", "products"]),
+            _context(),
+        )
+        assert observation.ok is True
+        assert observation.query_plans is not None
+        assert observation.query_plans
+        assert all(
+            edge.rel_id == "e_orders_items"
+            for plan in observation.query_plans
+            for edge in plan.join_plan.edges
+        )
+
+    def test_graph_version_change_during_planning_is_retryable_failure(self) -> None:
+        class _ChangingGraph(FakeGraphStore):
+            def path_semantics(self, edge_ids: list[str], *, ctx: Any) -> list[EdgeSemantics]:
+                result = super().path_semantics(edge_ids, ctx=ctx)
+                self._version += 1
+                return result
+
+        graph = _ChangingGraph(paths=_graph_paths(), sem=_semantics())
+        observation = self._handler(graph=graph)(
+            FindJoinPathsArgs(tables=["orders", "customers"]), _context()
+        )
+        assert observation.ok is False
+        assert observation.error_class == ERROR_GRAPH_UNAVAILABLE
+        assert observation.retryable is True
+        assert observation.query_plans is None
+        assert "изменился" in (observation.message or "")
 
     def test_graph_failure_is_safe_observation(self) -> None:
         handler = make_find_join_paths_handler(
@@ -786,6 +858,196 @@ class TestSqlValidationMatchesCandidates:
         # Без кандидатов тот же SQL валиден — текущее поведение сохранено
         plain = handler(ValidateSqlArgs(sql=_TWO_TABLE_SQL), _context())
         assert plain.ok is True
+
+    def test_uncovered_candidate_never_matches_sql_plan(self) -> None:
+        handler, _store_unused, _graph_unused = self._handler()
+        plan = build_join_plan_from_edges(
+            ["order_items", "products"],
+            _path(("e_products_items", "order_items", "products", 1.0), weight=1.0).edges,
+            sem_by_rel=_semantics(),
+            graph_version=7,
+        )
+        candidate = QueryPlan(join_plan=plan, required_tables=("orders", "products"))
+        assert candidate.covers_required() is False
+        observation = handler(
+            ValidateSqlArgs(sql=_TWO_TABLE_SQL), _context(plan_candidates=(candidate,))
+        )
+        assert observation.ok is False
+        assert observation.error_class == ERROR_SQL_VALIDATION_FAILED
+        assert observation.retryable is True
+        assert observation.artifact is None
+
+    def test_version_only_mismatch_mentions_find_join_paths(self) -> None:
+        handler, _store_unused, _graph_unused = self._handler()
+        stale_plan = build_join_plan_from_edges(
+            ["order_items", "products"],
+            _path(("e_products_items", "order_items", "products", 1.0), weight=1.0).edges,
+            sem_by_rel=_semantics(),
+            graph_version=6,
+        )
+        candidate = QueryPlan(join_plan=stale_plan)
+        observation = handler(
+            ValidateSqlArgs(sql=_TWO_TABLE_SQL), _context(plan_candidates=(candidate,))
+        )
+        assert observation.ok is False
+        assert observation.payload is not None
+        issues = " ".join(observation.payload["issues"])
+        assert "find_join_paths" in issues
+        assert "версии графа" in issues
+
+    def test_service_builds_left_plan_and_rejects_reversed_or_inner_after_left(self) -> None:
+        left_sem = EdgeSemantics(
+            rel_id="e_left",
+            join_type="left",
+            meaning="заказ и покупатель",
+            usage_notes="клиент может отсутствовать",
+            temporal={"note": "на дату заказа"},
+            left_table="orders",
+            left_columns=("customer_id",),
+            right_table="customers",
+            right_columns=("id",),
+            cardinality="n:1",
+        )
+        inner_sem = EdgeSemantics(
+            rel_id="e_inner",
+            join_type="inner",
+            meaning="позиции покупателя",
+            left_table="customers",
+            left_columns=("id",),
+            right_table="order_items",
+            right_columns=("order_id",),
+            cardinality="1:n",
+        )
+        forward = _path(("e_left", "orders", "customers", 1.0), weight=1.0)
+        reverse = _path(("e_left", "customers", "orders", 1.0), weight=1.0)
+        inner = _path(("e_inner", "customers", "order_items", 1.0), weight=1.0)
+        graph = FakeGraphStore(
+            paths={
+                ("orders", "customers"): [forward],
+                ("customers", "orders"): [reverse],
+                ("customers", "order_items"): [inner],
+            },
+            sem={"e_left": left_sem, "e_inner": inner_sem},
+        )
+        service = SolveSqlValidationService(graph_store=graph)
+        permissions = {"orders": ("*",), "customers": ("*",), "order_items": ("*",)}
+        columns = {
+            "orders": ("id", "customer_id"),
+            "customers": ("id",),
+            "order_items": ("id", "order_id"),
+        }
+        kwargs = {
+            "permissions": permissions,
+            "data_catalog": frozenset(permissions),
+            "columns_catalog": columns,
+            "allowed_tables": frozenset(permissions),
+            "run_ctx": _RUN,
+        }
+        accepted = service.check(
+            "SELECT orders.id FROM orders LEFT JOIN customers ON orders.customer_id = customers.id",
+            **kwargs,
+        )
+        assert accepted.verdict.outcome is ValidationOutcome.OK
+        assert accepted.query_plan is not None
+        assert accepted.query_plan.join_plan.edges[0].join_type == "left"
+        assert any("временная связь" in note for note in accepted.query_plan.assumptions)
+
+        reversed_check = service.check(
+            "SELECT customers.id FROM customers "
+            "LEFT JOIN orders ON customers.id = orders.customer_id",
+            **kwargs,
+        )
+        assert reversed_check.verdict.outcome is ValidationOutcome.HALLUCINATION
+
+        inner_after_left = service.check(
+            "SELECT orders.id FROM orders "
+            "LEFT JOIN customers ON orders.customer_id = customers.id "
+            "JOIN order_items ON customers.id = order_items.order_id",
+            **kwargs,
+        )
+        assert inner_after_left.verdict.outcome is ValidationOutcome.HALLUCINATION
+
+    def test_service_missing_semantics_is_validation_failure(self) -> None:
+        class _PartialSemanticsGraph(FakeGraphStore):
+            def path_semantics(self, edge_ids: list[str], *, ctx: Any) -> list[EdgeSemantics]:
+                return [self._sem[rel_id] for rel_id in edge_ids if rel_id in self._sem]
+
+        graph = _PartialSemanticsGraph(
+            paths={
+                ("orders", "customers"): [_path(("e_left", "orders", "customers", 1.0), weight=1.0)]
+            },
+            sem={},
+        )
+        check = SolveSqlValidationService(graph_store=graph).check(
+            "SELECT orders.id FROM orders JOIN customers ON orders.customer_id = customers.id",
+            permissions={"orders": ("*",), "customers": ("*",)},
+            data_catalog=frozenset({"orders", "customers"}),
+            columns_catalog={"orders": ("id", "customer_id"), "customers": ("id",)},
+            allowed_tables=frozenset({"orders", "customers"}),
+            run_ctx=_RUN,
+        )
+        assert check.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert any("семантика ребра" in issue for issue in check.verdict.issues)
+
+
+class TestFinishGate:
+    def _candidates(self, question: str = "Топ-5 товаров по выручке") -> tuple[QueryPlan, ...]:
+        observation = make_find_join_paths_handler(
+            _graph(),
+            permission_store=_store(),
+            vector_store=FakeVectorStore([_glossary_revenue()]),
+            entity_resolver=EntityResolver(),
+        )(
+            FindJoinPathsArgs(tables=["products", "order_items"]),
+            _context(question=question),
+        )
+        assert observation.ok is True and observation.query_plans is not None
+        return observation.query_plans
+
+    def test_finish_accepts_matching_candidates_and_rejects_changed_candidates(self) -> None:
+        store = _store()
+        validator = SolveSqlValidationService(graph_store=_graph())
+        validate = make_validate_sql_handler(permission_store=store, solve_validator=validator)
+        execute = make_execute_query_handler(
+            permission_store=store, solve_validator=validator, executor=FakeExecutor()
+        )
+        finish = make_finish_handler()
+        candidates = self._candidates()
+        validated = validate(ValidateSqlArgs(sql=_JOIN_SQL), _context(plan_candidates=candidates))
+        assert validated.ok is True and validated.artifact is not None
+        executed = execute(
+            ExecuteQueryArgs(sql=_JOIN_SQL),
+            _context(plan_candidates=candidates, artifact=validated.artifact),
+        )
+        assert executed.ok is True and executed.artifact is not None
+        ok = finish(
+            FinishArgs(summary="Товары по выручке."),
+            _context(plan_candidates=candidates, artifact=executed.artifact),
+        )
+        assert ok.ok is True
+
+        other_candidates = self._candidates(question="")
+        rejected = finish(
+            FinishArgs(summary="Товары по выручке."),
+            _context(plan_candidates=other_candidates, artifact=executed.artifact),
+        )
+        assert rejected.ok is False
+        assert rejected.error_class == ERROR_FINISH_GATE_FAILED
+        assert rejected.retryable is True
+
+    def test_finish_rejects_artifact_plan_not_matching_sql_tables(self) -> None:
+        sql = "SELECT id FROM orders LIMIT 1000"
+        wrong_plan = QueryPlan(join_plan=JoinPlan(tables=["customers"], edges=[], graph_version=7))
+        artifact = (
+            SolveArtifact()
+            .with_validation(sql, query_plan=wrong_plan)
+            .with_execution(sql, row_count=1, truncated=False, query_plan=wrong_plan)
+        )
+        observation = make_finish_handler()(
+            FinishArgs(summary="Заказы."), _context(artifact=artifact)
+        )
+        assert observation.ok is False
+        assert observation.error_class == ERROR_FINISH_GATE_FAILED
 
 
 # --- Scripted ReAct: наблюдения меняют следующее действие --------------------
