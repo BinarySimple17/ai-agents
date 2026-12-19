@@ -63,22 +63,10 @@ from text_to_sql_agent.application.ports.sql_executor import (
 )
 from text_to_sql_agent.domain.entities import RunContext
 from text_to_sql_agent.infrastructure.persistence._pg_readonly import (
-    DB_ERROR_MESSAGE_MAX_CHARS as _DB_ERROR_MESSAGE_MAX_CHARS,  # noqa: F401 — реэкспорт unit-тестов S13
-)
-from text_to_sql_agent.infrastructure.persistence._pg_readonly import (
-    allowed_tables_value as _allowed_tables_value,  # noqa: F401 — реэкспорт unit-тестов S35
-)
-from text_to_sql_agent.infrastructure.persistence._pg_readonly import (
-    classify_pg_error as _classify,
-)
-from text_to_sql_agent.infrastructure.persistence._pg_readonly import (
-    readonly_transaction as _readonly_transaction,
-)
-from text_to_sql_agent.infrastructure.persistence._pg_readonly import (
-    shorten_db_message as _shorten,
-)
-from text_to_sql_agent.infrastructure.persistence._pg_readonly import (
-    wrap_select as _wrap_select,
+    classify_pg_error,
+    readonly_transaction,
+    shorten_db_message,
+    wrap_select,
 )
 
 
@@ -117,15 +105,15 @@ class PostgresExecutor:
         try:
             return self._execute_sql(request.sql, ctx)
         except psycopg.Error as exc:
-            error_class = _classify(exc)
+            error_class = classify_pg_error(exc)
             raise SQLExecutionError(
-                f"БД отклонила запрос ({error_class.value}): {_shorten(str(exc))}",
+                f"БД отклонила запрос ({error_class.value}): {shorten_db_message(str(exc))}",
                 error_class,
             ) from exc
 
     def _execute_sql(self, sql: str, ctx: RunContext) -> QueryResult:
-        wrapped = _wrap_select(sql, self._row_limit)
-        with _readonly_transaction(
+        wrapped = wrap_select(sql, self._row_limit)
+        with readonly_transaction(
             self._dsn, ctx=ctx, statement_timeout_s=self._statement_timeout_s
         ) as conn:
             # prepare=True → extended protocol: PostgreSQL отвергает multi-command

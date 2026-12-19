@@ -90,6 +90,7 @@ from text_to_sql_agent.application.services.tool_gateway import (
     ERROR_HANDLER_UNAVAILABLE,
     ERROR_INVALID_ARGUMENTS,
     ERROR_TOOL_ERROR,
+    ERROR_UNKNOWN_TOOL,
     ToolGateway,
 )
 from text_to_sql_agent.domain.entities import Assumption, RunContext, Trace
@@ -118,7 +119,7 @@ _BUDGET_ERROR_CLASSES = frozenset({ERROR_BUDGET_EXHAUSTED, ERROR_DEADLINE_EXCEED
 # Шлюзовые/инфраструктурные наблюдения SQL-инструмента не являются SQL-попыткой
 # ремонта (D-068 R3b): не двигают sql_failures (остаются на прежних правилах).
 _NON_SQL_ATTEMPT_ERRORS = frozenset(
-    {ERROR_INVALID_ARGUMENTS, ERROR_HANDLER_UNAVAILABLE, ERROR_TOOL_ERROR}
+    {ERROR_INVALID_ARGUMENTS, ERROR_HANDLER_UNAVAILABLE, ERROR_TOOL_ERROR, ERROR_UNKNOWN_TOOL}
 )
 _MS_PER_S = 1000.0
 _LATENCY_DIGITS = 3

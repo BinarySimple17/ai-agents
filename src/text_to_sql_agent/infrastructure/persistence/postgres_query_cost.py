@@ -37,6 +37,8 @@ from text_to_sql_agent.infrastructure.persistence._pg_readonly import (
 # Префикс EXPLAIN единственный: ANALYZE не добавляется ни при каких условиях.
 _EXPLAIN_PREFIX = "EXPLAIN (FORMAT JSON) "
 # Защитные пределы разбора плана: сводка остаётся компактной и на большом дереве.
+# 64 — с запасом на штатные Node Type PostgreSQL; 256 узлов — практический потолок
+# плана бизнес-запроса, при превышении обход прекращается (payload не раздувается).
 _MAX_NODE_TYPE_CHARS = 64
 _MAX_PLAN_NODES = 256
 

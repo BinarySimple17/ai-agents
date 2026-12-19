@@ -8,10 +8,11 @@ import psycopg
 import pytest
 
 from text_to_sql_agent.application.ports.sql_executor import SQLFailureClass
-from text_to_sql_agent.infrastructure.persistence.postgres_executor import (
-    _DB_ERROR_MESSAGE_MAX_CHARS,
-    _classify,
-    _shorten,
+from text_to_sql_agent.infrastructure.persistence._pg_readonly import (
+    DB_ERROR_MESSAGE_MAX_CHARS,
+    allowed_tables_value,
+    classify_pg_error,
+    shorten_db_message,
 )
 
 
@@ -35,7 +36,7 @@ from text_to_sql_agent.infrastructure.persistence.postgres_executor import (
     ],
 )
 def test_classify_by_psycopg_mro(exception: psycopg.Error, expected: SQLFailureClass) -> None:
-    assert _classify(exception) == expected
+    assert classify_pg_error(exception) == expected
 
 
 # --- Сериализация scope → app.allowed_tables (S35, canon-check note) ---
@@ -57,11 +58,7 @@ def test_classify_by_psycopg_mro(exception: psycopg.Error, expected: SQLFailureC
     ],
 )
 def test_allowed_tables_value_serialization(scope, expected) -> None:
-    from text_to_sql_agent.infrastructure.persistence.postgres_executor import (
-        _allowed_tables_value,
-    )
-
-    assert _allowed_tables_value(scope) == expected
+    assert allowed_tables_value(scope) == expected
 
 
 def test_shorten_keeps_postgres_line_context_and_hint() -> None:
@@ -77,9 +74,9 @@ def test_shorten_keeps_postgres_line_context_and_hint() -> None:
         + "WHERE (SUM(CASE WHEN orders.status IN ('paid', 'shipped') THEN 1 ELSE 0 END) = 0)\n"
         "HINT: use HAVING"
     )
-    shortened = _shorten(message)
+    shortened = shorten_db_message(message)
     assert len(shortened) > 300
     assert shortened.endswith("HINT: use HAVING")
-    huge = "x" * (_DB_ERROR_MESSAGE_MAX_CHARS * 2)
-    assert len(_shorten(huge)) == _DB_ERROR_MESSAGE_MAX_CHARS
-    assert _shorten(huge).endswith("…")
+    huge = "x" * (DB_ERROR_MESSAGE_MAX_CHARS * 2)
+    assert len(shorten_db_message(huge)) == DB_ERROR_MESSAGE_MAX_CHARS
+    assert shorten_db_message(huge).endswith("…")

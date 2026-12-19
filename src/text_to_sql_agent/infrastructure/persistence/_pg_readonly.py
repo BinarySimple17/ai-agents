@@ -22,6 +22,8 @@ from text_to_sql_agent.application.ports.sql_executor import (
 from text_to_sql_agent.domain.entities import RunContext
 
 DB_ERROR_MESSAGE_MAX_CHARS = 1200  # 300 резало LINE-контекст запроса и подсказку БД
+# Явный пин порога psycopg (дефолт 5): ниже него драйвер уходит в simple
+# protocol, и multi-command SQL не отвергается до исполнения (S13/S11008).
 _PREPARE_THRESHOLD = 5
 
 

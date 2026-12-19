@@ -41,7 +41,10 @@ from text_to_sql_agent.application.ports.tracer import (
     ROUTE_DEGRADE,
 )
 from text_to_sql_agent.application.services.react_solve_nodes import DEGRADE_TEXT_TECHNICAL
+from text_to_sql_agent.application.services.stub_nodes import initial_state
+from text_to_sql_agent.application.services.tool_catalog import CHECK_COST
 from text_to_sql_agent.composition.container import build_container
+from text_to_sql_agent.composition.react_runtime import build_target_fsm
 from text_to_sql_agent.config.settings import Settings
 from text_to_sql_agent.domain.solve import SolveState
 
@@ -181,6 +184,50 @@ def _guard_graph() -> FakeGraphStore:
         },
         sem={"e_orders_items": sem},
     )
+
+
+class _FlakyCostEstimator(FakeCostEstimator):
+    """Первые N вызовов EXPLAIN-оценки падают, затем успех (ремонт check_cost)."""
+
+    def __init__(self, *, failures: int) -> None:
+        super().__init__()
+        self._failures = failures
+
+    def estimate(self, sql: str, *, ctx: Any):
+        self.calls.append({"sql": sql, "ctx": ctx})
+        if self._failures:
+            self._failures -= 1
+            raise SQLExecutionError("cost failure", SQLFailureClass.SYNTAX)
+        return self.estimate_result
+
+
+def _build_target_without_estimator(
+    tmp_path: Path,
+    responses: list[Any],
+    *,
+    handlers: Any | None = None,
+):
+    llm = ScriptedLLM(responses)
+    tracer = RecordingTracer()
+    runtime = build_target_fsm(
+        settings=_settings(tmp_path),
+        permission_store=_store(),
+        snapshot_store=FakeSnapshotStore(make_schema_snapshot()),
+        vector_store=FakeVectorStore(),
+        graph_store=FakeGraphStore(),
+        executor=FakeExecutor(),
+        llm=llm,
+        budget_guard=_Guard(),
+        tracer=tracer,
+        checkpointer=MemorySaver(),
+        handlers=handlers,
+    )
+    return runtime, llm, tracer
+
+
+def _solve_raw(state: Any) -> SolveState:
+    solve = state["solve"]
+    return solve if isinstance(solve, SolveState) else SolveState.model_validate(solve)
 
 
 def _build(
@@ -421,6 +468,111 @@ def test_check_cost_available_and_does_not_execute(tmp_path: Path) -> None:
     serialized = str([event.payload for event in tracer.events])
     assert "SELECT" not in serialized
     assert "ANALYZE" not in serialized.upper()
+
+
+def test_check_cost_error_is_sql_repair_observation_and_success_resets(tmp_path: Path) -> None:
+    cost = _FlakyCostEstimator(failures=1)
+    responses = [
+        tool_response("check_cost", {"sql": _VALID_SQL}),
+        tool_response("check_cost", {"sql": _VALID_SQL}),
+        tool_response("execute_query", {"sql": _VALID_SQL}),
+        tool_response("finish", {"summary": "Оценено и выполнено."}),
+    ]
+    container, llm, tracer, _cost = _build(tmp_path, responses, cost_estimator=cost)
+
+    result = container.answer_question.run("Заказы?", user_id="tester", thread_id="cost-repair")
+
+    assert result.outcome == "done"
+    assert [call["role"] for call in llm.calls] == ["mid", "mid", "mid", "mid"]
+    assert len(cost.calls) == 2
+    solve = _solve(result)
+    assert solve.counters.sql_failures == 0
+    assert solve.history[0].error_class == "syntax"
+    step_payloads = [event.payload for event in tracer.events if event.event == EVENT_SOLVE_STEP]
+    assert any(payload[PAYLOAD_SQL_FAILURES] == 1 for payload in step_payloads)
+
+
+def test_check_cost_after_final_requires_fresh_final_execution(tmp_path: Path) -> None:
+    responses = [
+        tool_response("execute_query", {"sql": _VALID_SQL, "mode": "final"}),
+        tool_response("check_cost", {"sql": _VALID_SQL}),
+        tool_response("finish", {"summary": "После оценки."}),
+        tool_response("execute_query", {"sql": _VALID_SQL, "mode": "final"}),
+        tool_response("finish", {"summary": "Финальный итог."}),
+    ]
+    executor = FakeExecutor()
+    container, llm, _tracer, cost = _build(
+        tmp_path, responses, executor=executor, cost_estimator=FakeCostEstimator()
+    )
+
+    result = container.answer_question.run("Заказы?", user_id="tester", thread_id="cost-stale")
+
+    assert result.outcome == "done"
+    assert len(executor.requests) == 2
+    assert len(cost.calls) == 1
+    solve = _solve(result)
+    failed_finish = [item for item in solve.history if item.tool == "finish" and not item.ok]
+    assert len(failed_finish) == 1
+    assert failed_finish[0].error_class == "finish_gate_failed"
+    assert result.answer is not None and result.answer["text"] == "Финальный итог."
+
+
+def test_gateway_handler_unavailable_does_not_count_sql_repair(tmp_path: Path) -> None:
+    responses = [
+        tool_response("check_cost", {"sql": _VALID_SQL}),
+        tool_response("check_cost", {"sql": _VALID_SQL}),
+        tool_response("validate_sql", {"sql": _VALID_SQL}),
+        tool_response("execute_query", {"sql": _VALID_SQL}),
+        tool_response("finish", {"summary": "Готово."}),
+    ]
+    runtime, llm, tracer = _build_target_without_estimator(tmp_path, responses)
+
+    result = runtime.app.invoke(
+        initial_state("Заказы?", "tester", trace_id="trace-unavailable"),
+        config={"configurable": {"thread_id": "gateway-unavailable"}, "recursion_limit": 60},
+    )
+
+    assert result["outcome"] == "done"
+    assert [call["role"] for call in llm.calls] == ["mid", "mid", "mid", "mid", "mid"]
+    solve = _solve_raw(result)
+    assert solve.counters.sql_failures == 0
+    assert solve.counters.m1_failures == 0
+    assert solve.history[0].error_class == "handler_unavailable"
+    assert solve.history[0].retryable is True
+    step_payloads = [event.payload for event in tracer.events if event.event == EVENT_SOLVE_STEP]
+    assert all(payload[PAYLOAD_SQL_FAILURES] == 0 for payload in step_payloads)
+    assert all(payload["route"] != ROUTE_DEGRADE for payload in step_payloads)
+
+
+def test_gateway_tool_error_does_not_count_sql_repair(tmp_path: Path) -> None:
+    def _raising_cost(arguments: Any, context: Any) -> Any:
+        raise RuntimeError("cost handler failure")
+
+    responses = [
+        tool_response("check_cost", {"sql": _VALID_SQL}),
+        tool_response("validate_sql", {"sql": _VALID_SQL}),
+        tool_response("execute_query", {"sql": _VALID_SQL}),
+        tool_response("finish", {"summary": "Готово."}),
+    ]
+    runtime, llm, tracer = _build_target_without_estimator(
+        tmp_path, responses, handlers={CHECK_COST: _raising_cost}
+    )
+
+    result = runtime.app.invoke(
+        initial_state("Заказы?", "tester", trace_id="trace-tool-error"),
+        config={"configurable": {"thread_id": "gateway-tool-error"}, "recursion_limit": 60},
+    )
+
+    assert result["outcome"] == "done"
+    assert [call["role"] for call in llm.calls] == ["mid", "mid", "mid", "mid"]
+    solve = _solve_raw(result)
+    assert solve.counters.sql_failures == 0
+    assert solve.counters.m1_failures == 0
+    assert solve.history[0].error_class == "tool_error"
+    assert solve.history[0].retryable is True
+    step_payloads = [event.payload for event in tracer.events if event.event == EVENT_SOLVE_STEP]
+    assert all(payload[PAYLOAD_SQL_FAILURES] == 0 for payload in step_payloads)
+    assert all(payload["route"] != ROUTE_DEGRADE for payload in step_payloads)
 
 
 def test_fanout_case_error_is_observation_for_safe_repair(tmp_path: Path) -> None:

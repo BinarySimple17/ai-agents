@@ -2,8 +2,9 @@
 
 Проверяет целевой `execute_query` (повторная валидация/права → `PostgresExecutor`)
 и `PostgresQueryCostEstimator` при дрейфе role-дефолта
-`default_transaction_read_only=off`: транзакция запроса обязана выставить
-`current_setting('transaction_read_only') = on` независимо от дрейфа.
+`default_transaction_read_only=off`: транзакция запроса (`readonly_transaction`)
+и канал EXPLAIN обязаны выставить `current_setting('transaction_read_only') = on`
+независимо от дрейфа.
 Без инфраструктуры тест скипается с причиной (`business_available`/DSN).
 """
 
@@ -17,7 +18,10 @@ from psycopg.conninfo import make_conninfo
 
 from tests.unit.fakes import FakePermissionStore
 from tests.unit.react_fakes import FakeGraphStore
-from text_to_sql_agent.application.ports.sql_executor import QueryRequest
+from text_to_sql_agent.application.ports.sql_executor import (
+    STATEMENT_TIMEOUT_S,
+    QueryRequest,
+)
 from text_to_sql_agent.application.ports.tool import tool_context_from_permissions
 from text_to_sql_agent.application.services.react_tool_handlers import (
     make_execute_query_handler,
@@ -27,6 +31,9 @@ from text_to_sql_agent.application.services.solve_sql_validation import (
 )
 from text_to_sql_agent.application.services.tool_catalog import ExecuteQueryArgs
 from text_to_sql_agent.domain.entities import RunContext
+from text_to_sql_agent.infrastructure.persistence._pg_readonly import (
+    readonly_transaction,
+)
 from text_to_sql_agent.infrastructure.persistence.postgres_executor import PostgresExecutor
 from text_to_sql_agent.infrastructure.persistence.postgres_query_cost import (
     PostgresQueryCostEstimator,
@@ -81,6 +88,11 @@ def test_target_execute_and_explain_preserve_second_lock_under_role_drift(
         QueryRequest(sql="SELECT current_setting('transaction_read_only') AS ro"), ctx=ctx
     )
     assert lock_probe.rows[0]["ro"] == "on"
+    with readonly_transaction(
+        drifted_dsn, ctx=ctx, statement_timeout_s=STATEMENT_TIMEOUT_S
+    ) as conn:
+        lock_row = conn.execute("SELECT current_setting('transaction_read_only') AS ro").fetchone()
+    assert lock_row is not None and lock_row["ro"] == "on"
 
     estimate = PostgresQueryCostEstimator(drifted_dsn).estimate(
         "SELECT order_id FROM orders LIMIT 1", ctx=ctx
