@@ -223,6 +223,8 @@ class TestLifecycle:
         clock = _FakeClock()
         saver, client = _saver(monkeypatch, clock)
         saver.put(_config("t1"), _checkpoint(CKPT1), {}, {})
+        saver.put_writes(_config("t1", CKPT1), [("question", "w")], "task-a")
+        assert list(client.scan_iter(match="ckptr:t1:*"))
         clock.t = 601.0  # TTL 600 истёк
         assert saver.get_tuple(_config("t1")) is None
         assert list(client.scan_iter(match="ckptr:t1:*")) == []
