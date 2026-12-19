@@ -180,3 +180,36 @@ def test_upsert_db_error_is_rights_unavailable(monkeypatch: pytest.MonkeyPatch) 
         PgSchemaSnapshotStore(
             "postgresql://planner@control/db", write_dsn="postgresql://service@control/db"
         ).upsert(_snapshot())
+
+
+def test_parse_snapshot_tables_validates_shape_fail_closed() -> None:
+    from text_to_sql_agent.application.ports.schema_snapshot import (
+        SnapshotDocumentError,
+        parse_snapshot_tables,
+    )
+
+    parsed = parse_snapshot_tables(
+        '{"tables": [{"table": " Orders ", "columns": [{"name": "id"}]}]}'
+    )
+    assert set(parsed) == {"orders"}
+    bad_documents = (
+        "not-json",
+        "[1, 2]",
+        {},
+        {"tables": "broken"},
+        {"tables": [{"table": " ", "columns": []}]},
+        {"tables": [{"table": "orders", "columns": [{"name": " "}]}]},
+        {"tables": [{"table": "orders", "columns": ["id"]}]},
+    )
+    for bad in bad_documents:
+        with pytest.raises(SnapshotDocumentError):
+            parse_snapshot_tables(bad)
+
+
+def test_permission_store_snapshot_columns_empty_column_name_fails_closed() -> None:
+    from text_to_sql_agent.infrastructure.persistence.pg_permission_store import (
+        _snapshot_columns,
+    )
+
+    with pytest.raises(RightsUnavailableError, match="снимок схемы повреждён"):
+        _snapshot_columns({"tables": [{"table": "orders", "columns": [{"name": ""}]}]}, {"orders"})

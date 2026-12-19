@@ -123,6 +123,7 @@ def _build(
     max_llm_calls: int = 10,
     deadline_s: float = 90.0,
     clock: FakeClock | None = None,
+    handlers=None,
 ):
     tracer = RecordingTracer()
     runtime = build_target_fsm(
@@ -137,6 +138,7 @@ def _build(
         tracer=tracer,
         checkpointer=MemorySaver(),
         clock=clock,
+        handlers=handlers,
     )
     return runtime, tracer
 
@@ -486,8 +488,54 @@ def test_long_sql_crosses_payload_limit_and_stays_consistent(tmp_path: Path) -> 
         [item.model_dump(mode="json") for item in solve.history],
         ensure_ascii=False,
     )
-    assert '\\"artifact\\"' not in serialized_history
-    assert '\\"final\\"' not in serialized_history
+    # BL-104/п.1: exclude=True подтверждается отсутствием ключей в model_dump
+    # каждого наблюдения (в payload finish ключ "final" — легальный JSON ответа;
+    # старая проверка экранированных кавычек была тавтологией).
+    assert '"artifact"' not in serialized_history
+    assert all(
+        "artifact" not in item and "final" not in item
+        for item in (observation.model_dump() for observation in solve.history)
+    )
+
+
+def test_validate_success_without_typed_artifact_degrades(tmp_path: Path) -> None:
+    # BL-104/п.2: handler вернул ok=True, но без типизированного artifact →
+    # кодовый гейт не доверяет пустому каналу → degrade (не пустой артефакт).
+    from text_to_sql_agent.domain.solve import ToolObservation
+
+    def ok_without_artifact(_args, _context):
+        return ToolObservation(ok=True, tool="validate_sql", payload={"outcome": "ok"})
+
+    llm = ScriptedLLM([tool_response("validate_sql", {"sql": "SELECT id FROM orders"})])
+    runtime, _tracer = _build(tmp_path, llm, handlers={"validate_sql": ok_without_artifact})
+
+    result = _invoke(runtime)
+
+    assert result["outcome"] == "degrade"
+    solve = _solve(result)
+    assert solve.status is SolveStatus.DEGRADE
+    assert solve.artifact is None
+    assert result["final_answer"]["sql"] is None
+    assert result["final_answer"]["cause"] == "technical"
+
+
+def test_finish_success_without_typed_final_degrades(tmp_path: Path) -> None:
+    # BL-104/п.2: finish вернул ok=True без типизированного final → degrade
+    from text_to_sql_agent.domain.solve import ToolObservation
+
+    def ok_without_final(_args, _context):
+        return ToolObservation(ok=True, tool="finish", payload={"final": {"summary": "итог"}})
+
+    llm = ScriptedLLM([tool_response("finish", {"summary": "итог"})])
+    runtime, _tracer = _build(tmp_path, llm, handlers={"finish": ok_without_final})
+
+    result = _invoke(runtime)
+
+    assert result["outcome"] == "degrade"
+    solve = _solve(result)
+    assert solve.status is SolveStatus.DEGRADE
+    assert solve.final is None
+    assert result["final_answer"]["sql"] is None
 
 
 def test_truncated_execution_result_propagates_flags_to_final(tmp_path: Path) -> None:

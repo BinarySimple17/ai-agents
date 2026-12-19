@@ -33,6 +33,11 @@ LOCAL_LLM_BASE_URL = "http://127.0.0.1:1234/v1"
 
 _DSN_SCHEMES = frozenset({"postgresql", "postgres"})
 _DEFAULT_POSTGRES_PORT = 5432
+# Loopback-алиасы одной машины (BL-100/п.2): split-валидация сравнивает endpoint'ы
+# по нормализованному хосту, иначе localhost vs 127.0.0.1 выглядели бы разными
+# плоскостями/каналами при одном и том же кластере. Не-loopback хосты не трогаем.
+_LOOPBACK_HOST_ALIASES = frozenset({"localhost", "127.0.0.1", "::1"})
+_LOOPBACK_CANONICAL_HOST = "loopback"
 
 
 def _dsn_endpoint(dsn: SecretStr, field_name: str) -> tuple[str, int, str]:
@@ -54,6 +59,8 @@ def _dsn_endpoint(dsn: SecretStr, field_name: str) -> tuple[str, int, str]:
     host = (parts.hostname or "").strip().lower()
     if not host:
         raise ValueError(f"{field_name}: в DSN не указан host")
+    if host in _LOOPBACK_HOST_ALIASES:
+        host = _LOOPBACK_CANONICAL_HOST
     database = parts.path.lstrip("/").strip()
     if not database:
         raise ValueError(f"{field_name}: в DSN не указана база данных")

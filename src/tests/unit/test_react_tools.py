@@ -837,6 +837,52 @@ class TestSolveJoinPlanSpanning:
         }
         assert len(observation.payload["plan"]["edges"]) == 2
 
+    def test_reordered_star_skips_path_through_already_seen_table(self) -> None:
+        # BL-104/п.3: от customers к order_items граф отдаёт двухшаговый путь
+        # customers→orders→order_items; orders уже введён (seen) — путь через
+        # него обязан быть отброшен, и план строится прямым orders→order_items.
+        base = _star_graph()
+        paths = dict(base._paths)  # noqa: SLF001 — сборка тестового графа
+        two_hop = JoinPath(
+            edges=[
+                JoinEdge(
+                    rel_id="rel_orders_customers",
+                    from_table="customers",
+                    to_table="orders",
+                    weight=1.0,
+                ),
+                JoinEdge(
+                    rel_id="rel_orders_items",
+                    from_table="orders",
+                    to_table="order_items",
+                    weight=1.0,
+                ),
+            ],
+            total_weight=2.0,
+        )
+        paths[("customers", "order_items")] = [two_hop]
+        graph = FakeGraphStore(paths=paths, sem=base._sem)  # noqa: SLF001
+        store = _star_store()
+        validator = SolveSqlValidationService(graph_store=graph)
+        handler = make_validate_sql_handler(permission_store=store, solve_validator=validator)
+
+        observation = handler(
+            ValidateSqlArgs(
+                sql=(
+                    "SELECT customers.id, order_items.qty FROM customers "
+                    "JOIN orders ON orders.customer_id = customers.id "
+                    "JOIN order_items ON orders.id = order_items.order_id"
+                )
+            ),
+            _star_context(),
+        )
+
+        assert observation.ok is True, observation.payload
+        assert observation.payload is not None
+        assert observation.payload["plan"]["tables"] == ["customers", "orders", "order_items"]
+        assert len(observation.payload["plan"]["edges"]) == 2
+        assert any(call["from"] == "orders" and call["to"] == "order_items" for call in graph.calls)
+
     def test_disconnected_table_still_is_hallucination(self) -> None:
         store = _star_store()
         paths = {("orders", "orders"): []}

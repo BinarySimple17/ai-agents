@@ -14,9 +14,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import MemorySaver
 from pydantic import SecretStr
 
+from apps.agent_api import create_app
 from tests.unit.fakes import FakeExecutor, FakePermissionStore, RecordingTracer
 from tests.unit.react_fakes import (
     FakeGraphStore,
@@ -30,7 +32,9 @@ from tests.unit.react_fakes import (
 from text_to_sql_agent.application.ports.tracer import EVENT_SOLVE_STEP, EVENT_SOLVE_TOOL
 from text_to_sql_agent.application.services.react_solve_nodes import BUDGET_STOP_CAUSE
 from text_to_sql_agent.composition.container import build_container
+from text_to_sql_agent.composition.runtime import AppRuntime
 from text_to_sql_agent.config.settings import Settings
+from text_to_sql_agent.infrastructure.observability.sse_sink_tracer import SseSinkTracer
 
 _LEGACY_NODES = {
     "plan_joins",
@@ -321,12 +325,6 @@ def test_e2e_resume_without_interrupt_is_valid_clarification_terminal(tmp_path: 
 def test_target_runtime_through_http_api_done(tmp_path: Path) -> None:
     # Minor ревью S11006: внешний контракт /ask (SSE result) на целевом runtime
     # без инфры: scripted-LLM → done, result-кадр с ответом и маршрутом solve.
-    from fastapi.testclient import TestClient
-
-    from apps.agent_api import create_app
-    from text_to_sql_agent.composition.runtime import AppRuntime
-    from text_to_sql_agent.infrastructure.observability.sse_sink_tracer import SseSinkTracer
-
     sse_sink = SseSinkTracer()
     container, _llm, _sink = _build(
         tmp_path,

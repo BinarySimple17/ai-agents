@@ -106,7 +106,13 @@ def test_makefile_infra_up_checks_both_postgres() -> None:
     recipe = match.group(1)
     assert "--wait" in recipe
     assert "business-postgres" in recipe
-    assert "postgres pg_isready" in recipe
+    assert "business-postgres sh -c" in recipe
+    # BL-100/п.3: проба берёт пользователя/БД из окружения контейнера
+    # (docker compose → .env), а не из shell-дефолтов Makefile-рецепта.
+    assert "postgres sh -c" in recipe
+    assert "$$POSTGRES_USER" in recipe and "$$POSTGRES_DB" in recipe
+    assert "$$BUSINESS_POSTGRES_USER" in recipe and "$$BUSINESS_POSTGRES_DB" in recipe
+    assert "POSTGRES_USER:-postgres" not in recipe
 
     down = re.search(r"^infra-down:\n((?:\t.*\n)+)", text, re.MULTILINE)
     assert down is not None

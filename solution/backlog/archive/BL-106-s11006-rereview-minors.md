@@ -1,6 +1,6 @@
 # BL-106 — Minor повторного ревью S11006 (маркер finish, OSC, тесты, импорты)
 
-- **Статус:** открыт
+- **Статус:** закрыт (2026-12-19)
 - **Дата:** 2026-12-18
 - **Сессия-источник:** S11006 (повторное ревью fix-волны `cb2df68..b610b6c`, вердикт «Ready to merge? Yes», 4 Minor)
 - **Приоритет:** P3
@@ -19,3 +19,11 @@
 ## Критерий закрытия
 
 Пункты 1–4 закрыты (regex/маркер уточнены, тесты добавлены, импорты вынесены) либо явно отклонены с обоснованием.
+
+## Закрытие
+
+2026-12-19, волна `harness/backlog-minors-100-104-106`:
+- п.1 — `FINISH` убран из подстрочных `_INTERNAL_SUMMARY_MARKERS` и проверяется по word-boundary (`_INTERNAL_SUMMARY_BOUNDARY_MARKERS`); «The query finished…» больше не уходит в fallback (`test_english_finished_is_not_internal_finish_marker`);
+- п.2 — `_ANSI_ESCAPE_RE` покрывает CSI и OSC (`\x1b]...\x07`/ST) целиком (`test_osc_escape_sequence_removed_cleanly`);
+- п.3 — добавлены регрессии: пустой после санитизации summary → fallback (`test_empty_after_sanitization_falls_back`), mismatch `truncated`/`incomplete` → `terminal_fail` (`test_interpret_rejects_mismatched_truncated_flag`/`..._incomplete_flag`);
+- п.4 — импорты `TestClient`/`create_app`/`AppRuntime`/`SseSinkTracer` в `test_react_solve_e2e.py` вынесены на уровень модуля.

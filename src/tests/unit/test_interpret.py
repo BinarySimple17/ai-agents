@@ -1330,3 +1330,66 @@ class TestTargetTerminals:
         assert answer["incomplete"] is True
         assert answer["cause"] == BUDGET_STOP_CAUSE
         assert answer["sql"] is None
+
+
+class TestTargetInterpretEdgeCases:
+    """BL-106: граничные ветки санитизации/гейта interpret."""
+
+    def test_english_finished_is_not_internal_finish_marker(self) -> None:
+        node = make_interpret_node()
+        final = SolveFinal(summary="The query finished: 1 row.", sql=_TARGET_SQL, row_count=1)
+        state = {
+            "solve": SolveState(final=final, artifact=_target_artifact(row_count=1)),
+            "budget_used": {"rub": 0.0},
+        }
+        updates = node(state)
+        assert updates["final_answer"]["text"] == "The query finished: 1 row."
+        assert route_target_interpret({**state, **updates}) == "terminal_done"
+
+    def test_osc_escape_sequence_removed_cleanly(self) -> None:
+        node = make_interpret_node()
+        final = SolveFinal(summary="\x1b]0;title\x07Найдено", sql=_TARGET_SQL, row_count=1)
+        state = {
+            "solve": SolveState(final=final, artifact=_target_artifact(row_count=1)),
+            "budget_used": {"rub": 0.0},
+        }
+        updates = node(state)
+        assert updates["final_answer"]["text"] == "Найдено"
+        assert "title" not in updates["final_answer"]["text"]
+
+    def test_empty_after_sanitization_falls_back(self) -> None:
+        node = make_interpret_node()
+        final = SolveFinal(summary="\x00\u202e", sql=_TARGET_SQL, row_count=1)
+        state = {
+            "solve": SolveState(final=final, artifact=_target_artifact(row_count=1)),
+            "budget_used": {"rub": 0.0},
+        }
+        updates = node(state)
+        assert updates["final_answer"]["text"] == INTERPRET_FALLBACK_TEXT_TEMPLATE.format(
+            row_count=1
+        )
+        assert route_target_interpret({**state, **updates}) == "terminal_done"
+
+    def test_interpret_rejects_mismatched_truncated_flag(self) -> None:
+        node = make_interpret_node()
+        final = SolveFinal(
+            summary="обрезано", sql=_TARGET_SQL, row_count=1, truncated=True, incomplete=True
+        )
+        state = {
+            "solve": SolveState(final=final, artifact=_target_artifact(row_count=1)),
+            "budget_used": {"rub": 0.0},
+        }
+        updates = node(state)
+        assert updates["final_answer"] is None
+        assert route_target_interpret({**state, **updates}) == "terminal_fail"
+
+    def test_interpret_rejects_mismatched_incomplete_flag(self) -> None:
+        node = make_interpret_node()
+        final = SolveFinal(summary="неполно", sql=_TARGET_SQL, row_count=1, incomplete=True)
+        state = {
+            "solve": SolveState(final=final, artifact=_target_artifact(row_count=1)),
+            "budget_used": {"rub": 0.0},
+        }
+        updates = node(state)
+        assert updates["final_answer"] is None
+        assert route_target_interpret({**state, **updates}) == "terminal_fail"

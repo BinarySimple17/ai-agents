@@ -13,6 +13,7 @@
 покрывает и колоночные, и табличные описания.
 """
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -32,7 +33,53 @@ __all__ = [
     "SCHEMA_REFRESH_COMMAND",
     "SchemaSnapshot",
     "SchemaSnapshotStore",
+    "SnapshotDocumentError",
+    "parse_snapshot_tables",
 ]
+
+
+class SnapshotDocumentError(ValueError):
+    """Повреждённая форма JSONB `columns` снимка (единый валидатор, BL-104/п.4)."""
+
+
+def parse_snapshot_tables(document: Any) -> dict[str, dict[str, Any]]:
+    """Единый разбор/валидация JSONB `columns` снимка (fail-closed).
+
+    Ожидает `{"tables": [{"table": str, "columns": [{"name": str, ...}]}]}`
+    (строка JSON допускается — так столбец приходит из PG). Возвращает
+    `{table_lower: entry}`; битая структура/пустые имена таблицы или колонки —
+    `SnapshotDocumentError` (потребители не превращают это в «пустой мир»).
+    """
+    if isinstance(document, str):
+        try:
+            loaded = json.loads(document)
+        except (TypeError, ValueError) as exc:
+            raise SnapshotDocumentError("columns не JSON") from exc
+    else:
+        loaded = document
+    if not isinstance(loaded, Mapping):
+        raise SnapshotDocumentError("columns не объект")
+    raw_tables = loaded.get("tables")
+    if not isinstance(raw_tables, list):
+        raise SnapshotDocumentError("нет tables[]")
+    result: dict[str, dict[str, Any]] = {}
+    for entry in raw_tables:
+        if not isinstance(entry, Mapping):
+            raise SnapshotDocumentError("запись таблицы не объект")
+        raw_table = entry.get("table")
+        raw_columns = entry.get("columns")
+        if not isinstance(raw_table, str) or not raw_table.strip():
+            raise SnapshotDocumentError("пустое имя таблицы")
+        if not isinstance(raw_columns, list):
+            raise SnapshotDocumentError("колонки таблицы не список")
+        for column in raw_columns:
+            if not isinstance(column, Mapping):
+                raise SnapshotDocumentError("запись колонки не объект")
+            name = column.get("name")
+            if not isinstance(name, str) or not name.strip():
+                raise SnapshotDocumentError("пустое имя колонки")
+        result[raw_table.strip().lower()] = dict(entry)
+    return result
 
 
 @dataclass(frozen=True, slots=True)

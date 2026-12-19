@@ -142,13 +142,14 @@ BUDGET_STOP_CAUSE = "budget"
 INTERPRET_FALLBACK_TEXT_TEMPLATE = "Результат запроса получен: строк — {row_count}."
 # Внутренние маркеры/имена инструментов не должны попадать в пользовательский
 # ответ из свободного текста модели (finish.summary — недоверенный вывод LLM).
+# Короткое английское имя `finish` проверяется отдельно по word-boundary: как
+# подстрока оно ложно срабатывало бы на обычном «The query finished…» (BL-106).
 _INTERNAL_SUMMARY_MARKERS: tuple[str, ...] = (
     INSPECT_SCHEMA,
     SEARCH_KNOWLEDGE,
     FIND_JOIN_PATHS,
     VALIDATE_SQL,
     EXECUTE_QUERY,
-    FINISH,
     "solve.step",
     "solve.tool",
     "trace_id",
@@ -158,8 +159,11 @@ _INTERNAL_SUMMARY_MARKERS: tuple[str, ...] = (
     "SolveArtifact",
     "finish_gate_failed",
 )
+_INTERNAL_SUMMARY_BOUNDARY_MARKERS: tuple[str, ...] = (FINISH,)
 _CONTROL_CATEGORIES = frozenset({"Cc", "Cf"})
-_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+# CSI (`\x1b[...m`) и OSC (`\x1b]0;title\x07`/ST) снимаются целиком: иначе
+# после удаления ESC у OSC оставался бы видимый остаток `]0;title` (BL-106).
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
 def _coerce_solve(state: State) -> SolveState:
@@ -229,7 +233,12 @@ def _sanitize_summary(text: str) -> str:
 
 def _contains_internal_marker(text: str) -> bool:
     lowered = text.lower()
-    return any(marker.lower() in lowered for marker in _INTERNAL_SUMMARY_MARKERS)
+    if any(marker.lower() in lowered for marker in _INTERNAL_SUMMARY_MARKERS):
+        return True
+    return any(
+        re.search(rf"\b{re.escape(marker.lower())}\b", lowered)
+        for marker in _INTERNAL_SUMMARY_BOUNDARY_MARKERS
+    )
 
 
 def _assumptions_payload(state: State) -> list[dict[str, Any]]:

@@ -86,8 +86,8 @@ hw06-demo:
 
 infra-up:
 	docker compose up -d --build --wait
-	docker compose exec -T postgres pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-agent}
-	docker compose exec -T business-postgres pg_isready -U $${BUSINESS_POSTGRES_USER:-postgres} -d $${BUSINESS_POSTGRES_DB:-business}
+	docker compose exec -T postgres sh -c 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'
+	docker compose exec -T business-postgres sh -c 'pg_isready -U "$$BUSINESS_POSTGRES_USER" -d "$$BUSINESS_POSTGRES_DB"'
 
 # Оба профиля (D-023/S18 R4): базовая инфра (включая business-postgres) + плоскость
 # телеметрии, если поднята. Профиль gateway (S54) гасится тоже — иначе `make infra-down`
