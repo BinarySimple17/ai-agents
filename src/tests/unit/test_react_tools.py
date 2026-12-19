@@ -474,6 +474,27 @@ class TestValidateSql:
         assert graph.calls[0]["from"] == "orders"
         assert graph.calls[0]["to"] == "customers"
 
+    def test_join_with_safe_right_filter_in_on_is_accepted(self) -> None:
+        """D-077/R-ON: фильтр присоединяемой таблицы в ON проходит solve-валидацию."""
+        store, graph, validator = _validator()
+        handler = make_validate_sql_handler(permission_store=store, solve_validator=validator)
+
+        observation = handler(
+            ValidateSqlArgs(
+                sql=(
+                    "SELECT orders.id FROM orders JOIN customers "
+                    "ON orders.customer_id = customers.id AND customers.name = 'X'"
+                )
+            ),
+            _context(),
+        )
+
+        assert observation.ok is True
+        assert observation.payload is not None
+        assert observation.payload["outcome"] == "ok"
+        assert observation.payload["plan"]["tables"] == ["orders", "customers"]
+        assert graph.calls[0]["to"] == "customers"
+
     def test_catalog_unavailable_is_fail_closed(self) -> None:
         store = _store(error=RightsUnavailableError("postgresql://u:p@host"))
         _store_unused, _graph, validator = _validator(store)

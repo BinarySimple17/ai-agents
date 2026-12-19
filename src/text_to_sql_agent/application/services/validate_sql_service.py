@@ -43,6 +43,7 @@ from text_to_sql_agent.domain.sql_validation import (
     SqlAudit,
     SqlColumn,
     SqlJoin,
+    SqlOnFilter,
     SqlSource,
     ValidationOutcome,
     ValidationVerdict,
@@ -198,9 +199,18 @@ _STRUCTURAL_FUNCS: tuple[type[exp.Expression], ...] = (
     exp.Or,
 )
 
-# Маркер пары ON, которую извлекатель не свёл к равенству колонок (OR, литералы,
-# USING) — сверка со скелетом равенством даст mismatch: ON фиксирован скелетом.
+# Маркер ON, не сводимого к ключевым равенствам колонок (USING/нет ON/пустой ON):
+# сверка ключевых пар со скелетом даст mismatch. Доп. параметризованные фильтры
+# ON извлекаются отдельно в SqlJoin.on_filters (D-077/R-ON).
 _COMPLEX_ON = ("__complex_on__", "__complex_on__")
+_ON_NESTED_NODES: tuple[type[exp.Expression], ...] = (
+    exp.Select,
+    exp.Subquery,
+    exp.Exists,
+    exp.CTE,
+    exp.With,
+    exp.Lateral,
+)
 
 # Узлы-агрегаты для IR корневого скоупа (feat-023, ruling R2 S32): классы
 # allow-list функций-агрегатов (domain.sql_validation ALLOWED_FUNCTIONS);
@@ -615,28 +625,81 @@ def _normalize_join_type(join: exp.Join) -> str:
     return f"{side}_{kind}" if side else "unknown"
 
 
-def _on_pairs(join: exp.Join, maps: list[dict[str, _Source]]) -> tuple[tuple[str, str], ...]:
-    """Пары колонок ON (каждая сортируется — направление равенства не семантично)."""
-    if join.args.get("on") is None:
-        return (_COMPLEX_ON,)  # USING/без ON — скелет рендерит только ON-равенства
+def _parse_on(
+    join: exp.Join, maps: list[dict[str, _Source]]
+) -> tuple[tuple[tuple[str, str], ...], tuple[SqlOnFilter, ...]]:
+    """Разобрать ON на ключевые пары и безопасные фильтры присоединяемой таблицы.
+
+    ``on_pairs`` — только равенства колонок РАЗНЫХ источников (канонизированные
+    пары; направление равенства не семантично). Остальные конъюнкты — кандидаты
+    в ``on_filters``: нейтральные факты (источники/флаги) без политики, которую
+    применяет domain ``_check_skeleton`` (D-077/R-ON1). USING/отсутствие ON —
+    ``_COMPLEX_ON`` (fail-closed, как и раньше).
+    """
+    on_node = join.args.get("on")
+    if on_node is None or join.args.get("using"):
+        return (_COMPLEX_ON,), ()
+    parts = list(_flatten_and(on_node))
+    if not parts:
+        return (_COMPLEX_ON,), ()
     pairs: list[tuple[str, str]] = []
-    for part in _flatten_and(join.args["on"]):
+    filters: list[SqlOnFilter] = []
+    for part in parts:
         if (
             isinstance(part, exp.EQ)
             and isinstance(part.this, exp.Column)
             and isinstance(part.expression, exp.Column)
+            and not isinstance(part.this.this, exp.Star)
+            and not isinstance(part.expression.this, exp.Star)
         ):
-            left = _qualified_name(part.this, maps)
-            right = _qualified_name(part.expression, maps)
-            pairs.append(tuple(sorted((left, right))))
+            left = _qualified_column(part.this, maps)
+            right = _qualified_column(part.expression, maps)
+            if left is not None and right is not None and left[0] != right[0]:
+                pairs.append(tuple(sorted((f"{left[0]}.{left[1]}", f"{right[0]}.{right[1]}"))))
+            else:
+                # Неквалифицированное равенство/колонки одного источника — не
+                # ключевая пара: факты уйдут в фильтр, политика отвергнет.
+                filters.append(_on_filter(part, maps))
         else:
-            return (_COMPLEX_ON,)
-    return tuple(sorted(pairs))
+            filters.append(_on_filter(part, maps))
+    return tuple(sorted(pairs)), tuple(filters)
 
 
-def _qualified_name(column: exp.Column, maps: list[dict[str, _Source]]) -> str:
-    source = _resolve_qualifier((column.table or "").lower(), maps)
-    return f"{source.name}.{column.name.lower()}"
+def _qualified_column(column: exp.Column, maps: list[dict[str, _Source]]) -> tuple[str, str] | None:
+    """Квалифицированная колонка → (bare-имя источника, имя колонки); None — без квалификатора."""
+    qualifier = (column.table or "").lower()
+    if not qualifier:
+        return None
+    source = _resolve_qualifier(qualifier, maps)
+    return source.name, column.name.lower()
+
+
+def _on_filter(part: exp.Expression, maps: list[dict[str, _Source]]) -> SqlOnFilter:
+    """Нейтральные факты доп. конъюнкта ON (без политики — она в domain)."""
+    has_subquery = any(isinstance(node, _ON_NESTED_NODES) for node in part.walk())
+    has_aggregate = any(isinstance(node, _AGGREGATE_NODES) for node in part.walk())
+    has_window = any(isinstance(node, exp.Window) for node in part.walk())
+    has_star = any(isinstance(node, exp.Star) for node in part.walk())
+    sources: set[str] = set()
+    has_unqualified = False
+    if not has_subquery:
+        for column in part.find_all(exp.Column):
+            if isinstance(column.this, exp.Star):
+                has_star = True
+                continue
+            source = _qualified_column(column, maps)
+            if source is None:
+                has_unqualified = True
+                continue
+            sources.add(source[0])
+    return SqlOnFilter(
+        sources=tuple(sorted(sources)),
+        has_subquery=has_subquery,
+        has_aggregate=has_aggregate,
+        has_window=has_window,
+        has_unqualified=has_unqualified,
+        has_star=has_star,
+    )
 
 
 def _collect_joins(
@@ -649,11 +712,13 @@ def _collect_joins(
     joins: list[SqlJoin] = []
     for join in root_select.args.get("joins") or []:
         source = _expr_source(join.this, _visible_ctes_for(join.this))
+        pairs, filters = _parse_on(join, maps_by_scope[id(root_select)])
         joins.append(
             SqlJoin(
                 join_type=_normalize_join_type(join),
                 table=source.name,
-                on_pairs=_on_pairs(join, maps_by_scope[id(root_select)]),
+                on_pairs=pairs,
+                on_filters=filters,
             )
         )
     return tuple(joins)

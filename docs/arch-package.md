@@ -1,6 +1,6 @@
 # Архитектурный пакет — Text-to-SQL Agent
 
-- **Статус:** пакет v1.14 (2026-12-19; S11013 — cleanup V5-кода, целевой ReAct-контур закреплён как единственный runtime, канон/диаграммы синхронизированы; ADR-014 — целевая оркестрация FSM + ReAct; ADR-013 v2 — split-БД с первого коммита целевой линии). История версий — [ниже](#история) и git-история файла.
+- **Статус:** пакет v1.15 (2026-12-19; S11016/D-077 — безопасные дополнительные фильтры `JOIN ... ON` только по квалифицированным колонкам присоединяемой таблицы при точных ключевых парах рёбер плана; ACL/`skeleton_hash`/`mandatory_predicates` без изменений. v1.14 — S11013: cleanup V5-кода, целевой ReAct-контур закреплён как единственный runtime, канон/диаграммы синхронизированы; ADR-014 — целевая оркестрация FSM + ReAct; ADR-013 v2 — split-БД с первого коммита целевой линии). История версий — [ниже](#история) и git-история файла.
 - **Скоуп:** HW-01 «Архитектура агента» + расширения владельца; фундамент пет-проекта.
 - **Размещение:** пакет трекается в git (решение владельца — [DECISIONS.md D-007](../DECISIONS.md)): ADR — [adr/](adr/), схемы — [diagrams/](diagrams/), обвязка — здесь, в [docs/](.). `.docs/` — исторические документы READ ONLY (D-011).
 - **Родственные документы:** `.docs/hw-01/README.md` — историческая полная спецификация (вне гита, READ ONLY); [hw-01/README.md](../hw-01/README.md) — решение ДЗ-1; `.docs/hw-NN/` — полные спецификации ДЗ; `.docs/review-0N.md` — ревизии пакета (история).
@@ -52,8 +52,8 @@
 | [adr/ADR-002](adr/ADR-002-fsm-on-code.md) | оркестрация: workflow-скелет с агентным ядром; FSM-контроль, M1, recursion_limit; as-is V5 | принято v1.8 |
 | [adr/ADR-003](adr/ADR-003-single-postgres.md) | PostgreSQL (pgvector) + Neo4j (граф связей); граф — производный, хранилище заменяемо | принято v2.1 |
 | [adr/ADR-004](adr/ADR-004-query-decomposition.md) | декомпозиция тяжёлых запросов: T1 — основной путь; T2 → async/отказ или approximate/matview; кап 50 000 | принято v1.4 |
-| [adr/ADR-005](adr/ADR-005-rbac-as-data.md) | права как данные, рубежи 1–5 (AST+скелет, deny-list схем, ACL, RLS + SET LOCAL), AuthProvider, cookie auth | принято v1.9 |
-| [adr/ADR-006](adr/ADR-006-relationship-semantics.md) | реестр связей — SoT; контракт ребра, draft → CI → active, graph_version, заявки; инвариант JOIN-рёбер | принято v1.11 |
+| [adr/ADR-005](adr/ADR-005-rbac-as-data.md) | права как данные, рубежи 1–5 (AST+скелет, deny-list схем, ACL, RLS + SET LOCAL), AuthProvider, cookie auth | принято v1.12 |
+| [adr/ADR-006](adr/ADR-006-relationship-semantics.md) | реестр связей — SoT; контракт ребра, draft → CI → active, graph_version, заявки; инвариант JOIN-рёбер | принято v1.16 |
 | [adr/ADR-007](adr/ADR-007-model-cascade.md) | Intent-Based Routing, политика ретраев M1, экономика в ₽ (снимок каталога 18.11.2026) | принято v1.6 |
 | [adr/ADR-008](adr/ADR-008-structured-output.md) | constrained decoding + тул-based enforcement | принято v1.0 |
 | [adr/ADR-009](adr/ADR-009-semantic-cache.md) | кэш вопросов (точное совпадение); ключ rights_hash + graph_version + assumptions | принято v1.2 |
@@ -70,7 +70,7 @@
 | [diagrams/sequence-web-entry.md](diagrams/sequence-web-entry.md) | веб-вход V5: страница → Envoy → `agent-api` (cookie-JWT, SSE, clarify/resume) | принято v1.0 |
 | [diagrams/er-data-model.md](diagrams/er-data-model.md) | бизнес-таблицы + настройки + версии + query_trace + аудит + контракты | принято v1.14 |
 | [model-card.md](model-card.md) | карточка моделей (HF-формат), снимок каталога 18.11.2026 | принято v1.5 |
-| [security.md](security.md) | модель угроз, guardrails (рубежи 1–5, S1–S9), секреты, инциденты | принято v2.6 |
+| [security.md](security.md) | модель угроз, guardrails (рубежи 1–5, S1–S9), секреты, инциденты | принято v2.21 |
 | [observability.md](observability.md) | сигналы/пороги/корреляция; live-слой — ADR-010, аналитический — query_trace | принято v1.12 |
 | [RISKS.md](RISKS.md) | регистр рисков с митигациями → ADR | принято v1.3 |
 
@@ -89,3 +89,4 @@
 - **v1.13** (2026-12-18): ADR-014 (FSM + ReAct solve-ядро), ADR-013 v2 (split-БД сразу с первого коммита целевой линии), план батчей — [2026-12-18-target-architecture-plan.md](plans/2026-12-18-target-architecture-plan.md).
 
 - **v1.14** (2026-12-19, S11013): V5 pipeline/узлы/сервисы/legacy-тесты удалены; целевой ReAct-контур — единственный runtime; V5-события и декоративная метрика validator удалены; `PgTraceWriter`/frontend синхронизированы с target; A/B батча 4 зафиксирован.
+- **v1.15** (2026-12-19, S11016/D-077): валидатор допускает безопасные дополнительные фильтры `JOIN ... ON` только по квалифицированным колонкам присоединяемой таблицы (ключевые пары/тип/порядок JOIN — из рёбер плана, ACL/`skeleton_hash`/`mandatory_predicates` без изменений; mandatory predicates остаются WHERE-only — BL-113); ревизия ADR-005 v1.12, ADR-006 v1.16, security v2.21.
