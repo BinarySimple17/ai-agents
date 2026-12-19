@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S11008 — 2026-12-19: feat-102: фича active, продолжение зафиксировано в progress.md
+- Последняя ✅: S11009 — 2026-12-19: feat-102: фича active, продолжение зафиксировано в progress.md
 
 ## Владельцы треков
 
@@ -124,7 +124,7 @@
 | S11006 | [sessions/archive/S11006_session.md](sessions/archive/S11006_session.md) | Сквозной прогон и терминальность | агент | S11005 | feat-101 — закрывает | 1.5 | P0 | ✅ 2026-12-18 |
 | S11007 | [sessions/archive/S11007_session.md](sessions/archive/S11007_session.md) | Инструменты контекста и плана | агент | S11006 | feat-102 — продолжает | 2.0 | P0 | ✅ 2026-12-19 |
 | S11008 | [sessions/archive/S11008_session.md](sessions/archive/S11008_session.md) | SQL-контур: validate, check_cost, execute, ремонт | агент | S11007 | feat-102 — продолжает | 2.0 | P0 | ✅ 2026-12-19 |
-| S11009 | [sessions/S11009_session.md](sessions/S11009_session.md) | ask_clarification и resume | агент | S11008 | feat-102 — продолжает | 1.5 | P0 | ⬜ |
+| S11009 | [sessions/archive/S11009_session.md](sessions/archive/S11009_session.md) | ask_clarification и resume | агент | S11008 | feat-102 — продолжает | 1.5 | P0 | ✅ 2026-12-19 |
 | S11010 | [sessions/S11010_session.md](sessions/S11010_session.md) | finish, interpret, терминалы | агент | S11009 | feat-102 — закрывает | 1.5 | P0 | ⬜ |
 
 Статусы: ⬜ не начата · ◐ в работе · ✅ завершена (+дата). Статус обновляется в этой таблице и в шапке файла сессии; при закрытии файл сессии переносится в [sessions/archive/](sessions/archive/) скриптом `make archive` (строка в таблице остаётся как история).

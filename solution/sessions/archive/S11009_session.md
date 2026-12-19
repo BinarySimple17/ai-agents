@@ -1,6 +1,6 @@
 # S11009 — ask_clarification и resume
 
-Этап: целевая линия, батч 3 — инструменты, ремонт, уточнение (ветка батча `feat-102-react-tools` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11008 | Оценка: 1.5 | Статус: ◐ в работе
+Этап: целевая линия, батч 3 — инструменты, ремонт, уточнение (ветка батча `feat-102-react-tools` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11008 | Оценка: 1.5 | Статус: ✅ 2026-12-19
 Фичи: feat-102 — Инструменты ReAct: контекст и план, SQL-ремонт и уточнение; их dependencies уже в passing
 Роль по фиче: продолжает feat-102 — промежуточная, фича остаётся active
 
@@ -75,11 +75,11 @@ make check   # EXIT=0
 
 ## Критерии приёмки
 
-- [ ] `ask_clarification` в каталоге/whitelist со структурированной схемой и бизнес-валидацией; невалидный/схемный вопрос → ретраибельное наблюдение без паузы.
-- [ ] Успешный `ask_clarification` переводит FSM в `clarify` через interrupt/checkpoint; `FSMResult` возвращает паузу с вопросом/`thread_id`; resume тем же thread добавляет ответ-допущение и возвращает в тот же `solve` без потери истории/бюджета и без повторных вызовов.
-- [ ] Лимит 2 раундов, пустой ответ, TTL и чужой/неизвестный thread дают валидные безопасные исходы (`clarification`/`fail` по R1); ACL/права/секреты не раскрываются.
-- [ ] Unit + интеграционные (Valkey, с явным skip без инфры) тесты покрывают interrupt/resume/лимиты; V5-покрытие сохранено/перенесено; `make check` зелёный.
-- [ ] `feat-102` остаётся `active`; продолжение зафиксировано в `progress.md` и отчёте.
+- [x] `ask_clarification` в каталоге/whitelist со структурированной схемой и бизнес-валидацией; невалидный/схемный вопрос → ретраибельное наблюдение без паузы.
+- [x] Успешный `ask_clarification` переводит FSM в `clarify` через interrupt/checkpoint; `FSMResult` возвращает паузу с вопросом/`thread_id`; resume тем же thread добавляет ответ-допущение и возвращает в тот же `solve` без потери истории/бюджета и без повторных вызовов.
+- [x] Лимит 2 раундов, пустой ответ, TTL и чужой/неизвестный thread дают валидные безопасные исходы (`clarification`/`fail` по R1); ACL/права/секреты не раскрываются.
+- [x] Unit + интеграционные (Valkey, с явным skip без инфры) тесты покрывают interrupt/resume/лимиты; V5-покрытие сохранено/перенесено; `make check` зелёный.
+- [x] `feat-102` остаётся `active`; продолжение зафиксировано в `progress.md` и отчёте.
 
 ## Ловушки
 
@@ -95,13 +95,21 @@ make check   # EXIT=0
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: [✅ canon-check architect (needs-decision → rulings R1–R12 приняты, новый ADR не нужен): R1 — неизвестный/TTL-истёкший thread → `clarification`/`clarify_session_expired`, существующая сессия без паузы (повторный resume) → `fail`/`resume_without_interrupt` (контракт раннера V5 не менять); R2 — `route_target_solve` маппит `clarify` + ребро в `react_graph` тем же коммитом; R3 — `SolveStatus.CLARIFY` ставит `act`, `route solve→clarify`, новых полей `SolveState` нет; R4 — typed exclude-канал `ToolObservation.clarify_request` (VO `ClarifyRequest`: question+assumptions с лимитами), в state только `AgentState.clarify_question`, allowlist `ValkeyCheckpointer` не трогать; R5 — clarify-узел на resume пишет `assumptions`/`Assumption(user_answer)`/`clarify_rounds+1`/`rewritten_question`/`clarify_question=None`/флаг False/`error=None` и сбрасывает `solve.status=None` (SolveState сохраняется), следующий вход solve START→reason; R6 — `route_target_clarify` только по `FLAG_CLARIFICATION_NEEDED`; R7 — бизнес-невалидный `ask_clarification` retryable=True policy_denied=False; R8 — гвард `find_schema_mentions(world_identifiers(context.permissions))` для вопроса/допущений + общий санитайзер/маркеры (вынести из react_solve_nodes); R9 — clarify-фабрика в `application/services` через `InterruptGate`, `react_graph` — только рёбра, `clarify_node` обязателен, `LangGraphInterruptGate` в `composition`; R10 — единый `clarify_contract` (`MAX_CLARIFY_ROUNDS=2`, классы/тексты) с реэкспортом V5 `clarify_node`, `Assumption.source` не расширять; R11 — лимит/санитизация ответа в target clarify-узле; R12 — новых событий нет, `clarify.interrupt` пишет runner, ответ в события не пишется, добавить `ROUTE_CLARIFY` в `solve.step` и docs; формулировки плана R1 исправлены; Evidence: план `solution/sessions/S11009_session.md` против ADR-014 §4.1–4.5/security/observability, отчёт canon-check 2026-12-19; D-069]
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: [✅ Ready to merge? Yes — Critical 0, Important-1 закрыт fix-волной `2e86daf` (assumptions validation tests/flow), re-review `0978429..2e86daf` Ready to merge? Yes; остаточные 2 Minor → `BL-108`; 335017d..2e86daf]
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - Task 1: добавлен восьмой инструмент `ask_clarification` в каталог/whitelist и схему `ClarifyArgs` (`question` ≤500, ≤5 допущений ≤300); бизнес-валидация через `clarify_text_guard`/`world_identifiers` и общий `safe_text`; невалидный/схемный/внутренний текст — ретраибельное наблюдение (`retryable=True`, `policy_denied=False`), не пауза; успех возвращает `ClarifyRequest` внутренним exclude-каналом `ToolObservation.clarify_request`; `act` пишет `SolveStatus.CLARIFY`, `clarify_question` и `solve.step route=clarify`.
+  - Task 2: `react_clarify_node.make_target_clarify_node(InterruptGate)` + `LangGraphInterruptGate` в composition; реальный clarify-узел и ребро `solve → clarify` в `react_graph.py`/`react_routing.py`; пауза через тот же checkpointer/TTL, `clarify.interrupt` пишет раннер; resume добавляет санитизированный/ограниченный `Assumption(user_answer)`, `clarify_rounds+1`, `rewritten_question`, очищает вопрос/флаг/`error`, сбрасывает `solve.status=None`, сохраняя `SolveState`/историю/артефакт/счётчики/бюджет; ответ влияет на следующий `reason`.
+  - Task 3: единый `clarify_contract.py` (`MAX_CLARIFY_ROUNDS=2`, классы/тексты; V5 реэкспортирует), терминалы `clarify_rounds_exhausted`, `clarify_empty_answer`, `clarify_session_expired`, `fail`/`resume_without_interrupt`; unit `test_react_clarify.py` — 8 тестов (пауза/resume с сохранением состояния, 2 раунда/терминал, пустой ответ, invalid question/assumption retryable, unknown/owner/repeated resume, sanitize/truncate, route flags-only) + обновления `test_tool_catalog.py`, `test_react_tools.py`, `test_react_solve_fsm.py`, `test_react_solve_e2e.py`, `test_react_budget.py`; integration `test_react_clarify_resume.py` — 5 сцен на живом Valkey (физические ключи `ckptr:{thread}:*`, same-thread resume/повторный resume, TTL, неизвестный thread + сохранность исходной сессии, run без `thread_id`, 2 раунда); V5 legacy-тесты сохранены.
+  - Docs/verification: security v2.15, observability v1.22, ARCHITECTURE (факт S11009/компоненты), state-agent (target-заметка), ADR-014 §4.1 (факт реализации), quality-document (строки 38/39), комментарии `entities.py`/docstrings; коммиты `0978429` (реализация/тесты/docs) и `2e86daf` (fix-волна ревью); `make check` EXIT=0 — 1888 passed / 16 skipped / 1 warning, `lint-imports` 10/10; Docker-инфра поднята, live Valkey integration прошла.
+  - Review: `code-reviewer` по `335017d..0978429` — Critical 0, Important-1 (непокрытая тестами бизнес-валидация `assumptions` в `ask_clarification`) закрыт fix-коммитом `2e86daf` (3 параметризованных unit-кейса + flow-тест через `container.answer_question`); Minors закрыты (docstring clarify-узла, сброс `solve.status` в терминальных ветках, константа `INVALID_CLARIFICATION_REQUEST_CLASS`, комментарий про сырой лимит схемы, уточнение security про `query_trace.assumptions`, переименование integration-теста неизвестного thread + `session_owner`, контрактные константы в unit); остаточные 2 Minor → `BL-108`; re-review `0978429..2e86daf` — Ready to merge? Yes, новых Critical/Important нет.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - Формулировки п. 3/4 и критерии уточнены по ruling R1: неизвестный/TTL-истёкший thread → `clarification`/`clarify_session_expired`; существующая сессия без паузы (повторный resume) → `fail`/`resume_without_interrupt` (контракт раннера V5 не менялся).
+  - По R4/R10 typed-канал и константы вынесены в `domain/solve.py` (`ClarifyRequest`) / `clarify_contract.py`, общий санитайзер — в `safe_text.py` (без дублей маркеров); `ClarifyRequest` не сериализуется в state, поэтому allowlist `ValkeyCheckpointer` не менялся.
+  - Осознанные ограничения D-069: поля `entities` в `ask_clarification` нет; сохранение бюджета — через `SolveCounters`/`budget_used` и `restore_budget` (₽-гвард in-memory); метрики clarify — S11010; `clarify.verdict` в target не эмитится.
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-99NNN-файл в solution/backlog/]
+  - S11010 — `finish`/`interpret`/SSE-панели и метрики ADR-014 §4.7, метрики clarify, финальное закрытие `feat-102` (`make verify-feature F=feat-102`); BL-105.
+  - S11013 — удаление V5-кода и legacy-тестов (`_legacy_v5.py`, `test_clarify_resume.py` и др.) после переноса/замены покрытия.
+  - BL-107 — пересмотр класса `SQLFailureClass.UNKNOWN`/`CONNECTION` в SQL-ремонте (решение отдельно); BL-108 — остаточные Minor S11009 (TTL-тест на `sleep`/приватном `_client`, ассерт `solve.status is None` в раундовом терминале).
