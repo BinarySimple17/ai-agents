@@ -215,6 +215,8 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     assert "не оборачивай план в WITH/CTE" in system
     assert "однотабличный план" in system
     assert "ask_clarification до SQL" in system
+    assert "не повторяй inspect_schema/search_knowledge/find_join_paths" in system
+    assert "Одного probe достаточно" in system
     assert "ко ВСЕМ метрикам" in system
     assert "LEFT JOIN плана" in system
     assert "NULL-ключа" in system
