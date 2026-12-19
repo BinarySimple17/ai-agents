@@ -49,7 +49,7 @@ from text_to_sql_agent.application.services.clarify_contract import (
     MAX_CLARIFY_ROUNDS,
 )
 from text_to_sql_agent.application.services.react_solve_nodes import (
-    INTERPRET_INCOMPLETE_NOTE_TEMPLATE,
+    INTERPRET_INCOMPLETE_NOTE,
 )
 from text_to_sql_agent.application.services.stub_nodes import initial_state
 from text_to_sql_agent.composition.react_runtime import build_target_fsm
@@ -470,6 +470,25 @@ def test_finish_gate_exhaustion_degrades_by_m1(tmp_path: Path) -> None:
     assert result["final_answer"]["cause"] == "technical"
 
 
+def test_finish_gate_m1_failure_prefers_budget_stop_on_cap(tmp_path: Path) -> None:
+    # S11010/R5: если вместе с отказом finish исчерпан кап LLM-вызовов,
+    # приоритет — budget_stop с incomplete=True, а не degrade.
+    llm = ScriptedLLM([tool_response("finish", {"summary": "рано"}) for _ in range(3)])
+    runtime, _tracer = _build(tmp_path, llm, max_llm_calls=3)
+
+    result = _invoke(runtime)
+
+    assert result["outcome"] == "budget_stop"
+    assert result["incomplete"] is True
+    assert len(llm.calls) == 3
+    solve = _solve(result)
+    assert solve.counters.m1_failures == 3
+    assert solve.status is SolveStatus.BUDGET_STOP
+    assert result["final_answer"]["sql"] is None
+    assert result["final_answer"]["incomplete"] is True
+    assert result["final_answer"]["cause"] == "budget"
+
+
 def test_non_retryable_tool_failure_degrades(tmp_path: Path) -> None:
     llm = ScriptedLLM([tool_response("inspect_schema", {"tables": ["orders"]})])
     runtime, _tracer = _build(tmp_path, llm, snapshot_store=FakeSnapshotStore(None))
@@ -597,9 +616,7 @@ def test_truncated_execution_result_propagates_flags_to_final(tmp_path: Path) ->
     assert solve.final.truncated is True and solve.final.incomplete is True
     assert result["final_answer"]["truncated"] is True
     assert result["final_answer"]["incomplete"] is True
-    assert result["final_answer"]["text"] == (
-        "первые строки " + INTERPRET_INCOMPLETE_NOTE_TEMPLATE.format(row_count=1)
-    )
+    assert result["final_answer"]["text"] == f"первые строки {INTERPRET_INCOMPLETE_NOTE}"
 
 
 def test_resolved_empty_permissions_are_empty_world_not_identity_failure(
@@ -657,10 +674,13 @@ def test_m1_escalation_denied_when_reserve_not_covered(tmp_path: Path) -> None:
     result = _invoke(runtime)
 
     assert result["outcome"] == "degrade"
+    assert result["incomplete"] is True
     assert [call["role"] for call in llm.calls] == ["mid", "mid"]
     solve = _solve(result)
     assert solve.status is SolveStatus.DEGRADE
     assert solve.counters.m1_failures == 2
+    assert result["final_answer"]["incomplete"] is True
+    assert result["final_answer"]["cause"] == "technical"
     last_step = [e.payload for e in tracer.events if e.event == EVENT_SOLVE_STEP][-1]
     assert last_step[PAYLOAD_ROUTE] == ROUTE_DEGRADE
     assert last_step["error_class"] == "escalation_denied"

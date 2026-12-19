@@ -401,10 +401,12 @@ def test_repair_escalation_denied_without_budget_reserve(tmp_path: Path) -> None
     result = container.answer_question.run("Заказы?", user_id="tester", thread_id="repair-reserve")
 
     assert result.outcome == "degrade"
+    assert result.state["incomplete"] is True
     assert len(llm.calls) == 2
     assert [call["role"] for call in llm.calls] == ["mid", "mid"]
     solve = _solve(result)
     assert solve.counters.sql_failures == 2
+    assert result.answer is not None and result.answer["incomplete"] is True
 
 
 def test_acl_denial_degrades_immediately_without_retry_or_counter(tmp_path: Path) -> None:

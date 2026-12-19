@@ -726,6 +726,25 @@ class TestExecuteQueryProbeFinal:
         accepted = finish(FinishArgs(summary="итог"), _context(artifact=observation.artifact))
         assert accepted.ok is True
 
+    def test_final_compact_uses_executor_row_count_without_validation_crash(self) -> None:
+        # S11010 review Minor: row_count исполнителя — источник факта компакта
+        # даже если rows-сэмпл короче (контракт QueryResult допускает расхождение).
+        handler, _executor = self._handler(
+            QueryResult(columns=["id"], rows=[{"id": 1}], row_count=5, truncated=False)
+        )
+
+        observation = handler(ExecuteQueryArgs(sql="SELECT id FROM orders"), _context())
+
+        assert observation.ok is True
+        assert observation.payload is not None
+        assert observation.payload["row_count"] == 5
+        assert observation.payload["compact"]["row_count"] == 5
+        assert observation.artifact is not None
+        assert observation.artifact.execution is not None
+        assert observation.artifact.execution.row_count == 5
+        assert observation.artifact.execution.compact is not None
+        assert observation.artifact.execution.compact.row_count == 5
+
     def test_probe_revalidates_and_blocks_denied_sql(self) -> None:
         store = _store(
             tables={"orders": ("*",)},

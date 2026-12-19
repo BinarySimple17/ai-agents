@@ -54,7 +54,7 @@ from text_to_sql_agent.application.services.react_solve_nodes import (
     DEGRADE_TEXT_RIGHTS,
     DEGRADE_TEXT_TECHNICAL,
     INTERPRET_FALLBACK_TEXT_TEMPLATE,
-    INTERPRET_INCOMPLETE_NOTE_TEMPLATE,
+    INTERPRET_INCOMPLETE_NOTE,
     INTERPRET_WITHOUT_FINISH_CLASS,
     make_interpret_node,
 )
@@ -1426,8 +1426,7 @@ class TestTargetInterpretS11010:
         updates = node(state)
         answer = updates["final_answer"]
         assert answer is not None
-        note = INTERPRET_INCOMPLETE_NOTE_TEMPLATE.format(row_count=2)
-        assert answer["text"] == f"Найдено 2 заказа. {note}"
+        assert answer["text"] == f"Найдено 2 заказа. {INTERPRET_INCOMPLETE_NOTE}"
         assert answer["row_count"] == 2
         assert answer["truncated"] is True
         assert answer["incomplete"] is True

@@ -929,7 +929,7 @@ def make_execute_query_handler(
             # в state/чекпоинт/промпт; счётчик/флаги/агрегаты согласованы с исполнением.
             compact = compact_rows(
                 safe_rows, truncated=result.truncated, approximate=False
-            ).model_copy(update={"sample": []})
+            ).model_copy(update={"sample": [], "row_count": result.row_count})
             payload = {
                 "mode": mode,
                 "sql": check.sql,

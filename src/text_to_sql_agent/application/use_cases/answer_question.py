@@ -34,8 +34,8 @@ from text_to_sql_agent.domain.entities import TERMINAL_OUTCOMES, AgentState, Ter
 
 # Безопасные фиксированные тексты fallback-путей (S11010/R8): сырое исключение
 # шлюза не попадает в пользовательский error.message (класс — отдельным полем).
-DEGRADE_MESSAGE_TEMPLATE = "шлюз LLM недоступен — повторите запрос позже"
-BUDGET_STOP_MESSAGE_TEMPLATE = "исчерпан бюджет прогона — результат неполный"
+DEGRADE_MESSAGE = "шлюз LLM недоступен — повторите запрос позже"
+BUDGET_STOP_MESSAGE = "исчерпан бюджет прогона — результат неполный"
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,14 +129,12 @@ class AnswerQuestion:
             # Кап бюджета сработал до вызова шлюза (S03-адаптер) — budget_stop;
             # incomplete — как на графе (TERMINAL_PAYLOADS, ruling R3 S15):
             # exception-fallback не должен обходить флаг честности
-            result = _with_error(
-                "budget_stop", fallback_state, BUDGET_STOP_MESSAGE_TEMPLATE, exc, thread_id
-            )
+            result = _with_error("budget_stop", fallback_state, BUDGET_STOP_MESSAGE, exc, thread_id)
             result.state["incomplete"] = True
             return result
         except LLMProviderError as exc:
             # Недоступность шлюза (ретраи/breaker/таймаут) — деградация-исход
-            return _with_error("degrade", fallback_state, DEGRADE_MESSAGE_TEMPLATE, exc, thread_id)
+            return _with_error("degrade", fallback_state, DEGRADE_MESSAGE, exc, thread_id)
         if final.get("interrupted"):
             # Приостановка — не терминал: вопрос ждёт ответа (ruling R3 S08)
             return FSMResult(outcome=None, state=final, thread_id=thread_id)

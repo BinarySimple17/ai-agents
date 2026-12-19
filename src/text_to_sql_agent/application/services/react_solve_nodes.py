@@ -165,9 +165,7 @@ BUDGET_STOP_CAUSE = "budget"
 # служебные маркеры: результат и число строк — из компакта, без имён инструментов.
 INTERPRET_FALLBACK_TEXT_TEMPLATE = "Результат запроса получен: строк — {row_count}."
 # Дисклеймер неполного (S11010/R2): truncated/incomplete не выдаются за полный ответ.
-INTERPRET_INCOMPLETE_NOTE_TEMPLATE = (
-    "Результат неполный: показана только часть найденных строк (строк — {row_count})."
-)
+INTERPRET_INCOMPLETE_NOTE = "Результат неполный: показана только часть найденных строк."
 
 
 def _coerce_solve(state: State) -> SolveState:
@@ -877,8 +875,7 @@ def make_interpret_node() -> Callable[[State], dict[str, Any]]:
         )
         incomplete = bool(final.incomplete or compact.truncated)
         if incomplete:
-            note = INTERPRET_INCOMPLETE_NOTE_TEMPLATE.format(row_count=compact.row_count)
-            text = f"{text} {note}"
+            text = f"{text} {INTERPRET_INCOMPLETE_NOTE}"
         cost_rub = float((state.get("budget_used") or {}).get("rub", 0.0))
         final_answer = {
             "text": text,
