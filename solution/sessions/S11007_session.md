@@ -1,6 +1,6 @@
 # S11007 — Инструменты контекста и плана
 
-Этап: целевая линия, батч 3 — инструменты, ремонт, уточнение (ветка батча `feat-102-react-tools` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11006 | Оценка: 2.0 | Статус: [ ] не начата
+Этап: целевая линия, батч 3 — инструменты, ремонт, уточнение (ветка батча `feat-102-react-tools` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11006 | Оценка: 2.0 | Статус: ◐ в работе
 Фичи: feat-102 — Инструменты ReAct: контекст и план, SQL-ремонт и уточнение; их dependencies уже в passing
 Роль по фиче: продолжает feat-102 — промежуточная, фича остаётся active
 
@@ -38,11 +38,11 @@
 
 ## Предусловия
 
-- [ ] S11006 закрыта: `test -f solution/sessions/archive/S11006_session.md` → exit 0; батч 2 смержен в `milestone/target-arch`
-- [ ] `git branch --show-current` → `feat-102-react-tools`; HEAD содержит `milestone/target-arch` с целевым runtime и feat-101 `passing`
-- [ ] `feat-102` в `feature_list.json` есть; при старте сессии перевести `not_started` → `active` (фича остаётся `active` до S11010; WIP=1 — других активных фич нет)
-- [ ] `make check` зелёный (baseline; при наличии Docker — с поднятой инфрой или явно зафиксировать skip)
-- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
+- [x] S11006 закрыта: `test -f solution/sessions/archive/S11006_session.md` → exit 0; батч 2 смержен в `milestone/target-arch`
+- [x] `git branch --show-current` → `feat-102-react-tools`; HEAD содержит `milestone/target-arch` с целевым runtime и feat-101 `passing`
+- [x] `feat-102` в `feature_list.json` есть; при старте сессии перевести `not_started` → `active` (фича остаётся `active` до S11010; WIP=1 — других активных фич нет)
+- [x] `make check` зелёный (baseline; при наличии Docker — с поднятой инфрой или явно зафиксировать skip)
+- [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
 
 ## Задачи
 
@@ -108,7 +108,7 @@ make check   # EXIT=0
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: [✅ canon-check architect (needs-decision → rulings R1–R3 приняты, новый ADR не нужен): R1 — `QueryPlan` (`domain/query_plan.py`) = `join_plan: JoinPlan` + `required_tables` (tables/single_table — properties; zero-edge single-table уже валиден), кандидаты — внутренний exclude-канал `ToolObservation` → `SolveState.plan_candidates`, SQL-план по-прежнему строится кодом из графа и при наличии кандидатов обязан совпасть с одним из них по набору таблиц и `graph_version`, иначе ретраибельное `sql_validation_failed`; без кандидатов — текущее поведение, `candidate_id` в аргументы не добавлять; `QueryPlan` в `SolveArtifact` (совместимость `join_plan`) и в allowlist checkpointer с roundtrip; единый ассемблер «путь+семантика→JoinPlan» с LEFT-ориентацией и temporal для V5, target и `find_join_paths` (правка поведения `validate_sql` осознанно в S11007, регресс-тесты); R2 — глоссарий target через `VectorStore.get_by_kind(GLOSSARY)` без эмбеддинга (поведенческое отличие от V5 — D-067), общий application-хелпер `plan_candidates.py` (V5 делегирует; без импорта `plan_joins_service`; `EntityResolver` не двигать); R3 — аддитивный `ToolContext.question` из act (`rewritten_question or question`, не в трассе) + `plan_candidates`; `search_knowledge` — `doc_kinds` (NOISE запрещён) + post-filter NOISE (замер не меняется); `inspect_schema` — метаданные каталога (display_name/aliases) с деградацией без расширения прав; `find_join_paths` — кап кандидатов 5, детерминированный порядок; docs security v2.13 + ARCHITECTURE факт S11007; метрики ADR-014 §4.7 — S11010; D-067]
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)
