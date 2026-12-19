@@ -36,6 +36,22 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_CLARIFY_VERDICT,
     Tracer,
 )
+from text_to_sql_agent.application.services.clarify_contract import (
+    CLARIFICATION_NEEDED_FLAG,
+    CLARIFY_EMPTY_ANSWER_CLASS,
+    CLARIFY_EMPTY_QUESTION_CLASS,
+    CLARIFY_ROUNDS_EXHAUSTED_CLASS,
+    MAX_CLARIFY_ROUNDS,
+)
+from text_to_sql_agent.application.services.clarify_contract import (
+    CLARIFY_EMPTY_ANSWER_MESSAGE as _EMPTY_ANSWER_MESSAGE,
+)
+from text_to_sql_agent.application.services.clarify_contract import (
+    CLARIFY_EMPTY_QUESTION_MESSAGE as _EMPTY_QUESTION_MESSAGE,
+)
+from text_to_sql_agent.application.services.clarify_contract import (
+    CLARIFY_ROUNDS_EXHAUSTED_MESSAGE as _CLARIFY_ROUNDS_EXHAUSTED_MESSAGE,
+)
 from text_to_sql_agent.application.services.clarify_service import (
     ClarifyOutcome,
     ClarifyService,
@@ -46,8 +62,8 @@ from text_to_sql_agent.domain.entities import Assumption, RunContext, Trace
 
 # application не импортирует orchestration — имя флага дублируется из
 # routing.FLAG_CLARIFICATION_NEEDED; совпадение строк гвардит тест
-# (прецедент IDENTITY_FAILED_FLAG / FLAG_IDENTITY_FAILED S05)
-CLARIFICATION_NEEDED_FLAG = "clarification_needed"
+# (прецедент IDENTITY_FAILED_FLAG / FLAG_IDENTITY_FAILED S05).
+# S11009: константа вынесена в clarify_contract (единый источник двух контуров).
 
 # BL-082 (ruling R1 S63): ₽-кап сработал внутри узла — флаг ведёт в
 # terminal_budget_stop (одна ветка make_guarded_route). Дублирует
@@ -59,19 +75,17 @@ BUDGET_EXCEEDED_FLAG = "budget_exceeded"
 _CLARIFY_UNAVAILABLE_MESSAGE = (
     "не удалось оценить однозначность вопроса — переформулируйте его подробнее"
 )
-_EMPTY_ANSWER_MESSAGE = "ответ на уточняющий вопрос пуст — запрос отклонён (fail-closed)"
 _IDENTITY_MISSING_MESSAGE = "идентификация не пройдена — запрос отклонён (fail-closed)"
-_EMPTY_QUESTION_MESSAGE = "вопрос пуст — сформулируйте его подробнее"
 
-# Потолок раундов уточнения (D-049): раунд — заданный вопрос с полученным
-# ответом. Два уточнения — предел терпения, третье превращается в допрос.
-# Гвард стоит до вопроса, инкремент — вместе с ответом: ответ не выталкивает
-# сам себя в терминал на ре-исполнении узла после interrupt().
-MAX_CLARIFY_ROUNDS = 2
-CLARIFY_ROUNDS_EXHAUSTED_CLASS = "clarify_rounds_exhausted"
-_CLARIFY_ROUNDS_EXHAUSTED_MESSAGE = (
-    f"уточнение не удалось за {MAX_CLARIFY_ROUNDS} раунда — переформулируйте вопрос"
-)
+# Единый контракт D-049/S11009 — реэкспорт для V5-потребителей и тестов
+# (`MAX_CLARIFY_ROUNDS`, `CLARIFY_ROUNDS_EXHAUSTED_CLASS` — из clarify_contract).
+__all__ = [
+    "BUDGET_EXCEEDED_FLAG",
+    "CLARIFICATION_NEEDED_FLAG",
+    "CLARIFY_ROUNDS_EXHAUSTED_CLASS",
+    "MAX_CLARIFY_ROUNDS",
+    "make_clarify_node",
+]
 
 State = dict[str, Any]
 
@@ -123,7 +137,10 @@ def make_clarify_node(
                 return {
                     "clarify_question": None,
                     "route_flags": {**flags, CLARIFICATION_NEEDED_FLAG: True},
-                    "error": {"class": "clarify_empty_answer", "message": _EMPTY_ANSWER_MESSAGE},
+                    "error": {
+                        "class": CLARIFY_EMPTY_ANSWER_CLASS,
+                        "message": _EMPTY_ANSWER_MESSAGE,
+                    },
                 }
             assumptions = [
                 *(state.get("assumptions") or []),
@@ -159,7 +176,10 @@ def make_clarify_node(
             return {
                 "clarify_question": None,
                 "route_flags": {**flags, CLARIFICATION_NEEDED_FLAG: True},
-                "error": {"class": "clarify_empty_question", "message": _EMPTY_QUESTION_MESSAGE},
+                "error": {
+                    "class": CLARIFY_EMPTY_QUESTION_CLASS,
+                    "message": _EMPTY_QUESTION_MESSAGE,
+                },
             }
         ctx = RunContext(
             # trace_id ставит раннер (uuid прогона, корреляция ADR-010); fallback —

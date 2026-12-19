@@ -47,6 +47,7 @@ from text_to_sql_agent.application.ports.tool import (
 from text_to_sql_agent.application.services.react_tool_handlers import (
     ERROR_ACL_DENIED,
     ERROR_CATALOG_UNAVAILABLE,
+    ERROR_CLARIFICATION_REJECTED,
     ERROR_EMBEDDING_UNAVAILABLE,
     ERROR_FINISH_GATE_FAILED,
     ERROR_GRAPH_UNAVAILABLE,
@@ -56,6 +57,7 @@ from text_to_sql_agent.application.services.react_tool_handlers import (
     ERROR_SQL_VALIDATION_FAILED,
     PROBE_SAMPLE_ROWS,
     build_base_tool_handlers,
+    make_ask_clarification_handler,
     make_check_cost_handler,
     make_execute_query_handler,
     make_find_join_paths_handler,
@@ -68,6 +70,7 @@ from text_to_sql_agent.application.services.solve_sql_validation import (
     SolveSqlValidationService,
 )
 from text_to_sql_agent.application.services.tool_catalog import (
+    ASK_CLARIFICATION,
     BASE_SOLVE_TOOLS,
     CHECK_COST,
     EXECUTE_QUERY,
@@ -77,6 +80,7 @@ from text_to_sql_agent.application.services.tool_catalog import (
     SEARCH_KNOWLEDGE,
     VALIDATE_SQL,
     CheckCostArgs,
+    ClarifyArgs,
     ExecuteQueryArgs,
     FindJoinPathsArgs,
     FinishArgs,
@@ -841,7 +845,70 @@ class TestFinishGate:
             )
 
 
-def test_build_base_tool_handlers_covers_all_seven_tools() -> None:
+class TestAskClarification:
+    def test_success_returns_typed_request_and_payload(self) -> None:
+        handler = make_ask_clarification_handler()
+
+        observation = handler(
+            ClarifyArgs(
+                question="За какой период нужны заказы?",
+                assumptions=["период — календарный год"],
+            ),
+            _context(),
+        )
+
+        assert observation.ok is True
+        assert observation.clarify_request is not None
+        assert observation.clarify_request.question == "За какой период нужны заказы?"
+        assert observation.clarify_request.assumptions == ("период — календарный год",)
+        assert observation.payload == {
+            "question": "За какой период нужны заказы?",
+            "assumptions": ["период — календарный год"],
+        }
+
+    def test_schema_mention_is_retryable_observation_without_request(self) -> None:
+        handler = make_ask_clarification_handler()
+
+        observation = handler(
+            ClarifyArgs(question="Уточнить фильтр по orders и total?"), _context()
+        )
+
+        assert observation.ok is False
+        assert observation.error_class == ERROR_CLARIFICATION_REJECTED
+        assert observation.retryable is True
+        assert observation.policy_denied is False
+        assert observation.clarify_request is None
+        assert "orders" not in (observation.message or "")
+
+    def test_internal_marker_and_ansi_only_question_rejected(self) -> None:
+        handler = make_ask_clarification_handler()
+
+        marker = handler(ClarifyArgs(question="Вызвать solve.step для уточнения"), _context())
+        ansi_only = handler(ClarifyArgs(question="\x1b[31m\x1b[0m"), _context())
+
+        assert marker.ok is False and marker.retryable is True
+        assert marker.error_class == ERROR_CLARIFICATION_REJECTED
+        assert ansi_only.ok is False and ansi_only.retryable is True
+        assert ansi_only.error_class == ERROR_CLARIFICATION_REJECTED
+
+    def test_ansi_is_stripped_from_valid_question_and_assumptions(self) -> None:
+        handler = make_ask_clarification_handler()
+
+        observation = handler(
+            ClarifyArgs(
+                question="\x1b[31mЗа какой период?\x1b[0m",
+                assumptions=["\x1b]0;title\x07год или квартал"],
+            ),
+            _context(),
+        )
+
+        assert observation.ok is True
+        assert observation.clarify_request is not None
+        assert observation.clarify_request.question == "За какой период?"
+        assert observation.clarify_request.assumptions == ("год или квартал",)
+
+
+def test_build_base_tool_handlers_covers_all_eight_tools() -> None:
     from tests.unit.react_fakes import FakeCostEstimator
 
     handlers = build_base_tool_handlers(
@@ -863,6 +930,7 @@ def test_build_base_tool_handlers_covers_all_seven_tools() -> None:
         VALIDATE_SQL,
         CHECK_COST,
         EXECUTE_QUERY,
+        ASK_CLARIFICATION,
         FINISH,
     }
 
@@ -883,6 +951,7 @@ def test_build_base_tool_handlers_without_estimator_skips_check_cost() -> None:
         FIND_JOIN_PATHS,
         VALIDATE_SQL,
         EXECUTE_QUERY,
+        ASK_CLARIFICATION,
         FINISH,
     }
 

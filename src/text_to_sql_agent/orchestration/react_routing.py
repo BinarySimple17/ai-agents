@@ -54,23 +54,24 @@ def route_target_resolve_access(state: State) -> str:
 
 
 def route_target_clarify(state: State) -> str:
-    """clarify → solve (пропуск) | terminal_clarification (ветка S11009).
+    """clarify → solve (пропуск/после resume) | terminal_clarification (R6).
 
-    S11005: полный `ask_clarification`/resume — S11009; ветка присутствует и
-    маршрутизируется по кодовым полям `clarify_question`/флагу.
+    Маршрут читает только кодовый флаг `FLAG_CLARIFICATION_NEEDED`: при
+    исчерпании раундов/пустом ответе clarify-узел ставит его и ошибку →
+    терминал; успешный resume/пропуск сбрасывает флаг → тот же solve.
     """
-    if state.get("clarify_question") or (state.get("route_flags") or {}).get(
-        FLAG_CLARIFICATION_NEEDED
-    ):
+    if (state.get("route_flags") or {}).get(FLAG_CLARIFICATION_NEEDED):
         return "terminal_clarification"
     return "solve"
 
 
 def route_target_solve(state: State) -> str:
-    """solve → interpret (finish принят) | degrade | budget_stop | fail."""
+    """solve → interpret (finish) | clarify (S11009) | degrade | budget_stop | fail."""
     status = _solve_status(state)
     if status == SolveStatus.FINISH.value:
         return "interpret"
+    if status == SolveStatus.CLARIFY.value:
+        return "clarify"
     if status == SolveStatus.DEGRADE.value:
         return "terminal_degrade"
     if status == SolveStatus.BUDGET_STOP.value:

@@ -25,6 +25,9 @@ from text_to_sql_agent.application.ports.tool import ToolHandler
 from text_to_sql_agent.application.ports.tracer import Tracer
 from text_to_sql_agent.application.ports.vector_store import VectorStore
 from text_to_sql_agent.application.services.react_budget import ReactBudget
+from text_to_sql_agent.application.services.react_clarify_node import (
+    make_target_clarify_node,
+)
 from text_to_sql_agent.application.services.react_solve_nodes import (
     make_act_node,
     make_interpret_node,
@@ -40,6 +43,7 @@ from text_to_sql_agent.application.services.resolve_access_service import Resolv
 from text_to_sql_agent.application.services.tool_catalog import ToolCatalog
 from text_to_sql_agent.application.services.tool_gateway import ToolGateway
 from text_to_sql_agent.config.settings import Settings
+from text_to_sql_agent.orchestration.interrupt_gate import LangGraphInterruptGate
 from text_to_sql_agent.orchestration.react_graph import build_target_fsm_app
 
 __all__ = ["ReactRuntime", "TargetFsmRuntime", "build_react_runtime", "build_target_fsm"]
@@ -149,6 +153,7 @@ def build_target_fsm(
     )
     app = build_target_fsm_app(
         resolve_access_node=resolve_node,
+        clarify_node=make_target_clarify_node(LangGraphInterruptGate()),
         reason_node=reason_node,
         act_node=act_node,
         interpret_node=make_interpret_node(),

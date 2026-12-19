@@ -88,6 +88,8 @@ resolve_access → [clarify?] → solve (ReAct-эпизод) → interpret → E
 
 - `solve` — ограниченный ReAct-эпизод (в LangGraph — подграф/явные узлы `reason → act` с обновлением наблюдения; для внешнего FSM это одно состояние).
 - `ask_clarification` — структурированный инструмент: модель формулирует вопрос и допущения; FSM переходит в `clarify`, сохраняет checkpoint; после ответа пользователя возвращается в `solve` с дополненным вопросом/допущениями.
+
+**Реализация (S11009, D-069):** `ask_clarification` — восьмой инструмент каталога; бизнес-валидация вопроса/допущений (`clarify_text_guard` + общий санитайзер `safe_text`), невалидный текст — ретраибельное наблюдение без паузы. Успех возвращает типизированный `ClarifyRequest` внутренним exclude-каналом `ToolObservation.clarify_request`, `act` ставит `SolveStatus.CLARIFY` и код-маршрут `solve → clarify`; `clarify`-узел вызывает `InterruptGate`/checkpointer, на resume добавляет санитизированный `Assumption(user_answer)`, инкрементирует `clarify_rounds` (потолок 2) и возвращает в тот же `solve` без потери истории/артефакта/счётчиков/бюджета. Терминалы: `clarify_rounds_exhausted`, `clarify_empty_answer`, `clarify_session_expired` (TTL/неизвестный thread), `resume_without_interrupt` (сессия без паузы).
 - `interpret` — финальное объяснение результата на языке бизнеса по компактному результату; переход в него разрешает код после `finish`.
 - `build_skeleton`, `plan_joins`, `generate_sql`, `diagnose_error` не являются обязательными узлами целевого маршрута: их содержательные функции становятся инструментами и типизированными артефактами внутри `solve`.
 

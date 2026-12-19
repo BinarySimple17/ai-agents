@@ -31,6 +31,10 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_CHECKPOINT_UNAVAILABLE,
     EVENT_CLARIFY_INTERRUPT,
 )
+from text_to_sql_agent.application.services.clarify_contract import (
+    CLARIFY_SESSION_EXPIRED_CLASS,
+    CLARIFY_SESSION_EXPIRED_MESSAGE,
+)
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.orchestration.graph import build_fsm_app
 from text_to_sql_agent.orchestration.routing import FSMGuardCaps
@@ -62,12 +66,9 @@ ENGINE_ERROR_CLASS = "engine_error"
 # fail-исход, не traceback (S00-8); деталь сбоя — операторскому трейсу (S9)
 CHECKPOINT_UNAVAILABLE_CLASS = "checkpoint_unavailable"
 CHECKPOINT_UNAVAILABLE_MESSAGE = "хранилище сессий недоступно — повторите запрос позже"
-# TTL-исход (ruling R3 ARCH-GATE S08): сессия уточнения истекла — валидный
-# clarification-терминал, не исключение; вопрос не доходит до ответа
-CLARIFY_SESSION_EXPIRED_CLASS = "clarify_session_expired"
-CLARIFY_SESSION_EXPIRED_MESSAGE = (
-    "сессия уточнения истекла — начните новый вопрос: ответ на предыдущий не сохранён"
-)
+# TTL-исход (ruling R3 ARCH-GATE S08; единый контракт clarify_contract S11009):
+# сессия уточнения истекла — валидный clarification-терминал, не исключение;
+# вопрос не доходит до ответа; константы реэкспортируются из application.
 
 
 class LangGraphRunner:

@@ -265,5 +265,6 @@ class TestCompositionRuntime:
             "validate_sql",
             "check_cost",
             "execute_query",
+            "ask_clarification",
             "finish",
         )

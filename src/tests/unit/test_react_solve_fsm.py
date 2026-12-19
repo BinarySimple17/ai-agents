@@ -44,6 +44,10 @@ from text_to_sql_agent.application.ports.tracer import (
     ROUTE_RETRY,
     TOOL_STATUS_DENIED,
 )
+from text_to_sql_agent.application.services.clarify_contract import (
+    CLARIFY_ROUNDS_EXHAUSTED_CLASS,
+    MAX_CLARIFY_ROUNDS,
+)
 from text_to_sql_agent.application.services.stub_nodes import initial_state
 from text_to_sql_agent.composition.react_runtime import build_target_fsm
 from text_to_sql_agent.config.settings import Settings
@@ -195,7 +199,9 @@ def test_resolve_access_rejects_missing_identity(tmp_path: Path) -> None:
     assert result["error"]["class"] == "identity_missing"
 
 
-def test_clarify_branch_is_routed_and_skipped_by_default(tmp_path: Path) -> None:
+def test_clarify_branch_is_skipped_by_default_and_exhaustion_is_terminal(
+    tmp_path: Path,
+) -> None:
     llm = ScriptedLLM([tool_response("inspect_schema", {"tables": ["orders"]})])
     runtime, _tracer = _build(tmp_path, llm, max_llm_calls=1)
 
@@ -209,8 +215,13 @@ def test_clarify_branch_is_routed_and_skipped_by_default(tmp_path: Path) -> None
 
     llm2 = ScriptedLLM()
     runtime2, _tracer2 = _build(tmp_path, llm2)
-    clarified = _invoke(runtime2, clarify_question="Уточните период")
+    clarified = _invoke(
+        runtime2,
+        clarify_question="Уточните период",
+        clarify_rounds=MAX_CLARIFY_ROUNDS,
+    )
     assert clarified["outcome"] == "clarification"
+    assert clarified["error"]["class"] == CLARIFY_ROUNDS_EXHAUSTED_CLASS
     assert llm2.calls == []
 
 
@@ -245,7 +256,7 @@ def test_react_happy_path_observation_influences_next_action(tmp_path: Path) -> 
 
     assert result["outcome"] == "done"
     assert len(llm.calls) == 4
-    assert len(llm.calls[0]["tools"]) == 7
+    assert len(llm.calls[0]["tools"]) == 8
     assert all(call["role"] == "mid" for call in llm.calls)
     assert "Наблюдений пока нет" in seen_users[0]
     assert "inspect_schema" in seen_users[1] and "orders" in seen_users[1]

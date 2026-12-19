@@ -129,16 +129,21 @@ class AgentState(TypedDict, total=False):
                       S05: identity только из проверенного токена, сырой user_id
                       verify не обходит); resolve_access читает, fail-closed на
                       пустом
-    rewritten_question  clarify
-    assumptions       clarify (list[Assumption] — ruling R5 ARCH-GATE S08)
+    rewritten_question  clarify (V5) / целевой clarify-узел (S11009)
+    assumptions       clarify (V5; list[Assumption] — ruling R5 ARCH-GATE S08);
+                      целевой clarify-узел добавляет Assumption(user_answer)
+                      (S11009 — санитизированный/ограниченный ответ)
     clarify_question  вопрос пользователю, ожидающий ответа (interrupt-механика,
-                      ruling R1/R2 ARCH-GATE S08): clarify пишет вопрос вердикта
-                      классификатора, plan_joins — вопрос равных кандидатов (S10);
-                      читают clarify (interrupt) и ребро routing (само-ребро
-                      clarify → clarify)
-    clarify_rounds    clarify — завершённые раунды уточнения (D-049): растёт
-                      вместе с принятым ответом, гвард узла читает до вопроса;
-                      restart-safe (0 — уточнений не было)
+                      ruling R1/R2 ARCH-GATE S08): clarify (V5) пишет вопрос
+                      вердикта классификатора, plan_joins — вопрос равных
+                      кандидатов (S10), целевой `react_solve_nodes.act` — вопрос
+                      успешного ask_clarification (S11009); читают clarify-узлы
+                      (interrupt) и ребро routing (V5: само-ребро clarify → clarify;
+                      target: route_target_clarify читает только флаг)
+    clarify_rounds    clarify (V5) / целевой clarify-узел (S11009) — завершённые
+                      раунды уточнения (D-049): растёт вместе с принятым ответом,
+                      гвард узла читает до вопроса; restart-safe (0 — уточнений
+                      не было)
     permissions       resolve_access
     graph_version     resolve_access (0 = снапшот не загружен — ADR-006 §4.3)
     join_plan         plan_joins
@@ -221,8 +226,10 @@ class AgentState(TypedDict, total=False):
     user_id: str  # verified identity (R4 S05) — точка входа, узел resolve_access читает
     rewritten_question: str | None
     assumptions: list[Assumption]  # ruling R5 ARCH-GATE S08: VO с провенансом
-    clarify_question: str | None  # вопрос пользователю — interrupt-механика (S08, R1/R2)
-    clarify_rounds: int  # завершённые раунды уточнения — гвард D-049
+    clarify_question: (
+        str | None
+    )  # вопрос пользователю — interrupt-механика (S08, R1/R2; target S11009)
+    clarify_rounds: int  # завершённые раунды уточнения — гвард D-049 (target S11009)
     # permissions: плоская карта {table: [columns]} (так пишет resolve_access; ToolContext
     # принимает и обёртку {"tables": {...}} — permissions_table_map, S11005)
     permissions: dict[str, Any]

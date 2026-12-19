@@ -1,11 +1,13 @@
-"""Каталог инструментов solve-фазы и whitelist (ADR-014 §4.3; S11004).
+"""Каталог инструментов solve-фазы и whitelist (ADR-014 §4.3; S11004/S11009).
 
 Единый реестр именованных инструментов с описанием схемы аргументов:
 - точный whitelist базовых имён (`inspect_schema`, `search_knowledge`,
-  `find_join_paths`, `validate_sql`, `check_cost`, `execute_query`, `finish`);
-  неизвестный инструмент, дубликат или пустой whitelist — отказ (`ToolCatalogError`);
-- `ask_clarification` приходит отдельной сессией батча 3 через тот же каталог,
-  а не «тулом в промпте»;
+  `find_join_paths`, `validate_sql`, `check_cost`, `execute_query`,
+  `ask_clarification`, `finish`); неизвестный инструмент, дубликат или пустой
+  whitelist — отказ (`ToolCatalogError`);
+- `ask_clarification` — восьмой инструмент (S11009): структурированный
+  бизнес-вопрос + допущения с лимитами; обработчик валидирует текст и
+  возвращает типизированный `ClarifyRequest` (без SQL/LLM);
 - схемы аргументов — pydantic-модели с `extra="forbid"` (новая зависимость
   `jsonschema` не нужна; архитектор R7): недостающие/лишние/невалидные поля
   отклоняются до обработчика;
@@ -28,6 +30,9 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from text_to_sql_agent.application.ports.llm_provider import ToolSpec
 from text_to_sql_agent.application.ports.tool import ToolDefinition, ToolHandler
 from text_to_sql_agent.domain.solve import (
+    MAX_CLARIFY_ASSUMPTION_CHARS,
+    MAX_CLARIFY_ASSUMPTIONS,
+    MAX_CLARIFY_QUESTION_CHARS,
     MAX_REASON_CHARS,
     MAX_SOLVE_SQL_CHARS,
     MAX_SOLVE_SUMMARY_CHARS,
@@ -41,6 +46,7 @@ FIND_JOIN_PATHS = "find_join_paths"
 VALIDATE_SQL = "validate_sql"
 CHECK_COST = "check_cost"
 EXECUTE_QUERY = "execute_query"
+ASK_CLARIFICATION = "ask_clarification"
 FINISH = "finish"
 
 BASE_SOLVE_TOOLS: tuple[str, ...] = (
@@ -50,6 +56,7 @@ BASE_SOLVE_TOOLS: tuple[str, ...] = (
     VALIDATE_SQL,
     CHECK_COST,
     EXECUTE_QUERY,
+    ASK_CLARIFICATION,
     FINISH,
 )
 
@@ -161,6 +168,32 @@ class ExecuteQueryArgs(_ToolArgs):
     mode: SqlExecutionMode = "final"
 
 
+ClarifyAssumptionText = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=1,
+        max_length=MAX_CLARIFY_ASSUMPTION_CHARS,
+    ),
+]
+
+
+class ClarifyArgs(_ToolArgs):
+    """Аргументы ask_clarification: один бизнес-вопрос + допущения (S11009)."""
+
+    question: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=1,
+            max_length=MAX_CLARIFY_QUESTION_CHARS,
+        ),
+    ]
+    assumptions: list[ClarifyAssumptionText] = Field(
+        default_factory=list, max_length=MAX_CLARIFY_ASSUMPTIONS
+    )
+
+
 class FinishArgs(_ToolArgs):
     """Аргументы finish: краткое резюме и (опционально) текущий SQL."""
 
@@ -225,6 +258,15 @@ def base_tool_definitions() -> tuple[ToolDefinition, ...]:
                 "(не финал), mode=final — результат для finish."
             ),
             args_model=ExecuteQueryArgs,
+        ),
+        ToolDefinition(
+            name=ASK_CLARIFICATION,
+            description=(
+                "Задать пользователю один бизнес-уточняющий вопрос (без имён таблиц, "
+                "колонок и служебных маркеров) с краткими допущениями/сущностями; "
+                "не исполняет SQL/LLM, переводит solve в ожидание ответа."
+            ),
+            args_model=ClarifyArgs,
         ),
         ToolDefinition(
             name=FINISH,
@@ -358,5 +400,5 @@ class ToolCatalog:
 
 
 def create_base_tool_catalog() -> ToolCatalog:
-    """Каталог с базовым whitelist и описаниями семи инструментов solve."""
+    """Каталог с базовым whitelist и описаниями восьми инструментов solve."""
     return ToolCatalog()

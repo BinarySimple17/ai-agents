@@ -186,7 +186,7 @@ TOOL_STATUS_ERROR = "error"  # ошибка обработчика (ретраи
 
 # ReAct solve (S11005, ADR-014 §4.7): шаг петли reason/act — решение кода по
 # типизированному состоянию. payload: node (reason|act), step, route, status,
-# latency_ms[, tool, role, truncated, error_class], m1_failures,
+# latency_ms[, tool, role, truncated, error_class], m1_failures, sql_failures,
 # remaining_llm_calls, remaining_rub. Сырого SQL, аргументов, строк данных,
 # текста reason/PII/секретов в событии нет; факты инструмента — в solve.tool.
 EVENT_SOLVE_STEP = "solve.step"
@@ -198,6 +198,7 @@ PAYLOAD_SQL_FAILURES = "sql_failures"
 ROUTE_ACT = "act"  # reason: действие разобрано → act
 ROUTE_CONTINUE = "continue"  # act: наблюдение принято → следующий reason
 ROUTE_FINISH = "finish"  # act: гейт finish принят → interpret
+ROUTE_CLARIFY = "clarify"  # act: ask_clarification принят → clarify (S11009)
 ROUTE_RETRY = "retry"  # reason: невалидное действие → M1-повтор reason
 ROUTE_DEGRADE = "degrade"  # неретраибельный отказ/ACL/исчерпан M1
 ROUTE_BUDGET_STOP = "budget_stop"  # исчерпан кап/дедлайн/₽

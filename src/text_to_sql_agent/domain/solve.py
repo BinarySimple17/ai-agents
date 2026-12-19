@@ -38,6 +38,12 @@ MAX_OBSERVATION_PAYLOAD_CHARS = 4000
 MAX_OBSERVATION_MESSAGE_CHARS = 300
 # Предел summary типизированного финала solve.
 MAX_SOLVE_SUMMARY_CHARS = 1000
+# S11009/ask_clarification: один бизнес-вопрос пользователю (короткая фраза,
+# ≤500 символов) + до 5 допущений (как у V5 clarify; D-049), каждое ≤300 —
+# наблюдение/чекпоинт/CLI не раздуваются свободным текстом модели.
+MAX_CLARIFY_QUESTION_CHARS = 500
+MAX_CLARIFY_ASSUMPTIONS = 5
+MAX_CLARIFY_ASSUMPTION_CHARS = 300
 # Предел SQL-текста в контрактах solve (аргументы инструментов и SolveFinal):
 # 20 000 символов — щедро для аналитического SELECT, но не позволяет
 # неограниченному тексту раздувать состояние/трассу.
@@ -101,6 +107,53 @@ class SolveAction(BaseModel):
         if len(value) > MAX_TOOL_NAME_CHARS:
             raise ValueError(f"SolveAction.tool длиннее предела {MAX_TOOL_NAME_CHARS} символов")
         return value
+
+
+class ClarifyRequest(BaseModel):
+    """Типизированный запрос уточнения от успешного `ask_clarification` (S11009).
+
+    Внутренний VO (exclude-канал `ToolObservation.clarify_request`): в state
+    попадает только вопрос (`AgentState.clarify_question`), сам VO в
+    чекпоинт/трассу не сериализуется. Допущения — короткие бизнес-строки,
+    не имена схемы (бизнес-гвард — в обработчике).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    question: str
+    assumptions: tuple[str, ...] = ()
+
+    @field_validator("question")
+    @classmethod
+    def _question_bounded(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("ClarifyRequest.question обязан быть непустым (fail-closed)")
+        if len(value) > MAX_CLARIFY_QUESTION_CHARS:
+            raise ValueError(
+                f"ClarifyRequest.question длиннее предела {MAX_CLARIFY_QUESTION_CHARS} символов"
+            )
+        return value
+
+    @field_validator("assumptions")
+    @classmethod
+    def _assumptions_bounded(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) > MAX_CLARIFY_ASSUMPTIONS:
+            raise ValueError(
+                f"ClarifyRequest.assumptions: не более {MAX_CLARIFY_ASSUMPTIONS} допущений"
+            )
+        cleaned: list[str] = []
+        for item in value:
+            text = item.strip()
+            if not text:
+                raise ValueError("ClarifyRequest.assumptions не может содержать пустые строки")
+            if len(text) > MAX_CLARIFY_ASSUMPTION_CHARS:
+                raise ValueError(
+                    "ClarifyRequest.assumption длиннее предела "
+                    f"{MAX_CLARIFY_ASSUMPTION_CHARS} символов"
+                )
+            cleaned.append(text)
+        return tuple(cleaned)
 
 
 def _json_text(value: Any) -> str:
@@ -194,6 +247,9 @@ class ToolObservation(BaseModel):
     # (внутренний канал; act переносит в `SolveState.plan_candidates` и
     # санитизирует историю).
     query_plans: tuple[QueryPlan, ...] | None = Field(default=None, exclude=True)
+    # S11009: типизированный запрос уточнения от ask_clarification (внутренний
+    # exclude-канал; в state уходит только AgentState.clarify_question).
+    clarify_request: ClarifyRequest | None = Field(default=None, exclude=True)
 
     @field_validator("tool")
     @classmethod
@@ -277,8 +333,9 @@ class ToolObservation(BaseModel):
         artifact: SolveArtifact | None = None,
         final: SolveFinal | None = None,
         query_plans: tuple[QueryPlan, ...] | None = None,
+        clarify_request: ClarifyRequest | None = None,
     ) -> ToolObservation:
-        """Успешное наблюдение инструмента (артефакт/финал/планы — внутренний канал)."""
+        """Успешное наблюдение инструмента (артефакт/финал/планы/уточнение — внутренний канал)."""
         return cls(
             ok=True,
             tool=tool,
@@ -286,6 +343,7 @@ class ToolObservation(BaseModel):
             artifact=artifact,
             final=final,
             query_plans=query_plans,
+            clarify_request=clarify_request,
         )
 
     @classmethod
@@ -481,6 +539,9 @@ class SolveStatus(StrEnum):
     FINISH = "finish"
     DEGRADE = "degrade"
     BUDGET_STOP = "budget_stop"
+    # S11009: успешный ask_clarification — макро-маршрут solve → clarify;
+    # после resume clarify-узел сбрасывает статус и solve продолжает reason.
+    CLARIFY = "clarify"
 
 
 class SolveCounters(BaseModel):

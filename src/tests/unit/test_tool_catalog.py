@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from text_to_sql_agent.application.ports.tool import ToolDefinition
 from text_to_sql_agent.application.services.tool_catalog import (
+    ASK_CLARIFICATION,
     BASE_SOLVE_TOOLS,
     CHECK_COST,
     EXECUTE_QUERY,
@@ -56,6 +57,7 @@ def test_base_whitelist_is_exact() -> None:
         "validate_sql",
         "check_cost",
         "execute_query",
+        "ask_clarification",
         "finish",
     )
     catalog = create_base_tool_catalog()
@@ -147,6 +149,14 @@ class TestArgumentSchemas:
             (EXECUTE_QUERY, {"sql": "SELECT 1"}),
             (EXECUTE_QUERY, {"sql": "SELECT 1", "mode": "probe"}),
             (EXECUTE_QUERY, {"sql": "SELECT 1", "mode": "final"}),
+            (ASK_CLARIFICATION, {"question": "За какой период нужны заказы?"}),
+            (
+                ASK_CLARIFICATION,
+                {
+                    "question": "За какой период нужны заказы?",
+                    "assumptions": ["период — календарный год"],
+                },
+            ),
             (FINISH, {"summary": "готово"}),
             (FINISH, {"summary": "готово", "sql": "SELECT 1"}),
         ],
@@ -182,6 +192,11 @@ class TestArgumentSchemas:
             (CHECK_COST, {"sql": "SELECT 1", "analyze": True}),
             (EXECUTE_QUERY, {"sql": "SELECT 1", "limit": 9000}),
             (EXECUTE_QUERY, {"sql": "SELECT 1", "mode": "explain"}),
+            (ASK_CLARIFICATION, {}),
+            (ASK_CLARIFICATION, {"question": ""}),
+            (ASK_CLARIFICATION, {"question": "вопрос", "assumptions": ["a"] * 6}),
+            (ASK_CLARIFICATION, {"question": "вопрос", "assumptions": [""]}),
+            (ASK_CLARIFICATION, {"question": "вопрос", "tables": ["orders"]}),
             (FINISH, {}),
             (FINISH, {"summary": ""}),
             (FINISH, {"summary": "готово", "answer": "текст"}),

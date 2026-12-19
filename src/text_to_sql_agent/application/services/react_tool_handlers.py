@@ -1,6 +1,6 @@
-"""Базовые обработчики инструментов solve (S11005/S11008, ADR-014 §4.3–4.4).
+"""Базовые обработчики инструментов solve (S11005/S11008/S11009, ADR-014 §4.3–4.4).
 
-Семь инструментов за существующими портами, без IO-знаний в узлах и без
+Восемь инструментов за существующими портами, без IO-знаний в узлах и без
 второго контура исполнения SQL:
 - `inspect_schema` — снимок `agent_schema_snapshot` (`SchemaSnapshotStore`),
   только таблицы/колонки из прав (`ToolContext.permissions`, deny-by-default);
@@ -17,6 +17,10 @@
 - `execute_query` — единственный путь исполнения: повторная проверка
   валидации/прав ДО вызова `SQLExecutor`, затем read-only канал; `probe` —
   сэмпл для пробы (validation-only артефакт), `final` — результат для finish;
+- `ask_clarification` — бизнес-вопрос + допущения с лимитами, без SQL/LLM;
+  бизнес-валидация текста (`clarify_text_guard` + `safe_text`), невалидный
+  текст — ретраибельное наблюдение (не `policy_denied`); успех возвращает
+  типизированный `ClarifyRequest` внутренним exclude-каналом;
 - `finish` — кодовый гейт артефакта (валидированный SQL + JoinPlan + результат
   исполнения, SQL/результат актуальны и совпадают).
 
@@ -66,6 +70,10 @@ from text_to_sql_agent.application.ports.vector_store import (
     VectorStore,
     VectorStoreError,
 )
+from text_to_sql_agent.application.services.clarify_text_guard import (
+    find_schema_mentions,
+    world_identifiers,
+)
 from text_to_sql_agent.application.services.entity_resolver import EntityResolver
 from text_to_sql_agent.application.services.plan_candidates import (
     MAX_PLAN_CANDIDATES,
@@ -75,11 +83,16 @@ from text_to_sql_agent.application.services.plan_candidates import (
     orient_chain,
     path_sort_key,
 )
+from text_to_sql_agent.application.services.safe_text import (
+    contains_internal_marker,
+    sanitize_visible_text,
+)
 from text_to_sql_agent.application.services.solve_sql_validation import (
     SolveSqlCheck,
     SolveSqlValidationService,
 )
 from text_to_sql_agent.application.services.tool_catalog import (
+    ASK_CLARIFICATION,
     CHECK_COST,
     EXECUTE_QUERY,
     FIND_JOIN_PATHS,
@@ -88,6 +101,7 @@ from text_to_sql_agent.application.services.tool_catalog import (
     SEARCH_KNOWLEDGE,
     VALIDATE_SQL,
     CheckCostArgs,
+    ClarifyArgs,
     ExecuteQueryArgs,
     FindJoinPathsArgs,
     FinishArgs,
@@ -102,12 +116,18 @@ from text_to_sql_agent.application.services.validate_sql_service import (
 )
 from text_to_sql_agent.domain.join_plan import MAX_JOIN_PLAN_TABLES, JoinPlan
 from text_to_sql_agent.domain.query_plan import QueryPlan, query_plan_matches_join_plan
-from text_to_sql_agent.domain.solve import SolveArtifact, SolveFinal, ToolObservation
+from text_to_sql_agent.domain.solve import (
+    ClarifyRequest,
+    SolveArtifact,
+    SolveFinal,
+    ToolObservation,
+)
 from text_to_sql_agent.domain.sql_validation import ValidationOutcome
 
 # Классы ошибок наблюдений инструментов solve (стабильные имена для модели/трейса)
 ERROR_ACL_DENIED = "policy_denied"
 ERROR_CATALOG_UNAVAILABLE = "catalog_unavailable"
+ERROR_CLARIFICATION_REJECTED = "clarification_rejected"
 ERROR_EMBEDDING_UNAVAILABLE = "embedding_unavailable"
 ERROR_FINISH_GATE_FAILED = "finish_gate_failed"
 ERROR_GRAPH_UNAVAILABLE = "graph_unavailable"
@@ -119,6 +139,7 @@ ERROR_SQL_VALIDATION_FAILED = "sql_validation_failed"
 __all__ = [
     "PROBE_SAMPLE_ROWS",
     "build_base_tool_handlers",
+    "make_ask_clarification_handler",
     "make_check_cost_handler",
     "make_execute_query_handler",
     "make_finish_handler",
@@ -151,6 +172,9 @@ _MESSAGE_VALIDATION_FAILED = "SQL не прошёл валидацию: испр
 _MESSAGE_POLICY_DENIED = "действие отклонено политикой доступа"
 _MESSAGE_FINISH_GATE_FAILED = (
     "finish отклонён: нужны актуальные валидированный SQL, план и результат исполнения"
+)
+_MESSAGE_CLARIFY_REJECTED = (
+    "уточняющий вопрос должен быть бизнес-вопросом без имён таблиц, колонок и служебных маркеров"
 )
 
 
@@ -910,6 +934,63 @@ def make_execute_query_handler(
     return handler
 
 
+# --- ask_clarification --------------------------------------------------------
+
+
+def _clarify_text_issue(text: str, identifiers: frozenset[str]) -> str | None:
+    """Бизнес-валидация строки уточнения: без схемы/внутренних маркеров."""
+    if not text:
+        return "empty"
+    if contains_internal_marker(text):
+        return "internal_marker"
+    if find_schema_mentions(text, identifiers):
+        return "schema_mention"
+    return None
+
+
+def make_ask_clarification_handler() -> ToolHandler:
+    """Обработчик ask_clarification: бизнес-валидация → типизированный запрос.
+
+    Не исполняет SQL/LLM; успех возвращает внутренний `ClarifyRequest`, который
+    `act` переносит в `AgentState.clarify_question` и маршрут `solve → clarify`.
+    Бизнес-невалидный вызов — ретраибельное наблюдение (не `policy_denied`, R7).
+    """
+
+    def handler(arguments: ClarifyArgs, context: ToolContext) -> ToolObservation:
+        identifiers = world_identifiers(context.permissions)
+        question = sanitize_visible_text(arguments.question)
+        issue = _clarify_text_issue(question, identifiers)
+        if issue is not None:
+            return _failure(
+                ASK_CLARIFICATION,
+                error_class=ERROR_CLARIFICATION_REJECTED,
+                message=_MESSAGE_CLARIFY_REJECTED,
+                retryable=True,
+                payload={"issues": [f"question:{issue}"]},
+            )
+        assumptions: list[str] = []
+        for index, raw in enumerate(arguments.assumptions):
+            cleaned = sanitize_visible_text(raw)
+            assumption_issue = _clarify_text_issue(cleaned, identifiers)
+            if assumption_issue is not None:
+                return _failure(
+                    ASK_CLARIFICATION,
+                    error_class=ERROR_CLARIFICATION_REJECTED,
+                    message=_MESSAGE_CLARIFY_REJECTED,
+                    retryable=True,
+                    payload={"issues": [f"assumptions:{index}:{assumption_issue}"]},
+                )
+            assumptions.append(cleaned)
+        request = ClarifyRequest(question=question, assumptions=tuple(assumptions))
+        return ToolObservation.success(
+            ASK_CLARIFICATION,
+            {"question": question, "assumptions": list(assumptions)},
+            clarify_request=request,
+        )
+
+    return handler
+
+
 # --- finish -------------------------------------------------------------------
 
 
@@ -1027,6 +1108,7 @@ def build_base_tool_handlers(
             solve_validator=solve_validator,
             executor=executor,
         ),
+        ASK_CLARIFICATION: make_ask_clarification_handler(),
         FINISH: make_finish_handler(),
     }
     if cost_estimator is not None:

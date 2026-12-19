@@ -46,11 +46,6 @@ TARGET_TERMINAL_OUTCOMES: tuple[TerminalOutcome, ...] = (
 )
 
 
-def _clarify_passthrough(state: State) -> dict[str, Any]:
-    """Узел clarify S11005: ветка присутствует; interrupt/resume — S11009."""
-    return {}
-
-
 def build_solve_subgraph(
     *,
     reason_node: Callable[[State], dict[str, Any]],
@@ -78,24 +73,23 @@ def build_solve_subgraph(
 def build_target_fsm_app(
     *,
     resolve_access_node: Callable[[State], dict[str, Any]],
+    clarify_node: Callable[[State], dict[str, Any]],
     reason_node: Callable[[State], dict[str, Any]],
     act_node: Callable[[State], dict[str, Any]],
     interpret_node: Callable[[State], dict[str, Any]],
-    clarify_node: Callable[[State], dict[str, Any]] | None = None,
     tracer: Any | None = None,
     checkpointer: Any | None = None,
 ) -> Any:
     """Собрать целевой макро-граф: resolve_access → clarify? → solve → interpret.
 
-    `checkpointer` — сессия для ветки clarify (S11005: граф компилируется с
-    сессией, interrupt/resume — S11009). Узлы `reason`/`act` живут в подграфе
-    `solve`; переходы между макро-состояниями — только код (`react_routing`).
+    `checkpointer` — сессия для ветки clarify (S11005/S11009: граф компилируется
+    с сессией, interrupt/resume — clarify-узлом через InterruptGate). Узлы
+    `reason`/`act` живут в подграфе `solve`; переходы между макро-состояниями —
+    только код (`react_routing`), включая solve → clarify (S11009 R2/R3).
     """
     graph: StateGraph = StateGraph(AgentState)
     graph.add_node("resolve_access", content_binder("resolve_access", resolve_access_node, tracer))
-    graph.add_node(
-        "clarify", content_binder("clarify", clarify_node or _clarify_passthrough, tracer)
-    )
+    graph.add_node("clarify", content_binder("clarify", clarify_node, tracer))
     graph.add_node(
         SOLVE_NODE,
         build_solve_subgraph(reason_node=reason_node, act_node=act_node, tracer=tracer),
@@ -122,6 +116,7 @@ def build_target_fsm_app(
         route_target_solve,
         {
             "interpret": "interpret",
+            "clarify": "clarify",
             "terminal_degrade": "terminal_degrade",
             "terminal_budget_stop": "terminal_budget_stop",
             "terminal_fail": "terminal_fail",

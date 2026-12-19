@@ -82,6 +82,17 @@ stateDiagram-v2
 > interpret` + терминалы `TerminalOutcome`, ADR-014). Изображённый ниже V5-граф
 > (15 узлов) — замороженная линия, в runtime не собирается; полная перерисовка
 > диаграммы — S11013. Полный разбор маршрута — `docs/ARCHITECTURE.md` (факт S11006).
+>
+> **S11009:** целевая ветка `clarify` реализована: `ask_clarification` →
+> `SolveStatus.CLARIFY` → ребро `solve → clarify` → `InterruptGate` (тот же
+> checkpointer/TTL, событие `clarify.interrupt` пишет раннер) → пауза
+> `FSMResult.paused`/`clarify_question`; resume тем же `thread_id`/владельцем
+> добавляет `Assumption(user_answer)` (ответ санитизируется/ограничивается),
+> `clarify_rounds+1`, возвращает в тот же `solve` с сохранением истории/артефакта/
+> счётчиков/бюджета. Терминалы: `clarify_rounds_exhausted` (2 раунда),
+> `clarify_empty_answer`, `clarify_session_expired` (TTL/неизвестный thread),
+> `fail`/`resume_without_interrupt` (повторный resume без паузы). Ниже — V5-схема
+> для исторического контекста (D-069; полная диаграмма — S11013).
 
 - **Входящие рёбра терминалов `overflow`/`short_circuit` и шаговый цикл — FIX-008 (v1.5):**
   оба терминала живут в шаговом цикле декомпозиции (`execute_sql` шагового контура,

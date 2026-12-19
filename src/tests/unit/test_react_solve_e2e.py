@@ -312,8 +312,8 @@ def test_e2e_m1_exhaustion_degrades_with_safe_template(tmp_path: Path) -> None:
 
 
 def test_e2e_resume_without_interrupt_is_valid_clarification_terminal(tmp_path: Path) -> None:
-    # R7: до S11009 clarify — passthrough; resume по неизвестному/непрерванному
-    # thread даёт валидный clarification-терминал (не исключение/traceback).
+    # R7/S11009: clarify-узел реальный; resume по неизвестному thread (нет
+    # чекпоинта/TTL) даёт валидный clarification-терминал (не исключение/traceback).
     container, llm, _sink = _build(tmp_path, [])
     result = container.answer_question.resume("за 2025", thread_id="missing", question="Заказы?")
 

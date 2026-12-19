@@ -15,9 +15,7 @@ call и решает кодовую ветку (act / M1-повтор / degrade 
 from __future__ import annotations
 
 import json
-import re
 import time
-import unicodedata
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -49,6 +47,7 @@ from text_to_sql_agent.application.ports.tracer import (
     PAYLOAD_TRUNCATED,
     ROUTE_ACT,
     ROUTE_BUDGET_STOP,
+    ROUTE_CLARIFY,
     ROUTE_CONTINUE,
     ROUTE_DEGRADE,
     ROUTE_FINISH,
@@ -69,19 +68,21 @@ from text_to_sql_agent.application.services.react_budget import (
     ReactBudget,
     decide_invalid_action,
 )
+from text_to_sql_agent.application.services.safe_text import (
+    contains_internal_marker as _contains_internal_marker,
+)
+from text_to_sql_agent.application.services.safe_text import (
+    sanitize_visible_text as _sanitize_summary,
+)
 from text_to_sql_agent.application.services.solve_action_parser import (
     SolveActionParseError,
     parse_solve_action,
 )
 from text_to_sql_agent.application.services.tool_catalog import (
-    CHECK_COST,
-    EXECUTE_QUERY,
+    ASK_CLARIFICATION,
     FIND_JOIN_PATHS,
     FINISH,
-    INSPECT_SCHEMA,
-    SEARCH_KNOWLEDGE,
     SQL_TOOLS,
-    VALIDATE_SQL,
     ToolCatalog,
 )
 from text_to_sql_agent.application.services.tool_gateway import (
@@ -152,31 +153,6 @@ BUDGET_STOP_CAUSE = "budget"
 # Безопасный детерминированный текст, если summary модели пуст/содержит
 # служебные маркеры: результат и число строк — из компакта, без имён инструментов.
 INTERPRET_FALLBACK_TEXT_TEMPLATE = "Результат запроса получен: строк — {row_count}."
-# Внутренние маркеры/имена инструментов не должны попадать в пользовательский
-# ответ из свободного текста модели (finish.summary — недоверенный вывод LLM).
-# Короткое английское имя `finish` проверяется отдельно по word-boundary: как
-# подстрока оно ложно срабатывало бы на обычном «The query finished…» (BL-106).
-_INTERNAL_SUMMARY_MARKERS: tuple[str, ...] = (
-    INSPECT_SCHEMA,
-    SEARCH_KNOWLEDGE,
-    FIND_JOIN_PATHS,
-    VALIDATE_SQL,
-    CHECK_COST,
-    EXECUTE_QUERY,
-    "solve.step",
-    "solve.tool",
-    "trace_id",
-    "policy_denied",
-    "permission_denied",
-    "SolveFinal",
-    "SolveArtifact",
-    "finish_gate_failed",
-)
-_INTERNAL_SUMMARY_BOUNDARY_MARKERS: tuple[str, ...] = (FINISH,)
-_CONTROL_CATEGORIES = frozenset({"Cc", "Cf"})
-# CSI (`\x1b[...m`) и OSC (`\x1b]0;title\x07`/ST) снимаются целиком: иначе
-# после удаления ESC у OSC оставался бы видимый остаток `]0;title` (BL-106).
-_ANSI_ESCAPE_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
 def _coerce_solve(state: State) -> SolveState:
@@ -236,25 +212,6 @@ def _emit_step(
         return
 
 
-def _sanitize_summary(text: str) -> str:
-    """Очистка бизнес-текста модели: ANSI/управляющие/форматирующие символы сняты."""
-    without_ansi = _ANSI_ESCAPE_RE.sub("", text)
-    visible = "".join(
-        ch for ch in without_ansi if unicodedata.category(ch) not in _CONTROL_CATEGORIES
-    )
-    return " ".join(visible.split())
-
-
-def _contains_internal_marker(text: str) -> bool:
-    lowered = text.lower()
-    if any(marker.lower() in lowered for marker in _INTERNAL_SUMMARY_MARKERS):
-        return True
-    return any(
-        re.search(rf"\b{re.escape(marker.lower())}\b", lowered)
-        for marker in _INTERNAL_SUMMARY_BOUNDARY_MARKERS
-    )
-
-
 def _assumptions_payload(state: State) -> list[dict[str, Any]]:
     """Допущения/ответы уточнения из state в payload контракта ответа."""
     payload: list[dict[str, Any]] = []
@@ -295,6 +252,8 @@ def _stored(
     budget: ReactBudget,
     spent_rub: Callable[[], float] | None,
     assumptions: list[dict[str, Any]],
+    *,
+    clarify_question: str | None = None,
     **updates: Any,
 ) -> dict[str, Any]:
     """Обновление solve + единый писатель budget_used + тексты терминалов (S11006)."""
@@ -305,6 +264,10 @@ def _stored(
         "solve": updated,
         "budget_used": {"llm_calls": budget.llm_calls, "rub": cost},
     }
+    if clarify_question is not None:
+        # S11009/R4: внешний контракт паузы — только AgentState.clarify_question;
+        # внутренний ClarifyRequest в state/чекпоинт не уходит.
+        result["clarify_question"] = clarify_question
     if updated.status is SolveStatus.DEGRADE:
         cause = degrade_cause or DEGRADE_CAUSE_TECHNICAL
         text = DEGRADE_TEXT_RIGHTS if cause == DEGRADE_CAUSE_RIGHTS else DEGRADE_TEXT_TECHNICAL
@@ -634,8 +597,16 @@ def make_act_node(
         observation_artifact = observation.artifact
         observation_final = observation.final
         observation_plans = observation.query_plans
+        observation_clarify = observation.clarify_request
         solve = solve.with_history_item(
-            observation.model_copy(update={"artifact": None, "final": None, "query_plans": None})
+            observation.model_copy(
+                update={
+                    "artifact": None,
+                    "final": None,
+                    "query_plans": None,
+                    "clarify_request": None,
+                }
+            )
         )
         artifact = solve.artifact
         artifact_invalid = False
@@ -674,8 +645,39 @@ def make_act_node(
         route: str
         step_status: str
         error_class = observation.error_class
+        clarify_invalid = (
+            action.tool == ASK_CLARIFICATION and observation.ok and observation_clarify is None
+        )
 
-        if artifact_invalid:
+        if clarify_invalid:
+            status = SolveStatus.DEGRADE
+            route = ROUTE_DEGRADE
+            step_status = TOOL_STATUS_ERROR
+            error_class = "invalid_clarification_request"
+        elif (
+            action.tool == ASK_CLARIFICATION and observation.ok and observation_clarify is not None
+        ):
+            _emit_step(
+                tracer,
+                node=SOLVE_NODE_ACT,
+                step=budget.steps,
+                route=ROUTE_CLARIFY,
+                status=TOOL_STATUS_OK,
+                started=started,
+                clock=clock,
+                budget=budget,
+                tool=action.tool,
+                truncated=observation.truncated,
+            )
+            return store(
+                solve,
+                status=SolveStatus.CLARIFY,
+                pending_action=None,
+                artifact=artifact,
+                plan_candidates=plan_candidates,
+                clarify_question=observation_clarify.question,
+            )
+        elif artifact_invalid:
             status = SolveStatus.DEGRADE
             route = ROUTE_DEGRADE
             step_status = TOOL_STATUS_ERROR
