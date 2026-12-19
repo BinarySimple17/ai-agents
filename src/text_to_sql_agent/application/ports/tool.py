@@ -19,13 +19,14 @@ deny-by-default мир, отсутствие resolved permissions — отказ
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
 from text_to_sql_agent.domain.entities import RunContext
+from text_to_sql_agent.domain.query_plan import QueryPlan
 from text_to_sql_agent.domain.solve import SolveArtifact, ToolObservation
 
 
@@ -54,6 +55,12 @@ class ToolContext:
     allowed_tables: frozenset[str]
     permissions: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     artifact: SolveArtifact | None = None
+    # S11007/R3: вопрос пользователя (act передаёт rewritten_question/question;
+    # в трассу не пишется) — EntityResolver и якоря глоссария в инструментах.
+    question: str = ""
+    # S11007/R1: код-кандидаты плана из find_join_paths (SolveState) — сверка
+    # SQL-плана в validate_sql/execute_query; не сериализуется в трассу.
+    plan_candidates: tuple[QueryPlan, ...] = ()
 
 
 def _columns_non_empty(columns: Any) -> bool:
@@ -105,6 +112,8 @@ def _context_from_table_map(
     run: RunContext,
     tables: Mapping[str, Any],
     artifact: SolveArtifact | None,
+    question: str = "",
+    plan_candidates: Sequence[QueryPlan] = (),
 ) -> ToolContext:
     normalized = _normalize_table_columns(tables)
     return ToolContext(
@@ -112,6 +121,8 @@ def _context_from_table_map(
         allowed_tables=frozenset(normalized),
         permissions=normalized,
         artifact=artifact,
+        question=question,
+        plan_candidates=tuple(plan_candidates),
     )
 
 
@@ -120,6 +131,8 @@ def tool_context_from_permissions(
     permissions: Mapping[str, Any] | None,
     *,
     artifact: SolveArtifact | None = None,
+    question: str = "",
+    plan_candidates: Sequence[QueryPlan] = (),
 ) -> ToolContext | None:
     """Собрать `ToolContext` из `AgentState.permissions`; `None` — права не разрешены.
 
@@ -133,7 +146,7 @@ def tool_context_from_permissions(
     tables = permissions_table_map(permissions)
     if tables is None:
         return None
-    return _context_from_table_map(run, tables, artifact)
+    return _context_from_table_map(run, tables, artifact, question, plan_candidates)
 
 
 def tool_context_from_resolved_permissions(
@@ -141,6 +154,8 @@ def tool_context_from_resolved_permissions(
     permissions: Mapping[str, Any] | None,
     *,
     artifact: SolveArtifact | None = None,
+    question: str = "",
+    plan_candidates: Sequence[QueryPlan] = (),
 ) -> ToolContext | None:
     """Контекст из РАЗРЕШЁННЫХ прав, включая легальный пустой мир `{}`.
 
@@ -156,7 +171,7 @@ def tool_context_from_resolved_permissions(
             return None
     else:
         tables = permissions
-    return _context_from_table_map(run, tables, artifact)
+    return _context_from_table_map(run, tables, artifact, question, plan_candidates)
 
 
 def permissions_table_map(permissions: Mapping[str, Any] | None) -> Mapping[str, Any] | None:

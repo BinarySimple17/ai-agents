@@ -92,6 +92,7 @@ class FakeVectorStore:
         self.documents = list(documents or [])
         self.error = error
         self.search_calls: list[dict[str, Any]] = []
+        self.kind_calls: list[dict[str, Any]] = []
 
     def search(
         self,
@@ -119,7 +120,8 @@ class FakeVectorStore:
         return 0
 
     def get_by_kind(self, doc_kind: DocKind, *, ctx: Any) -> list[KnowledgeDocument]:
-        return []
+        self.kind_calls.append({"doc_kind": doc_kind, "ctx": ctx})
+        return [doc for doc in self.documents if doc.doc_kind is doc_kind]
 
 
 def edge_orders_customers(reverse: bool = False) -> JoinEdge:

@@ -26,9 +26,8 @@ from text_to_sql_agent.application.ports.schema_graph_store import (
     SchemaGraphStore,
 )
 from text_to_sql_agent.application.ports.sql_executor import ROW_LIMIT
-from text_to_sql_agent.application.services.join_plan_mapping import (
-    columns_for_direction,
-    fanout_one_side,
+from text_to_sql_agent.application.services.plan_candidates import (
+    build_join_plan_from_edges,
 )
 from text_to_sql_agent.application.services.validate_sql_service import (
     SqlAuditError,
@@ -36,7 +35,8 @@ from text_to_sql_agent.application.services.validate_sql_service import (
     build_sql_audit,
 )
 from text_to_sql_agent.domain.entities import RunContext
-from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge, validate_join_plan
+from text_to_sql_agent.domain.join_plan import JoinPlan, validate_join_plan
+from text_to_sql_agent.domain.query_plan import QueryPlan, query_plan_matches_join_plan
 from text_to_sql_agent.domain.skeleton import Skeleton, build_skeleton
 from text_to_sql_agent.domain.sql_validation import (
     SqlAudit,
@@ -66,6 +66,7 @@ class SolveSqlCheck:
     verdict: ValidationVerdict
     sql: str
     join_plan: JoinPlan | None = None
+    query_plan: QueryPlan | None = None
 
 
 def _bare_table(name: str) -> str:
@@ -174,46 +175,32 @@ def build_solve_join_plan(
             seen.add(table)
             plan_tables.append(table)
 
-    rel_ids = [edge.rel_id for edge in raw_edges]
+    rel_ids = list(dict.fromkeys(edge.rel_id for edge in raw_edges))
     semantics = graph_store.path_semantics(rel_ids, ctx=run_ctx)
     sem_by_rel = {sem.rel_id: sem for sem in semantics}
-    edges: list[JoinPlanEdge] = []
-    assumptions: list[str] = []
-    mandatory: dict[str, dict[str, object]] = {}
-    for edge in raw_edges:
-        sem = sem_by_rel.get(edge.rel_id)
-        if sem is None:
-            raise SolvePlanError((f"семантика ребра {edge.rel_id} недоступна — план не собран",))
-        from_columns, to_columns = columns_for_direction(edge, sem)
-        edges.append(
-            JoinPlanEdge(
-                rel_id=edge.rel_id,
-                from_table=edge.from_table,
-                to_table=edge.to_table,
-                from_columns=from_columns,
-                to_columns=to_columns,
-                join_operator=sem.join_operator,
-                join_type=sem.join_type,
-                fanout_guard=sem.fanout_guard,
-                fanout_one_side=fanout_one_side(sem),
-            )
+    try:
+        # Единый ассемблер S11007 (тот же, что V5 и find_join_paths): ключи/
+        # тип/fan-out из семантики, LEFT-ориентация и temporal-допущения.
+        plan = build_join_plan_from_edges(
+            plan_tables,
+            raw_edges,
+            sem_by_rel=sem_by_rel,
+            graph_version=graph_version,
         )
-        if sem.usage_notes:
-            assumptions.append(sem.usage_notes)
-        if sem.mandatory_predicates:
-            mandatory[edge.rel_id] = dict(sem.mandatory_predicates)
-
-    plan = JoinPlan(
-        tables=plan_tables,
-        edges=edges,
-        graph_version=graph_version,
-        assumptions=assumptions,
-        mandatory_predicates=mandatory,
-    )
+    except ValueError as exc:
+        raise SolvePlanError((str(exc),)) from exc
     issues = validate_join_plan(plan, permissions=permissions, active_rel_ids=frozenset(rel_ids))
     if issues:
         raise SolvePlanError(issues)
     return plan
+
+
+def _match_candidate(plan: JoinPlan, candidates: Sequence[QueryPlan]) -> QueryPlan | None:
+    """Кандидат `find_join_paths`, совпавший с SQL-планом (таблицы + graph_version)."""
+    for candidate in candidates:
+        if query_plan_matches_join_plan(candidate, plan):
+            return candidate
+    return None
 
 
 class SolveSqlValidationService:
@@ -237,8 +224,15 @@ class SolveSqlValidationService:
         columns_catalog: Mapping[str, Sequence[str]] | None,
         allowed_tables: frozenset[str],
         run_ctx: RunContext,
+        candidates: Sequence[QueryPlan] = (),
     ) -> SolveSqlCheck:
-        """Проверить SQL тем же рубежом, что FSM: вердикт + план + текст."""
+        """Проверить SQL тем же рубежом, что FSM: вердикт + план + текст.
+
+        ``candidates`` — код-кандидаты `find_join_paths` (R1 S11007): при их
+        наличии SQL-план обязан совпасть с одним из них по набору таблиц и
+        `graph_version`, иначе ретраибельное наблюдение-невозможность ремонта.
+        Без кандидатов — текущее поведение (SQL-план из графа).
+        """
         try:
             audit = build_sql_audit(sql)
         except SqlAuditError as exc:
@@ -296,5 +290,28 @@ class SolveSqlValidationService:
             row_limit=ROW_LIMIT,
             columns_catalog=columns_catalog,
         )
-        plan_out = plan if result.verdict.outcome is ValidationOutcome.OK else None
-        return SolveSqlCheck(verdict=result.verdict, sql=result.sql, join_plan=plan_out)
+        if result.verdict.outcome is not ValidationOutcome.OK:
+            return SolveSqlCheck(verdict=result.verdict, sql=result.sql)
+        matched = _match_candidate(plan, candidates)
+        if candidates and matched is None:
+            return SolveSqlCheck(
+                verdict=ValidationVerdict(
+                    outcome=ValidationOutcome.HALLUCINATION,
+                    issues=(
+                        "SQL не соответствует кандидатам плана find_join_paths: "
+                        "используйте таблицы одного из предложенных путей",
+                    ),
+                    enforced_limit=ROW_LIMIT,
+                ),
+                sql=result.sql,
+            )
+        query_plan = QueryPlan(
+            join_plan=plan,
+            required_tables=matched.required_tables if matched is not None else (),
+        )
+        return SolveSqlCheck(
+            verdict=result.verdict,
+            sql=result.sql,
+            join_plan=plan,
+            query_plan=query_plan,
+        )

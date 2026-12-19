@@ -80,6 +80,8 @@ _CHECKPOINT_MSGPACK_TYPES: tuple[tuple[str, str], ...] = (
     ("text_to_sql_agent.domain.solve", "SolveFinal"),
     ("text_to_sql_agent.domain.solve", "SolveExecution"),
     ("text_to_sql_agent.domain.solve", "SolveArtifact"),
+    # S11007: типизированный план solve (QueryPlan в SolveArtifact/SolveState)
+    ("text_to_sql_agent.domain.query_plan", "QueryPlan"),
 )
 
 

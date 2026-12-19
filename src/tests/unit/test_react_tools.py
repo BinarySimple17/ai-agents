@@ -237,13 +237,25 @@ class TestFindJoinPaths:
         observation = handler(FindJoinPathsArgs(tables=["orders"]), _context())
 
         assert observation.ok is True
-        assert observation.payload == {
-            "tables": ["orders"],
-            "join_needed": False,
-            "single_table": [{"table": "orders", "join_needed": False}],
-            "paths": [],
-            "disconnected": [],
-        }
+        assert observation.payload is not None
+        assert observation.payload["tables"] == ["orders"]
+        assert observation.payload["join_needed"] is False
+        assert observation.payload["single_table"] == [{"table": "orders", "join_needed": False}]
+        assert observation.payload["paths"] == []
+        assert observation.payload["disconnected"] == []
+        assert observation.payload["required_tables"] == []
+        assert observation.payload["plans"] == [
+            {
+                "tables": ["orders"],
+                "single_table": True,
+                "graph_version": 7,
+                "required_tables": [],
+                "assumptions": [],
+            }
+        ]
+        assert observation.query_plans is not None
+        assert len(observation.query_plans) == 1
+        assert observation.query_plans[0].single_table is True
         assert graph.calls == []
 
     def test_paths_from_graph_filtered_by_allowed_tables(self) -> None:

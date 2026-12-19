@@ -320,6 +320,7 @@ def test_solve_state_full_roundtrip_is_typed_without_unregistered_warning(
     import warnings as _warnings
 
     from text_to_sql_agent.domain.join_plan import JoinPlan
+    from text_to_sql_agent.domain.query_plan import QueryPlan
     from text_to_sql_agent.domain.solve import (
         SolveAction,
         SolveArtifact,
@@ -332,10 +333,11 @@ def test_solve_state_full_roundtrip_is_typed_without_unregistered_warning(
 
     sql = "SELECT id FROM orders LIMIT 1000"
     plan = JoinPlan(tables=["orders"], edges=[], graph_version=7)
+    query_plan = QueryPlan(join_plan=plan, required_tables=("orders",))
     artifact = (
         SolveArtifact()
-        .with_validation(sql, plan)
-        .with_execution(sql, plan, row_count=2, truncated=False)
+        .with_validation(sql, query_plan=query_plan)
+        .with_execution(sql, row_count=2, truncated=False, query_plan=query_plan)
     )
     state = SolveState(
         history=[
@@ -347,6 +349,7 @@ def test_solve_state_full_roundtrip_is_typed_without_unregistered_warning(
         artifact=artifact,
         final=SolveFinal(summary="итог", sql=sql, row_count=2),
         status=SolveStatus.FINISH,
+        plan_candidates=(query_plan,),
     )
     ckpt = _checkpointer()
     blob = ckpt.serde.dumps_typed((state,))
@@ -358,6 +361,12 @@ def test_solve_state_full_roundtrip_is_typed_without_unregistered_warning(
     assert state_back.status is SolveStatus.FINISH
     assert isinstance(state_back.artifact, SolveArtifact)
     assert isinstance(state_back.final, SolveFinal)
+    assert isinstance(state_back.artifact.query_plan, QueryPlan)
+    assert isinstance(state_back.artifact.query_plan.join_plan, JoinPlan)
+    assert state_back.artifact.query_plan == query_plan
+    assert len(state_back.plan_candidates) == 1
+    assert isinstance(state_back.plan_candidates[0], QueryPlan)
+    assert state_back.plan_candidates[0] == query_plan
     assert state_back.final == state.final
     assert state_back.artifact == state.artifact
     assert state_back.history == state.history

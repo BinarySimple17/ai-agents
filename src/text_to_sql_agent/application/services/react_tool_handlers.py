@@ -57,9 +57,19 @@ from text_to_sql_agent.application.ports.sql_executor import (
 )
 from text_to_sql_agent.application.ports.tool import ToolContext, ToolHandler
 from text_to_sql_agent.application.ports.vector_store import (
+    DocKind,
     KnowledgeDocument,
     VectorStore,
     VectorStoreError,
+)
+from text_to_sql_agent.application.services.entity_resolver import EntityResolver
+from text_to_sql_agent.application.services.plan_candidates import (
+    MAX_PLAN_CANDIDATES,
+    build_join_plan_from_edges,
+    glossary_requirements,
+    merge_entity_tables,
+    orient_chain,
+    path_sort_key,
 )
 from text_to_sql_agent.application.services.solve_sql_validation import (
     SolveSqlCheck,
@@ -80,6 +90,8 @@ from text_to_sql_agent.application.services.tool_catalog import (
     ValidateSqlArgs,
 )
 from text_to_sql_agent.application.services.tool_gateway import ERROR_BUDGET_EXHAUSTED
+from text_to_sql_agent.domain.join_plan import MAX_JOIN_PLAN_TABLES, JoinPlan
+from text_to_sql_agent.domain.query_plan import QueryPlan
 from text_to_sql_agent.domain.solve import SolveArtifact, SolveFinal, ToolObservation
 from text_to_sql_agent.domain.sql_validation import ValidationOutcome
 
@@ -200,8 +212,15 @@ def _ddl_blocks(ddl: str) -> dict[str, str]:
     return blocks
 
 
-def make_inspect_schema_handler(snapshot_store: SchemaSnapshotStore) -> ToolHandler:
-    """Обработчик inspect_schema: снимок схемы, фильтр прав по таблицам/колонкам."""
+def make_inspect_schema_handler(
+    snapshot_store: SchemaSnapshotStore, *, permission_store: PermissionStore | None = None
+) -> ToolHandler:
+    """Обработчик inspect_schema: снимок схемы + метаданные каталога, фильтр прав.
+
+    `display_name`/алиасы/описание таблицы — из `PermissionStore.table_metadata`
+    только для выбранных разрешённых таблиц; сбой метаданных — деградация
+    подсказок (наблюдение без них), не расширение прав и не падение тула.
+    """
 
     def handler(arguments: InspectSchemaArgs, context: ToolContext) -> ToolObservation:
         try:
@@ -229,6 +248,12 @@ def make_inspect_schema_handler(snapshot_store: SchemaSnapshotStore) -> ToolHand
                 retryable=False,
             )
         ddl_blocks = _ddl_blocks(snapshot.ddl or "")
+        metadata: Mapping[str, Any] = {}
+        if permission_store is not None:
+            try:
+                metadata = permission_store.table_metadata()
+            except RightsUnavailableError:
+                metadata = {}
 
         requested = [str(table).strip().lower() for table in arguments.tables]
         if requested:
@@ -266,11 +291,22 @@ def make_inspect_schema_handler(snapshot_store: SchemaSnapshotStore) -> ToolHand
                             "description": column.get("description"),
                         }
                     )
+            table_meta = metadata.get(table)
+            description = entry.get("description")
+            if not description and table_meta is not None:
+                description = getattr(table_meta, "description", None)
             table_payload: dict[str, Any] = {
                 "table": table,
-                "description": entry.get("description"),
+                "description": description,
                 "columns": columns_payload,
             }
+            if table_meta is not None:
+                display_name = getattr(table_meta, "display_name", None)
+                if display_name:
+                    table_payload["display_name"] = display_name
+                aliases = list(getattr(table_meta, "aliases", ()) or ())
+                if aliases:
+                    table_payload["aliases"] = aliases
             # DDL снимка несёт все колонки таблицы: при частичных правах на
             # колонки не отдаём блок (иначе ACL-утечка через текст DDL).
             if show_all and table in ddl_blocks:
@@ -332,12 +368,18 @@ def make_search_knowledge_handler(*, vector_store: VectorStore, llm: LLMProvider
                 message=_MESSAGE_EMBEDDING_UNAVAILABLE,
                 retryable=True,
             )
+        requested_kinds = (
+            [DocKind(kind) for kind in arguments.doc_kinds]
+            if arguments.doc_kinds is not None
+            else None
+        )
         try:
             documents = vector_store.search(
                 arguments.query,
                 list(vectors[0]),
                 ctx=run_ctx,
                 top_k=arguments.top_k,
+                doc_kinds=requested_kinds,
             )
         except (VectorStoreError, ValueError):
             return _failure(
@@ -346,7 +388,13 @@ def make_search_knowledge_handler(*, vector_store: VectorStore, llm: LLMProvider
                 message=_MESSAGE_KNOWLEDGE_UNAVAILABLE,
                 retryable=True,
             )
-        visible = [doc for doc in documents if _document_visible(doc, context.allowed_tables)]
+        # Шум (D-026/D-040) — дистрактор замера, не знание: из наблюдения модели
+        # исключается ПОСЛЕ поиска (дефолтный замер top-8 с шумом не меняется).
+        visible = [
+            doc
+            for doc in documents
+            if doc.doc_kind is not DocKind.NOISE and _document_visible(doc, context.allowed_tables)
+        ]
         return ToolObservation.success(
             SEARCH_KNOWLEDGE,
             {"documents": [_document_payload(doc) for doc in visible[: arguments.top_k]]},
@@ -374,52 +422,84 @@ def _path_payload(path: JoinPath) -> dict[str, Any]:
     }
 
 
-def make_find_join_paths_handler(graph_store: SchemaGraphStore) -> ToolHandler:
-    """Обработчик find_join_paths: пути из активного графа + однотабличный вариант."""
+def _query_plan_payload(query_plan: QueryPlan) -> dict[str, Any]:
+    """Компактная сводка QueryPlan для payload наблюдения (рёбра — в `plan`)."""
+    return {
+        "tables": list(query_plan.tables),
+        "single_table": query_plan.single_table,
+        "graph_version": query_plan.graph_version,
+        "required_tables": list(query_plan.required_tables),
+        "assumptions": list(query_plan.assumptions),
+    }
+
+
+def make_find_join_paths_handler(
+    graph_store: SchemaGraphStore,
+    *,
+    permission_store: PermissionStore | None = None,
+    vector_store: VectorStore | None = None,
+    entity_resolver: EntityResolver | None = None,
+) -> ToolHandler:
+    """Обработчик find_join_paths: код-кандидаты пана из активного графа.
+
+    R1–R3 S11007: обязательные таблицы — явные сущности вопроса
+    (`EntityResolver` по `table_metadata` в пределах прав, без угадывания при
+    неоднозначности) + якоря глоссария (`VectorStore.get_by_kind(GLOSSARY)`,
+    D-054/D-055: referenced_tables глоссария — ACL-декларация, не кандидаты).
+    Кандидаты путей ориентируются под семантику LEFT и собираются в
+    типизированные `QueryPlan` (внутренний канал `ToolObservation.query_plans`);
+    в payload — компактные факты и сводки планов. Недоступные таблицы не
+    существуют в мире агента; разрыв/отсутствие пути — честное наблюдение.
+    """
+    resolver = entity_resolver or EntityResolver()
 
     def handler(arguments: FindJoinPathsArgs, context: ToolContext) -> ToolObservation:
-        requested = [str(table).strip().lower() for table in arguments.tables]
-        allowed: list[str] = []
-        for table in requested:
-            if table in context.allowed_tables and table not in allowed:
-                allowed.append(table)
+        requested: list[str] = []
+        for raw_table in arguments.tables:
+            table = str(raw_table).strip().lower()
+            if table in context.allowed_tables and table not in requested:
+                requested.append(table)
         run_ctx = _effective_run_context(context)
-        single_table = [{"table": table, "join_needed": False} for table in allowed]
-        if len(allowed) < 2:
-            return ToolObservation.success(
-                FIND_JOIN_PATHS,
-                {
-                    "tables": allowed,
-                    "join_needed": False,
-                    "single_table": single_table,
-                    "paths": [],
-                    "disconnected": [],
-                },
+        question = context.question.strip()
+        metadata: Mapping[str, Any] = {}
+        metadata_degraded = False
+        if permission_store is not None and question:
+            try:
+                metadata = permission_store.table_metadata()
+            except RightsUnavailableError:
+                metadata = {}
+                metadata_degraded = True
+        entity_tables: list[str] = []
+        ambiguous = False
+        if question and metadata:
+            resolution = resolver.resolve(
+                question,
+                allowed_tables=context.allowed_tables,
+                metadata=metadata,
             )
-
-        paths_payload: list[dict[str, Any]] = []
-        seen_paths: set[tuple[str, ...]] = set()
-        disconnected: list[dict[str, str]] = []
+            entity_tables = list(resolution.tables)
+            ambiguous = resolution.ambiguous
+        glossary_anchors: frozenset[str] = frozenset()
+        if vector_store is not None and question:
+            try:
+                glossary_docs = vector_store.get_by_kind(DocKind.GLOSSARY, ctx=run_ctx)
+            except (VectorStoreError, ValueError):
+                glossary_docs = []
+                metadata_degraded = True
+            visible_glossary = [
+                doc for doc in glossary_docs if _document_visible(doc, context.allowed_tables)
+            ]
+            _, glossary_anchors = glossary_requirements(
+                visible_glossary, question, context.allowed_tables
+            )
+        required_tables = frozenset(entity_tables) | glossary_anchors
+        candidate_tables = merge_entity_tables(
+            requested,
+            [*entity_tables, *sorted(glossary_anchors)],
+            required_tables=required_tables,
+        )
         try:
-            for index, left in enumerate(allowed):
-                for right in allowed[index + 1 :]:
-                    found = graph_store.find_join_paths(
-                        left,
-                        right,
-                        ctx=run_ctx,
-                        allowed_tables=context.allowed_tables,
-                        k=_JOIN_PATH_CANDIDATES_K,
-                    )
-                    usable = [path for path in found if set(path.tables) <= context.allowed_tables]
-                    if not usable:
-                        disconnected.append({"from": left, "to": right})
-                        continue
-                    for path in usable:
-                        key = tuple(edge.rel_id for edge in path.edges)
-                        if key in seen_paths:
-                            continue
-                        seen_paths.add(key)
-                        paths_payload.append(_path_payload(path))
+            graph_version = graph_store.graph_version()
         except SchemaGraphError:
             return _failure(
                 FIND_JOIN_PATHS,
@@ -427,15 +507,115 @@ def make_find_join_paths_handler(graph_store: SchemaGraphStore) -> ToolHandler:
                 message=_MESSAGE_GRAPH_UNAVAILABLE,
                 retryable=True,
             )
+        required_tuple = tuple(sorted(required_tables))
+        single_table_plans = [
+            QueryPlan(
+                join_plan=JoinPlan(tables=[table], edges=[], graph_version=graph_version),
+                required_tables=required_tuple,
+            )
+            for table in candidate_tables
+        ]
+        path_entries: list[tuple[JoinPath, QueryPlan, dict[str, Any]]] = []
+        disconnected: list[dict[str, str]] = []
+        if len(candidate_tables) >= 2:
+            found_paths: list[JoinPath] = []
+            seen_keys: set[tuple[str, ...]] = set()
+            try:
+                for index, left in enumerate(candidate_tables):
+                    for right in candidate_tables[index + 1 :]:
+                        found = graph_store.find_join_paths(
+                            left,
+                            right,
+                            ctx=run_ctx,
+                            allowed_tables=context.allowed_tables,
+                            k=_JOIN_PATH_CANDIDATES_K,
+                        )
+                        usable = [
+                            path for path in found if set(path.tables) <= context.allowed_tables
+                        ]
+                        if not usable:
+                            disconnected.append({"from": left, "to": right})
+                            continue
+                        for path in usable:
+                            key = tuple(edge.rel_id for edge in path.edges)
+                            if key in seen_keys:
+                                continue
+                            seen_keys.add(key)
+                            found_paths.append(path)
+            except SchemaGraphError:
+                return _failure(
+                    FIND_JOIN_PATHS,
+                    error_class=ERROR_GRAPH_UNAVAILABLE,
+                    message=_MESSAGE_GRAPH_UNAVAILABLE,
+                    retryable=True,
+                )
+            if found_paths:
+                unique_rel_ids = list(
+                    dict.fromkeys(edge.rel_id for path in found_paths for edge in path.edges)
+                )
+                try:
+                    semantics = graph_store.path_semantics(unique_rel_ids, ctx=run_ctx)
+                except SchemaGraphError:
+                    return _failure(
+                        FIND_JOIN_PATHS,
+                        error_class=ERROR_GRAPH_UNAVAILABLE,
+                        message=_MESSAGE_GRAPH_UNAVAILABLE,
+                        retryable=True,
+                    )
+                sem_by_rel = {sem.rel_id: sem for sem in semantics}
+                oriented: list[JoinPath] = []
+                for path in found_paths:
+                    if len(path.tables) > MAX_JOIN_PLAN_TABLES:
+                        continue
+                    oriented_path = orient_chain(path, sem_by_rel)
+                    if oriented_path is not None:
+                        oriented.append(oriented_path)
+                covering = [path for path in oriented if required_tables.issubset(path.tables)]
+                pool = covering if covering else oriented
+                pool.sort(key=lambda path: path_sort_key(path, sem_by_rel))
+                for path in pool:
+                    try:
+                        join_plan = build_join_plan_from_edges(
+                            path.tables,
+                            path.edges,
+                            sem_by_rel=sem_by_rel,
+                            graph_version=graph_version,
+                        )
+                    except ValueError:
+                        continue
+                    query_plan = QueryPlan(join_plan=join_plan, required_tables=required_tuple)
+                    path_entries.append((path, query_plan, _path_payload(path)))
+
+        combined_plans = [entry[1] for entry in path_entries] + single_table_plans
+        if required_tables:
+            covering_plans = [
+                plan for plan in combined_plans if required_tables <= set(plan.tables)
+            ]
+            if covering_plans:
+                combined_plans = covering_plans
+        combined_plans = combined_plans[:MAX_PLAN_CANDIDATES]
+        kept_ids = {id(plan) for plan in combined_plans}
+        path_entries = [entry for entry in path_entries if id(entry[1]) in kept_ids]
+        single_table_plans = [plan for plan in single_table_plans if id(plan) in kept_ids]
+        paths_payload = [entry[2] for entry in path_entries]
         return ToolObservation.success(
             FIND_JOIN_PATHS,
             {
-                "tables": allowed,
+                "tables": candidate_tables,
                 "join_needed": bool(paths_payload),
-                "single_table": single_table,
+                "single_table": [
+                    {"table": plan.tables[0], "join_needed": False} for plan in single_table_plans
+                ],
                 "paths": paths_payload,
                 "disconnected": disconnected,
+                "required_tables": list(required_tuple),
+                "entity_tables": entity_tables,
+                "glossary_anchors": sorted(glossary_anchors),
+                "ambiguous": ambiguous,
+                "metadata_degraded": metadata_degraded,
+                "plans": [_query_plan_payload(plan) for plan in combined_plans],
             },
+            query_plans=tuple(combined_plans),
         )
 
     return handler
@@ -481,6 +661,7 @@ def _check_sql(
             columns_catalog=columns_catalog,
             allowed_tables=context.allowed_tables,
             run_ctx=run_ctx,
+            candidates=context.plan_candidates,
         )
     except RightsUnavailableError:
         return None, _failure(
@@ -532,12 +713,16 @@ def _check_sql(
 
 
 def _validation_payload(check: SolveSqlCheck) -> dict[str, Any]:
+    effective_plan = check.query_plan
+    if effective_plan is None and check.join_plan is not None:
+        effective_plan = QueryPlan(join_plan=check.join_plan)
     return {
         "outcome": "ok",
         "issues": [],
         "enforced_limit": check.verdict.enforced_limit,
         "sql": check.sql,
         "plan": check.join_plan.model_dump(mode="json") if check.join_plan else None,
+        "query_plan": _query_plan_payload(effective_plan) if effective_plan else None,
     }
 
 
@@ -556,8 +741,8 @@ def make_validate_sql_handler(
         )
         if failure is not None:
             return failure
-        assert check is not None and check.join_plan is not None
-        artifact = SolveArtifact().with_validation(check.sql, check.join_plan)
+        assert check is not None and check.query_plan is not None
+        artifact = SolveArtifact().with_validation(check.sql, query_plan=check.query_plan)
         return ToolObservation.success(VALIDATE_SQL, _validation_payload(check), artifact=artifact)
 
     return handler
@@ -610,20 +795,21 @@ def make_execute_query_handler(
             result = executor.execute(QueryRequest(kind="sql", sql=check.sql), ctx=run_ctx)
         except SQLExecutionError as exc:
             return _execution_failure(exc)
+        assert check.join_plan is not None and check.query_plan is not None
         payload = {
             "sql": check.sql,
             "plan": check.join_plan.model_dump(mode="json") if check.join_plan else None,
+            "query_plan": _query_plan_payload(check.query_plan),
             "columns": list(result.columns),
             "row_count": result.row_count,
             "truncated": result.truncated,
             "rows": _json_safe(result.rows),
         }
-        assert check.join_plan is not None
         artifact = SolveArtifact().with_execution(
             check.sql,
-            check.join_plan,
             row_count=result.row_count,
             truncated=result.truncated,
+            query_plan=check.query_plan,
         )
         return ToolObservation.success(EXECUTE_QUERY, payload, artifact=artifact)
 
@@ -638,7 +824,7 @@ def make_finish_handler() -> ToolHandler:
 
     def handler(arguments: FinishArgs, context: ToolContext) -> ToolObservation:
         artifact: SolveArtifact | None = context.artifact
-        if artifact is None or artifact.validated_sql is None or artifact.join_plan is None:
+        if artifact is None or artifact.validated_sql is None or artifact.query_plan is None:
             return _failure(
                 FINISH,
                 error_class=ERROR_FINISH_GATE_FAILED,
@@ -690,9 +876,16 @@ def build_base_tool_handlers(
     """Словарь шести базовых обработчиков для `build_react_runtime(handlers=...)`."""
     solve_validator = SolveSqlValidationService(graph_store=graph_store)
     return {
-        INSPECT_SCHEMA: make_inspect_schema_handler(snapshot_store),
+        INSPECT_SCHEMA: make_inspect_schema_handler(
+            snapshot_store, permission_store=permission_store
+        ),
         SEARCH_KNOWLEDGE: make_search_knowledge_handler(vector_store=vector_store, llm=llm),
-        FIND_JOIN_PATHS: make_find_join_paths_handler(graph_store),
+        FIND_JOIN_PATHS: make_find_join_paths_handler(
+            graph_store,
+            permission_store=permission_store,
+            vector_store=vector_store,
+            entity_resolver=EntityResolver(),
+        ),
         VALIDATE_SQL: make_validate_sql_handler(
             permission_store=permission_store, solve_validator=solve_validator
         ),

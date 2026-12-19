@@ -21,7 +21,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
@@ -63,6 +63,11 @@ MAX_QUERY_CHARS = 500
 # максимум 10 — потолок «не превращать наблюдение в дамп знаний».
 DEFAULT_SEARCH_TOP_K = 8
 MAX_SEARCH_TOP_K = 10
+# Опциональный фильтр видов документов search_knowledge (S11007/D-067): шум
+# (`noise`) моделью не запрашивается никогда — он дистрактор замера (D-026/D-040),
+# в наблюдение модели не попадает (post-filter), но retrieval не подменяется.
+SearchDocKind = Literal["ddl", "relationship", "glossary", "few_shot"]
+MAX_SEARCH_DOC_KINDS = 4
 
 # Символы в именах таблиц, которые не являются bare-идентификатором без схемы:
 # схема (`public.orders`), разделитель инструкций (`;`) и пробелы не должны
@@ -105,13 +110,16 @@ class InspectSchemaArgs(_ToolArgs):
 
 
 class SearchKnowledgeArgs(_ToolArgs):
-    """Аргументы search_knowledge: запрос и потолок выдачи."""
+    """Аргументы search_knowledge: запрос, потолок выдачи и фильтр видов."""
 
     query: Annotated[
         str,
         StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_QUERY_CHARS),
     ]
     top_k: int = Field(default=DEFAULT_SEARCH_TOP_K, ge=1, le=MAX_SEARCH_TOP_K)
+    doc_kinds: list[SearchDocKind] | None = Field(
+        default=None, min_length=1, max_length=MAX_SEARCH_DOC_KINDS
+    )
 
 
 class FindJoinPathsArgs(_ToolArgs):
@@ -163,15 +171,18 @@ def base_tool_definitions() -> tuple[ToolDefinition, ...]:
             name=SEARCH_KNOWLEDGE,
             description=(
                 "Найти бизнес-термины, описания связей и DDL по запросу в знаниях "
-                "в пределах прав пользователя."
+                "в пределах прав пользователя. Опционально doc_kinds фильтрует виды "
+                "документов (ddl/relationship/glossary/few_shot; шумовой корпус "
+                "в наблюдение не выдаётся)."
             ),
             args_model=SearchKnowledgeArgs,
         ),
         ToolDefinition(
             name=FIND_JOIN_PATHS,
             description=(
-                "Кандидаты путей связей между таблицами из активного графа (только "
-                "доступные таблицы); включает честный однотабличный вариант."
+                "Код-кандидаты плана (связи активного графа и однотабличные варианты) "
+                "для таблиц из мира пользователя: пути ориентированы по реестру и "
+                "учитывают явные сущности вопроса; связи не выдумываются."
             ),
             args_model=FindJoinPathsArgs,
         ),

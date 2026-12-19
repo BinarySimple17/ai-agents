@@ -567,12 +567,15 @@ def make_act_node(
             )
         user_id = str(state.get("user_id") or "").strip()
         trace_id = str(state.get("trace_id") or "").strip()
+        question = str(state.get("rewritten_question") or state.get("question") or "").strip()
         context: ToolContext | None = None
         if user_id and trace_id:
             context = tool_context_from_resolved_permissions(
                 RunContext(trace_id=trace_id, user_id=user_id),
                 state.get("permissions"),
                 artifact=solve.artifact,
+                question=question,
+                plan_candidates=solve.plan_candidates,
             )
         if context is None:
             _emit_step(
@@ -614,11 +617,17 @@ def make_act_node(
         # payload обрезается (4000), длинный SQL/план живут только здесь.
         observation_artifact = observation.artifact
         observation_final = observation.final
+        observation_plans = observation.query_plans
         solve = solve.with_history_item(
-            observation.model_copy(update={"artifact": None, "final": None})
+            observation.model_copy(update={"artifact": None, "final": None, "query_plans": None})
         )
         artifact = solve.artifact
         artifact_invalid = False
+        plan_candidates = solve.plan_candidates
+        # R1 S11007: код-кандидаты find_join_paths — внутренний канал → SolveState
+        # (payload/история их не теряют; сверка SQL-плана — в validate_sql).
+        if action.tool == FIND_JOIN_PATHS and observation.ok and observation_plans is not None:
+            plan_candidates = observation_plans
 
         if action.tool in (VALIDATE_SQL, EXECUTE_QUERY):
             if not observation.ok:
@@ -681,6 +690,7 @@ def make_act_node(
                     final=final,
                     pending_action=None,
                     artifact=artifact,
+                    plan_candidates=plan_candidates,
                 )
         else:
             step_status = TOOL_STATUS_OK if observation.ok else TOOL_STATUS_ERROR
@@ -708,6 +718,7 @@ def make_act_node(
             status=status,
             pending_action=None,
             artifact=artifact,
+            plan_candidates=plan_candidates,
             degrade_cause=degrade_cause,
         )
 

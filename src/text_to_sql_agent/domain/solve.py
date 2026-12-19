@@ -15,12 +15,14 @@ application-слой (`solve_action_parser.py`, `tool_catalog.py`).
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from text_to_sql_agent.domain.join_plan import JoinPlan
+from text_to_sql_agent.domain.query_plan import QueryPlan
 
 # Краткий план действия модели (ADR-014 §4.2 п.2: «не рассуждение вслух»):
 # 500 символов — 2–3 предложения; длинный текст — не управляющий сигнал,
@@ -188,6 +190,10 @@ class ToolObservation(BaseModel):
     # санитизирует историю (model_copy) перед сохранением в state.
     artifact: SolveArtifact | None = Field(default=None, exclude=True)
     final: SolveFinal | None = Field(default=None, exclude=True)
+    # S11007/R1: типизированные кандидаты плана из `find_join_paths`
+    # (внутренний канал; act переносит в `SolveState.plan_candidates` и
+    # санитизирует историю).
+    query_plans: tuple[QueryPlan, ...] | None = Field(default=None, exclude=True)
 
     @field_validator("tool")
     @classmethod
@@ -270,9 +276,17 @@ class ToolObservation(BaseModel):
         *,
         artifact: SolveArtifact | None = None,
         final: SolveFinal | None = None,
+        query_plans: tuple[QueryPlan, ...] | None = None,
     ) -> ToolObservation:
-        """Успешное наблюдение инструмента (артефакт/финал — внутренний канал)."""
-        return cls(ok=True, tool=tool, payload=payload, artifact=artifact, final=final)
+        """Успешное наблюдение инструмента (артефакт/финал/планы — внутренний канал)."""
+        return cls(
+            ok=True,
+            tool=tool,
+            payload=payload,
+            artifact=artifact,
+            final=final,
+            query_plans=query_plans,
+        )
 
     @classmethod
     def failure(
@@ -365,23 +379,54 @@ class SolveExecution(BaseModel):
 
 
 class SolveArtifact(BaseModel):
-    """Проверенный artefact solve: валидированный SQL + JoinPlan + исполнение.
+    """Проверенный артефакт solve: валидированный SQL + QueryPlan + исполнение.
 
     Согласованность держит модель: ``execution`` допустимо только поверх
     того же ``validated_sql``; ``validated_sql`` без код-собранного
-    ``join_plan`` не является валидированным артефактом (ADR-014 §4.3).
+    ``query_plan`` не является валидированным артефактом (ADR-014 §4.3).
+    ``query_plan`` — единственный план артефакта (S11007/R1): обёртка
+    ``JoinPlan`` + обязательные таблицы планирования; ``join_plan`` оставлен
+    совместимым свойством (старые чтения/конструкторы ``join_plan=`` работают).
     """
 
     model_config = ConfigDict(frozen=True)
 
     validated_sql: str | None = Field(default=None, max_length=MAX_SOLVE_SQL_CHARS)
-    join_plan: JoinPlan | None = None
+    query_plan: QueryPlan | None = None
     execution: SolveExecution | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_join_plan(cls, data: Any) -> Any:
+        """Совместимость S11005: конструктор ``join_plan=`` оборачивается в QueryPlan."""
+        if not isinstance(data, dict) or "join_plan" not in data:
+            return data
+        payload = dict(data)
+        join_plan = payload.pop("join_plan")
+        required = payload.pop("required_tables", None) or ()
+        if "query_plan" not in payload and join_plan is not None:
+            if isinstance(join_plan, QueryPlan):
+                payload["query_plan"] = (
+                    join_plan
+                    if not required
+                    else join_plan.model_copy(update={"required_tables": tuple(required)})
+                )
+            else:
+                payload["query_plan"] = QueryPlan(
+                    join_plan=JoinPlan.model_validate(join_plan),
+                    required_tables=tuple(required),
+                )
+        return payload
+
+    @property
+    def join_plan(self) -> JoinPlan | None:
+        """Совместимое чтение S11005: план из ``query_plan``."""
+        return self.query_plan.join_plan if self.query_plan is not None else None
 
     @model_validator(mode="after")
     def _consistent(self) -> SolveArtifact:
-        if self.validated_sql is not None and self.join_plan is None:
-            raise ValueError("validated_sql без join_plan — артефакт не валидирован")
+        if self.validated_sql is not None and self.query_plan is None:
+            raise ValueError("validated_sql без query_plan — артефакт не валидирован")
         if self.execution is not None:
             if self.validated_sql is None:
                 raise ValueError("execution без validated_sql — результат не привязан к SQL")
@@ -391,17 +436,41 @@ class SolveArtifact(BaseModel):
                 )
         return self
 
-    def with_validation(self, validated_sql: str, join_plan: JoinPlan) -> SolveArtifact:
+    def with_validation(
+        self,
+        validated_sql: str,
+        join_plan: JoinPlan | None = None,
+        *,
+        query_plan: QueryPlan | None = None,
+        required_tables: Sequence[str] = (),
+    ) -> SolveArtifact:
         """Новая валидация: исполнение прошлого SQL больше не актуально."""
-        return SolveArtifact(validated_sql=validated_sql, join_plan=join_plan, execution=None)
+        effective_plan = query_plan
+        if effective_plan is None:
+            if join_plan is None:
+                raise ValueError("with_validation требует join_plan или query_plan")
+            effective_plan = QueryPlan(join_plan=join_plan, required_tables=tuple(required_tables))
+        return SolveArtifact(validated_sql=validated_sql, query_plan=effective_plan, execution=None)
 
     def with_execution(
-        self, validated_sql: str, join_plan: JoinPlan, *, row_count: int, truncated: bool
+        self,
+        validated_sql: str,
+        join_plan: JoinPlan | None = None,
+        *,
+        row_count: int,
+        truncated: bool,
+        query_plan: QueryPlan | None = None,
+        required_tables: Sequence[str] = (),
     ) -> SolveArtifact:
         """Успешное исполнение проверенного SQL (перепроверка — в execute_query)."""
+        effective_plan = query_plan
+        if effective_plan is None:
+            if join_plan is None:
+                raise ValueError("with_execution требует join_plan или query_plan")
+            effective_plan = QueryPlan(join_plan=join_plan, required_tables=tuple(required_tables))
         return SolveArtifact(
             validated_sql=validated_sql,
-            join_plan=join_plan,
+            query_plan=effective_plan,
             execution=SolveExecution(sql=validated_sql, row_count=row_count, truncated=truncated),
         )
 
@@ -446,6 +515,9 @@ class SolveState(BaseModel):
     artifact: SolveArtifact | None = None
     final: SolveFinal | None = None
     status: SolveStatus | None = None
+    # S11007/R1: типизированные кандидаты плана из `find_join_paths`
+    # (код-собранные `QueryPlan`; SQL-план сверяется с ними в validate_sql).
+    plan_candidates: tuple[QueryPlan, ...] = ()
 
     def with_history_item(self, observation: ToolObservation) -> SolveState:
         """Добавить наблюдение, сохранив последние MAX_SOLVE_HISTORY записей."""

@@ -19,6 +19,7 @@
 | `infrastructure/rerank` (Reranker, NoopReranker) | A | A | A | A | V3→V4: порт + заглушка, wiring в GenerateSqlService; реальный адаптер — отдельное решение |
 | `services/join_graph` (SchemaGraphStore, Neo4jGraphStore, sync_graph) | A | A | A | A | feat-007 ✅, ADR-003/006: Neo4j только топология, семантика из PG, полная перезагрузка, права в графе |
 | `services/plan_joins` (domain/join_plan, PlanJoinsService, EdgeProposalStore) | A | A | A | A | feat-009 ✅ + D-054/D-055/D-057: retrieval+граф, pre-rank, `rank_paths`, EntityResolver, single-table, LEFT-ориентация |
+| `services/plan_candidates` (общие правила кандидатов/глоссария/ассемблер JoinPlan, QueryPlan) | A | A | A | A | S11007/D-067: общие детерминированные правила target/V5, LEFT-ориентация/temporal, query_plan |
 | `services/entity_resolver` (EntityResolver, `PermissionStore.table_metadata`) | A | A | A | A | S99042/D-054: явные сущности вопроса по алиасам `agent_data_sources` (миграция 0016), Jaccard-фолбэк |
 | `services/generate_sql` (skeleton, generate_sql, build_skeleton, m1_policy) | A | A | A | A | feat-010 ✅: код строит JOIN-скелет, модель заполняет `fill_skeleton`, M1-эскалация; CASE/fan-out фиксы |
 | `services/db` (execute/seed) | A | A | A | A | feat-002 ✅, feat-013 ✅: `agent_ro`, LIMIT/таймаут, RLS по scope, `SET LOCAL` + отзыв `set_config` (0011/0012) |
