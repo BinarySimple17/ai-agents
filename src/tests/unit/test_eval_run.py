@@ -24,6 +24,7 @@ from apps.eval_run import (
 )
 from text_to_sql_agent.application.ports.eval_metrics import TraceMetricsRecord
 from text_to_sql_agent.application.ports.sql_executor import QueryRequest, QueryResult
+from text_to_sql_agent.application.services.stub_nodes import initial_state
 from text_to_sql_agent.domain.entities import RunContext
 from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
 from text_to_sql_agent.domain.query_plan import QueryPlan
@@ -230,14 +231,16 @@ def _terminal_state(
 
 
 def _fallback_state(outcome: str, *, incomplete: bool) -> dict[str, object]:
-    """Exception-fallback AnswerQuestion: нет SolveState/final_answer → n/a."""
-    return {
-        "trace_id": None,
-        "outcome": outcome,
-        "error": {"class": "LLMProviderError", "message": "шлюз недоступен"},
-        "incomplete": incomplete,
-        "clarify_rounds": 0,
-    }
+    """Реальный exception-fallback `AnswerQuestion`: `initial_state` с пустым `SolveState`."""
+    state = dict(initial_state("Сколько заказов?", "u_logist"))
+    state.update(
+        {
+            "outcome": outcome,
+            "error": {"class": "LLMProviderError", "message": "шлюз недоступен"},
+            "incomplete": incomplete,
+        }
+    )
+    return state
 
 
 class _PausedResult:
@@ -594,6 +597,7 @@ def test_budget_stop_marks_incomplete_and_positive_fails() -> None:
 
 def test_exception_fallback_degrade_has_na_counters_not_zero() -> None:
     state = _fallback_state("degrade", incomplete=False)
+    assert isinstance(state["solve"], SolveState)
     answer = _AnswerStub([_PausedResult(outcome="degrade", state=state)])
     run = _run_question(_Container(_OkAuth(), answer), _question(), "tok")
     assert run.react is not None
@@ -605,6 +609,20 @@ def test_exception_fallback_degrade_has_na_counters_not_zero() -> None:
     assert run.react.clarify_rounds is None
     assert run.react.row_count is None
     assert run.react.incomplete is False
+
+
+def test_exception_fallback_budget_stop_keeps_incomplete_and_na_counters() -> None:
+    """R4/D-072: пустой SolveState fallback → n/a, но incomplete=True не теряется."""
+    state = _fallback_state("budget_stop", incomplete=True)
+    answer = _AnswerStub([_PausedResult(outcome="budget_stop", state=state)])
+    run = _run_question(_Container(_OkAuth(), answer), _question(), "tok")
+    assert run.outcome == "budget_stop"
+    assert run.react is not None
+    assert run.react.steps is None
+    assert run.react.llm_calls is None
+    assert run.react.clarify_rounds is None
+    assert run.react.row_count is None
+    assert run.react.incomplete is True
 
 
 def test_negative_case_detects_acl_leak_from_target_plan_and_sql() -> None:

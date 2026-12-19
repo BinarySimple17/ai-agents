@@ -132,19 +132,43 @@ def _sql_tables(sql: str | None) -> frozenset[str]:
     return frozenset(_table_name(table) for table in audit.tables)
 
 
+def _is_pristine_solve(solve: SolveState) -> bool:
+    """Пустой `SolveState` стартового state (exception-fallback/ранний rejected)."""
+    counters = solve.counters
+    return (
+        solve.status is None
+        and solve.artifact is None
+        and solve.final is None
+        and solve.pending_action is None
+        and not solve.history
+        and not solve.plan_candidates
+        and counters.steps == 0
+        and counters.llm_calls == 0
+        and counters.tool_calls == 0
+        and counters.m1_failures == 0
+        and counters.sql_failures == 0
+        and counters.elapsed_s == 0
+    )
+
+
 def _solve_state(state: Mapping[str, Any]) -> SolveState | None:
     """`state["solve"]` — истина целевого ReAct-прогона (S11011/D-072 R4).
 
-    State из чекпоинта может быть сериализованным словарём (`model_dump`);
-    невалидная форма — `None` (адаптер не строит догадок; исключение
-    валидации ловит граница `_run_question` как fatal-кейс).
+    State из чекпоинта может быть сериализованным словарём (`model_dump`).
+    Пустой `SolveState`, который `initial_state` кладёт в стартовый state
+    (exception-fallback `AnswerQuestion` и ранние отказы), — отсутствие solve:
+    счётчики остаются n/a (`None`), не нулями (R4/D-072). Невалидная форма
+    mapping поднимает `ValidationError` — её ловит граница `_run_question`
+    как fatal-кейс (адаптер не строит догадок).
     """
     raw = state.get("solve")
     if isinstance(raw, SolveState):
-        return raw
-    if isinstance(raw, Mapping):
-        return SolveState.model_validate(dict(raw))
-    return None
+        solve = raw
+    elif isinstance(raw, Mapping):
+        solve = SolveState.model_validate(dict(raw))
+    else:
+        return None
+    return None if _is_pristine_solve(solve) else solve
 
 
 def _plan_fields(solve: SolveState | None) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -684,9 +708,11 @@ def main(argv: list[str] | None = None) -> int:
             for run in runs
         ]
     finally:
-        container.close()
-        if recorder is not None:
-            recorder.clear()
+        try:
+            container.close()
+        finally:
+            if recorder is not None:
+                recorder.clear()
 
     baseline = None
     if args.baseline is not None:

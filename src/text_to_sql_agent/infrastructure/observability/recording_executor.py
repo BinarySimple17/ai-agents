@@ -63,10 +63,11 @@ class RecordingSQLExecutor:
 
     def execute(self, request: QueryRequest, *, ctx: RunContext) -> QueryResult:
         result = self._executor.execute(request, ctx=ctx)
+        rows_are_dicts = all(isinstance(row, dict) for row in result.rows)
         with self._lock:
-            if self._armed and self._records(ctx.trace_id):
+            if self._armed and self._records(ctx.trace_id) and rows_are_dicts:
                 captured = CapturedRows(
-                    rows=tuple(dict(row) for row in result.rows if isinstance(row, dict)),
+                    rows=tuple(dict(row) for row in result.rows),
                     row_count=result.row_count,
                     truncated=result.truncated,
                 )
