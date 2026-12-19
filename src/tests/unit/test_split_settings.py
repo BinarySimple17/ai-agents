@@ -106,3 +106,23 @@ def test_malformed_business_dsn_rejected_without_leak(bad_dsn: str) -> None:
     with pytest.raises(ValidationError) as exc:
         _settings(BUSINESS_POSTGRES_DSN=bad_dsn)
     assert "super-secret-bad" not in str(exc.value)
+
+
+def test_loopback_aliases_normalized_within_plane() -> None:
+    # BL-100/п.2: localhost и 127.0.0.1 — один endpoint, иначе valid split-карта
+    # ложно падала на строковом сравнении каналов плоскости.
+    settings = _settings(
+        POSTGRES_DSN="postgresql://postgres:postgres@localhost:5432/agent",
+        AGENT_TRACE_DSN="postgresql://agent_trace:agent_trace@127.0.0.1:5432/agent",
+    )
+    assert settings.postgres_dsn.get_secret_value().startswith("postgresql://postgres")
+    assert _endpoint(settings.agent_planner_dsn) == ("localhost", 5432, "agent")
+
+
+def test_loopback_aliases_do_not_hide_same_cluster_between_planes() -> None:
+    # Тот же host:port через разные loopback-алиасы — всё равно одна плоскость.
+    with pytest.raises(ValidationError, match="разных host:port"):
+        _settings(
+            BUSINESS_POSTGRES_DSN="postgresql://postgres:postgres@localhost:5432/business",
+            AGENT_RO_DSN="postgresql://agent_ro:agent_ro@127.0.0.1:5432/business",
+        )

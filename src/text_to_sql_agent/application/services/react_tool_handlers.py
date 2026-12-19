@@ -43,7 +43,12 @@ from text_to_sql_agent.application.ports.schema_graph_store import (
     SchemaGraphError,
     SchemaGraphStore,
 )
-from text_to_sql_agent.application.ports.schema_snapshot import SchemaSnapshot, SchemaSnapshotStore
+from text_to_sql_agent.application.ports.schema_snapshot import (
+    SchemaSnapshot,
+    SchemaSnapshotStore,
+    SnapshotDocumentError,
+    parse_snapshot_tables,
+)
 from text_to_sql_agent.application.ports.sql_executor import (
     QueryRequest,
     SQLExecutionError,
@@ -169,32 +174,15 @@ def _json_safe(value: Any) -> Any:
 def _snapshot_tables(snapshot: SchemaSnapshot) -> dict[str, dict[str, Any]] | None:
     """JSONB-документ снимка → {table: entry}; битая форма — None (fail-closed).
 
+    Единый валидатор формы — `parse_snapshot_tables` (BL-104/п.4): тот же, что
+    у `PgPermissionStore.columns_catalog`, поэтому дрейф разбора исключён.
     Побитый снимок не превращается в «пустой мир»: None означает отказ
     инструмента (`schema_unavailable`), а не успешный ответ без таблиц.
     """
-    if not isinstance(snapshot.columns, Mapping):
+    try:
+        return parse_snapshot_tables(snapshot.columns)
+    except SnapshotDocumentError:
         return None
-    raw = snapshot.columns.get("tables")
-    if not isinstance(raw, list):
-        return None
-    result: dict[str, dict[str, Any]] = {}
-    for entry in raw:
-        if not isinstance(entry, Mapping):
-            return None
-        table_raw = entry.get("table")
-        raw_columns = entry.get("columns")
-        if not isinstance(table_raw, str) or not table_raw.strip():
-            return None
-        if not isinstance(raw_columns, list):
-            return None
-        for column in raw_columns:
-            if not isinstance(column, Mapping):
-                return None
-            name = column.get("name")
-            if not isinstance(name, str) or not name.strip():
-                return None
-        result[table_raw.strip().lower()] = dict(entry)
-    return result
 
 
 def _ddl_blocks(ddl: str) -> dict[str, str]:

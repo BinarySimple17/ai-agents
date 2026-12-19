@@ -11,7 +11,6 @@ ruling R3), адаптер всегда отдаёт свежий снапшот
 CSV) — `RightsUnavailableError` (отказ), не тихое сужение прав.
 """
 
-import json
 from typing import Any
 
 import psycopg
@@ -26,6 +25,8 @@ from text_to_sql_agent.application.ports.schema_snapshot import (
     BUSINESS_SOURCE_KEY,
     DEFAULT_SCHEMA_NAME,
     SCHEMA_REFRESH_COMMAND,
+    SnapshotDocumentError,
+    parse_snapshot_tables,
 )
 from text_to_sql_agent.domain.text_matching import normalize_matching_text
 
@@ -106,49 +107,24 @@ def _read_versions(conn: psycopg.Connection) -> dict[str, int]:
 def _snapshot_columns(raw_columns: Any, requested: set[str]) -> dict[str, frozenset[str]]:
     """JSONB снимка → колонки запрошенных таблиц; повреждённый документ — отказ.
 
-    Молчаливый `{}` на битом снимке означал бы тихое сужение мира агента
-    (deny вместо починки снимка), поэтому структура проверяется fail-closed.
+    Единый валидатор формы — `parse_snapshot_tables` (BL-104/п.4). Молчаливый
+    `{}` на битом снимке означал бы тихое сужение мира агента (deny вместо
+    починки снимка), поэтому структура проверяется fail-closed (включая пустое
+    имя колонки — раньше оно молча игнорировалось здесь и отклонялось handler'ом).
     """
-    if isinstance(raw_columns, str):
-        try:
-            document = json.loads(raw_columns)
-        except (TypeError, ValueError) as exc:
-            raise RightsUnavailableError(
-                f"снимок схемы повреждён (не JSON) — выполните {SCHEMA_REFRESH_COMMAND}"
-            ) from exc
-    else:
-        document = raw_columns
-    if not isinstance(document, dict) or not isinstance(document.get("tables"), list):
+    try:
+        entries = parse_snapshot_tables(raw_columns)
+    except SnapshotDocumentError as exc:
         raise RightsUnavailableError(
-            f"снимок схемы повреждён (нет tables[]) — выполните {SCHEMA_REFRESH_COMMAND}"
-        )
+            f"снимок схемы повреждён ({exc}) — выполните {SCHEMA_REFRESH_COMMAND}"
+        ) from exc
     columns: dict[str, set[str]] = {}
-    for entry in document["tables"]:
-        if not isinstance(entry, dict):
-            raise RightsUnavailableError(
-                f"снимок схемы повреждён (запись таблицы) — выполните {SCHEMA_REFRESH_COMMAND}"
-            )
-        raw_table = entry.get("table")
-        raw_table_columns = entry.get("columns")
-        if not isinstance(raw_table, str) or not isinstance(raw_table_columns, list):
-            raise RightsUnavailableError(
-                f"снимок схемы повреждён (таблица/колонки) — выполните {SCHEMA_REFRESH_COMMAND}"
-            )
-        table = raw_table.strip().lower()
-        if not table:
-            raise RightsUnavailableError(
-                f"снимок схемы повреждён (пустое имя таблицы) — выполните {SCHEMA_REFRESH_COMMAND}"
-            )
+    for table, entry in entries.items():
         if table not in requested:
             continue
-        for column_entry in raw_table_columns:
-            if not isinstance(column_entry, dict) or not isinstance(column_entry.get("name"), str):
-                raise RightsUnavailableError(
-                    f"снимок схемы повреждён (запись колонки) — выполните {SCHEMA_REFRESH_COMMAND}"
-                )
-            column = column_entry["name"].strip().lower()
-            if column:
-                columns.setdefault(table, set()).add(column)
+        for column_entry in entry["columns"]:
+            column = str(column_entry["name"]).strip().lower()
+            columns.setdefault(table, set()).add(column)
     return {table: frozenset(cols) for table, cols in columns.items()}
 
 

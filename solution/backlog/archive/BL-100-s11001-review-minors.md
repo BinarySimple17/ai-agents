@@ -1,6 +1,6 @@
 # BL-100 — S11001 review minors: split-инфраструктура
 
-- **Статус:** открыт (п.1 выполнен в S11002: `business_available` в `src/tests/conftest.py`; п.2–3 открыты)
+- **Статус:** закрыт (2026-12-19)
 - **Дата:** 2026-12-18
 - **Сессия-источник:** S11001 (ревью `code-reviewer`, диапазон `0a14462..db7a37a`)
 - **Приоритет:** P3
@@ -35,4 +35,7 @@ business.
 
 ## Закрытие (заполняется при закрытии)
 
-[что решили и куда: feat-XXX / отказано: причина / перенесено: куда]
+2026-12-19, волна `harness/backlog-minors-100-104-106`:
+- п.1 — выполнен в S11002 (`business_available` в `src/tests/conftest.py` проверяет business-endpoint и скипает без инфры);
+- п.2 — `Settings._dsn_endpoint` нормализует loopback-алиасы (`localhost`/`127.0.0.1`/`::1` → канон `loopback`), split-валидация не различает их как разные плоскости и не пропускает один кластер между плоскостями; тесты `test_loopback_aliases_normalized_within_plane`, `test_loopback_aliases_do_not_hide_same_cluster_between_planes` (`test_split_settings.py`);
+- п.3 — `Makefile` `infra-up` выполняет `pg_isready` через `sh -c` в контейнере, беря `POSTGRES_USER/DB` и `BUSINESS_POSTGRES_*` из окружения контейнера (compose/.env), без shell-дефолтов Makefile; pin в `test_compose_split.py::test_makefile_infra_up_checks_both_postgres`.
