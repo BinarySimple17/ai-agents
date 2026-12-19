@@ -20,7 +20,7 @@ def _result_sse() -> str:
         ": keep-alive\n\n"
         + _frame("status", {"type": "status", "node": "resolve_access"})
         + _frame("status", {"type": "status", "node": "clarify"})
-        + _frame("status", {"type": "status", "node": "plan_joins"})
+        + _frame("status", {"type": "status", "node": "reason"})
         + _frame(
             "result",
             {
@@ -28,7 +28,7 @@ def _result_sse() -> str:
                 "outcome": "done",
                 "thread_id": "t-1",
                 "trace_id": "tr-1",
-                "route": ["resolve_access", "clarify", "plan_joins"],
+                "route": ["resolve_access", "clarify", "reason"],
                 "answer": {
                     "text": "100 заказов",
                     "sql": "SELECT count(*) FROM orders",
@@ -74,7 +74,7 @@ def test_summarize_events_extracts_result_fields() -> None:
     assert summary["cost_rub"] == 0.1087
     assert summary["thread_id"] == "t-1"
     assert summary["trace_id"] == "tr-1"
-    assert summary["route"] == ["resolve_access", "clarify", "plan_joins"]
+    assert summary["route"] == ["resolve_access", "clarify", "reason"]
     assert summary["clarify_question"] is None
 
 

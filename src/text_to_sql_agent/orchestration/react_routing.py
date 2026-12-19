@@ -10,10 +10,18 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from text_to_sql_agent.application.services.clarify_contract import (
+    CLARIFICATION_NEEDED_FLAG,
+)
 from text_to_sql_agent.domain.solve import SolveState, SolveStatus
-from text_to_sql_agent.orchestration.routing import FLAG_CLARIFICATION_NEEDED, FLAG_IDENTITY_FAILED
 
 State = Mapping[str, Any]
+
+# Кодовые флаги целевого маршрута (единый источник для веток react_routing):
+# identity_failed ставит resolve_access (fail-closed), clarification_needed —
+# clarify-узел при исчерпании раундов/пустом ответе (контракт clarify_contract).
+FLAG_IDENTITY_FAILED = "identity_failed"
+FLAG_CLARIFICATION_NEEDED = CLARIFICATION_NEEDED_FLAG
 
 # Значения внутренних переходов solve-подграфа (react_graph маппит end → END)
 SOLVE_ROUTE_ACT = "act"

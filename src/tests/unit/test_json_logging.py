@@ -12,10 +12,10 @@ import logging
 
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_AGENT_START,
-    EVENT_EXECUTE_UNAVAILABLE,
     EVENT_GUARDRAIL_BLOCK,
     EVENT_LLM_TIMEOUT,
     EVENT_RESOLVE_RIGHTS_UNAVAILABLE,
+    EVENT_TRACE_WRITE_FAILED,
 )
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.observability.json_logging import (
@@ -116,7 +116,7 @@ def test_raw_db_detail_not_in_stdout_log() -> None:
     tracer = _make_tracer(stream)
     tracer.record(
         Trace(
-            event=EVENT_EXECUTE_UNAVAILABLE,
+            event=EVENT_TRACE_WRITE_FAILED,
             payload={
                 "user_id": "u_analyst",
                 "class": "sql_execution",

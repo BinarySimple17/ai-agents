@@ -165,7 +165,7 @@
     {
       "id": 8,
       "type": "timeseries",
-      "title": "Отказы валидатора по классам",
+      "title": "Отказы инструментов ReAct (validate_sql и др.)",
       "gridPos": {"h": 9, "w": 12, "x": 12, "y": 17},
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
@@ -173,8 +173,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (class) (rate(agent_validator_rejects_total[5m]))",
-          "legendFormat": "{{class}}"
+          "expr": "sum by (tool,status) (rate(agent_react_tool_calls_total[5m]))",
+          "legendFormat": "{{tool}} {{status}}"
         }
       ]
     },

@@ -6,8 +6,8 @@ kind="sql" (текст после AST-валидатора — S11), SAP-кан�
 kind="spec" (формализованный IR — sqlglot для Open SQL неприменим).
 
 Ошибки стыка типизированы: `SQLExecutionError` несёт `SQLFailureClass` — вход
-ретраев политики M1 (V4) и Observation узла diagnose_error. Пустой результат —
-валидный исход (S00 правило 8), не ошибка.
+наблюдений/ремонта ReAct и политики M1. Пустой результат — валидный исход
+(S00 правило 8), не ошибка.
 """
 
 from enum import StrEnum
@@ -54,7 +54,7 @@ class QueryResult(BaseModel):
 
 
 class SQLFailureClass(StrEnum):
-    """Класс сбоя исполнения — вход ретраев M1 и Observation diagnose_error (V4)."""
+    """Класс сбоя исполнения — вход ремонта ReAct и политики M1."""
 
     SYNTAX = "syntax"
     # Несуществующий объект (колонка/таблица/функция): регенерация выборки

@@ -105,7 +105,7 @@ def test_terminal_outcomes_match_fsm_canon() -> None:
 
 def test_initial_state_defaults_are_neutral() -> None:
     # Дефолты не выдают заглушку за содержательный результат (S00-8)
-    from text_to_sql_agent.application.services.stub_nodes import initial_state
+    from text_to_sql_agent.application.services.initial_state import initial_state
 
     state = initial_state("вопрос?")
     assert state["question"] == "вопрос?"

@@ -24,7 +24,7 @@ from text_to_sql_agent.application.services.resolve_access_node import (
     make_resolve_access_node,
 )
 from text_to_sql_agent.application.services.resolve_access_service import ResolveAccessService
-from text_to_sql_agent.orchestration.routing import FLAG_IDENTITY_FAILED
+from text_to_sql_agent.orchestration.react_routing import FLAG_IDENTITY_FAILED
 
 _RIGHTS = UserRights(
     user_id="u_analyst",

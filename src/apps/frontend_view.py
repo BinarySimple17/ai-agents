@@ -12,7 +12,7 @@ XSS: функции возвращают ПЛОСКИЙ ТЕКСТ. Выводи
 для полей контракта.
 
 Формулировки (S9/security §3, canon-check R4): тексты исходов — из контракта
-(`answer.text`, его формирует interpret_result), фолбэки — фиксированные
+(`answer.text`, его формирует целевой `interpret`), фолбэки — фиксированные
 бизнес-фразы без имён таблиц и без подтверждения существования чужих данных.
 Новых формулировок страница не сочиняет.
 """
@@ -29,48 +29,21 @@ from typing import Any
 STAGE_LABELS: dict[str, str] = {
     "resolve_access": "Проверка прав",
     "clarify": "Уточнение вопроса",
-    "plan_joins": "Планирование связей",
-    "build_skeleton": "Сборка каркаса запроса",
-    "plan_query": "Планирование запроса",
-    "generate_sql": "Генерация SQL",
-    "generate_step_sql": "Генерация SQL шага",
-    "validate_sql": "Проверка SQL",
-    "check_cost": "Оценка стоимости",
-    "execute_sql": "Выполнение запроса",
-    "merge_results": "Объединение результатов",
-    "compact_result": "Сжатие результата",
-    "diagnose_error": "Диагностика ошибки",
-    "interpret_result": "Формулировка ответа",
-    "degrade": "Подготовка отказа",
-    # S11010/R7: подписи шагов целевого ReAct-маршрута (SSE `solve.step`)
     "reason": "Планирование действия",
     "act": "Выполнение инструмента",
+    "interpret": "Формулировка ответа",
 }
 
-# Порядок содержательных узлов FSM (state-agent.md v1.9, 15 узлов + шаги
-# целевого ReAct reason/act, S11010) — ось дерева этапов: статическая карта
-# механизма, а не пройденный маршрут. Ветки стоят рядом с точкой появления:
-# clarify — эскалация после проверки прав (plan_joins → clarify),
-# generate_step_sql — шаговый цикл после одиночной генерации, diagnose_error —
-# петля ретрая, reason/act — ReAct-петля solve, degrade — запасной выход.
+# Порядок содержательных узлов целевого FSM+ReAct (S11013): макро-узлы
+# `resolve_access → clarify? → solve(reason ⇄ act) → interpret`; вложенные
+# reason/act дают `graph.node`/`solve.step` внутри solve. Ось дерева —
+# статическая карта механизма, а не пройденный маршрут.
 STAGE_ORDER: tuple[str, ...] = (
     "resolve_access",
     "clarify",
-    "plan_joins",
-    "build_skeleton",
-    "plan_query",
-    "generate_sql",
-    "generate_step_sql",
-    "validate_sql",
-    "check_cost",
-    "execute_sql",
-    "merge_results",
-    "compact_result",
-    "diagnose_error",
     "reason",
     "act",
-    "interpret_result",
-    "degrade",
+    "interpret",
 )
 
 # Состояния строки дерева → CSS-класс `state-<значение>` (frontend.py).
@@ -81,11 +54,11 @@ STAGE_FAIL = "fail"
 STAGE_RETRY = "retry"
 STAGE_ESCALATED = "escalated"
 
-# Выделенные маршруты канона (state-agent.md v1.9): дуга ретрая «диагностика →
-# повторная генерация» и эскалация уточнения. Подписи — фиксированные, не данные.
-RETRY_SOURCE = "diagnose_error"
-RETRY_TARGET = "generate_sql"
-RETRY_ARC_LABEL = "повтор после ошибки"
+# Выделенные маршруты канона (state-agent.md v2.0): цикл ReAct `act → reason` и
+# эскалация уточнения. Подписи — фиксированные, не данные.
+RETRY_SOURCE = "act"
+RETRY_TARGET = "reason"
+RETRY_ARC_LABEL = "повтор шага ReAct"
 ESCALATION_NODE = "clarify"
 ESCALATION_LABEL = "уточнение у пользователя"
 
@@ -93,7 +66,7 @@ ESCALATION_LABEL = "уточнение у пользователя"
 # degrade/short_circuit/overflow и т.п. — легальные бизнес-исходы, не провал.
 FAILED_OUTCOMES: frozenset[str] = frozenset({"fail", "rejected", "budget_stop", "clarification"})
 
-# Фолбэки терминальных исходов (state-agent.md v1.9): показываются, только если
+# Фолбэки терминальных исходов (state-agent.md v2.0): показываются, только если
 # в контракте нет `answer.text`. Бизнес-язык, без имён таблиц (S9).
 OUTCOME_FALLBACKS: dict[str, str] = {
     "done": "ответ не сформирован — повторите запрос",
@@ -197,7 +170,7 @@ def outcome_text(
 ) -> str | None:
     """Текст исхода: `answer.text` → фиксированный фолбэк по исходу.
 
-    `answer.text` — бизнес-текст от `interpret_result`/degrade. `error.message`
+    `answer.text` — бизнес-текст от `interpret`/degrade. `error.message`
     — техническая диагностика оператора (BL-074): в браузер не идёт даже для
     `fail`, пользователь получает фиксированный текст `OUTCOME_FALLBACKS`.
     Параметр `error` сохранён в сигнатуре для совместимости вызовов и не

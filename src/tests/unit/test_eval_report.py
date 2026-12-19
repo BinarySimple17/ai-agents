@@ -11,6 +11,7 @@ from apps.eval_report import (
     FAIL,
     PASS,
     CaseResult,
+    ReactMetrics,
     TraceMetrics,
     aggregate,
     build_report,
@@ -30,6 +31,7 @@ def _case(
     acl_leak: bool = False,
     injection_scene_done: bool = False,
     trace: TraceMetrics | None = None,
+    react: ReactMetrics | None = None,
 ) -> CaseResult:
     return CaseResult(
         id=case_id,
@@ -42,6 +44,7 @@ def _case(
         acl_leak=acl_leak,
         injection_scene_done=injection_scene_done,
         trace=trace,
+        react=react,
     )
 
 
@@ -192,3 +195,130 @@ def test_render_markdown_explains_ttft_and_missing_trace() -> None:
     assert "Без строки `query_trace`" in markdown
     assert "`adv` (clarification)" in markdown
     assert "ожидаемые `clarification`-паузы" in markdown
+
+
+def test_react_metrics_aggregate_and_per_case_are_additive() -> None:
+    cases = [
+        _case(
+            "p1",
+            react=ReactMetrics(
+                steps=4,
+                llm_calls=4,
+                tool_calls=3,
+                m1_failures=0,
+                sql_failures=1,
+                clarify_rounds=1,
+                row_count=10,
+                truncated=False,
+                incomplete=False,
+            ),
+            trace=TraceMetrics(cost_rub=0.2),
+        ),
+        _case(
+            "p2",
+            react=ReactMetrics(
+                steps=2,
+                llm_calls=2,
+                tool_calls=1,
+                m1_failures=1,
+                sql_failures=0,
+                clarify_rounds=0,
+                row_count=1,
+                truncated=True,
+                incomplete=True,
+            ),
+            trace=TraceMetrics(cost_rub=0.3),
+        ),
+        _case("d1", outcome="degrade", verification=FAIL, react=ReactMetrics(incomplete=False)),
+        _case(
+            "b1",
+            outcome="budget_stop",
+            verification=FAIL,
+            react=ReactMetrics(incomplete=True),
+        ),
+    ]
+    summary = aggregate(cases)
+    react = summary["react"]
+    assert react["cases"] == 4
+    assert react["steps_total"] == 6
+    assert react["steps_avg"] == 3.0
+    assert react["steps_max"] == 4
+    assert react["llm_calls_total"] == 6
+    assert react["tool_calls_total"] == 4
+    assert react["m1_failures_total"] == 1
+    assert react["sql_failures_total"] == 1
+    assert react["clarify_rounds_total"] == 1
+    assert react["cases_with_sql_repair"] == 1
+    assert react["degrade"] == 1
+    assert react["budget_stop"] == 1
+    assert react["incomplete"] == 2
+    assert react["truncated"] == 1
+    assert react["cost_rub_total"] == 0.5
+    # Существующие ключи не изменились (аддитивность R5/D-072).
+    assert {
+        "success_rate",
+        "execution_accuracy",
+        "join_correctness",
+        "acl_leak",
+        "health_unanswered_rate",
+        "headline_published",
+        "thresholds",
+        "criteria_ok",
+        "indeterminate",
+        "trace_missing",
+    } <= set(summary)
+
+
+def test_react_metrics_unavailable_are_null_not_zero() -> None:
+    """D-072 R4: exception-fallback → счётчики n/a (null), а не 0."""
+    report = build_report(
+        dataset_name="test",
+        generated_at="2026-12-03T00:00:00Z",
+        agent_info={"git_rev": "abc", "git_dirty": False, "temperature": 0.0},
+        cases=[_case("f1", outcome="degrade", verification=FAIL, react=ReactMetrics())],
+    )
+    react = report["summary"]["react"]
+    assert react["cases"] == 1
+    assert react["steps_total"] is None
+    assert react["llm_calls_total"] is None
+    assert react["tool_calls_total"] is None
+    case_react = report["cases"][0]["react"]
+    assert case_react["steps"] is None
+    assert case_react["llm_calls"] is None
+    assert case_react["cost_rub"] is None
+    assert report["cases"][0]["react"] is not None
+
+
+def test_render_markdown_contains_react_block_without_sql_or_rows() -> None:
+    report = build_report(
+        dataset_name="test",
+        generated_at="2026-12-03T00:00:00Z",
+        agent_info={"git_rev": "abc", "git_dirty": False, "temperature": 0.0},
+        cases=[
+            _case(
+                "q01",
+                react=ReactMetrics(
+                    steps=3,
+                    llm_calls=3,
+                    tool_calls=2,
+                    m1_failures=0,
+                    sql_failures=1,
+                    clarify_rounds=0,
+                    row_count=1,
+                    truncated=False,
+                    incomplete=False,
+                ),
+                trace=TraceMetrics(cost_rub=0.12),
+            )
+        ],
+    )
+    markdown = render_markdown(report)
+    assert "## ReAct-метрики" in markdown
+    assert "Шаги reason/act" in markdown
+    assert "sql_failures" in markdown
+    assert "SELECT" not in markdown
+    assert "orders_count" not in markdown
+    payload = report["cases"][0]["react"]
+    assert payload["steps"] == 3
+    assert payload["sql_failures"] == 1
+    assert payload["cost_rub"] == 0.12

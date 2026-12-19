@@ -261,6 +261,24 @@ class TestToolSpecs:
         assert "tables" in specs[INSPECT_SCHEMA]["properties"]
         assert specs[INSPECT_SCHEMA]["required"] == ["reason"]
 
+    def test_specs_guide_economical_react_and_business_finish_summary(self) -> None:
+        # S11012: описания инструментов/аргументов направляют модель к
+        # экономному ReAct (без лишних validate/check_cost/повторов поиска)
+        # и к бизнес-summary в finish без схемных имён.
+        catalog = create_base_tool_catalog()
+        functions = {
+            spec["function"]["name"]: spec["function"] for spec in catalog.openai_tool_specs()
+        }
+        summary = functions[FINISH]["parameters"]["properties"]["summary"]
+        assert "бизнеса" in summary["description"].lower()
+        assert "конкретными числами" in summary["description"].lower()
+        assert "необязател" in functions[VALIDATE_SQL]["description"].lower()
+        assert "необязател" in functions[CHECK_COST]["description"].lower()
+        execute = functions[EXECUTE_QUERY]
+        assert "probe" in execute["description"] and "final" in execute["description"]
+        assert "probe" in execute["parameters"]["properties"]["mode"]["description"]
+        assert "повтор" in functions[SEARCH_KNOWLEDGE]["description"].lower()
+
     def test_mutating_returned_spec_does_not_change_catalog(self) -> None:
         catalog = create_base_tool_catalog()
         specs = catalog.openai_tool_specs()

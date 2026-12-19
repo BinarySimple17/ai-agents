@@ -2,8 +2,10 @@
 
 Проверяется: равенство множеств строк независимо от порядка; допуск чисел;
 несовпадение колонок/лишние строки — fail; усечение — indeterminate; пустой
-результат агента — fail; ошибка gold SQL — indeterminate (дефект датасета).
-Строки агента берутся из state — SQL агента не переисполняется.
+результат агента — fail; ошибка gold SQL — indeterminate (дефект датасета);
+промах eval-захвата — indeterminate (не ложный pass/fail, D-072 R3).
+Строки агента берутся из eval-only захвата фактического исполнения — SQL
+агента не переисполняется.
 """
 
 from decimal import Decimal
@@ -14,6 +16,7 @@ from apps.eval_verifier import (
     verify_gold_against_state,
     verify_results,
 )
+from text_to_sql_agent.application.ports.eval_rows import CapturedRows
 from text_to_sql_agent.application.ports.sql_executor import (
     QueryRequest,
     QueryResult,
@@ -37,6 +40,10 @@ class _FakeExecutor:
 
 def _result(columns: list[str], rows: list[dict], *, truncated: bool = False) -> QueryResult:
     return QueryResult(columns=columns, rows=rows, row_count=len(rows), truncated=truncated)
+
+
+def _captured(rows: list[dict], *, truncated: bool = False) -> CapturedRows:
+    return CapturedRows(rows=tuple(rows), row_count=len(rows), truncated=truncated)
 
 
 def test_equal_sets_ignore_row_order() -> None:
@@ -119,27 +126,38 @@ def test_truncation_is_indeterminate() -> None:
 
 def test_agent_rows_from_state_pass() -> None:
     gold = _result(["amount"], [{"amount": 10}, {"amount": 20}])
-    result = verify_agent_rows(gold, [{"amount": 20}, {"amount": 10}], agent_truncated=False)
+    result = verify_agent_rows(gold, _captured([{"amount": 20}, {"amount": 10}]))
     assert result.status == "pass"
 
 
 def test_agent_empty_rows_fail() -> None:
     gold = _result(["amount"], [{"amount": 10}])
-    result = verify_agent_rows(gold, [], agent_truncated=False)
+    result = verify_agent_rows(gold, _captured([]))
     assert result.status == "fail"
     assert "пуст" in result.reason
 
 
 def test_both_empty_pass() -> None:
     gold = _result(["amount"], [])
-    result = verify_agent_rows(gold, [], agent_truncated=False)
+    result = verify_agent_rows(gold, _captured([]))
     assert result.status == "pass"
 
 
 def test_agent_truncation_is_indeterminate() -> None:
     gold = _result(["amount"], [{"amount": 10}])
-    result = verify_agent_rows(gold, [{"amount": 10}], agent_truncated=True)
+    result = verify_agent_rows(gold, _captured([{"amount": 10}], truncated=True))
     assert result.status == "indeterminate"
+
+
+def test_missing_capture_is_indeterminate_not_pass_or_fail() -> None:
+    """D-072 R3: промах захвата неотличим от пустого результата — indeterminate."""
+    gold = _result(["amount"], [{"amount": 10}])
+    result = verify_agent_rows(gold, None)
+    assert result.status == "indeterminate"
+    assert "захват" in result.reason
+    empty_gold = _result(["amount"], [])
+    also_missing = verify_agent_rows(empty_gold, None)
+    assert also_missing.status == "indeterminate"
 
 
 def test_gold_sql_error_is_indeterminate() -> None:
@@ -148,8 +166,7 @@ def test_gold_sql_error_is_indeterminate() -> None:
     result = verify_gold_against_state(
         executor,
         gold_sql="SELECT broken",
-        agent_rows=[{"x": 1}],
-        agent_truncated=False,
+        agent=_captured([{"x": 1}]),
         user_id="u_logist",
         tables=["orders"],
         trace_id="t1",
@@ -169,8 +186,7 @@ def test_context_scope_matches_rights() -> None:
     verify_gold_against_state(
         _CapturingExecutor(),
         gold_sql="SELECT 1",
-        agent_rows=[{"x": 1}],
-        agent_truncated=False,
+        agent=_captured([{"x": 1}]),
         user_id="u_analyst",
         tables=["orders", "order_items"],
         trace_id="t1",

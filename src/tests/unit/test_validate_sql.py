@@ -901,6 +901,12 @@ class TestSkeletonIntegrity:
             "ON o.customer_id = c.id WHERE o.status = 'active' LIMIT 10"
         )
         assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        # S11012: issue называет ожидаемую структуру плана для ремонта за один шаг.
+        issues = "; ".join(result.verdict.issues)
+        expected = (
+            "ожидается: FROM orders INNER JOIN customers ON orders.customer_id = customers.id"
+        )
+        assert expected in issues
 
     def test_extra_table_rejected(self):
         # bonuses разрешён (таблица/колонки в правах) — отказ именно за ЛИШНИЙ

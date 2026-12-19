@@ -127,7 +127,7 @@ class SearchKnowledgeArgs(_ToolArgs):
     query: Annotated[
         str,
         StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_QUERY_CHARS),
-    ]
+    ] = Field(description="Бизнес-термин или короткая фраза; не повторяй один и тот же поиск.")
     top_k: int = Field(default=DEFAULT_SEARCH_TOP_K, ge=1, le=MAX_SEARCH_TOP_K)
     doc_kinds: list[SearchDocKind] | None = Field(
         default=None, min_length=1, max_length=MAX_SEARCH_DOC_KINDS
@@ -162,10 +162,17 @@ class ExecuteQueryArgs(_ToolArgs):
     sql: Annotated[
         str,
         StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_SOLVE_SQL_CHARS),
-    ]
+    ] = Field(description="SELECT по таблицам мира пользователя, только запрошенные колонки.")
     # Дефолт final сохраняет прежние вызовы (артефакт с execution для finish);
     # probe — сэмпл строк и validation-only артефакт (не finishable).
-    mode: SqlExecutionMode = "final"
+    mode: SqlExecutionMode = Field(
+        default="final",
+        description=(
+            "probe — сэмпл строк для просмотра значений (не финал); "
+            "final — результат для finish (компакт без сырых строк); "
+            "после final probe сбрасывает исполнение."
+        ),
+    )
 
 
 ClarifyAssumptionText = Annotated[
@@ -205,8 +212,20 @@ class FinishArgs(_ToolArgs):
     summary: Annotated[
         str,
         StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_SOLVE_SUMMARY_CHARS),
-    ]
-    sql: str = Field(default="", max_length=MAX_SOLVE_SQL_CHARS)
+    ] = Field(
+        description=(
+            "Готовый ответ пользователю на языке бизнеса с конкретными числами/названиями "
+            "из наблюдений; без имён таблиц, колонок, инструментов и служебных маркеров."
+        )
+    )
+    sql: str = Field(
+        default="",
+        max_length=MAX_SOLVE_SQL_CHARS,
+        description=(
+            "Оставь пустым (SQL берётся из артефакта); если указан — должен дословно "
+            "совпадать с SQL из наблюдения execute_query."
+        ),
+    )
 
 
 def base_tool_definitions() -> tuple[ToolDefinition, ...]:
@@ -216,7 +235,8 @@ def base_tool_definitions() -> tuple[ToolDefinition, ...]:
             name=INSPECT_SCHEMA,
             description=(
                 "Вернуть таблицы, колонки, типы и описания из текущего снимка схемы "
-                "в пределах прав пользователя. Пустой tables — обзор доступных таблиц."
+                "в пределах прав пользователя. Пустой tables — обзор доступных таблиц; "
+                "одного вызова для нужных таблиц достаточно."
             ),
             args_model=InspectSchemaArgs,
         ),
@@ -224,9 +244,9 @@ def base_tool_definitions() -> tuple[ToolDefinition, ...]:
             name=SEARCH_KNOWLEDGE,
             description=(
                 "Найти бизнес-термины, описания связей и DDL по запросу в знаниях "
-                "в пределах прав пользователя. Опционально doc_kinds фильтрует виды "
-                "документов (ddl/relationship/glossary/few_shot; шумовой корпус "
-                "в наблюдение не выдаётся)."
+                "в пределах прав пользователя. Вызывай только для неясных бизнес-терминов "
+                "и не повторяй один и тот же запрос; doc_kinds фильтрует виды документов "
+                "(ddl/relationship/glossary/few_shot; шумовой корпус в наблюдение не выдаётся)."
             ),
             args_model=SearchKnowledgeArgs,
         ),
@@ -235,7 +255,10 @@ def base_tool_definitions() -> tuple[ToolDefinition, ...]:
             description=(
                 "Код-кандидаты плана (связи активного графа и однотабличные варианты) "
                 "для таблиц из мира пользователя: пути ориентированы по реестру и "
-                "учитывают явные сущности вопроса; связи не выдумываются."
+                "учитывают явные сущности вопроса; связи не выдумываются. В plans — "
+                "join_edges (join_type, таблицы и пары ON в порядке цепочки) и "
+                "mandatory_predicates: готовые SQL-предикаты рёбер (таблица.колонка = "
+                "литерал) — включи их в WHERE буквально, не переписывая."
             ),
             args_model=FindJoinPathsArgs,
         ),
@@ -243,7 +266,8 @@ def base_tool_definitions() -> tuple[ToolDefinition, ...]:
             name=VALIDATE_SQL,
             description=(
                 "Проверить SQL AST-валидатором без исполнения: синтаксис, допустимость "
-                "таблиц/колонок, ACL, запрет DDL/DML и EXPLAIN ANALYZE."
+                "таблиц/колонок, ACL, запрет DDL/DML и EXPLAIN ANALYZE. Необязателен: "
+                "execute_query повторно валидирует SQL перед исполнением."
             ),
             args_model=ValidateSqlArgs,
         ),
@@ -251,7 +275,8 @@ def base_tool_definitions() -> tuple[ToolDefinition, ...]:
             name=CHECK_COST,
             description=(
                 "Оценить стоимость SELECT через EXPLAIN (FORMAT JSON) без ANALYZE и "
-                "без исполнения запроса после валидации/ACL; вернуть компактную сводку."
+                "без исполнения запроса после валидации/ACL; вернуть компактную сводку. "
+                "Необязателен: вызывай только при сомнении в стоимости запроса."
             ),
             args_model=CheckCostArgs,
         ),
@@ -259,8 +284,9 @@ def base_tool_definitions() -> tuple[ToolDefinition, ...]:
             name=EXECUTE_QUERY,
             description=(
                 "Выполнить SELECT под read-only ролью с LIMIT и таймаутом после "
-                "повторной проверки валидации/прав; mode=probe — компактный сэмпл "
-                "(не финал), mode=final — результат для finish."
+                "повторной проверки валидации/прав. mode=probe — сэмпл строк для "
+                "просмотра значений (не финал; после final probe сбрасывает исполнение), "
+                "mode=final — результат для finish (в наблюдении компакт без сырых строк)."
             ),
             args_model=ExecuteQueryArgs,
         ),
@@ -276,8 +302,11 @@ def base_tool_definitions() -> tuple[ToolDefinition, ...]:
         ToolDefinition(
             name=FINISH,
             description=(
-                "Сдать типизированный финал solve: краткое резюме и (при наличии) "
-                "текущий SQL. Кодовый гейт проверит артефакт до перехода в interpret."
+                "Сдать типизированный финал solve: summary — готовый ответ пользователю "
+                "на языке бизнеса с конкретными числами/названиями из наблюдений, без имён "
+                "таблиц/колонок и служебных маркеров; sql обычно оставляй пустым — "
+                "гейт берёт SQL из артефакта. Кодовый гейт проверит артефакт до "
+                "перехода в interpret."
             ),
             args_model=FinishArgs,
         ),

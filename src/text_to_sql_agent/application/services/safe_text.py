@@ -53,15 +53,34 @@ _DSN_LIKE_RE = re.compile(
     r"\b(?:postgres(?:ql)?|mysql|redis|rediss|bolt|neo4j(?:\+s)?|https?)://\S+",
     re.IGNORECASE,
 )
+# Склеенные моделью число+слово/пуля («45Итого», «117•Сентябрь») ломают
+# читаемость и разметку ответа (S11012: q8 мини-прогона) — разделяем пробелом.
+# Не разрываем alphanumeric-токены (схемные имена вроде events2024, бизнес-коды
+# B2B/KPI2024): пробел ставится только перед заглавным русским словом от 3 букв
+# после цифры и по обе стороны маркера списка.
+_GLUED_TEXT_RE = re.compile(
+    r"(?<=[0-9])(?=[А-ЯЁ][а-яё]{2,})"
+    r"|(?<=[^\s•●▪◦])(?=[•●▪◦])"
+    r"|(?<=[•●▪◦])(?=[^\s])"
+)
 
 
-def sanitize_visible_text(text: str) -> str:
-    """Очистка бизнес-текста: ANSI/управляющие/форматирующие символы сняты."""
+def normalize_visible_text(text: str) -> str:
+    """Очистка без переформатирования токенов: ANSI/управляющие сняты, пробелы нормированы.
+
+    Используется для проверок guard (схемные имена/маркеры) ДО разделения
+    склеенных токенов, чтобы санитайзер не мог скрыть запрещённый токен.
+    """
     without_ansi = _ANSI_ESCAPE_RE.sub("", text)
     visible = "".join(
         ch for ch in without_ansi if unicodedata.category(ch) not in _CONTROL_CATEGORIES
     )
     return " ".join(visible.split())
+
+
+def sanitize_visible_text(text: str) -> str:
+    """Очистка бизнес-текста: ANSI/управляющие/форматирующие сняты, пробелы нормированы."""
+    return _GLUED_TEXT_RE.sub(" ", normalize_visible_text(text))
 
 
 def contains_internal_marker(text: str) -> bool:

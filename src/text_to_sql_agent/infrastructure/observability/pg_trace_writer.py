@@ -8,10 +8,12 @@
 Две роли одного адаптера:
 - `record(Trace)` — sink событий: копит `node_timings` из `llm.*` (node/attempt
   восстанавливаются корреляцией по `graph.node` — адаптер шлюза их не знает,
-  observability §2.1) и факты отказов из `validate_sql.verdict`;
+  observability §2.1) и факты ACL-отказов из `solve.tool` (`policy_denied`);
 - `write_run(state, latency_ms=…)` — канал PII-полей: снимок терминального state
   передаёт composition-обёртка (`composition/trace_finalizer_runner.py`), тексты
-  вопроса/SQL в поток `Tracer` не попадают (observability §2.2).
+  вопроса/SQL в поток `Tracer` не попадают (observability §2.2). Целевой
+  ReAct-state (S11013): план и ревизия графа читаются из `solve.artifact`,
+  стоимость — из `budget_used`.
 
 Fail-open — канон (security §2.2, observability §2.2): недоступная БД трейса не
 ломает прогон; сбой записи даёт событие `trace_write_failed` в fallback-трейсер
@@ -35,7 +37,6 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_LLM_TIMEOUT,
     EVENT_SOLVE_TOOL,
     EVENT_TRACE_WRITE_FAILED,
-    EVENT_VALIDATE_SQL_VERDICT,
     PAYLOAD_ATTEMPT,
     PAYLOAD_CACHE_HIT,
     PAYLOAD_NODE,
@@ -48,11 +49,8 @@ from text_to_sql_agent.application.ports.tracer import (
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.observability.terminal_status import terminal_status
 
-# Отказы-классы аудита (security §2, S8): deny по ACL / validator / identity.
-_DENIED_VALIDATION_OUTCOME = "denied"
-_HALLUCINATION_VALIDATION_OUTCOME = "hallucination"
+# Классы аудита (security §2, S8): ACL-отказ инструмента / identity.
 _CLASS_ACL_DENIED = "acl_denied"
-_CLASS_VALIDATOR_HALLUCINATION = "validator_hallucination"
 _CLASS_IDENTITY_REJECTED = "identity_rejected"
 
 # Таймаут соединения трейс-канала: fail-open не должен задерживать ответ
@@ -119,6 +117,65 @@ def _optional_int(value: Any) -> int | None:
         return None
 
 
+def _field(value: Any, key: str) -> Any:
+    """Поле вложенного state: Mapping или pydantic-модель целевого solve."""
+    if isinstance(value, dict):
+        return value.get(key)
+    return getattr(value, key, None)
+
+
+def _solve_plan_parts(state: dict[str, Any]) -> tuple[Any, Any]:
+    """Целевой `solve.artifact`: (QueryPlan, JoinPlan) или (None, None)."""
+    artifact = _field(state.get("solve"), "artifact")
+    query_plan = _field(artifact, "query_plan")
+    join_plan = _field(query_plan, "join_plan")
+    return query_plan, join_plan
+
+
+def _target_plan(state: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+    """План снимка state: целевой `solve.artifact` или V5-совместимые поля."""
+    solve_query_plan, solve_join_plan = _solve_plan_parts(state)
+    query_plan = state.get("query_plan")
+    if query_plan is None:
+        query_plan = solve_query_plan
+    raw_plan = state.get("join_plan")
+    if not raw_plan:
+        raw_plan = solve_join_plan
+    plan = _jsonable(raw_plan) if raw_plan is not None else {}
+    if not isinstance(plan, dict):
+        plan = {}
+    return query_plan, plan
+
+
+def _solve_runtime_parts(state: dict[str, Any]) -> tuple[Any, Any, Any]:
+    """Целевой solve: (artifact, execution, final) из `state.solve`."""
+    solve = state.get("solve")
+    artifact = _field(solve, "artifact")
+    return artifact, _field(artifact, "execution"), _field(solve, "final")
+
+
+def _graph_version(state: dict[str, Any], plan: dict[str, Any], query_plan: Any) -> Any:
+    """Пин ревизии графа: план артефакта → query_plan → V5-совместимый state."""
+    graph_version = plan.get("graph_version")
+    if graph_version is None:
+        graph_version = _field(query_plan, "graph_version")
+    if graph_version is None:
+        graph_version = state.get("graph_version")
+    return graph_version
+
+
+def _target_sql(state: dict[str, Any], artifact: Any) -> Any:
+    """SQL прогона: валидированный артефакт solve, иначе V5-совместимый state."""
+    sql = _field(artifact, "validated_sql")
+    return sql if sql is not None else state.get("sql")
+
+
+def _execution_fact(state: dict[str, Any], execution: Any, key: str) -> Any:
+    """Факт исполнения solve (`execution.*`), иначе V5-совместимый state."""
+    value = _field(execution, key)
+    return value if value is not None else state.get(key)
+
+
 def _plan_edge_ids(plan: Any) -> list[str]:
     """`edge_id` рёбер плана из снимка state (FR-11).
 
@@ -175,22 +232,9 @@ class PgTraceWriter:
             self._node = payload.get(PAYLOAD_NODE)
             self._attempt = 0  # attempt — порядковый llm.*-вызов внутри визита узла
             return
-        if event == EVENT_VALIDATE_SQL_VERDICT:
-            outcome = payload.get("outcome")
-            if outcome in (_DENIED_VALIDATION_OUTCOME, _HALLUCINATION_VALIDATION_OUTCOME):
-                # validate_sql.verdict payload: outcome/issues_count (без SQL-текста)
-                self._refusals.append(
-                    {
-                        "class": _CLASS_ACL_DENIED
-                        if outcome == _DENIED_VALIDATION_OUTCOME
-                        else _CLASS_VALIDATOR_HALLUCINATION,
-                        "issues_count": payload.get("issues_count"),
-                    }
-                )
-            return
         if event == EVENT_SOLVE_TOOL and payload.get(PAYLOAD_POLICY_DENIED) is True:
-            # ReAct-шлюз (S11004): политический/ACL-отказ инструмента — в тот же
-            # append-only agent_audit (класс acl_denied), что и denied валидатора.
+            # ReAct-шлюз (S11004): политический/ACL-отказ инструмента — строка
+            # append-only agent_audit (класс acl_denied).
             self._refusals.append({"class": _CLASS_ACL_DENIED, "issues_count": None})
             return
         if event == EVENT_LLM_COMPLETE:
@@ -292,7 +336,9 @@ class PgTraceWriter:
         latency_ms: int | None,
     ) -> tuple[Any, ...]:
         """Снимок state → параметры INSERT (юнит-тесты проверяют маппинг)."""
-        plan = state.get("join_plan") or {}
+        # План: целевой solve.artifact (QueryPlan — единственный план артефакта)
+        # или совместимый верхний уровень state (V5-фикстуры).
+        query_plan, plan = _target_plan(state)
         edge_ids = _plan_edge_ids(plan)
         join_plan = (
             {"edge_ids": edge_ids, "tables": list(plan.get("tables") or [])} if plan else None
@@ -307,7 +353,18 @@ class PgTraceWriter:
             ),
             None,
         )
-        graph_version = state.get("graph_version")
+        artifact, execution, final = _solve_runtime_parts(state)
+        graph_version = _graph_version(state, plan, query_plan)
+        retry_count = _optional_int(state.get("retry_count")) or 0
+        if retry_count == 0:
+            counters = _field(state.get("solve"), "counters")
+            retry_count = _optional_int(_field(counters, "sql_failures")) or 0
+        truncated = _execution_fact(state, execution, "truncated")
+        approximate = state.get("approximate")
+        compact = _field(execution, "compact")
+        if not approximate:
+            approximate = _field(compact, "approximate")
+        incomplete = bool(state.get("incomplete") or _field(final, "incomplete"))
         return (
             _as_uuid(state.get("trace_id")),
             state.get("user_id") or "",
@@ -315,19 +372,17 @@ class PgTraceWriter:
             Jsonb(_jsonable(state.get("assumptions") or [])),
             Jsonb(join_plan) if join_plan is not None else None,
             str(graph_version) if graph_version is not None else None,
-            Jsonb(_jsonable(state.get("query_plan")))
-            if state.get("query_plan") is not None
-            else None,
-            state.get("sql"),
-            _optional_int(state.get("retry_count")) or 0,
+            Jsonb(_jsonable(query_plan)) if query_plan is not None else None,
+            _target_sql(state, artifact),
+            retry_count,
             latency_ms,
             ttft,
             Decimal(str(cost)) if cost is not None else None,
             Jsonb(_jsonable(timings)),
             False,  # семантический кэш не построен (S16) — cache_hit фиксирован
-            bool(state.get("truncated")),
-            bool(state.get("approximate")),
-            bool(state.get("incomplete")),
+            bool(truncated),
+            bool(approximate),
+            incomplete,
             terminal_status(state),
         )
 
@@ -342,9 +397,6 @@ class PgTraceWriter:
         outcome = state.get("outcome")
         if outcome == "rejected":
             collected.append({"class": _CLASS_IDENTITY_REJECTED, "issues_count": None})
-        validation = state.get("validation") or {}
-        if validation.get("outcome") == _DENIED_VALIDATION_OUTCOME:
-            collected.append({"class": _CLASS_ACL_DENIED, "issues_count": None})
         if not collected:
             return None
         # Дедупликация по классу: событие и state могут сообщить один отказ;
@@ -355,7 +407,7 @@ class PgTraceWriter:
         unique = list(by_class.values())
         for item in unique:
             item["outcome"] = outcome
-        plan = state.get("join_plan") or {}
+        query_plan, plan = _target_plan(state)
         edge_ids = _plan_edge_ids(plan)
         budget = state.get("budget_used") or {}
         cost = budget.get("rub")
@@ -368,14 +420,16 @@ class PgTraceWriter:
             for timing in timings
             if timing.get("model") is not None
         ]
-        graph_version = state.get("graph_version")
+        artifact, execution, _final = _solve_runtime_parts(state)
+        graph_version = _graph_version(state, plan, query_plan)
+        row_count = _execution_fact(state, execution, "row_count")
         return (
             state.get("user_id") or "",
             state.get("question") or "",
-            state.get("sql"),
+            _target_sql(state, artifact),
             ",".join(edge_ids) if edge_ids else None,
             str(graph_version) if graph_version is not None else None,
-            _optional_int(state.get("row_count")),
+            _optional_int(row_count),
             Jsonb(_jsonable(unique)),
             Decimal(str(cost)) if cost is not None else None,
             Jsonb(_jsonable(model_levels)),

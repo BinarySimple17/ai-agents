@@ -181,7 +181,10 @@ def build_container(
     целевой граф (R2 S11006) — `session_owner`/`resume` работают поверх него.
     Инъекции `llm`/`executor`/`permission_store`/`schema_snapshot_store`/
     `graph_store`/`vector_store`/`budget_guard` — юнит-тесты и scripted e2e без
-    инфры/LLM (S00 правило 7) — попадают в целевой runtime.
+    инфры/LLM (S00 правило 7) — попадают в целевой runtime. В eval-контуре
+    `executor` — eval-only `RecordingSQLExecutor` (S11011/D-072 R1):
+    `build_eval_process` передаёт его сюда до сборки инструментов; `Container`
+    ссылку на рекордер не держит.
 
     `tracer_sinks` — дополнительные приёмники событий (S18: OTel-спаны и
     JSON-логи) в порядке цепочки; `run_finalizers` — приёмники снимка

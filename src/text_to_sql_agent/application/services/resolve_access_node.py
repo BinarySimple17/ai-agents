@@ -4,8 +4,8 @@
 входа ДО graph.invoke (CLI вызывает `AuthProvider.verify`, ruling R4 ARCH-GATE
 S05 — сырой user_id verify не обходит), узел строит карту прав
 `{tables: {table: [columns]}}` (S00 контракт 3) + пишет `graph_version=0`
-(снапшот не загружен — реальный пин ставит синк S07, ruling R6). БЕЗ LLM
-(behavior feat-005): rejected-исход уходит ДО первого LLM-узла (clarify).
+(снапшот не загружен — реальный пин ставит граф/артефакт solve). БЕЗ LLM
+(behavior feat-005): rejected-исход уходит ДО первого LLM-узла (solve).
 
 Fail-closed (ruling R6, все три случая — `FLAG_IDENTITY_FAILED` → существующее
 ребро terminal_rejected, routing не трогается):
@@ -23,8 +23,8 @@ Fail-closed (ruling R6, все три случая — `FLAG_IDENTITY_FAILED` �
 по графу (подграф/retrieval/валидатор в S09/S11 закроют всё сами).
 
 Граница слоёв: имя флага дублируется константой — application не импортирует
-orchestration (F0 = routing.py), ребро terminal_rejected читает
-FLAG_IDENTITY_FAILED; совпадение имён проверяет тест (test_resolve_access_node).
+orchestration, ребро terminal_rejected читает FLAG_IDENTITY_FAILED
+(orchestration/react_routing.py); совпадение имён проверяет тест.
 """
 
 from collections.abc import Callable, Mapping
@@ -37,8 +37,8 @@ from text_to_sql_agent.domain.entities import Trace
 
 State = Mapping[str, Any]
 
-# Имя флага — FLAG_IDENTITY_FAILED (orchestration/routing.py): приложение не
-# импортирует orchestration, совпадение строк проверяет тест (test_resolve_access_node)
+# Имя флага совпадает с FLAG_IDENTITY_FAILED (orchestration/react_routing.py):
+# application не импортирует orchestration, совпадение проверяет тест.
 IDENTITY_FAILED_FLAG = "identity_failed"
 
 ERROR_KEY = "error"

@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from langgraph.checkpoint.memory import MemorySaver
 from nicegui import Client, ui
 from nicegui import app as nicegui_app
 from pydantic import SecretStr
@@ -48,12 +49,34 @@ from apps.frontend_view import (
     stage_rows,
     stage_text,
 )
+from tests.unit.fakes import FakeExecutor, FakePermissionStore, RecordingTracer
+from tests.unit.react_fakes import (
+    FakeGraphStore,
+    FakeSnapshotStore,
+    FakeVectorStore,
+    ScriptedLLM,
+    make_schema_snapshot,
+    text_response,
+    tool_response,
+)
+from text_to_sql_agent.application.ports.tracer import (
+    EVENT_GRAPH_NODE,
+    EVENT_GRAPH_NODE_EXIT,
+    EVENT_LLM_COMPLETE,
+    EVENT_SOLVE_STEP,
+    ROUTE_ACT,
+    ROUTE_RETRY,
+)
+from text_to_sql_agent.application.services.initial_state import initial_state
 from text_to_sql_agent.composition.frontend_runtime import (
     FrontendRuntime,
     SessionStore,
     is_loopback_host,
 )
+from text_to_sql_agent.composition.react_runtime import build_target_fsm
+from text_to_sql_agent.composition.run_events import build_step_event
 from text_to_sql_agent.config.settings import Settings
+from text_to_sql_agent.domain.entities import Trace
 
 _DEMO_TOKENS = "u_analyst:dev-analyst-token,u_logist:dev-logist-token"
 _ANALYST_TOKEN = "dev-analyst-token"
@@ -306,7 +329,7 @@ def test_logout_revokes_session(api) -> None:
 
 
 def test_stage_text_known_and_unknown() -> None:
-    assert stage_text("plan_joins") == "Планирование связей"
+    assert stage_text("reason") == "Планирование действия"
     assert stage_text("custom_node") == "custom_node"
 
 
@@ -318,19 +341,19 @@ def test_stage_order_covers_all_labeled_nodes() -> None:
     assert len(STAGE_ORDER) == len(set(STAGE_ORDER))
     assert set(STAGE_ORDER) == set(STAGE_LABELS)
     assert STAGE_ORDER[0] == "resolve_access"
-    assert STAGE_ORDER[-1] == "degrade"
+    assert STAGE_ORDER[-1] == "interpret"
 
 
 def test_stage_rows_follow_fsm_order_and_states() -> None:
-    rows = stage_rows(["resolve_access", "plan_joins"], active="plan_joins")
+    rows = stage_rows(["resolve_access", "reason"], active="reason")
     assert [row.node for row in rows] == list(STAGE_ORDER)
     by_node = {row.node: row for row in rows}
     assert by_node["resolve_access"].state == STAGE_DONE
-    assert by_node["plan_joins"].state == STAGE_ACTIVE
+    assert by_node["reason"].state == STAGE_ACTIVE
     assert by_node["clarify"].state == STAGE_IDLE
-    assert by_node["interpret_result"].state == STAGE_IDLE
+    assert by_node["interpret"].state == STAGE_IDLE
     # Подписи — бизнес-этапы, а не имена узлов.
-    assert by_node["plan_joins"].label == "Планирование связей"
+    assert by_node["reason"].label == "Планирование действия"
 
 
 def test_stage_rows_unknown_node_is_kept_verbatim() -> None:
@@ -342,12 +365,12 @@ def test_stage_rows_unknown_node_is_kept_verbatim() -> None:
 
 def test_stage_rows_marks_retry_escalation_and_fail() -> None:
     retry = stage_rows(
-        ["diagnose_error", "generate_sql", "validate_sql", "diagnose_error", "generate_sql"],
-        active="generate_sql",
+        ["act", "reason", "act", "reason"],
+        active="reason",
     )
     retry_by_node = {row.node: row for row in retry}
-    assert retry_by_node["generate_sql"].state == STAGE_RETRY
-    assert retry_by_node["diagnose_error"].state == STAGE_RETRY
+    assert retry_by_node["reason"].state == STAGE_RETRY
+    assert retry_by_node["act"].state == STAGE_RETRY
 
     escalated = {row.node: row for row in stage_rows(["clarify"], active="clarify")}
     # clarify исполняется классификатором в каждом прогоне: визит — не пауза.
@@ -355,8 +378,8 @@ def test_stage_rows_marks_retry_escalation_and_fail() -> None:
     paused = {row.node: row for row in stage_rows(["clarify"], escalated="clarify")}
     assert paused["clarify"].state == STAGE_ESCALATED
 
-    failed = {row.node: row for row in stage_rows(["plan_joins"], failed="plan_joins")}
-    assert failed["plan_joins"].state == STAGE_FAIL
+    failed = {row.node: row for row in stage_rows(["reason"], failed="reason")}
+    assert failed["reason"].state == STAGE_FAIL
 
     # Провал — только терминальные отказы; бизнес-исходы degrade/short_circuit — нет.
     assert {"fail", "rejected", "budget_stop", "clarification"} <= FAILED_OUTCOMES
@@ -615,78 +638,55 @@ def test_agent_page_has_three_columns_tree_and_inspector(api) -> None:
     assert sum(1 for item in classes if "chip-status" in item) == 1
     assert any("routes" in item for item in classes)
     route_texts = {element.text for element in elements if getattr(element, "text", None)}
-    assert {"эскалация → пользователь", "цикл ретрая", "аварийный стоп"} <= route_texts
+    assert {"эскалация → пользователь", "цикл ReAct", "аварийный стоп"} <= route_texts
     assert f"0 / {len(STAGE_ORDER)}" in route_texts
 
 
 def test_agent_page_consumes_step_frames(api) -> None:
-    """S58 Task 2: дерево и панели питаются только `step` (ruling Q5)."""
-    client, _, _ = api
-    _login(client)
-    before = set(Client.instances)
-    client.get("/")
-    page_client = next(c for cid, c in Client.instances.items() if cid not in before)
-    page = frontend._PAGE_UI[page_client.id]
-    layout = page_client.layout
-    listener = next(
-        listener
-        for listener in layout._event_listeners.values()  # noqa: SLF001 — шов диспетчеризации
-        if listener.type == frontend.EVENT_AGENT
-    )
+    """S11013: дерево и панели питаются кадрами `build_step_event` (whitelist)."""
+    _, _, page, dispatch = _open_page(api)
 
-    def dispatch(event: dict[str, object]) -> None:
-        page_client.handle_event(
-            {
-                "id": layout.id,
-                "listener_id": listener.id,
-                "args": [json.dumps(event, ensure_ascii=False)],
-            }
+    def send(trace: Trace) -> None:
+        frame = build_step_event(trace)
+        assert frame is not None
+        dispatch({"type": "step", "payload": frame})
+
+    send(Trace(event=EVENT_GRAPH_NODE, payload={"node": "reason"}))
+    send(
+        Trace(
+            event=EVENT_GRAPH_NODE_EXIT,
+            payload={"node": "reason", "latency_ms": 812, "retry_count": 0, "exit_kind": "ok"},
         )
-
-    dispatch({"type": "step", "payload": {"node": "generate_sql", "phase": "enter"}})
-    dispatch(
-        {
-            "type": "step",
-            "payload": {
-                "node": "generate_sql",
-                "phase": "exit",
-                "duration_ms": 812,
-                "attempt": 2,
-                "verdict": "ok",
-            },
-        }
     )
-    dispatch(
-        {
-            "type": "step",
-            "payload": {
-                "node": "plan_joins",
-                "verdict": "plan",
-                "tables": [{"name": "employees", "rows": None}],
+    send(
+        Trace(
+            event=EVENT_SOLVE_STEP,
+            payload={
+                "node": "reason",
+                "step": 2,
+                "route": ROUTE_RETRY,
+                "latency_ms": 100,
+                "m1_failures": 2,
+                "remaining_llm_calls": 7,
+                "remaining_rub": 1.0,
             },
-        }
+        )
     )
-    dispatch(
-        {
-            "type": "step",
-            "payload": {
-                "node": "build_skeleton",
-                "tables": [{"name": "employees", "rows": None}],
-                "join_edges": [{"from": "employees", "to": "departments"}],
+    send(
+        Trace(
+            event=EVENT_SOLVE_STEP,
+            payload={
+                "node": "act",
+                "step": 2,
+                "route": ROUTE_ACT,
+                "tool": "inspect_schema",
+                "latency_ms": 50,
+                "remaining_llm_calls": 6,
+                "remaining_rub": 0.9,
             },
-        }
+        )
     )
-    dispatch(
-        {
-            "type": "step",
-            "payload": {
-                "node": "execute_sql",
-                "verdict": "empty",
-                "tables": [{"name": "employees", "rows": 0}],
-            },
-        }
-    )
-    dispatch({"type": "step", "payload": {"cost_rub": 0.5}})
+    send(Trace(event=EVENT_LLM_COMPLETE, payload={"cost_rub": 0.5}))
     dispatch(
         {
             "type": "result",
@@ -701,34 +701,24 @@ def test_agent_page_consumes_step_frames(api) -> None:
         }
     )
 
-    assert page.tree.rows["generate_sql"].timing.text == "0.8 с"
-    # S59: attempt — отдельный бейдж «повтор N» (не строка детали).
-    assert page.tree.rows["generate_sql"].badge.text == "повтор 2"
-    assert page.tree.rows["generate_sql"].badge.visible is True
-    assert page.tree.rows["plan_joins"].detail.text == "plan"
-    assert ("plan_joins", "plan") in page.tree.decisions
-    assert page.tree.tables["employees"] == 0  # счётчик пробы не затёрт планом
-    assert page.tree.join_edges == [{"from": "employees", "to": "departments"}]
+    assert page.tree.rows["reason"].timing.text == "0.8 с"
+    # S11013: attempt из solve.step (M1/SQL-повтор) — бейдж и цикл ReAct.
+    assert page.tree.rows["reason"].badge.text == "повтор 2"
+    assert page.tree.rows["reason"].badge.visible is True
+    assert page.tree.rows["act"].detail.text == ROUTE_ACT
+    assert ("act", ROUTE_ACT) in page.tree.decisions
     assert page.tree.cost_rub == 0.5
-    assert any("Генерация SQL" in line for line in page.tree.log_lines)
-    # Панели инспектора: факты — строками, пустые — «—», не исчезают.
-    table_texts = _panel_texts(page.panels.bodies["tables"])
-    assert "employees" in table_texts and "0" in table_texts  # S59: чипы таблиц
-    join_texts = _panel_texts(page.panels.bodies["joins"])
-    assert "employees" in join_texts and "departments" in join_texts  # S59: узлы графа
+    assert any("Планирование действия" in line for line in page.tree.log_lines)
     decision_texts = _panel_texts(page.panels.bodies["decisions"])
     assert any("Исход: done" in line for line in decision_texts), decision_texts
     assert _panel_texts(page.panels.bodies["fields"]) == ["employees.department_id → departments"]
     assert page.cost_label.text == "0,0123 ₽"
     log_texts = _panel_texts(page.panels.bodies["log"])
-    assert any("Генерация SQL" in text for text in log_texts)
+    assert any("Планирование действия" in text for text in log_texts)
     assert any(re.fullmatch(r"\s*\d+,\d", text) for text in log_texts)  # секунды лога
     assert page.panels.counts["log"].text == str(len(page.tree.log_lines))
-    assert page.panels.counts["tables"].text == "1"
-    assert page.panels.counts["joins"].text == "1"
     assert page.status.text == "Готово"
     assert page.runline.text == "Прогон завершён"
-    # S59: маршруты и счётчик дерева из тех же фактов визитов.
     assert page.tree.route_counts[frontend.ROUTE_CYCLE].count.text == "2"
     assert page.tree.route_counts[frontend.ROUTE_ESCALATION].count.text == "0"
     assert page.tree.counter.text == f"1 / {len(STAGE_ORDER)}"
@@ -843,15 +833,15 @@ def test_tree_marks_escalation_only_on_pause_and_resume_clears_it(api) -> None:
 def test_terminal_fail_marks_last_visited_node(api) -> None:
     """Important ревью: fail/rejected/budget_stop видны, хотя exit уже закрыл узел."""
     _, page_client, page, dispatch = _open_page(api)
-    dispatch({"type": "step", "payload": {"node": "plan_joins", "phase": "enter"}})
-    dispatch({"type": "step", "payload": {"node": "plan_joins", "phase": "exit", "verdict": "ok"}})
+    dispatch({"type": "step", "payload": {"node": "reason", "phase": "enter"}})
+    dispatch({"type": "step", "payload": {"node": "reason", "phase": "exit", "verdict": "ok"}})
     dispatch(
         {
             "type": "result",
             "payload": {"outcome": "fail", "error": {"class": "LLMRequestError"}},
         }
     )
-    assert "state-fail" in page.tree.rows["plan_joins"].row.classes
+    assert "state-fail" in page.tree.rows["reason"].row.classes
     assert page.tree.route_counts[frontend.ROUTE_STOP].count.text == "1"
     with page_client.layout:
         page.start_run()
@@ -890,26 +880,6 @@ def _collect(element: object) -> list[object]:
     return found
 
 
-def test_relations_chain_uses_elbow_gutter(api) -> None:
-    """Important ревью: цепочка не рисует ребро «назад» через боксы."""
-    _, page_client, page, _ = _open_page(api)
-    with page_client.layout:
-        page.panels._fill_joins(  # noqa: SLF001 — проверяем геометрию панели
-            [
-                {"from": "customers", "to": "orders"},
-                {"from": "orders", "to": "campaigns"},
-            ]
-        )
-    nodes = _collect(page.panels.bodies["joins"])
-    node_labels = [node for node in nodes if "rel-node" in getattr(node, "classes", [])]
-    elbows = [node for node in nodes if "rel-edge-elbow" in getattr(node, "classes", [])]
-    lines = [node for node in nodes if "rel-edge-line" in getattr(node, "classes", [])]
-    assert len(node_labels) == 3
-    assert len(elbows) == 2
-    assert lines == []
-    assert {elbow._style["left"] for elbow in elbows} == {f"{frontend._GRAPH_NODE_W}px"}  # noqa: SLF001
-
-
 def test_log_counter_counts_all_lines_rendered_tail(api) -> None:
     """Minor ревью-3: счётчик лога — все строки, в панели — хвост max_log_lines."""
     _, _, page, dispatch = _open_page(api)
@@ -918,6 +888,46 @@ def test_log_counter_counts_all_lines_rendered_tail(api) -> None:
     assert page.panels.counts["log"].text == "15"
     rendered = [text for text in _panel_texts(page.panels.bodies["log"]) if "₽" in text]
     assert len(rendered) == page.panels.max_log_lines
+
+
+def test_cycle_counter_from_real_runner_events(api, tmp_path: Path) -> None:
+    """S11013 Important: цикл ReAct/«повтор N» из реальных событий раннера."""
+    llm = ScriptedLLM(
+        [
+            text_response("нет действия"),
+            tool_response("validate_sql", {"sql": "SELECT id FROM orders"}),
+            tool_response("execute_query", {"sql": "SELECT id FROM orders"}),
+            tool_response("finish", {"summary": "Заказы найдены."}),
+        ]
+    )
+    tracer = RecordingTracer()
+    runtime = build_target_fsm(
+        settings=_settings(tmp_path),
+        permission_store=FakePermissionStore(),
+        snapshot_store=FakeSnapshotStore(make_schema_snapshot()),
+        vector_store=FakeVectorStore(),
+        graph_store=FakeGraphStore(),
+        executor=FakeExecutor(),
+        llm=llm,
+        tracer=tracer,
+        checkpointer=MemorySaver(),
+    )
+    result = runtime.app.invoke(
+        initial_state("Сколько заказов?", "analyst", trace_id="trace-ui"),
+        config={"configurable": {"thread_id": "thread-ui"}, "recursion_limit": 60},
+    )
+    assert result["outcome"] == "done"
+    frames = [frame for event in tracer.events if (frame := build_step_event(event)) is not None]
+    assert any(frame.get("attempt") for frame in frames)
+
+    _, _, page, dispatch = _open_page(api)
+    for frame in frames:
+        dispatch({"type": "step", "payload": frame})
+
+    assert page.tree.route_counts[frontend.ROUTE_CYCLE].count.text == "1"
+    assert page.tree.rows["reason"].badge.text == "повтор 1"
+    assert page.tree.rows["reason"].badge.visible is True
+    assert any(node == "reason" for node, _verdict in page.tree.decisions)
 
 
 def test_answer_blocks_keep_line_breaks(api) -> None:

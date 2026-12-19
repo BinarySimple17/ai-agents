@@ -1,9 +1,8 @@
-"""Общие элементы жизненного цикла FSM: биндер узла и терминальные исходы.
+"""Общие элементы жизненного цикла целевого FSM: биндер узла и терминалы.
 
-Вынесено из `orchestration/graph.py` без изменения поведения (S11005, ruling
-Q1 canon-check): целевой граф ReAct использует тот же биндер (`graph.node`/
-`graph.node.exit`) и словарь терминальных payload (единый `TerminalOutcome`,
-`budget_stop` → `incomplete=True`), не копируя реализацию.
+Целевой граф ReAct использует биндер (`graph.node`/`graph.node.exit`) и
+словарь терминальных payload (единый `TerminalOutcome`, `budget_stop` →
+`incomplete=True`) без дублирования в `react_graph.py`.
 """
 
 from __future__ import annotations
@@ -25,27 +24,25 @@ from text_to_sql_agent.application.ports.tracer import (
     Tracer,
 )
 from text_to_sql_agent.domain.entities import TerminalOutcome, Trace
-from text_to_sql_agent.orchestration.routing import (
-    FLAG_RETRY_MARKER,
-    FLAG_RETRY_TARGET,
-    TRANSITION_FLAGS,
-)
 
 State = Mapping[str, Any]
 
+# Целевой solve ведёт M1/ремонт в solve.step (m1_failures/sql_failures), а не
+# в per-node retry_count; событие graph.node.exit сохраняет контракт поля.
+TARGET_NODE_RETRY_COUNT = 0
 
-# Терминальные payload-дополнения (R3 ARCH-GATE S15): budget_stop — гвард капов
-# перехватывает НА РЕБРЕ, узел не выполняется — частичные данные (compact/rows)
-# в state нельзя выдавать за полное: incomplete ставит сам терминал
+
+# Терминальные payload-дополнения (R3 ARCH-GATE S15): budget_stop — частичные
+# данные в state нельзя выдавать за полное: incomplete ставит сам терминал.
 TERMINAL_PAYLOADS: dict[TerminalOutcome, dict[str, Any]] = {
     "budget_stop": {"incomplete": True},
 }
 
 
 def make_terminal(outcome: TerminalOutcome) -> Callable[[State], dict[str, Any]]:
-    """Терминальный маркер: различимый payload исхода, затем END (state-agent v1.5).
+    """Терминальный маркер: различимый payload исхода, затем END (ADR-002 §4).
 
-    Все исходы — валидные done-состояния протокола, не исключения (ADR-002 §4).
+    Все исходы — валидные done-состояния протокола, не исключения.
     """
 
     def terminal(state: State) -> dict[str, Any]:
@@ -75,25 +72,14 @@ def content_binder(
 ) -> Callable[[State], dict[str, Any]]:
     """Обёртка содержательного узла: трейс-спан + запись порядка обхода.
 
-    Вход — `graph.node` (без новых полей: семантику держат OTel-спаны и
-    status-кадр), выход — отдельный факт `graph.node.exit` (ruling Q2 S58) с
-    таймингом, `retry_count` гейта и `exit_kind`: `paused` у GraphInterrupt
-    (clarify — пауза, не завершение), `error` у исключения, иначе `ok`.
+    Вход — `graph.node`, выход — отдельный факт `graph.node.exit` с таймингом,
+    `retry_count` (целевой solve ведёт M1 в solve.step — здесь 0) и `exit_kind`:
+    `paused` у GraphInterrupt (clarify — пауза, не завершение), `error` у
+    исключения, иначе `ok`.
 
     visited_nodes пишут только содержательные узлы (гейты/терминалы — glue, их
-    ход виден через outcome/трейс) — печать порядка в CLI берётся отсюда (R3).
-    На ре-входе (цикл ретрая/шаговый цикл) одноразовые флаги перехода
-    (TRANSITION_FLAGS — «шаг готов», «есть ещё шаги», исходы key-set) прошлой
-    итерации гасятся: одноразовый переход не может сработать дважды, иначе
-    каркас зацикливается на стейл-флагах; учёт шагов ведёт код шагов (S14/S17).
-    Решенческие флаги (вердикт узла) не гасятся — узел перерешает их сам.
-
-    Гашение ДОЛЖНО дойти до state: узел, вернувший частичное обновление без
-    route_flags (S05+ реализации с частичными апдейтами), всё равно получает
-    очищенную карту (ревью S04 I3 — инвариант не на побочном свойстве заглушек).
+    ход виден через outcome/трейс) — печать порядка в CLI берётся отсюда.
     """
-    # Импорт внутри: контракт старого каркаса — use-case-глубина; сохраняется
-    # дословно при выносе (S11005) без изменения поведения build_fsm_app.
     from langgraph.errors import GraphInterrupt
 
     def binder(state: State) -> dict[str, Any]:
@@ -101,17 +87,11 @@ def content_binder(
         exit_kind = EXIT_KIND_OK
         trace(tracer, EVENT_GRAPH_NODE, {PAYLOAD_NODE: name})
         try:
-            prepared = state
-            if name in (state.get("visited_nodes") or []):
-                flags = state.get("route_flags") or {}
-                prepared = {
-                    **state,
-                    "route_flags": {k: v for k, v in flags.items() if k not in TRANSITION_FLAGS},
-                }
-            updates = dict(node_fn(prepared))
-            # Узел не трогал route_flags — очищенная карта уходит в state как есть
-            # (для частичных апдейт S05+); вернул свои — его решение главнее
-            updates.setdefault("route_flags", dict(prepared.get("route_flags") or {}))
+            updates = dict(node_fn(state))
+            # Узел, вернувший частичное обновление без route_flags, сохраняет
+            # текущую карту (очистка одноразовых флагов V5 не нужна: целевые
+            # флаги перерешаются узлами на каждом входе).
+            updates.setdefault("route_flags", dict(state.get("route_flags") or {}))
             updates["visited_nodes"] = [*(state.get("visited_nodes") or []), name]
             return updates
         except GraphInterrupt:
@@ -121,24 +101,13 @@ def content_binder(
             exit_kind = EXIT_KIND_ERROR
             raise
         finally:
-            # retry_count валиден только для активной цели ретрая (routing.
-            # attempts_used) И её текущего визита (BL-083.2): после успешного
-            # цикла счётчик остаётся в state и прилип бы к последующим узлам
-            # как «повтор N»; маркер гейта отличает новый шаг/цикл того же узла.
-            flags = state.get("route_flags") or {}
-            retry_count = (
-                (state.get("retry_count") or 0)
-                if flags.get(FLAG_RETRY_TARGET) == name
-                and flags.get(FLAG_RETRY_MARKER) == len(state.get("visited_nodes") or [])
-                else 0
-            )
             trace(
                 tracer,
                 EVENT_GRAPH_NODE_EXIT,
                 {
                     PAYLOAD_NODE: name,
                     PAYLOAD_LATENCY_MS: round((time.perf_counter() - started) * 1000),
-                    PAYLOAD_RETRY_COUNT: retry_count,
+                    PAYLOAD_RETRY_COUNT: TARGET_NODE_RETRY_COUNT,
                     PAYLOAD_EXIT_KIND: exit_kind,
                 },
             )

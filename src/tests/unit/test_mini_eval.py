@@ -16,7 +16,7 @@ from apps.mini_eval import (
 def test_parse_cli_output_done_with_stdin_prompt_prefix() -> None:
     stdout = (
         "Уточнение: Считать ли только paid/shipped?\n"
-        "Ответ: Маршрут: resolve_access -> clarify -> plan_joins -> execute_sql\n"
+        "Ответ: Маршрут: resolve_access -> clarify -> reason -> act\n"
         "Исход: done\n"
         "Ответ: Всего 400 заказов.\n"
         "Вторая строка ответа.\n"
@@ -25,7 +25,7 @@ def test_parse_cli_output_done_with_stdin_prompt_prefix() -> None:
     )
     parsed = parse_cli_output(stdout)
     assert parsed.outcome == "done"
-    assert parsed.route == ("resolve_access", "clarify", "plan_joins", "execute_sql")
+    assert parsed.route == ("resolve_access", "clarify", "reason", "act")
     assert parsed.answer == "Всего 400 заказов.\nВторая строка ответа."
     assert parsed.sql == "SELECT COUNT(*) AS orders_count FROM orders LIMIT 1000"
     assert parsed.cost_rub == 0.0653
@@ -51,7 +51,7 @@ def test_parse_cli_output_clarification_ttl() -> None:
 
 def test_parse_cli_output_degrade_keeps_answer_and_error() -> None:
     stdout = (
-        "Маршрут: generate_sql -> diagnose_error -> degrade\n"
+        "Маршрут: reason -> act -> degrade\n"
         "Исход: degrade\n"
         "Ответ: Не удалось построить корректный SQL.\n"
         "Ошибка: попытки исчерпаны\n"
@@ -161,3 +161,52 @@ def test_default_dataset_has_12_cases_with_unique_ids() -> None:
     cases = load_cases(DEFAULT_CASES_PATH)
     assert [case["id"] for case in cases] == [f"q{i}" for i in range(1, 13)]
     assert {case["expected_outcome"] for case in cases} == {"done", "clarification"}
+
+
+def test_parse_target_cli_output_fields_and_route() -> None:
+    """S11011: целевой runtime печатает Маршрут/Исход/Ответ/SQL/Допущение/Флаги/Стоимость."""
+    stdout = (
+        "Маршрут: resolve_access -> clarify -> solve -> reason -> act -> "
+        "reason -> act -> interpret\n"
+        "Исход: done\n"
+        "Ответ: Всего 400 заказов.\n"
+        "SQL: SELECT count(*) AS orders_count FROM orders LIMIT 1000\n"
+        "Допущение: Учитывались только доставленные заказы.\n"
+        "Допущение: Период — весь доступный.\n"
+        "Флаги: усечение, неполный\n"
+        "Стоимость: 0.1234 руб.\n"
+    )
+    parsed = parse_cli_output(stdout)
+    assert parsed.outcome == "done"
+    assert parsed.route == (
+        "resolve_access",
+        "clarify",
+        "solve",
+        "reason",
+        "act",
+        "reason",
+        "act",
+        "interpret",
+    )
+    assert parsed.answer == "Всего 400 заказов."
+    assert parsed.sql == "SELECT count(*) AS orders_count FROM orders LIMIT 1000"
+    assert parsed.cost_rub == 0.1234
+    assert parsed.error is None
+    assert parsed.clarifications == ()
+
+
+def test_parse_target_cli_clarification_pause() -> None:
+    stdout = (
+        "Уточнение: Уточните период анализа?\n"
+        "Ответ: За 2025 год\n"
+        "Маршрут: resolve_access -> clarify -> solve -> reason -> act -> interpret\n"
+        "Исход: done\n"
+        "Ответ: Всего 400 заказов.\n"
+        "SQL: SELECT count(*) AS orders_count FROM orders LIMIT 1000\n"
+        "Стоимость: 0.05 руб.\n"
+    )
+    parsed = parse_cli_output(stdout)
+    assert parsed.outcome == "done"
+    assert parsed.clarifications == ("Уточните период анализа?",)
+    assert parsed.route[-1] == "interpret"
+    assert parsed.answer == "Всего 400 заказов."

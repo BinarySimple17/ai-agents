@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S11015 — 2026-12-19: BL-107/108 закрыты (D-071): CONNECTION non-retryable и тестовая гигиена
+- Последняя ✅: S11013 — 2026-12-19: feat-103 — закрыто (см. отчёт в sessions/archive/S11013_session.md)
 
 ## Владельцы треков
 
@@ -127,9 +127,9 @@
 | S11009 | [sessions/archive/S11009_session.md](sessions/archive/S11009_session.md) | ask_clarification и resume | агент | S11008 | feat-102 — продолжает | 1.5 | P0 | ✅ 2026-12-19 |
 | S11010 | [sessions/archive/S11010_session.md](sessions/archive/S11010_session.md) | finish, interpret, терминалы | агент | S11009 | feat-102 — закрывает | 1.5 | P0 | ✅ 2026-12-19 |
 | S11015 | [sessions/archive/S11015_session.md](sessions/archive/S11015_session.md) | BL-107/108: классы SQL-ошибок и тестовая гигиена | агент | S11010 | — (сессия без фичи, states не меняются) | 0.5 | P3 | ✅ 2026-12-19 |
-| S11011 | [sessions/S11011_session.md](sessions/S11011_session.md) | Eval-адаптер и baseline target | агент | S11010 | feat-103 — продолжает | 1.5 | P0 | ⬜ |
-| S11012 | [sessions/S11012_session.md](sessions/S11012_session.md) | A/B target vs frozen V5/MVP и доводка | агент | S11011 | feat-103 — продолжает | 2.0 | P0 | ⬜ |
-| S11013 | [sessions/S11013_session.md](sessions/S11013_session.md) | Cleanup, канон, наблюдаемость, review | агент | S11012 | feat-103 — закрывает | 1.5 | P0 | ⬜ |
+| S11011 | [sessions/archive/S11011_session.md](sessions/archive/S11011_session.md) | Eval-адаптер и baseline target | агент | S11010 | feat-103 — продолжает | 1.5 | P0 | ✅ 2026-12-19 |
+| S11012 | [sessions/archive/S11012_session.md](sessions/archive/S11012_session.md) | A/B target vs frozen V5/MVP и доводка | агент | S11011 | feat-103 — продолжает | 2.0 | P0 | ✅ 2026-12-19 |
+| S11013 | [sessions/archive/S11013_session.md](sessions/archive/S11013_session.md) | Cleanup, канон, наблюдаемость, review | агент | S11012 | feat-103 — закрывает | 1.5 | P0 | ✅ 2026-12-19 |
 
 Статусы: ⬜ не начата · ◐ в работе · ✅ завершена (+дата). Статус обновляется в этой таблице и в шапке файла сессии; при закрытии файл сессии переносится в [sessions/archive/](sessions/archive/) скриптом `make archive` (строка в таблице остаётся как история).
 Колонка «Фичи» — фичи из `feature_list.json`, с которыми работает сессия; в ячейке — роль сессии по фиче: **«закрывает»** (финальная сессия фичи, доводит до `passing` через `make verify-feature`) или **«продолжает»** (промежуточная; фича остаётся `active`). Одна фича может занимать несколько сессий — закрывает ровно одна; зависимости фич согласованы с графом зависимостей сессий. Порядок исполнения задаётся вехами V1–V6 (порядок ДЗ, FIX-003), а не нумерацией S-NN; приоритет P0 — сессии ближайшей вехи (например, S19 — P0: дедлайн ДЗ-03 07.12 раньше P0-сессий вехи V4).

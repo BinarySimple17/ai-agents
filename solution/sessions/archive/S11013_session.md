@@ -1,6 +1,6 @@
 # S11013 — Cleanup, канон, наблюдаемость, review
 
-Этап: целевая линия, батч 4 — eval, A/B, доводка (ветка батча `feat-103-eval-ab` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11012 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: целевая линия, батч 4 — eval, A/B, доводка (ветка батча `feat-103-eval-ab` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11012 | Оценка: 1.5 | Статус: ✅ 2026-12-19
 Фичи: feat-103 — Eval, A/B и доводка целевой ReAct-архитектуры; feat-102 — passing (батч 3 и follow-up S11015 закрыты)
 Роль по фиче: закрывает feat-103 — финальная сессия, через make verify-feature
 
@@ -32,11 +32,11 @@ S11011–S11012 адаптировали eval/A-B и зафиксировали 
 
 ## Предусловия
 
-- [ ] S11012 закрыта: `test -f solution/sessions/archive/S11012_session.md` → exit 0; A/B-результаты/решения зафиксированы
-- [ ] `git branch --show-current` → `feat-103-eval-ab`; `feat-102` в `state=passing`, `feat-103` в `state=active` (WIP=1)
-- [ ] `make check` зелёный (baseline); для финального живого smoke/интеграции — инфра/`.env` доступны (иначе явный skip)
-- [ ] Рабочее дерево чистое перед финальным закрытием; замороженные ветки не изменены
-- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
+- [x] S11012 закрыта: `test -f solution/sessions/archive/S11012_session.md` → exit 0; A/B-результаты/решения зафиксированы
+- [x] `git branch --show-current` → `feat-103-eval-ab`; `feat-102` в `state=passing`, `feat-103` в `state=active` (WIP=1)
+- [x] `make check` зелёный (baseline); для финального живого smoke/интеграции — инфра/`.env` доступны (иначе явный skip)
+- [x] Рабочее дерево чистое перед финальным закрытием; замороженные ветки не изменены
+- [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
 
 ## Задачи
 
@@ -78,11 +78,11 @@ make verify-feature F=feat-103   # feat-103 → passing, evidence записан
 
 ## Критерии приёмки
 
-- [ ] Мёртвый V5 pipeline/legacy-код и тесты удалены без потери используемых инструментов/примитивов/eval/demo; целевой ReAct — единственный runtime; `lint-imports` и тесты зелёные.
-- [ ] Канон-доки/диаграммы/prd/security/observability/RISKS/quality/DECISIONS/feature_list/sessions синхронизированы с фактами батча 4; исторические ADR не переписаны; stale-ссылок нет.
-- [ ] Evidence gate батча 4 зафиксирован: mini-eval 12 и HW-06 eval на target, A/B против V5/MVP, ACL-leak=0, старый маршрут недоступен; живые артефакты не в git, секреты не утекли.
-- [ ] `make check` зелёный (с явной фиксацией skip при отсутствии инфры), репозиторий restartable с `./init.sh`; `code-reviewer` пройден (Critical/Important закрыты, Minor оформлены).
-- [ ] `make verify-feature F=feat-103` → `passing` с evidence; отчёт/гейты/`progress.md` заполнены; решение о выпуске/PR оставлено владельцу.
+- [x] Мёртвый V5 pipeline/legacy-код и тесты удалены без потери используемых инструментов/примитивов/eval/demo; целевой ReAct — единственный runtime; `lint-imports` и тесты зелёные.
+- [x] Канон-доки/диаграммы/prd/security/observability/RISKS/quality/DECISIONS/feature_list/sessions синхронизированы с фактами батча 4; исторические ADR не переписаны; stale-ссылок нет.
+- [x] Evidence gate батча 4 зафиксирован: mini-eval 12 и HW-06 eval на target, A/B против V5/MVP, ACL-leak=0, старый маршрут недоступен; живые артефакты не в git, секреты не утекли.
+- [x] `make check` зелёный (с явной фиксацией skip при отсутствии инфры), репозиторий restartable с `./init.sh`; `code-reviewer` пройден (Critical/Important закрыты, Minor оформлены).
+- [x] `make verify-feature F=feat-103` → `passing` с evidence; отчёт/гейты/`progress.md` заполнены; решение о выпуске/PR оставлено владельцу.
 
 ## Ловушки
 
@@ -96,14 +96,20 @@ make verify-feature F=feat-103   # feat-103 → passing, evidence записан
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- ARCH-GATE: ✅ needs-decision→rulings (architect canon-check 2026-12-19 по S11013_session.md): R1–R8 применены — `hw-*` вне скоупа (D-037, BL-111); общие примитивы сохранены (`routing`-флаги перенесены в target, `plan_joins_service` — демо, `initial_state` — отдельный модуль, `validate_sql_service`, `m1_policy`, `join_plan_mapping`, `clarify_*`, `safe_text`, `plan_candidates`, `domain/sql_validation`); legacy-тесты живых поверхностей мигрированы на target (`test_agent_api`, `test_auth_service`, `test_query_trace_writer`), чисто V5-механики удалены; docs-список дополнен (`arch-package.md`, `adr/README.md`, `sequence-query.md`, `model-card.md`); V5-события `tracer.py` удалены после проверки observability/openapi; `feat-103` → `passing` только после полного HW-06 29 на финальном коммите (R7); удаление кода и затронутых доков — одним коммитом (R8). Слои/контракты безопасности не меняются, новый ADR не требуется, merge/PR — за владельцем.
+- REVIEW-GATE: ✅ Ready to merge? Yes — Critical 0 / Important 0 (первый проход `c3d28df..f4bcf0b`: Critical 0 / Important 9 закрыты `7b46a83`; re-review `c3d28df..7b46a83`: Critical 0 / Important 1 закрыт `1030a60`; проверка fix-коммита `7b46a83..1030a60`: Critical 0 / Important 0, оставшиеся Minor → BL-112) + `c3d28df..1030a60`; док-синк `21e278d`/BL-112/примеры openapi — без изменения runtime.
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - **Task 1 (cleanup, `f4bcf0b`):** инвентаризация и удаление мёртвого V5 pipeline/узлов/сервисов/legacy-тестов (`orchestration/graph.py`, `routing.py`, V5 node/service-модули, `domain/degradation.py`, `test_graph`/`test_generate_sql`/`test_validate_sql_node`/`test_execute_sql_node`/`test_diagnose`/`test_clarify`/`test_retry_cycle`/`test_clarify_resume`, `_legacy_v5.py`); общие примитивы сохранены (`validate_sql_service`, `join_plan_mapping`, `plan_candidates`, `entity_resolver`, `plan_joins_service` для демо, `resolve_access_*`, `clarify_contract`/`clarify_text_guard`, `safe_text`, `m1_policy`, `initial_state`); живые integration API/auth/trace переведены на target `build_container`; `lint-imports` 10/10, тесты зелёные.
+  - **Task 2 (канон, `f4bcf0b` + `7b46a83` + `1030a60`):** синхронизированы ARCHITECTURE, диаграммы (`state-agent`, `c4-l3-agent`, `sequence-query`, `er-data-model`), prd, security, observability (openapi 1.4.1, `attempt`, deprecated `tables`/`join_edges`), RISKS, quality-document, DECISIONS (D-074), arch-package/ADR index/model-card, план батчей, progress; `PgTraceWriter` читает целевой `solve.artifact`/`solve.execution`/`solve.final`; frontend: удалены мёртвые панели «Таблицы»/«Связи», счётчик повторов ReAct/M1 из `attempt`; исторические ADR не переписаны; `hw-*`/`AGENTS.md` → BL-111.
+  - **Task 3 (финал/ревью):** `make check` EXIT=0 — **1525 passed / 16 skipped / 1 warning**, ruff/format чисто, `lint-imports` 10/10, guard self-test 89 assertions, ritual self-test 38/38; `./init.sh` restartable; `.harness/`/артефакты вне git, секреты/DSN/строки не утекли. Финальный clean-замер (`1030a60`, `git_dirty=false`, артефакты `.harness/eval/ab/final-mini-r7/` и `final-hw06-r7/`): mini 11/12 (4.6525 ₽, 246.5 с; q8 fail — числа заказов 175/155/70 vs эталон 117/105/45); HW-06 29 raw success 0.875 (21/24)/accuracy 0.7917 (19/24)/join 0.6875 (11/16)/avg cost 0.462742 ₽/p95 32160 мс/ACL-leak=0/trace_missing=5/indeterminate=0, шаги 162 (avg 5.586/max 10), m1 3, sql_failures 9 (3 кейса с ремонтом), degrade 3/budget_stop 0/incomplete 3; health 0.1034 (3/29 > 5% — headline скрыт гейтом I-7; FAIL q06/q09/q15/q16/q23; 5 состязательных clarification PASS). A/B против V5 (`e41a0fe`)/MVP (`a542cd8`) зафиксирован в ARCHITECTURE/RISKS/quality/плане; revisit ADR-014 §5 активен — решение владельца.
+  - **Ревью:** code-reviewer #1 `c3d28df..f4bcf0b` — Critical 0 / Important 9 / Minor; все Important закрыты `7b46a83` с регрессионными тестами (`test_pg_trace_writer`, `test_run_events`, `test_frontend`, `test_console_tracer`). Re-review `c3d28df..7b46a83` — Critical 0 / Important 1 (OpenAPI `attempt`) / Minor 5; Important + часть Minor закрыты `1030a60`, остаточные Minor → BL-112; проверка fix-коммита `7b46a83..1030a60` — Critical 0 / Important 0.
+  - **Закрытие:** `make verify-feature F=feat-103` (verification `./init.sh`) → `passing`, evidence в `feature_list.json`; `make close-session S=S11013 MSG=...`; решение о выпуске/PR `milestone/target-arch` → `dev`/`main` оставлено владельцу.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - Финальный HW-06 29 переснят на чистом `1030a60` (`git_dirty=false`) после review-фиксов; предыдущий замер `7b46a83`/грязное дерево оставлен в `.harness/eval/ab/final-hw06/` как история, каноническое evidence — `final-hw06-r7`. На clean-прогоне health 0.1034 (3 degrade > 5%) — headline скрыт гейтом I-7; raw-метрики и FAIL зафиксированы честно, пороги/инварианты не подгонялись.
+  - `hw-*`/`AGENTS.md` и косметические Minor не правились — вынесены в BL-111/BL-112 (R1/D-037, объём).
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-99NNN-файл в solution/backlog/]
+  - BL-111 (`solution/backlog/BL-111-hw-artifacts-stale-after-target.md`) — синхронизация `hw-*` и `AGENTS.md` со stale-фактами батча 4 (отдельная явная сессия, D-037/R1).
+  - BL-112 (`solution/backlog/BL-112-s11013-review-residual-minors.md`) — docstring `AgentState`, мёртвые CSS-классы, deprecated-поля `StepEvent.tables`/`join_edges`.

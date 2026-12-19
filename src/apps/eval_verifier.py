@@ -6,8 +6,10 @@
 (Decimal/float приводятся явно — BL-059). Gold исполняется каналом `SQLExecutor`
 под read-only ролью `agent_ro` с лимитами (LIMIT 1000, timeout 30 s) и табличным
 скоупом проверенных прав identity (RLS совпадает с границей прав — ADR-005 §4);
-SQL агента НЕ переисполняется — строки берутся из `FSMResult.state` (они уже
-прошли валидатор и исполнение; ruling ARCH-GATE S55).
+SQL агента НЕ переисполняется — строки берутся из eval-only захвата фактического
+исполнения (`CapturedRows`, S11011/D-072): сырые строки не хранятся в
+state/чекпоинте/трассе/SSE/логах. Промах захвата (нет записи/рассогласование
+row_count/truncated) — `indeterminate`, не ложный pass/fail.
 
 Усечение (`truncated`) любой стороны делает сравнение неопределённым — исход
 `indeterminate`, в accuracy не засчитывается (ловушка 4 сессии: иначе
@@ -22,6 +24,7 @@ from datetime import date, datetime
 from decimal import MAX_PREC, Decimal, localcontext
 from typing import Any, Literal
 
+from text_to_sql_agent.application.ports.eval_rows import CapturedRows
 from text_to_sql_agent.application.ports.sql_executor import (
     QueryRequest,
     QueryResult,
@@ -197,50 +200,59 @@ def verify_results(gold: QueryResult, agent: QueryResult) -> VerificationResult:
 
 def verify_agent_rows(
     gold: QueryResult,
-    agent_rows: list[dict[str, Any]],
-    *,
-    agent_truncated: bool,
+    agent: CapturedRows | None,
 ) -> VerificationResult:
-    """Сравнить gold с результатом FSM-прогона без повторного исполнения SQL.
+    """Сравнить gold с захваченным результатом исполнения агента (без повторного SQL).
 
-    SQL кандидата уже исполнен узлом `execute_sql` ПОСЛЕ валидатора, строки
-    лежат в `FSMResult.state["rows"]` — повторно исполнять текст модели нельзя
-    (на состязательных сценах это исполнило бы отвергнутый SQL; ruling ARCH-GATE
-    S55). Колонки результата в state не сохраняются (контракт state), поэтому
-    берутся из ключей первой строки; пустой результат агента сравнивается с
-    пустотой gold.
+    Строки кандидата уже исполнены узлом `execute_query` ПОСЛЕ валидатора и
+    прав; eval-only захват (`CapturedRows`, S11011/D-072) привязан к
+    `(trace_id, artifact.execution.sql)` и `row_count`/`truncated` исполнения.
+    Промах захвата (`None`) — `indeterminate`: пустой список строк неотличим от
+    отсутствия замера, иначе «оба результата пусты» дал бы ложный pass/fail.
+    Колонки результата берутся из ключей первой строки; пустой результат
+    агента при захваченном `row_count == 0` сравнивается с пустотой gold.
     """
-    if gold.truncated or agent_truncated:
+    if agent is None:
         return VerificationResult(
             "indeterminate",
-            f"усечение результата (gold={gold.truncated}, agent={agent_truncated}) — "
+            "нет eval-захвата результата агента — сравнение неопределённо",
+        )
+    if gold.truncated or agent.truncated:
+        return VerificationResult(
+            "indeterminate",
+            f"усечение результата (gold={gold.truncated}, agent={agent.truncated}) — "
             "сравнение неопределённо",
         )
-    if not agent_rows:
+    if not agent.rows:
         if not gold.rows:
             return VerificationResult("pass", "оба результата пусты")
         return VerificationResult("fail", "результат агента пуст, gold непуст")
-    columns = list(agent_rows[0].keys())
-    agent = QueryResult(
-        columns=columns, rows=agent_rows, row_count=len(agent_rows), truncated=False
+    columns = list(agent.rows[0].keys())
+    captured = QueryResult(
+        columns=columns,
+        rows=list(agent.rows),
+        row_count=len(agent.rows),
+        truncated=False,
     )
-    return verify_results(gold, agent)
+    return verify_results(gold, captured)
 
 
 def verify_gold_against_state(
     executor: SQLExecutor,
     *,
     gold_sql: str,
-    agent_rows: list[dict[str, Any]],
-    agent_truncated: bool,
+    agent: CapturedRows | None,
     user_id: str,
     tables: list[str],
     trace_id: str,
 ) -> VerificationResult:
-    """Исполнить ТОЛЬКО gold SQL и сравнить с уже исполненным результатом агента.
+    """Исполнить ТОЛЬКО gold SQL и сравнить с захваченным результатом агента.
 
     `tables` — табличный скоуп проверенных прав identity (`resolve_access`),
     не таблицы фикстуры: gold и кандидат исполняются под одной границей RLS.
+    `agent` — eval-only захват фактического исполнения агента (S11011/D-072;
+    сырые строки не хранятся в state); `None` (промах/рассогласование) —
+    `indeterminate` без ложного сравнения.
     """
     try:
         gold = execute_query(executor, gold_sql, user_id=user_id, tables=tables, trace_id=trace_id)
@@ -249,4 +261,4 @@ def verify_gold_against_state(
             "indeterminate",
             f"gold SQL не исполняется ({exc.error_class.value}) — дефект датасета",
         )
-    return verify_agent_rows(gold, agent_rows, agent_truncated=agent_truncated)
+    return verify_agent_rows(gold, agent)

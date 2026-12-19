@@ -19,8 +19,8 @@ from psycopg.conninfo import make_conninfo
 from pydantic import SecretStr
 
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
+from text_to_sql_agent.application.services.initial_state import initial_state
 from text_to_sql_agent.application.services.resolve_access_service import ResolveAccessService
-from text_to_sql_agent.application.services.stub_nodes import initial_state
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.config.settings import Settings
 from text_to_sql_agent.infrastructure.persistence.dev_token_auth import DevTokenAuth
@@ -284,77 +284,6 @@ class TestRightsFreshness:
                     "AND table_name = 'secrets' AND updated_by = 'integration'"
                 )
             admin_conn.commit()
-
-
-class _ScriptedClarify:
-    """Сессия S05 тестирует resolve_access, не clarify (S08): вердикт — мок (S00-7)."""
-
-    def clarify(
-        self, question: str, *, ctx: object, permissions: object, **_kwargs: object
-    ) -> object:
-        from text_to_sql_agent.application.services.clarify_service import (
-            ClarifyOutcome,
-            ClarifyResult,
-        )
-
-        return ClarifyResult(outcome=ClarifyOutcome.UNAMBIGUOUS)
-
-
-class _ScriptedPlanJoins:
-    """S10 подключила планер к FSM: прогон тестов resolve_access идёт мимо LLM-ног
-    (S00-7) — PLAN-исход с планом из активных рёбер сидов (orders ↔ order_items)."""
-
-    def plan(
-        self,
-        question: str,
-        *,
-        ctx: object,
-        permissions: object,
-        retry_context: object = None,
-        **_kwargs: object,
-    ) -> object:
-        from text_to_sql_agent.application.services.plan_joins_service import (
-            PlanJoinsResult,
-            PlanOutcome,
-        )
-        from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
-
-        return PlanJoinsResult(
-            outcome=PlanOutcome.PLAN,
-            plan=JoinPlan(
-                tables=["orders", "order_items"],
-                edges=[
-                    JoinPlanEdge(
-                        rel_id="e_orders_items",
-                        from_table="orders",
-                        to_table="order_items",
-                        from_columns=("order_id",),
-                        to_columns=("order_id",),
-                        join_type="inner",
-                    )
-                ],
-                graph_version=1,
-            ),
-        )
-
-
-class _ScriptedGenerateSql:
-    """Генератор — мок (S00-7): SQL достаточен, чтобы happy path дошёл до done.
-    S11: SQL соответствует скелету плана — реальный валидатор сверяет структуру
-    (однотабличный SELECT дал бы hallucination-маршрут вместо done)."""
-
-    def generate(self, **kwargs: object) -> object:
-        from text_to_sql_agent.application.services.generate_sql_service import (
-            GenerateSqlOutcome,
-            GenerateSqlResult,
-        )
-
-        return GenerateSqlResult(
-            outcome=GenerateSqlOutcome.SQL,
-            sql=(
-                "SELECT count(*) FROM orders o INNER JOIN order_items i ON o.order_id = i.order_id"
-            ),
-        )
 
 
 class TestFSMThroughContainer:

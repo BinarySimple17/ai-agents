@@ -1,6 +1,6 @@
 # Архитектурный пакет — Text-to-SQL Agent
 
-- **Статус:** пакет v1.13 (2026-12-18; ADR-014 — целевая оркестрация FSM + ReAct; ADR-013 v2 — split-БД с первого коммита целевой линии). История версий — [ниже](#история) и git-история файла.
+- **Статус:** пакет v1.14 (2026-12-19; S11013 — cleanup V5-кода, целевой ReAct-контур закреплён как единственный runtime, канон/диаграммы синхронизированы; ADR-014 — целевая оркестрация FSM + ReAct; ADR-013 v2 — split-БД с первого коммита целевой линии). История версий — [ниже](#история) и git-история файла.
 - **Скоуп:** HW-01 «Архитектура агента» + расширения владельца; фундамент пет-проекта.
 - **Размещение:** пакет трекается в git (решение владельца — [DECISIONS.md D-007](../DECISIONS.md)): ADR — [adr/](adr/), схемы — [diagrams/](diagrams/), обвязка — здесь, в [docs/](.). `.docs/` — исторические документы READ ONLY (D-011).
 - **Родственные документы:** `.docs/hw-01/README.md` — историческая полная спецификация (вне гита, READ ONLY); [hw-01/README.md](../hw-01/README.md) — решение ДЗ-1; `.docs/hw-NN/` — полные спецификации ДЗ; `.docs/review-0N.md` — ревизии пакета (история).
@@ -63,10 +63,10 @@
 | [adr/ADR-013](adr/ADR-013-db-separation.md) | разделение control/data plane; v2 2026-12-18 — целевое ответвление стартует сразу в split | принято v2 2026-12-18 |
 | [adr/ADR-014](adr/ADR-014-fsm-react-solve-loop.md) | FSM + ReAct: ReAct solve-ядро и Tool Gateway; один основной путь; безопасность/лимиты на коде | принято 2026-12-18 |
 | [diagrams/c4-l1-context.md](diagrams/c4-l1-context.md) | системный контекст (CLI + веб-вход через Envoy) | принято v1.5 |
-| [diagrams/c4-l2-container.md](diagrams/c4-l2-container.md) | контейнеры: as-is/V5/целевой N1, Data Plane + Observability Plane | принято v2.6 |
-| [diagrams/c4-l3-agent.md](diagrams/c4-l3-agent.md) | внутреннее устройство агента (15 узлов, k путей, M1, Reason = краткий план) | принято v1.8 |
-| [diagrams/state-agent.md](diagrams/state-agent.md) | FSM: узлы, терминальные исходы, лимиты, ретраи | принято v1.9 |
-| [diagrams/sequence-query.md](diagrams/sequence-query.md) | тяжёлый запрос сквозь систему (ветки, M1, probe, compact_result, T2) | принято v1.5 |
+| [diagrams/c4-l2-container.md](diagrams/c4-l2-container.md) | контейнеры: целевой runtime (split control/business), Data Plane + Observability Plane | принято v2.12 (S11013) |
+| [diagrams/c4-l3-agent.md](diagrams/c4-l3-agent.md) | внутреннее устройство целевого агента: макро-FSM + ReAct solve, 8 инструментов, порты/инварианты | принято v2.0 (S11013) |
+| [diagrams/state-agent.md](diagrams/state-agent.md) | целевой FSM+ReAct: узлы, терминалы, лимиты, M1/clarify | принято v2.0 (S11013) |
+| [diagrams/sequence-query.md](diagrams/sequence-query.md) | целевой запрос: freshness/sync → FSM → ReAct solve → interpret | принято v2.0 (S11013) |
 | [diagrams/sequence-web-entry.md](diagrams/sequence-web-entry.md) | веб-вход V5: страница → Envoy → `agent-api` (cookie-JWT, SSE, clarify/resume) | принято v1.0 |
 | [diagrams/er-data-model.md](diagrams/er-data-model.md) | бизнес-таблицы + настройки + версии + query_trace + аудит + контракты | принято v1.14 |
 | [model-card.md](model-card.md) | карточка моделей (HF-формат), снимок каталога 18.11.2026 | принято v1.5 |
@@ -87,3 +87,5 @@
 - **v1.8–v1.11** (2026-11-18…12-02): ревью-03 и патчи ДЗ-1, ADR-002 v1.3–v1.7, удаление тул-контура (D-041), кап 8 вызовов, рубеж 5/RLS (S35), ADR-012/013 и research разделения БД (S44–S47).
 - **v1.12** (2026-12-04, S56): сводный синк канона после V5 — as-is/целевое, live-наблюдаемость и вход построены, `sequence-web-entry`, ревизии prd/security/observability/er/RISKS, индексы сверены.
 - **v1.13** (2026-12-18): ADR-014 (FSM + ReAct solve-ядро), ADR-013 v2 (split-БД сразу с первого коммита целевой линии), план батчей — [2026-12-18-target-architecture-plan.md](plans/2026-12-18-target-architecture-plan.md).
+
+- **v1.14** (2026-12-19, S11013): V5 pipeline/узлы/сервисы/legacy-тесты удалены; целевой ReAct-контур — единственный runtime; V5-события и декоративная метрика validator удалены; `PgTraceWriter`/frontend синхронизированы с target; A/B батча 4 зафиксирован.

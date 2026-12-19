@@ -7,8 +7,8 @@
 `SchemaGraphStore.ensure_synced`, обёртка только вызывает её и переводит сбой в
 честный fail-исход (S00-8): прогон не начинается по устаревшему снимку молча.
 
-Почему обёртка, а не узел FSM: контракт 1 «15 узлов» не трогается (ruling
-ARCH-GATE S35 (а)); resume сверку не повторяет — прогон уже стартовал.
+Почему обёртка, а не узел FSM: маршрут графа не трогается (ruling ARCH-GATE
+S35 (а)); resume сверку не повторяет — прогон уже стартовал.
 """
 
 from collections.abc import Mapping
@@ -44,7 +44,7 @@ class GraphSyncRunner:
 
     def run(self, state: Mapping[str, Any], *, thread_id: str | None = None) -> dict[str, Any]:
         # Корреляция события с прогоном (M5 ревью S35): user_id/trace_id — как
-        # у соседних событий (execute.probe/plan_joins.*); state.start наполнен.
+        # у соседних событий (solve.step/solve.tool); state.start наполнен.
         correlation = {
             "user_id": state.get("user_id"),
             "trace_id": state.get("trace_id"),

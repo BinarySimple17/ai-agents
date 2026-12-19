@@ -50,10 +50,10 @@ from text_to_sql_agent.config.settings import Settings
 from text_to_sql_agent.domain.entities import Assumption
 from text_to_sql_agent.domain.solve import SolveState, SolveStatus
 from text_to_sql_agent.orchestration.react_routing import (
+    FLAG_CLARIFICATION_NEEDED,
     route_target_clarify,
     route_target_solve,
 )
-from text_to_sql_agent.orchestration.routing import FLAG_CLARIFICATION_NEEDED
 from text_to_sql_agent.orchestration.runner import RESUME_NO_INTERRUPT_CLASS
 
 _VALID_SQL = "SELECT id FROM orders"

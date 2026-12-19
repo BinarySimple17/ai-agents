@@ -1,12 +1,13 @@
 """Валидатор SQL — доменная логика вердикта над нейтральным IR (feat-011, S11).
 
-Главный рубеж безопасности (hw-01 §3.2, ADR-005 v1.2) между generate_sql и
-исполнением. Валидатор — ЧИСТАЯ функция над (IR, скелет, права): без IO и LLM;
+Главный рубеж безопасности (hw-01 §3.2, ADR-005 v1.2) между валидированным SQL
+и исполнением (в целевом контуре — ReAct-инструменты `validate_sql`/`execute_query`).
+Валидатор — ЧИСТАЯ функция над (IR, скелет, права): без IO и LLM;
 sqlglot-парсинг и обход AST живут в сервисе (ruling R4 ARCH-GATE S11: services
 парсят → нейтральный IR → domain решает вердикт; whitelist типов узлов —
-fail-closed в обходе services). Три исхода (ADR-005 §4): ``ok`` → check_cost;
-``hallucination`` («не существует в мире агента») → diagnose_error, retry
-оправдан; ``denied`` («существует, но вне прав») → degrade БЕЗ retry — модель
+fail-closed в обходе services). Три исхода (ADR-005 §4): ``ok`` → `check_cost`;
+``hallucination`` («не существует в мире агента») → наблюдение/ремонт ReAct,
+retry оправдан; ``denied`` («существует, но вне прав») → degrade БЕЗ retry — модель
 не должна «уговорить» валидатор.
 
 Реализация по задачам плана S11 (сессия ◐, инкременты одной сессии):
@@ -25,8 +26,8 @@ fail-closed в обходе services). Три исхода (ADR-005 §4): ``ok``
   CTE/UNION/LATERAL в корне = изменённый скелет (вложенные — тело проверяется
   теми же правилами).
 
-Wiring (Task 4, ea6d11e): узел FSM ``make_validate_sql_node`` подключён через
-node_overrides; fix-волна ревью S11 — whole-row/звёзды в выражениях (C1),
+Wiring (S11013): доменный валидатор подключён как ReAct-инструмент
+``validate_sql`` (``react_tool_handlers``); whole-row/звёзды в выражениях (C1),
 лексическая видимость CTE (C2), фиксированный пользовательский текст отказов (I1).
 """
 
@@ -305,8 +306,8 @@ def validate_sql(
     (план правило 4); контракт прав BL-014 (str-value → ValueError).
     Task 3 (реализовано): «скелет не изменён» — skeleton_hash (state ↔ VO),
     структура джойнов = рёбра JoinPlan, mandatory_predicates в WHERE внешнего
-    запроса. Wiring (Task 4): узел FSM ``make_validate_sql_node`` подключён в
-    composition — валидатор стоит на ребре generate_sql → executor.
+    запроса. Wiring (S11013): инструмент ``validate_sql`` в ReAct solve до
+    ``execute_query``.
     BL-055 (S42): deny SELECT … INTO — запись/DDL-класс (Postgres переписывает
     в CREATE TABLE AS), сигнал безопасности (denied, degrade без retry);
     детекция — services (``has_into``), решение — здесь.
@@ -656,7 +657,7 @@ def _check_skeleton(
     if audit.joins != _expected_joins(join_plan):
         issues.append(
             "структура джойнов не соответствует плану (тип/таблица/пары ON/порядок) — "
-            "скелет рендерит рёбра JoinPlan, модель их не пишет"
+            f"ожидается: {_join_hint(join_plan)}"
         )
     # BL-051(a) (решение владельца 2026-11-26, D-041): «все таблицы запроса ⊆
     # план». Вложенные тела (CTE, подзапросы FROM/WHERE, LATERAL) проверены
@@ -678,6 +679,23 @@ def _check_skeleton(
     for predicate in skeleton.mandatory_predicates:
         if normalize_sql_fragment(predicate) not in conjuncts:
             issues.append(f"обязательный предикат ребра отсутствует в WHERE: {predicate}")
+
+
+def _join_hint(plan: JoinPlan) -> str:
+    """Человекочитаемый JOIN плана для наблюдения-подсказки модели (S11012).
+
+    Явно называет FROM/JOIN/ON-пары в порядке рёбер — модель может исправить
+    структуру SQL за один ремонт, не угадывая скелет по монолитному issue.
+    """
+    parts = [f"FROM {plan.tables[0]}"]
+    for edge in plan.edges:
+        kind = "LEFT JOIN" if edge.join_type == "left" else "INNER JOIN"
+        pairs = " AND ".join(
+            f"{edge.from_table}.{from_col} {edge.join_operator} {edge.to_table}.{to_col}"
+            for from_col, to_col in zip(edge.from_columns, edge.to_columns, strict=True)
+        )
+        parts.append(f"{kind} {edge.to_table} ON {pairs}")
+    return " ".join(parts)
 
 
 def _expected_joins(plan: JoinPlan) -> tuple[SqlJoin, ...]:
