@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S11015 — 2026-12-19: BL-107/108 закрыты (D-071): CONNECTION non-retryable и тестовая гигиена
+- Последняя ✅: S11011 — 2026-12-19: feat-103: фича active, продолжение зафиксировано в progress.md
 
 ## Владельцы треков
 
@@ -127,7 +127,7 @@
 | S11009 | [sessions/archive/S11009_session.md](sessions/archive/S11009_session.md) | ask_clarification и resume | агент | S11008 | feat-102 — продолжает | 1.5 | P0 | ✅ 2026-12-19 |
 | S11010 | [sessions/archive/S11010_session.md](sessions/archive/S11010_session.md) | finish, interpret, терминалы | агент | S11009 | feat-102 — закрывает | 1.5 | P0 | ✅ 2026-12-19 |
 | S11015 | [sessions/archive/S11015_session.md](sessions/archive/S11015_session.md) | BL-107/108: классы SQL-ошибок и тестовая гигиена | агент | S11010 | — (сессия без фичи, states не меняются) | 0.5 | P3 | ✅ 2026-12-19 |
-| S11011 | [sessions/S11011_session.md](sessions/S11011_session.md) | Eval-адаптер и baseline target | агент | S11010 | feat-103 — продолжает | 1.5 | P0 | ◐ |
+| S11011 | [sessions/archive/S11011_session.md](sessions/archive/S11011_session.md) | Eval-адаптер и baseline target | агент | S11010 | feat-103 — продолжает | 1.5 | P0 | ✅ 2026-12-19 |
 | S11012 | [sessions/S11012_session.md](sessions/S11012_session.md) | A/B target vs frozen V5/MVP и доводка | агент | S11011 | feat-103 — продолжает | 2.0 | P0 | ⬜ |
 | S11013 | [sessions/S11013_session.md](sessions/S11013_session.md) | Cleanup, канон, наблюдаемость, review | агент | S11012 | feat-103 — закрывает | 1.5 | P0 | ⬜ |
 
