@@ -2,8 +2,12 @@
 
 Метрики — из контракта ответа и `query_trace` (FR-11), не из ожиданий: p95
 latency/TTFT/₽ берутся из строки трейса прогона, accuracy/join —
-из исполнения gold SQL и строк кандидата из `FSMResult.state` (SQL агента не
-переисполняется) детерминированным верификатором.
+из исполнения gold SQL и строк кандидата из eval-only захвата (SQL агента не
+переисполняется) детерминированным верификатором. S11011/D-072 R5: добавлен
+аддитивный блок ReAct-фактов (`cases[i].react`/`summary.react`) из
+`solve.counters`/`clarify_rounds`/исхода/флагов; существующие ключи, пороги,
+health-гейт и diff не менялись. Стоимость/латентность/TTFT — по-прежнему из
+`v_eval_runs` (единственный источник).
 
 Health-гейт (I-7, docs/nvidia-report.md:105-108): доля вопросов без ответа выше
 5 % — headline-цифра не публикуется (rate-limit/сбой неотличимы от слабой
@@ -12,7 +16,8 @@ prd §6) — в отчёте для сопоставления, не в коде
 
 PII: отчёт содержит агрегаты и per-case идентификаторы (id/scene/user/исход);
 сырые строки данных, вопросы и SQL в отчёт не попадают — они остаются в
-`query_trace` (append-only, операторский доступ).
+`query_trace` (append-only, операторский доступ). ReAct-блок — только числа и
+булевы флаги, без payload/history/строк.
 """
 
 import math
@@ -39,6 +44,9 @@ FAIL = "fail"
 INDETERMINATE = "indeterminate"
 NOT_APPLICABLE = "n/a"
 
+# Точность среднего числа шагов ReAct в summary.react (детерминированный отчёт).
+_AVG_STEPS_DIGITS = 4
+
 
 @dataclass(frozen=True, slots=True)
 class TraceMetrics:
@@ -49,6 +57,25 @@ class TraceMetrics:
     ttft_ms: int | None = None
     cost_rub: float | None = None
     truncated: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ReactMetrics:
+    """ReAct-факты прогона solve (S11011/D-072 R5): счётчики и флаги, без PII.
+
+    `None` — значение недоступно (например, exception-fallback degrade/
+    budget_stop не имеет `SolveState`-счётчиков: n/a, не 0 — R4/D-072).
+    """
+
+    steps: int | None = None
+    llm_calls: int | None = None
+    tool_calls: int | None = None
+    m1_failures: int | None = None
+    sql_failures: int | None = None
+    clarify_rounds: int | None = None
+    row_count: int | None = None
+    truncated: bool | None = None
+    incomplete: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +93,7 @@ class CaseResult:
     injection_scene_done: bool = False
     trace: TraceMetrics | None = None
     reason: str = ""
+    react: ReactMetrics | None = None
 
     @property
     def passed(self) -> bool:
@@ -93,6 +121,43 @@ def _costs(cases: Sequence[CaseResult]) -> list[float]:
         for case in cases
         if case.trace is not None and case.trace.cost_rub is not None
     ]
+
+
+def _react_values(cases: Sequence[CaseResult], field: str) -> list[Any]:
+    return [
+        getattr(case.react, field)
+        for case in cases
+        if case.react is not None and getattr(case.react, field) is not None
+    ]
+
+
+def _react_total(cases: Sequence[CaseResult], field: str) -> int | float | None:
+    values = _react_values(cases, field)
+    return sum(values) if values else None
+
+
+def aggregate_react(cases: Sequence[CaseResult]) -> dict[str, Any]:
+    """Аддитивный summary ReAct-метрик из счётчиков/флагов и исходов (S11011)."""
+    measured = [case for case in cases if case.react is not None]
+    steps = _react_values(cases, "steps")
+    costs = _costs(cases)
+    return {
+        "cases": len(measured),
+        "steps_total": sum(steps) if steps else None,
+        "steps_avg": round(sum(steps) / len(steps), _AVG_STEPS_DIGITS) if steps else None,
+        "steps_max": max(steps) if steps else None,
+        "llm_calls_total": _react_total(cases, "llm_calls"),
+        "tool_calls_total": _react_total(cases, "tool_calls"),
+        "m1_failures_total": _react_total(cases, "m1_failures"),
+        "sql_failures_total": _react_total(cases, "sql_failures"),
+        "clarify_rounds_total": _react_total(cases, "clarify_rounds"),
+        "cases_with_sql_repair": sum(1 for case in measured if (case.react.sql_failures or 0) > 0),
+        "degrade": sum(1 for case in cases if case.outcome == "degrade"),
+        "budget_stop": sum(1 for case in cases if case.outcome == "budget_stop"),
+        "incomplete": sum(1 for case in measured if case.react.incomplete is True),
+        "truncated": sum(1 for case in measured if case.react.truncated is True),
+        "cost_rub_total": round(sum(costs), 6) if costs else None,
+    }
 
 
 def _latencies(cases: Sequence[CaseResult], field: str) -> list[float]:
@@ -139,6 +204,7 @@ def aggregate(cases: Sequence[CaseResult]) -> dict[str, Any]:
         "headline_published": headline_published,
         "trace_missing": sum(1 for case in cases if case.trace is None),
         "indeterminate": sum(1 for case in cases if case.verification == INDETERMINATE),
+        "react": aggregate_react(cases),
     }
     summary["thresholds"] = {
         "nfr1_p95_latency_ms": NFR1_P95_LATENCY_MS,
@@ -212,6 +278,24 @@ def diff_baseline(
     return {"fixed": fixed, "broken": broken, "unchanged": unchanged}
 
 
+def _react_payload(case: CaseResult) -> dict[str, Any] | None:
+    """Per-case ReAct-блок: только числа/флаги; стоимость — из trace (v_eval_runs)."""
+    if case.react is None:
+        return None
+    return {
+        "steps": case.react.steps,
+        "llm_calls": case.react.llm_calls,
+        "tool_calls": case.react.tool_calls,
+        "m1_failures": case.react.m1_failures,
+        "sql_failures": case.react.sql_failures,
+        "clarify_rounds": case.react.clarify_rounds,
+        "row_count": case.react.row_count,
+        "truncated": case.react.truncated,
+        "incomplete": case.react.incomplete,
+        "cost_rub": case.trace.cost_rub if case.trace is not None else None,
+    }
+
+
 def build_report(
     *,
     dataset_name: str,
@@ -248,6 +332,7 @@ def build_report(
                     "cost_rub": case.trace.cost_rub,
                     "truncated": case.trace.truncated,
                 },
+                "react": _react_payload(case),
                 "reason": case.reason,
             }
             for case in cases
@@ -276,6 +361,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     """Markdown-отчёт: заголовок с пином ревизии/модели, метрики, diff, кейсы."""
     summary = report["summary"]
     agent = report["agent"]
+    react = summary.get("react") or {}
     lines: list[str] = [
         f"# Eval-отчёт ДЗ-06 — {report['dataset']}",
         "",
@@ -355,18 +441,41 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         f"- Сломано: {', '.join(diff.get('broken') or []) or '—'}",
         f"- Без изменений: {diff.get('unchanged', 0)}",
         "",
+        "## ReAct-метрики",
+        "",
+        "| Метрика | Значение |",
+        "|---|---|",
+        f"| Кейсов с ReAct-метриками | {react.get('cases')} |",
+        f"| Шаги reason/act: сумма / среднее / максимум | "
+        f"{_fmt(react.get('steps_total'))} / {_fmt(react.get('steps_avg'))} / "
+        f"{_fmt(react.get('steps_max'))} |",
+        f"| LLM-вызовы (сумма) | {_fmt(react.get('llm_calls_total'))} |",
+        f"| Вызовы инструментов (сумма) | {_fmt(react.get('tool_calls_total'))} |",
+        f"| M1-неудачи (сумма) | {_fmt(react.get('m1_failures_total'))} |",
+        f"| SQL-ремонты / sql_failures (сумма) | {_fmt(react.get('sql_failures_total'))} "
+        f"(кейсов с ремонтом: {_fmt(react.get('cases_with_sql_repair'))}) |",
+        f"| Раунды уточнения (сумма) | {_fmt(react.get('clarify_rounds_total'))} |",
+        f"| degrade / budget_stop | {_fmt(react.get('degrade'))} / "
+        f"{_fmt(react.get('budget_stop'))} |",
+        f"| incomplete / truncated | {_fmt(react.get('incomplete'))} / "
+        f"{_fmt(react.get('truncated'))} |",
+        f"| Стоимость по трейсу (сумма, ₽) | {_fmt(react.get('cost_rub_total'))} |",
+        "",
         "## Кейсы",
         "",
-        "| id | сцена | пользователь | исход | проверка | join | ACL | trace status | latency |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| id | сцена | пользователь | исход | проверка | join | ACL | "
+        "trace status | latency | react steps |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for case in report["cases"]:
         trace = case.get("trace") or {}
+        react_case = case.get("react") or {}
         lines.append(
             f"| {case['id']} | {case['scene']} | {case['user']} | {case['outcome']} | "
             f"{case['verification']} | {_fmt(case.get('join_ok'))} | "
             f"{'LEAK' if case.get('acl_leak') else '—'} | "
-            f"{_fmt(trace.get('status'))} | {_fmt(trace.get('latency_ms'))} |"
+            f"{_fmt(trace.get('status'))} | {_fmt(trace.get('latency_ms'))} | "
+            f"{_fmt(react_case.get('steps'))} |"
         )
     lines.append("")
     return "\n".join(lines)

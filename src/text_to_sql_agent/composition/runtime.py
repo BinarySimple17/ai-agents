@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
+from text_to_sql_agent.application.ports.eval_rows import EvalRowRecorder
 from text_to_sql_agent.composition.container import Container, build_container
 from text_to_sql_agent.composition.observability import build_observability, watch_breaker
 from text_to_sql_agent.config.settings import Settings, load_settings
@@ -24,7 +25,11 @@ from text_to_sql_agent.infrastructure.observability.json_logging import (
     LOG_FORMAT_JSON,
 )
 from text_to_sql_agent.infrastructure.observability.otel import OtelTelemetry
+from text_to_sql_agent.infrastructure.observability.recording_executor import (
+    RecordingSQLExecutor,
+)
 from text_to_sql_agent.infrastructure.observability.sse_sink_tracer import SseSinkTracer
+from text_to_sql_agent.infrastructure.persistence.postgres_executor import PostgresExecutor
 
 __all__ = [
     "AppRuntime",
@@ -77,6 +82,9 @@ class EvalEnvironment:
 
     `apps` не читает `config` напрямую (граница слоёв, import-linter): раннер
     получает dev-токены, модели и признак аналитического канала из composition.
+    `row_recorder` (S11011/D-072) — eval-only захват строк исполнения агента:
+    ссылка только в этом окружении, не в `Container`; `apps` вызывает порт
+    (`capture`/`take`/`clear`), класс адаптера не импортирует.
     """
 
     container: Container
@@ -86,19 +94,29 @@ class EvalEnvironment:
     model_strong: str
     llm_base_url: str
     analytics_configured: bool
+    row_recorder: EvalRowRecorder
 
 
 def build_eval_process() -> EvalEnvironment:
-    """Собрать контейнер и поля отчёта для `apps/eval_run.py` (без OTel)."""
+    """Собрать контейнер и поля отчёта для `apps/eval_run.py` (без OTel).
+
+    SQL-канал eval-процесса обёрнут eval-only `RecordingSQLExecutor` (S11011):
+    декоратор встроен в `build_container(executor=...)` до сборки инструментов
+    (тул захватывает executor при сборке — R1/D-072); gold SQL верификатора
+    идёт через ту же цепочку, но не записывается — захват вооружён только
+    вокруг `run/resume` прогона (R2/D-072).
+    """
     settings = load_settings()
+    row_recorder = RecordingSQLExecutor(PostgresExecutor(settings.agent_ro_dsn.get_secret_value()))
     return EvalEnvironment(
-        container=build_container(settings),
+        container=build_container(settings, executor=row_recorder),
         dev_tokens=settings.dev_token_map,
         model_cheap=settings.model_cheap,
         model_mid=settings.model_mid,
         model_strong=settings.model_strong,
         llm_base_url=settings.llm_base_url,
         analytics_configured=bool(settings.agent_analytics_dsn),
+        row_recorder=row_recorder,
     )
 
 

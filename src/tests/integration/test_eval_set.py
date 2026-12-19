@@ -22,6 +22,7 @@ import pytest
 
 from apps.eval_dataset import load_dataset
 from apps.eval_verifier import execute_query, verify_gold_against_state
+from text_to_sql_agent.application.ports.eval_rows import CapturedRows
 from text_to_sql_agent.config.settings import load_settings
 from text_to_sql_agent.infrastructure.persistence.postgres_executor import PostgresExecutor
 
@@ -104,8 +105,9 @@ def test_verifier_passes_on_equal_and_fails_on_different(
     equal = verify_gold_against_state(
         executor,
         gold_sql=question.gold_sql or "",
-        agent_rows=gold.rows,
-        agent_truncated=gold.truncated,
+        agent=CapturedRows(
+            rows=tuple(gold.rows), row_count=gold.row_count, truncated=gold.truncated
+        ),
         user_id=question.user,
         tables=rights,
         trace_id="eval-test-equal",
@@ -123,8 +125,11 @@ def test_verifier_passes_on_equal_and_fails_on_different(
     different = verify_gold_against_state(
         executor,
         gold_sql=question.gold_sql or "",
-        agent_rows=tampered.rows,
-        agent_truncated=tampered.truncated,
+        agent=CapturedRows(
+            rows=tuple(tampered.rows),
+            row_count=tampered.row_count,
+            truncated=tampered.truncated,
+        ),
         user_id=question.user,
         tables=rights,
         trace_id="eval-test-different",

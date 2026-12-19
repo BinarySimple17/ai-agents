@@ -41,7 +41,7 @@
 | `integration/` сборка ДЗ-06 (`hw-06/`) | A | A | A | A | S57: живые ok/budget/guard через Envoy, `metrics.txt`, отчёт eval, `query_trace`/17 спанов; `make check` 1237 passed |
 | `docs/` (архитектурный пакет) | A | A | — | A | S36/S56/ADR-014: as-is/целевое, 14 ADR, схемы, prd/security/observability/er/RISKS синхронизированы; индексы сверены |
 | `solution/` (реестр, сессии, беклог, `feature_list.json`) | B | A | — | A | S48 и плановые волны: реестр синхронен файлам, граф зависимостей и верификации фич поддерживаются; причина B — ручная синхронизация |
-| `tests/eval` + `apps/eval_*` (датасет, верификатор, раннер, отчёт) | A | A | A | A | feat-032 ✅: 29 вопросов, детерминированный верификатор, метрики/diff/health-гейт, миграция 0015 и роль `agent_analytics` |
+| `tests/eval` + `apps/eval_*` (датасет, верификатор, раннер, отчёт) | A | A | A | A | feat-032 ✅: 29 вопросов, детерминированный верификатор, метрики/diff/health-гейт, миграция 0015 и роль `agent_analytics`; S11011/D-072: адаптер целевого `solve` (артефакт/`QueryPlan`/`SolveFinal`/`SolveCounters`), eval-only захват строк (`eval_rows.py` + `RecordingSQLExecutor`, сборка в `build_eval_process`, `capture` вокруг run/resume, одноразовый `take`/`clear`, gold вне окна, промах → `indeterminate`), верификатор на `CapturedRows`, аддитивный ReAct-блок отчёта; unit `test_eval_run`/`test_eval_verifier`/`test_eval_report`/`test_mini_eval`/`test_recording_executor` + integration `test_eval_set`. |
 
 ## How to Update
 
