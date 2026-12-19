@@ -48,10 +48,10 @@ from text_to_sql_agent.application.services.clarify_contract import (
     CLARIFY_ROUNDS_EXHAUSTED_CLASS,
     MAX_CLARIFY_ROUNDS,
 )
+from text_to_sql_agent.application.services.initial_state import initial_state
 from text_to_sql_agent.application.services.react_solve_nodes import (
     INTERPRET_INCOMPLETE_NOTE,
 )
-from text_to_sql_agent.application.services.stub_nodes import initial_state
 from text_to_sql_agent.composition.react_runtime import build_target_fsm
 from text_to_sql_agent.config.settings import Settings
 from text_to_sql_agent.domain.solve import SolveState, SolveStatus

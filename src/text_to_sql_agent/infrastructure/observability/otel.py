@@ -63,7 +63,6 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_SOLVE_STEP,
     EVENT_SOLVE_TOOL,
     EVENT_SQL_QUERY,
-    EVENT_VALIDATE_SQL_VERDICT,
     PAYLOAD_DATASOURCE,
     PAYLOAD_ERROR_CLASS,
     PAYLOAD_LATENCY_MS,
@@ -108,11 +107,6 @@ _LLM_TTFT_BUCKETS_S: tuple[float, ...] = (0.1, 0.25, 0.5, 1, 2, 3, 4, 5, 10)
 # Бакеты остатка бюджета на finish (S11010/R6): от исчерпания до типового капа 2 ₽.
 _REACT_REMAINING_RUB_BUCKETS: tuple[float, ...] = (0.0, 0.1, 0.25, 0.5, 1.0, 2.0)
 _CLARIFY_OUTCOME_PAUSED = "paused"
-
-# Канон §2.3: validator эмитит только hallucination/deny (join/step заведены, но
-# не эмитятся — сноска observability §2.3, ruling R2). Outcome валидатора —
-# `denied` (ADR-005), лейбл канона — `deny`.
-_VALIDATOR_REJECT_LABELS = {"hallucination": "hallucination", "denied": "deny"}
 
 _MS_PER_S = 1000.0
 # Обратный перевод мс → нс для start_time спанов: OTel SDK принимает нс.
@@ -273,10 +267,8 @@ class OtelTelemetry:
             "agent_cache_hits_total",
             description="Semantic cache hits by result",
         )
-        self._validator_rejects = meter.create_counter(
-            "agent_validator_rejects_total",
-            description="Validator rejections by class",
-        )
+        # S11013: V5-счётчик agent_validator_rejects_total удалён — validate_sql
+        # стал ReAct-инструментом, его отказы видны в agent_react_tool_calls_total.
         self._rate_limited = meter.create_counter(
             "agent_rate_limited_total",
             description="Rejected requests due to per-user rate limit",
@@ -416,8 +408,6 @@ class OtelTelemetry:
                 self._record_llm_failure(run, _LLM_REJECT_SPAN_NAME, payload)
             elif event == EVENT_SQL_QUERY:
                 self._record_sql(run, payload)
-            elif event == EVENT_VALIDATE_SQL_VERDICT:
-                self._record_validator_verdict(payload)
             elif event == EVENT_SOLVE_STEP:
                 self._record_solve_step(payload)
             elif event == EVENT_SOLVE_TOOL:
@@ -614,12 +604,6 @@ class OtelTelemetry:
         if outcome != "ok":
             span.set_status(Status(StatusCode.ERROR, outcome))
         span.end(end_time=end_ns)
-
-    def _record_validator_verdict(self, payload: Mapping[str, Any]) -> None:
-        outcome = str(payload.get(PAYLOAD_OUTCOME) or "")
-        label = _VALIDATOR_REJECT_LABELS.get(outcome)
-        if label is not None:
-            self._validator_rejects.add(1, {"class": label})
 
     def _record_solve_step(self, payload: Mapping[str, Any]) -> None:
         """solve.step → счётчики шагов/ошибок/остатка ₽ (без SQL/текстов)."""

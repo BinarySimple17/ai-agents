@@ -306,7 +306,7 @@ def test_logout_revokes_session(api) -> None:
 
 
 def test_stage_text_known_and_unknown() -> None:
-    assert stage_text("plan_joins") == "Планирование связей"
+    assert stage_text("reason") == "Планирование действия"
     assert stage_text("custom_node") == "custom_node"
 
 
@@ -318,19 +318,19 @@ def test_stage_order_covers_all_labeled_nodes() -> None:
     assert len(STAGE_ORDER) == len(set(STAGE_ORDER))
     assert set(STAGE_ORDER) == set(STAGE_LABELS)
     assert STAGE_ORDER[0] == "resolve_access"
-    assert STAGE_ORDER[-1] == "degrade"
+    assert STAGE_ORDER[-1] == "interpret"
 
 
 def test_stage_rows_follow_fsm_order_and_states() -> None:
-    rows = stage_rows(["resolve_access", "plan_joins"], active="plan_joins")
+    rows = stage_rows(["resolve_access", "reason"], active="reason")
     assert [row.node for row in rows] == list(STAGE_ORDER)
     by_node = {row.node: row for row in rows}
     assert by_node["resolve_access"].state == STAGE_DONE
-    assert by_node["plan_joins"].state == STAGE_ACTIVE
+    assert by_node["reason"].state == STAGE_ACTIVE
     assert by_node["clarify"].state == STAGE_IDLE
-    assert by_node["interpret_result"].state == STAGE_IDLE
+    assert by_node["interpret"].state == STAGE_IDLE
     # Подписи — бизнес-этапы, а не имена узлов.
-    assert by_node["plan_joins"].label == "Планирование связей"
+    assert by_node["reason"].label == "Планирование действия"
 
 
 def test_stage_rows_unknown_node_is_kept_verbatim() -> None:
@@ -342,12 +342,12 @@ def test_stage_rows_unknown_node_is_kept_verbatim() -> None:
 
 def test_stage_rows_marks_retry_escalation_and_fail() -> None:
     retry = stage_rows(
-        ["diagnose_error", "generate_sql", "validate_sql", "diagnose_error", "generate_sql"],
-        active="generate_sql",
+        ["act", "reason", "act", "reason"],
+        active="reason",
     )
     retry_by_node = {row.node: row for row in retry}
-    assert retry_by_node["generate_sql"].state == STAGE_RETRY
-    assert retry_by_node["diagnose_error"].state == STAGE_RETRY
+    assert retry_by_node["reason"].state == STAGE_RETRY
+    assert retry_by_node["act"].state == STAGE_RETRY
 
     escalated = {row.node: row for row in stage_rows(["clarify"], active="clarify")}
     # clarify исполняется классификатором в каждом прогоне: визит — не пауза.
@@ -355,8 +355,8 @@ def test_stage_rows_marks_retry_escalation_and_fail() -> None:
     paused = {row.node: row for row in stage_rows(["clarify"], escalated="clarify")}
     assert paused["clarify"].state == STAGE_ESCALATED
 
-    failed = {row.node: row for row in stage_rows(["plan_joins"], failed="plan_joins")}
-    assert failed["plan_joins"].state == STAGE_FAIL
+    failed = {row.node: row for row in stage_rows(["reason"], failed="reason")}
+    assert failed["reason"].state == STAGE_FAIL
 
     # Провал — только терминальные отказы; бизнес-исходы degrade/short_circuit — нет.
     assert {"fail", "rejected", "budget_stop", "clarification"} <= FAILED_OUTCOMES
@@ -615,7 +615,7 @@ def test_agent_page_has_three_columns_tree_and_inspector(api) -> None:
     assert sum(1 for item in classes if "chip-status" in item) == 1
     assert any("routes" in item for item in classes)
     route_texts = {element.text for element in elements if getattr(element, "text", None)}
-    assert {"эскалация → пользователь", "цикл ретрая", "аварийный стоп"} <= route_texts
+    assert {"эскалация → пользователь", "цикл ReAct", "аварийный стоп"} <= route_texts
     assert f"0 / {len(STAGE_ORDER)}" in route_texts
 
 
@@ -643,12 +643,12 @@ def test_agent_page_consumes_step_frames(api) -> None:
             }
         )
 
-    dispatch({"type": "step", "payload": {"node": "generate_sql", "phase": "enter"}})
+    dispatch({"type": "step", "payload": {"node": "reason", "phase": "enter"}})
     dispatch(
         {
             "type": "step",
             "payload": {
-                "node": "generate_sql",
+                "node": "reason",
                 "phase": "exit",
                 "duration_ms": 812,
                 "attempt": 2,
@@ -660,8 +660,8 @@ def test_agent_page_consumes_step_frames(api) -> None:
         {
             "type": "step",
             "payload": {
-                "node": "plan_joins",
-                "verdict": "plan",
+                "node": "act",
+                "verdict": "act",
                 "tables": [{"name": "employees", "rows": None}],
             },
         }
@@ -670,7 +670,7 @@ def test_agent_page_consumes_step_frames(api) -> None:
         {
             "type": "step",
             "payload": {
-                "node": "build_skeleton",
+                "node": "interpret",
                 "tables": [{"name": "employees", "rows": None}],
                 "join_edges": [{"from": "employees", "to": "departments"}],
             },
@@ -680,7 +680,7 @@ def test_agent_page_consumes_step_frames(api) -> None:
         {
             "type": "step",
             "payload": {
-                "node": "execute_sql",
+                "node": "resolve_access",
                 "verdict": "empty",
                 "tables": [{"name": "employees", "rows": 0}],
             },
@@ -701,16 +701,16 @@ def test_agent_page_consumes_step_frames(api) -> None:
         }
     )
 
-    assert page.tree.rows["generate_sql"].timing.text == "0.8 с"
+    assert page.tree.rows["reason"].timing.text == "0.8 с"
     # S59: attempt — отдельный бейдж «повтор N» (не строка детали).
-    assert page.tree.rows["generate_sql"].badge.text == "повтор 2"
-    assert page.tree.rows["generate_sql"].badge.visible is True
-    assert page.tree.rows["plan_joins"].detail.text == "plan"
-    assert ("plan_joins", "plan") in page.tree.decisions
+    assert page.tree.rows["reason"].badge.text == "повтор 2"
+    assert page.tree.rows["reason"].badge.visible is True
+    assert page.tree.rows["act"].detail.text == "act"
+    assert ("act", "act") in page.tree.decisions
     assert page.tree.tables["employees"] == 0  # счётчик пробы не затёрт планом
     assert page.tree.join_edges == [{"from": "employees", "to": "departments"}]
     assert page.tree.cost_rub == 0.5
-    assert any("Генерация SQL" in line for line in page.tree.log_lines)
+    assert any("Планирование действия" in line for line in page.tree.log_lines)
     # Панели инспектора: факты — строками, пустые — «—», не исчезают.
     table_texts = _panel_texts(page.panels.bodies["tables"])
     assert "employees" in table_texts and "0" in table_texts  # S59: чипы таблиц
@@ -721,7 +721,7 @@ def test_agent_page_consumes_step_frames(api) -> None:
     assert _panel_texts(page.panels.bodies["fields"]) == ["employees.department_id → departments"]
     assert page.cost_label.text == "0,0123 ₽"
     log_texts = _panel_texts(page.panels.bodies["log"])
-    assert any("Генерация SQL" in text for text in log_texts)
+    assert any("Планирование действия" in text for text in log_texts)
     assert any(re.fullmatch(r"\s*\d+,\d", text) for text in log_texts)  # секунды лога
     assert page.panels.counts["log"].text == str(len(page.tree.log_lines))
     assert page.panels.counts["tables"].text == "1"
@@ -843,15 +843,15 @@ def test_tree_marks_escalation_only_on_pause_and_resume_clears_it(api) -> None:
 def test_terminal_fail_marks_last_visited_node(api) -> None:
     """Important ревью: fail/rejected/budget_stop видны, хотя exit уже закрыл узел."""
     _, page_client, page, dispatch = _open_page(api)
-    dispatch({"type": "step", "payload": {"node": "plan_joins", "phase": "enter"}})
-    dispatch({"type": "step", "payload": {"node": "plan_joins", "phase": "exit", "verdict": "ok"}})
+    dispatch({"type": "step", "payload": {"node": "reason", "phase": "enter"}})
+    dispatch({"type": "step", "payload": {"node": "reason", "phase": "exit", "verdict": "ok"}})
     dispatch(
         {
             "type": "result",
             "payload": {"outcome": "fail", "error": {"class": "LLMRequestError"}},
         }
     )
-    assert "state-fail" in page.tree.rows["plan_joins"].row.classes
+    assert "state-fail" in page.tree.rows["reason"].row.classes
     assert page.tree.route_counts[frontend.ROUTE_STOP].count.text == "1"
     with page_client.layout:
         page.start_run()

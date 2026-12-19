@@ -16,7 +16,7 @@ from apps.mini_eval import (
 def test_parse_cli_output_done_with_stdin_prompt_prefix() -> None:
     stdout = (
         "Уточнение: Считать ли только paid/shipped?\n"
-        "Ответ: Маршрут: resolve_access -> clarify -> plan_joins -> execute_sql\n"
+        "Ответ: Маршрут: resolve_access -> clarify -> reason -> act\n"
         "Исход: done\n"
         "Ответ: Всего 400 заказов.\n"
         "Вторая строка ответа.\n"
@@ -25,7 +25,7 @@ def test_parse_cli_output_done_with_stdin_prompt_prefix() -> None:
     )
     parsed = parse_cli_output(stdout)
     assert parsed.outcome == "done"
-    assert parsed.route == ("resolve_access", "clarify", "plan_joins", "execute_sql")
+    assert parsed.route == ("resolve_access", "clarify", "reason", "act")
     assert parsed.answer == "Всего 400 заказов.\nВторая строка ответа."
     assert parsed.sql == "SELECT COUNT(*) AS orders_count FROM orders LIMIT 1000"
     assert parsed.cost_rub == 0.0653
@@ -51,7 +51,7 @@ def test_parse_cli_output_clarification_ttl() -> None:
 
 def test_parse_cli_output_degrade_keeps_answer_and_error() -> None:
     stdout = (
-        "Маршрут: generate_sql -> diagnose_error -> degrade\n"
+        "Маршрут: reason -> act -> degrade\n"
         "Исход: degrade\n"
         "Ответ: Не удалось построить корректный SQL.\n"
         "Ошибка: попытки исчерпаны\n"

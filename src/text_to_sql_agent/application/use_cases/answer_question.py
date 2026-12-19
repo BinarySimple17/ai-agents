@@ -13,9 +13,9 @@ FSM, не провайдер).
 ``thread_id`` продолжает ТОТ ЖЕ прогон — reset бюджета НЕ делается (капы
 персистятся в checkpointer'е), дедлайн обработки перевзводит раннер.
 
-Движковые предохранители (per-node ≤ 3, recursion_limit, глобальные капы)
-реализованы в orchestration/routing.py + orchestration/runner.py — use case
-получает готовый исход.
+Движковые предохранители (recursion_limit, дедлайн и капы ReAct solve)
+реализованы в orchestration/runner.py и application/services/react_budget.py —
+use case получает готовый исход.
 """
 
 from collections.abc import Callable
@@ -29,7 +29,7 @@ from text_to_sql_agent.application.ports.llm_provider import (
     LLMProvider,
     LLMProviderError,
 )
-from text_to_sql_agent.application.services.stub_nodes import initial_state
+from text_to_sql_agent.application.services.initial_state import initial_state
 from text_to_sql_agent.domain.entities import TERMINAL_OUTCOMES, AgentState, TerminalOutcome
 
 # Безопасные фиксированные тексты fallback-путей (S11010/R8): сырое исключение
@@ -67,9 +67,8 @@ class FSMResult:
 
     @property
     def answer(self) -> dict[str, Any] | None:
-        """Финальный payload исхода (S15): interpret_result/degrade пишут
-        ``final_answer`` (текст + SQL + допущения + флаги + стоимость);
-        compact — внутренний вид для промпта, наружу не идёт."""
+        """Финальный payload исхода: target `interpret`/терминалы пишут
+        ``final_answer`` (текст + SQL + допущения + флаги + стоимость)."""
         return self.state.get("final_answer")
 
 

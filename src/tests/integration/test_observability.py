@@ -121,7 +121,7 @@ def _emit_run(telemetry: OtelTelemetry, trace_id: str) -> None:
             },
         )
     )
-    telemetry.record(Trace(event=EVENT_GRAPH_NODE, payload={"node": "generate_sql"}))
+    telemetry.record(Trace(event=EVENT_GRAPH_NODE, payload={"node": "reason"}))
     telemetry.record(
         Trace(
             event=EVENT_LLM_COMPLETE,
@@ -173,7 +173,7 @@ def test_trace_lands_in_jaeger_and_metrics_exposed(settings: Any, urls: dict[str
         assert trace is not None, "спан прогона не дошёл до Jaeger"
         assert trace["traceID"] == trace_id
         spans = {span["operationName"]: span for span in trace["spans"]}
-        assert {"agent.run", "node.generate_sql", "llm.complete"} <= set(spans)
+        assert {"agent.run", "node.reason", "llm.complete"} <= set(spans)
         # Регресс C1: Jaeger duration — микросекунды; 500 мс, а не 500 с.
         assert spans["llm.complete"]["duration"] == pytest.approx(500_000, rel=0.2)
         # Регресс C2: текст вопроса не уходит в атрибуты/трейс Jaeger.

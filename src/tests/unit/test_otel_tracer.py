@@ -25,7 +25,6 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_SOLVE_STEP,
     EVENT_SOLVE_TOOL,
     EVENT_SQL_QUERY,
-    EVENT_VALIDATE_SQL_VERDICT,
 )
 from text_to_sql_agent.composition.observability import watch_breaker
 from text_to_sql_agent.domain.entities import Trace
@@ -80,7 +79,7 @@ def _run_full_flight(telemetry: OtelTelemetry) -> None:
         user_id="u_analyst",
         mode="fsm",
     )
-    _record(telemetry, EVENT_GRAPH_NODE, node="generate_sql")
+    _record(telemetry, EVENT_GRAPH_NODE, node="reason")
     _record(
         telemetry,
         EVENT_LLM_COMPLETE,
@@ -101,7 +100,6 @@ def _run_full_flight(telemetry: OtelTelemetry) -> None:
         row_count=7,
         truncated=False,
     )
-    _record(telemetry, EVENT_VALIDATE_SQL_VERDICT, outcome="denied")
     telemetry.write_run({"trace_id": _TRACE_ID, "outcome": "done"}, latency_ms=1800)
 
 
@@ -123,7 +121,7 @@ def test_waterfall_parenting_and_numbers(
     _run_full_flight(telemetry)
     spans = _spans(telemetry, exporter)
     root = _by_name(spans, "agent.run")
-    node = _by_name(spans, "node.generate_sql")
+    node = _by_name(spans, "node.reason")
     llm = _by_name(spans, "llm.complete")
     sql = _by_name(spans, "sql.execute")
     assert node.parent.span_id == root.context.span_id
@@ -133,7 +131,7 @@ def test_waterfall_parenting_and_numbers(
     assert llm.attributes["tokens_out"] == 40
     assert llm.attributes["cost_rub"] == pytest.approx(0.012)
     assert llm.attributes["ttft_ms"] == 300
-    assert llm.attributes["node"] == "generate_sql"
+    assert llm.attributes["node"] == "reason"
     assert sql.attributes["row_count"] == 7
     assert sql.attributes["datasource"] == "postgres"
 
@@ -155,10 +153,9 @@ def test_metrics_mapping(telemetry: OtelTelemetry, exporter: InMemorySpanExporte
     _run_full_flight(telemetry)
     text = telemetry.render()
     assert 'agent_runs_total{status="ok"}' in text
-    assert 'agent_llm_calls_total{node="generate_sql",role="mid"}' in text
+    assert 'agent_llm_calls_total{node="reason",role="mid"}' in text
     assert "agent_llm_latency_seconds_bucket" in text
     assert "agent_llm_ttft_seconds_bucket" in text
-    assert 'agent_validator_rejects_total{class="deny"}' in text
     assert "agent_breaker_open" in text
     # Пользовательские идентификаторы — не лейблы (кардинальность §2.3).
     assert 'user_id="u_analyst"' not in text
@@ -318,7 +315,7 @@ def test_long_run_recent_pause_not_swept(
 ) -> None:
     """Регресс I1 финального ревью: TTL паузы не зависит от длительности прогона."""
     _record(telemetry, EVENT_AGENT_START, trace_id=_TRACE_ID, user_id="u")
-    _record(telemetry, EVENT_GRAPH_NODE, node="plan_joins")
+    _record(telemetry, EVENT_GRAPH_NODE, node="clarify")
     # Долгий активный сегмент: прогон стартовал задолго до паузы.
     telemetry._runs[_TRACE_ID].started_monotonic -= (  # noqa: SLF001 — сценарий
         telemetry._paused_run_ttl_s * 2  # noqa: SLF001
@@ -331,14 +328,14 @@ def test_long_run_recent_pause_not_swept(
     telemetry.write_run({"trace_id": _OTHER_TRACE_ID, "outcome": "done"}, latency_ms=5)
 
     telemetry.resume_run(_TRACE_ID)
-    _record(telemetry, EVENT_GRAPH_NODE, node="generate_sql")
+    _record(telemetry, EVENT_GRAPH_NODE, node="reason")
     _record(telemetry, EVENT_LLM_COMPLETE, role="mid", model="m", latency_ms=10)
     telemetry.write_run({"trace_id": _TRACE_ID, "outcome": "done"}, latency_ms=200)
 
     spans = _spans(telemetry, exporter)
     traced = [span for span in spans if format(span.context.trace_id, "032x") == _TRACE_ID]
     names = {span.name for span in traced}
-    assert "node.generate_sql" in names  # resume-сегмент не потерян
+    assert "node.reason" in names  # resume-сегмент не потерян
     assert "llm.complete" in names
     assert len([span for span in traced if span.name == "agent.run"]) == 1
 
@@ -359,7 +356,7 @@ def test_span_durations_match_latency_ms(
     assert sql.end_time - sql.start_time == 80 * _NS_PER_MS
     root = _by_name(spans, "agent.run")
     assert format(llm.context.trace_id, "032x") == _TRACE_ID
-    assert llm.parent.span_id == _by_name(spans, "node.generate_sql").context.span_id
+    assert llm.parent.span_id == _by_name(spans, "node.reason").context.span_id
     assert root.context.trace_id == llm.context.trace_id
 
 
@@ -383,11 +380,11 @@ def test_pause_resume_keeps_waterfall(
     telemetry.pause_run(_TRACE_ID)
 
     _record(telemetry, EVENT_AGENT_START, trace_id=_OTHER_TRACE_ID, user_id="u")
-    _record(telemetry, EVENT_GRAPH_NODE, node="generate_sql")
+    _record(telemetry, EVENT_GRAPH_NODE, node="reason")
     telemetry.write_run({"trace_id": _OTHER_TRACE_ID, "outcome": "done"}, latency_ms=100)
 
     telemetry.resume_run(_TRACE_ID)
-    _record(telemetry, EVENT_GRAPH_NODE, node="generate_sql")
+    _record(telemetry, EVENT_GRAPH_NODE, node="reason")
     _record(telemetry, EVENT_LLM_COMPLETE, role="mid", model="m", latency_ms=10)
     telemetry.write_run({"trace_id": _TRACE_ID, "outcome": "done"}, latency_ms=200)
 
@@ -404,7 +401,7 @@ def test_pause_resume_keeps_waterfall(
     nodes = [
         span
         for span in spans
-        if span.name == "node.generate_sql" and format(span.context.trace_id, "032x") == _TRACE_ID
+        if span.name == "node.reason" and format(span.context.trace_id, "032x") == _TRACE_ID
     ]
     assert len(nodes) == 1
     node = nodes[0]

@@ -10,8 +10,8 @@ from __future__ import annotations
 # Потолок завершённых раундов уточнения (D-049): раунд — заданный вопрос с
 # полученным ответом; 2 раунда — предел терпения, третий вопрос даёт терминал.
 MAX_CLARIFY_ROUNDS = 2
-# Кодовый флаг маршрута clarify → terminal_clarification (совпадает с
-# orchestration.routing.FLAG_CLARIFICATION_NEEDED; гвардится тестом).
+# Кодовый флаг маршрута clarify → terminal_clarification (импортируется
+# orchestration/react_routing.FLAG_CLARIFICATION_NEEDED; гвардится тестом).
 CLARIFICATION_NEEDED_FLAG = "clarification_needed"
 CLARIFY_ROUNDS_EXHAUSTED_CLASS = "clarify_rounds_exhausted"
 CLARIFY_ROUNDS_EXHAUSTED_MESSAGE = (

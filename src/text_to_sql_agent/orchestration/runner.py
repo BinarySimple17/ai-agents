@@ -11,14 +11,14 @@ S08: «outcome заполнен либо прогон приостановлен
 пользователя). TTL сессии истёк → ``resume`` синтезирует clarification-терминал
 (валидный исход, S00 правило 8), не исключение.
 
-Дедлайн прогона раннер вшивает в state (``deadline_at``, monotonic) — гвард
-капов на рёбрах (routing.llm_guard) проверяет его до вызова узлов с LLM;
+Дедлайн прогона раннер вшивает в state (``deadline_at``, monotonic) — целевой
+solve проверяет его через `ReactBudget` до LLM-вызова reason/инструментов;
 ``trace_id`` прогона (uuid) ставится там же — сквозная корреляция RunContext и
 трейса (ADR-010).
 """
 
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
@@ -36,8 +36,6 @@ from text_to_sql_agent.application.services.clarify_contract import (
     CLARIFY_SESSION_EXPIRED_MESSAGE,
 )
 from text_to_sql_agent.domain.entities import Trace
-from text_to_sql_agent.orchestration.graph import build_fsm_app
-from text_to_sql_agent.orchestration.routing import FSMGuardCaps
 
 # Класс ошибки в fail-payload при исчерпании recursion_limit (различимость причин)
 RECURSION_LIMIT_ERROR_CLASS = "recursion_limit"
@@ -321,26 +319,3 @@ class LangGraphRunner:
                 },
             }
         return self._as_result(final, thread_id=thread_id)
-
-
-def build_fsm_runner(
-    *,
-    tracer: Any | None = None,
-    caps: FSMGuardCaps | None = None,
-    checkpointer: Any | None = None,
-    deadline_s: float,
-    recursion_limit: int,
-    node_overrides: Mapping[str, Callable[[Mapping[str, Any]], dict[str, Any]]] | None = None,
-) -> LangGraphRunner:
-    """Сборка раннера из графа (вызывает composition — единственное место сборки).
-
-    ``node_overrides`` — подмена заглушек содержательными узлами (S05+),
-    прозрачно в build_fsm_app; ``checkpointer`` — сессия interrupt-механики
-    (ruling R2 ARCH-GATE S08).
-    """
-    app = build_fsm_app(
-        tracer=tracer, caps=caps, checkpointer=checkpointer, node_overrides=node_overrides
-    )
-    return LangGraphRunner(
-        app, deadline_s=deadline_s, recursion_limit=recursion_limit, tracer=tracer
-    )

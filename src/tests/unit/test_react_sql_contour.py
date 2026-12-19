@@ -43,12 +43,12 @@ from text_to_sql_agent.application.ports.tracer import (
     PAYLOAD_TOOL,
     ROUTE_DEGRADE,
 )
+from text_to_sql_agent.application.services.initial_state import initial_state
 from text_to_sql_agent.application.services.react_budget import ReactBudget
 from text_to_sql_agent.application.services.react_solve_nodes import (
     DEGRADE_TEXT_TECHNICAL,
     make_act_node,
 )
-from text_to_sql_agent.application.services.stub_nodes import initial_state
 from text_to_sql_agent.application.services.tool_catalog import CHECK_COST
 from text_to_sql_agent.application.services.tool_gateway import ERROR_UNKNOWN_TOOL
 from text_to_sql_agent.composition.container import build_container

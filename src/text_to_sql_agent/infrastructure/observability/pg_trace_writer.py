@@ -8,10 +8,12 @@
 Две роли одного адаптера:
 - `record(Trace)` — sink событий: копит `node_timings` из `llm.*` (node/attempt
   восстанавливаются корреляцией по `graph.node` — адаптер шлюза их не знает,
-  observability §2.1) и факты отказов из `validate_sql.verdict`;
+  observability §2.1) и факты ACL-отказов из `solve.tool` (`policy_denied`);
 - `write_run(state, latency_ms=…)` — канал PII-полей: снимок терминального state
   передаёт composition-обёртка (`composition/trace_finalizer_runner.py`), тексты
-  вопроса/SQL в поток `Tracer` не попадают (observability §2.2).
+  вопроса/SQL в поток `Tracer` не попадают (observability §2.2). Целевой
+  ReAct-state (S11013): план и ревизия графа читаются из `solve.artifact`,
+  стоимость — из `budget_used`.
 
 Fail-open — канон (security §2.2, observability §2.2): недоступная БД трейса не
 ломает прогон; сбой записи даёт событие `trace_write_failed` в fallback-трейсер
@@ -35,7 +37,6 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_LLM_TIMEOUT,
     EVENT_SOLVE_TOOL,
     EVENT_TRACE_WRITE_FAILED,
-    EVENT_VALIDATE_SQL_VERDICT,
     PAYLOAD_ATTEMPT,
     PAYLOAD_CACHE_HIT,
     PAYLOAD_NODE,
@@ -48,11 +49,8 @@ from text_to_sql_agent.application.ports.tracer import (
 from text_to_sql_agent.domain.entities import Trace
 from text_to_sql_agent.infrastructure.observability.terminal_status import terminal_status
 
-# Отказы-классы аудита (security §2, S8): deny по ACL / validator / identity.
-_DENIED_VALIDATION_OUTCOME = "denied"
-_HALLUCINATION_VALIDATION_OUTCOME = "hallucination"
+# Классы аудита (security §2, S8): ACL-отказ инструмента / identity.
 _CLASS_ACL_DENIED = "acl_denied"
-_CLASS_VALIDATOR_HALLUCINATION = "validator_hallucination"
 _CLASS_IDENTITY_REJECTED = "identity_rejected"
 
 # Таймаут соединения трейс-канала: fail-open не должен задерживать ответ
@@ -119,6 +117,21 @@ def _optional_int(value: Any) -> int | None:
         return None
 
 
+def _field(value: Any, key: str) -> Any:
+    """Поле вложенного state: Mapping или pydantic-модель целевого solve."""
+    if isinstance(value, dict):
+        return value.get(key)
+    return getattr(value, key, None)
+
+
+def _solve_plan_parts(state: dict[str, Any]) -> tuple[Any, Any]:
+    """Целевой `solve.artifact`: (QueryPlan, JoinPlan) или (None, None)."""
+    artifact = _field(state.get("solve"), "artifact")
+    query_plan = _field(artifact, "query_plan")
+    join_plan = _field(query_plan, "join_plan")
+    return query_plan, join_plan
+
+
 def _plan_edge_ids(plan: Any) -> list[str]:
     """`edge_id` рёбер плана из снимка state (FR-11).
 
@@ -175,22 +188,9 @@ class PgTraceWriter:
             self._node = payload.get(PAYLOAD_NODE)
             self._attempt = 0  # attempt — порядковый llm.*-вызов внутри визита узла
             return
-        if event == EVENT_VALIDATE_SQL_VERDICT:
-            outcome = payload.get("outcome")
-            if outcome in (_DENIED_VALIDATION_OUTCOME, _HALLUCINATION_VALIDATION_OUTCOME):
-                # validate_sql.verdict payload: outcome/issues_count (без SQL-текста)
-                self._refusals.append(
-                    {
-                        "class": _CLASS_ACL_DENIED
-                        if outcome == _DENIED_VALIDATION_OUTCOME
-                        else _CLASS_VALIDATOR_HALLUCINATION,
-                        "issues_count": payload.get("issues_count"),
-                    }
-                )
-            return
         if event == EVENT_SOLVE_TOOL and payload.get(PAYLOAD_POLICY_DENIED) is True:
-            # ReAct-шлюз (S11004): политический/ACL-отказ инструмента — в тот же
-            # append-only agent_audit (класс acl_denied), что и denied валидатора.
+            # ReAct-шлюз (S11004): политический/ACL-отказ инструмента — строка
+            # append-only agent_audit (класс acl_denied).
             self._refusals.append({"class": _CLASS_ACL_DENIED, "issues_count": None})
             return
         if event == EVENT_LLM_COMPLETE:
@@ -292,7 +292,18 @@ class PgTraceWriter:
         latency_ms: int | None,
     ) -> tuple[Any, ...]:
         """Снимок state → параметры INSERT (юнит-тесты проверяют маппинг)."""
-        plan = state.get("join_plan") or {}
+        # План: совместимый верхний уровень state (V5-фикстуры) или целевой
+        # solve.artifact (S11013): QueryPlan — единственный план артефакта.
+        query_plan = state.get("query_plan")
+        solve_query_plan, solve_join_plan = _solve_plan_parts(state)
+        if query_plan is None:
+            query_plan = solve_query_plan
+        raw_plan = state.get("join_plan")
+        if not raw_plan:
+            raw_plan = solve_join_plan
+        plan = _jsonable(raw_plan) if raw_plan is not None else {}
+        if not isinstance(plan, dict):
+            plan = {}
         edge_ids = _plan_edge_ids(plan)
         join_plan = (
             {"edge_ids": edge_ids, "tables": list(plan.get("tables") or [])} if plan else None
@@ -307,7 +318,17 @@ class PgTraceWriter:
             ),
             None,
         )
-        graph_version = state.get("graph_version")
+        # Целевой solve: ревизия графа — из плана артефакта; V5-совместимый
+        # верхний уровень state используется только при отсутствии плана.
+        graph_version = plan.get("graph_version")
+        if graph_version is None:
+            graph_version = _field(query_plan, "graph_version")
+        if graph_version is None:
+            graph_version = state.get("graph_version")
+        retry_count = _optional_int(state.get("retry_count")) or 0
+        if retry_count == 0:
+            counters = _field(state.get("solve"), "counters")
+            retry_count = _optional_int(_field(counters, "sql_failures")) or 0
         return (
             _as_uuid(state.get("trace_id")),
             state.get("user_id") or "",
@@ -315,11 +336,9 @@ class PgTraceWriter:
             Jsonb(_jsonable(state.get("assumptions") or [])),
             Jsonb(join_plan) if join_plan is not None else None,
             str(graph_version) if graph_version is not None else None,
-            Jsonb(_jsonable(state.get("query_plan")))
-            if state.get("query_plan") is not None
-            else None,
+            Jsonb(_jsonable(query_plan)) if query_plan is not None else None,
             state.get("sql"),
-            _optional_int(state.get("retry_count")) or 0,
+            retry_count,
             latency_ms,
             ttft,
             Decimal(str(cost)) if cost is not None else None,
@@ -342,9 +361,6 @@ class PgTraceWriter:
         outcome = state.get("outcome")
         if outcome == "rejected":
             collected.append({"class": _CLASS_IDENTITY_REJECTED, "issues_count": None})
-        validation = state.get("validation") or {}
-        if validation.get("outcome") == _DENIED_VALIDATION_OUTCOME:
-            collected.append({"class": _CLASS_ACL_DENIED, "issues_count": None})
         if not collected:
             return None
         # Дедупликация по классу: событие и state могут сообщить один отказ;
@@ -355,8 +371,11 @@ class PgTraceWriter:
         unique = list(by_class.values())
         for item in unique:
             item["outcome"] = outcome
-        plan = state.get("join_plan") or {}
-        edge_ids = _plan_edge_ids(plan)
+        raw_plan = state.get("join_plan")
+        if not raw_plan:
+            _, raw_plan = _solve_plan_parts(state)
+        plan = _jsonable(raw_plan) if raw_plan is not None else {}
+        edge_ids = _plan_edge_ids(plan if isinstance(plan, dict) else {})
         budget = state.get("budget_used") or {}
         cost = budget.get("rub")
         model_levels = [

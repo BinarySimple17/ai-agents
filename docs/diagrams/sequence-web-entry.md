@@ -38,7 +38,7 @@ sequenceDiagram
         API->>API: verify identity повторно (JwtAuthProvider, cookie приоритетнее Bearer)
         API->>FSM: запуск прогона (один контейнер = один прогон, второй — 503 + Retry-After)
         loop события прогона
-            FSM-->>API: graph.node / graph.node.exit (+ вердикты, skeleton.built)
+            FSM-->>API: graph.node / graph.node.exit (+ solve.step / solve.tool, clarify.interrupt)
             API-->>U: SSE event: status (вход узла)
             API-->>U: SSE event: step (белый список: фазы, тайминги, таблицы/связи/стоимость)
         end

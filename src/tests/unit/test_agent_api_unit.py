@@ -106,7 +106,7 @@ class _FakeAnswerQuestion:
     def run(self, question: str, *, user_id: str = "", thread_id: str | None = None) -> FSMResult:
         self.calls.append(("run", question, user_id, thread_id))
         if self.records_status:
-            self._sink.record(Trace(event="graph.node", payload={"node": "generate_sql"}))
+            self._sink.record(Trace(event="graph.node", payload={"node": "reason"}))
         for trace in self.extra_events:
             self._sink.record(trace)
         if self._delay_s:
@@ -295,7 +295,7 @@ def test_ask_streams_status_and_result_contract(tmp_path: Path) -> None:
         state={
             "final_answer": _DONE_ANSWER,
             "trace_id": "trace-1",
-            "visited_nodes": ["resolve_access", "interpret_result"],
+            "visited_nodes": ["resolve_access", "reason", "interpret"],
         },
     )
     runtime, _ = _runtime(tmp_path, [result])
@@ -305,13 +305,13 @@ def test_ask_streams_status_and_result_contract(tmp_path: Path) -> None:
     assert response.headers["content-type"].startswith("text/event-stream")
     assert response.headers["cache-control"] == "no-cache"
     events = _events(response.text)
-    assert events[0] == {"type": "status", "node": "generate_sql"}
+    assert events[0] == {"type": "status", "node": "reason"}
     assert events[-1]["type"] == "result"
     contract = events[-1]
     assert contract["outcome"] == "done"
     assert contract["thread_id"] == "thread-1"
     assert contract["trace_id"] == "trace-1"
-    assert contract["route"] == ["resolve_access", "interpret_result"]
+    assert contract["route"] == ["resolve_access", "reason", "interpret"]
     assert contract["answer"]["text"] == _DONE_ANSWER["text"]
     assert contract["error"] is None
 
@@ -323,15 +323,15 @@ def test_ask_streams_step_frames_without_delaying_terminal(tmp_path: Path) -> No
         state={
             "final_answer": _DONE_ANSWER,
             "trace_id": "trace-1",
-            "visited_nodes": ["resolve_access", "interpret_result"],
+            "visited_nodes": ["resolve_access", "reason", "interpret"],
         },
     )
     runtime, _ = _runtime(tmp_path, [result])
     with TestClient(create_app(runtime=runtime)) as client:
         response = client.post("/ask", json={"question": "вопрос"}, headers=_auth())
     events = _events(response.text)
-    assert events[0] == {"type": "status", "node": "generate_sql"}
-    assert events[1] == {"type": "step", "node": "generate_sql", "phase": "enter"}
+    assert events[0] == {"type": "status", "node": "reason"}
+    assert events[1] == {"type": "step", "node": "reason", "phase": "enter"}
     assert events[-1]["type"] == "result"
     # Обратная совместимость: состав status-кадра не изменился (ровно node).
     status_frames = [event for event in events if event["type"] == "status"]

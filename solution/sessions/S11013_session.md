@@ -1,6 +1,6 @@
 # S11013 — Cleanup, канон, наблюдаемость, review
 
-Этап: целевая линия, батч 4 — eval, A/B, доводка (ветка батча `feat-103-eval-ab` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11012 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: целевая линия, батч 4 — eval, A/B, доводка (ветка батча `feat-103-eval-ab` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11012 | Оценка: 1.5 | Статус: ◐ в работе
 Фичи: feat-103 — Eval, A/B и доводка целевой ReAct-архитектуры; feat-102 — passing (батч 3 и follow-up S11015 закрыты)
 Роль по фиче: закрывает feat-103 — финальная сессия, через make verify-feature
 
@@ -32,11 +32,11 @@ S11011–S11012 адаптировали eval/A-B и зафиксировали 
 
 ## Предусловия
 
-- [ ] S11012 закрыта: `test -f solution/sessions/archive/S11012_session.md` → exit 0; A/B-результаты/решения зафиксированы
-- [ ] `git branch --show-current` → `feat-103-eval-ab`; `feat-102` в `state=passing`, `feat-103` в `state=active` (WIP=1)
-- [ ] `make check` зелёный (baseline); для финального живого smoke/интеграции — инфра/`.env` доступны (иначе явный skip)
-- [ ] Рабочее дерево чистое перед финальным закрытием; замороженные ветки не изменены
-- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
+- [x] S11012 закрыта: `test -f solution/sessions/archive/S11012_session.md` → exit 0; A/B-результаты/решения зафиксированы
+- [x] `git branch --show-current` → `feat-103-eval-ab`; `feat-102` в `state=passing`, `feat-103` в `state=active` (WIP=1)
+- [x] `make check` зелёный (baseline); для финального живого smoke/интеграции — инфра/`.env` доступны (иначе явный skip)
+- [x] Рабочее дерево чистое перед финальным закрытием; замороженные ветки не изменены
+- [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
 
 ## Задачи
 
@@ -96,7 +96,7 @@ make verify-feature F=feat-103   # feat-103 → passing, evidence записан
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: ✅ needs-decision→rulings (architect canon-check 2026-12-19 по S11013_session.md): R1–R8 применены — `hw-*` вне скоупа (D-037, BL-111); общие примитивы сохранены (`routing`-флаги перенесены в target, `plan_joins_service` — демо, `initial_state` — отдельный модуль, `validate_sql_service`, `m1_policy`, `join_plan_mapping`, `clarify_*`, `safe_text`, `plan_candidates`, `domain/sql_validation`); legacy-тесты живых поверхностей мигрированы на target (`test_agent_api`, `test_auth_service`, `test_query_trace_writer`), чисто V5-механики удалены; docs-список дополнен (`arch-package.md`, `adr/README.md`, `sequence-query.md`, `model-card.md`); V5-события `tracer.py` удалены после проверки observability/openapi; `feat-103` → `passing` только после полного HW-06 29 на финальном коммите (R7); удаление кода и затронутых доков — одним коммитом (R8). Слои/контракты безопасности не меняются, новый ADR не требуется, merge/PR — за владельцем.
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)

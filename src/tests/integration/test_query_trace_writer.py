@@ -1,18 +1,17 @@
 """Интеграционные тесты писателя трейса (S49/feat-026, BL-021) — живая БД.
 
-Проверяется контракт behavior feat-026 на стенде:
+Целевой ReAct-контур (S11013): `build_container` исполняет граф
+resolve_access → clarify? → solve(reason ⇄ act) → interpret; LLM — скриптовый
+`ScriptedLLM` с эмиссией `llm.complete` через `ck.tracer` (как адаптер шлюза).
+Проверяется:
 - (а) терминальный прогон FSM → ровно одна строка `query_trace`, статус
   совпадает с контрактом ответа, node_timings — по событию на LLM-вызов;
-- (б) append-only физически: UPDATE/DELETE под `agent_trace` невозможны
-  (query_trace и agent_audit — гранты + триггер);
+- (б) append-only физически: UPDATE/DELETE под `agent_trace` невозможны;
 - (в) `agent_ro` не может INSERT в query_trace;
 - (г) clarify-пауза строку не пишет, resume того же прогона — одна строка;
 - (д) fail-open: недоступный DSN трейса не ломает прогон, событие
   trace_write_failed в JSONL;
-- views `v_metrics_*` читает только `agent_analytics` (миграция 0013).
-
-LLM-ноги — скриптовые сервисы (S00 правило 7), они же эмитят события llm.*
-через порт Tracer — писатель собирает node_timings из событий, как в проде.
+- audit: `solve.tool` policy_denied → строка `agent_audit` под живой ролью.
 Скипаются без инфры с понятной причиной (conftest).
 """
 
@@ -20,42 +19,28 @@ import json
 import os
 import uuid
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import psycopg
 import pytest
 from pydantic import SecretStr
 
-from tests.integration._legacy_v5 import build_legacy_v5_container as build_container
+from tests.unit.react_fakes import FakeGraphStore, FakeVectorStore, ScriptedLLM, tool_response
 from text_to_sql_agent.application.ports.tracer import (
     EVENT_LLM_COMPLETE,
-    EVENT_VALIDATE_SQL_VERDICT,
+    EVENT_SOLVE_TOOL,
     Trace,
 )
-from text_to_sql_agent.application.services.clarify_service import (
-    ClarifyOutcome,
-    ClarifyResult,
-)
-from text_to_sql_agent.application.services.generate_sql_service import (
-    GenerateSqlOutcome,
-    GenerateSqlResult,
-)
-from text_to_sql_agent.application.services.interpret_result_service import (
-    InterpretOutcome,
-    InterpretResult,
-)
-from text_to_sql_agent.application.services.plan_joins_service import (
-    PlanJoinsResult,
-    PlanOutcome,
-)
+from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.config.settings import Settings
-from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
 from text_to_sql_agent.infrastructure.observability.pg_trace_writer import PgTraceWriter
 
 _QUESTION = "Сколько заказов у клиентов из РФ?"
-_SQL = "SELECT count(*) FROM orders o INNER JOIN order_items i ON o.order_id = i.order_id"
+_SQL = "SELECT order_id FROM orders"
 _CLARIFY_QUESTION = "Заказы за какой период?"
 _CLARIFY_ANSWER = "за 2026 календарный год"
+_FINISH_SUMMARY = "Заказы найдены."
 _DEMO_TOKENS = "u_analyst:dev-analyst-token"
 
 
@@ -72,18 +57,30 @@ def _dsn(env_var: str) -> str:
     return dsn
 
 
-class _EventEmitter:
-    """Скриптовый сервис + события llm.* через порт (замена адаптера шлюза)."""
+class _EventEmitterLLM(ScriptedLLM):
+    """Скриптовый LLM + события `llm.complete` (замена адаптера шлюза)."""
 
-    tracer = None
+    def __init__(self, responses: list[Any]) -> None:
+        super().__init__(responses)
+        self.tracer: Any | None = None
+        self._spent_rub = 0.0
 
-    def _emit(self) -> None:
+    @property
+    def budget_used_rub(self) -> float:
+        return self._spent_rub
+
+    def reset_request_budget(self) -> None:
+        self._spent_rub = 0.0
+
+    def complete(self, role: str, messages: Any, *, tools: Any = None) -> Any:
+        response = super().complete(role, messages, tools=tools)
+        self._spent_rub += 0.01
         if self.tracer is not None:
             self.tracer.record(
                 Trace(
                     event=EVENT_LLM_COMPLETE,
                     payload={
-                        "role": "mid",
+                        "role": role,
                         "model": "mid-test",
                         "ttft_ms": None,
                         "latency_ms": 120,
@@ -93,60 +90,27 @@ class _EventEmitter:
                     },
                 )
             )
+        return response
 
 
-class _ScriptedClarify(_EventEmitter):
-    def __init__(self, outcome: ClarifyOutcome) -> None:
-        self.outcome = outcome
-
-    def clarify(
-        self, question: str, *, ctx: object, permissions: object, **_kwargs: object
-    ) -> ClarifyResult:
-        self._emit()
-        if self.outcome is ClarifyOutcome.CLARIFY:
-            return ClarifyResult(outcome=self.outcome, question=_CLARIFY_QUESTION)
-        return ClarifyResult(outcome=self.outcome)
+def _done_responses() -> list[Any]:
+    return [
+        tool_response("validate_sql", {"sql": _SQL}),
+        tool_response("execute_query", {"sql": _SQL}),
+        tool_response("finish", {"summary": _FINISH_SUMMARY}),
+    ]
 
 
-class _ScriptedPlanJoins(_EventEmitter):
-    def plan(
-        self,
-        question: str,
-        *,
-        ctx: object,
-        permissions: object,
-        retry_context=None,
-        **_kwargs: object,
-    ):
-        self._emit()
-        return PlanJoinsResult(
-            outcome=PlanOutcome.PLAN,
-            plan=JoinPlan(
-                tables=["orders", "order_items"],
-                edges=[
-                    JoinPlanEdge(
-                        rel_id="e_orders_items",
-                        from_table="orders",
-                        to_table="order_items",
-                        from_columns=("order_id",),
-                        to_columns=("order_id",),
-                        join_type="inner",
-                    )
-                ],
-                graph_version=1,
-            ),
-        )
-
-
-class _ScriptedGenerateSql(_EventEmitter):
-    def generate(self, **kwargs: object) -> GenerateSqlResult:
-        self._emit()
-        return GenerateSqlResult(outcome=GenerateSqlOutcome.SQL, sql=_SQL)
-
-
-class _ScriptedInterpret:
-    def interpret(self, **kwargs: object) -> InterpretResult:
-        return InterpretResult(outcome=InterpretOutcome.ANSWER, text="400 заказов.")
+def _clarify_responses() -> list[Any]:
+    return [
+        tool_response(
+            "ask_clarification",
+            {"question": _CLARIFY_QUESTION, "assumptions": ["период — календарный год"]},
+        ),
+        tool_response("validate_sql", {"sql": _SQL}),
+        tool_response("execute_query", {"sql": _SQL}),
+        tool_response("finish", {"summary": _FINISH_SUMMARY}),
+    ]
 
 
 def _settings(tmp_path: Path, *, trace_dsn: str | None = None) -> Settings:
@@ -203,19 +167,15 @@ def cleanup_trace(postgres_available):
         conn.execute("ALTER TABLE agent_audit ENABLE TRIGGER agent_audit_append_only")
 
 
-def _container(tmp_path, *, clarify_outcome=ClarifyOutcome.UNAMBIGUOUS, trace_dsn=None):
-    clarify = _ScriptedClarify(clarify_outcome)
-    plan = _ScriptedPlanJoins()
-    generate = _ScriptedGenerateSql()
+def _container(tmp_path, *, responses: list[Any] | None = None, trace_dsn: str | None = None):
+    llm = _EventEmitterLLM(responses if responses is not None else _done_responses())
     ck = build_container(
         _settings(tmp_path, trace_dsn=trace_dsn),
-        clarify_service=clarify,  # type: ignore[arg-type] — скриптовый двойник
-        plan_joins_service=plan,  # type: ignore[arg-type]
-        generate_sql_service=generate,  # type: ignore[arg-type]
-        interpret_service=_ScriptedInterpret(),  # type: ignore[arg-type]
+        llm=llm,
+        vector_store=FakeVectorStore(),
+        graph_store=FakeGraphStore(),
     )
-    for service in (clarify, plan, generate):
-        service.tracer = ck.tracer
+    llm.tracer = ck.tracer
     return ck
 
 
@@ -223,7 +183,8 @@ def _fetch_trace(trace_id: str) -> list[tuple]:
     with psycopg.connect(_dsn("POSTGRES_DSN")) as conn:
         return conn.execute(
             "SELECT status, node_timings, cost_rub, question, sql, latency_ms, ttft_ms, "
-            "graph_version, retry_count, join_plan FROM query_trace WHERE trace_id = %s",
+            "graph_version, retry_count, join_plan, query_plan FROM query_trace "
+            "WHERE trace_id = %s",
             (uuid.UUID(hex=trace_id),),
         ).fetchall()
 
@@ -243,29 +204,40 @@ class TestTerminalRun:
             ck.checkpointer.close()
 
         assert len(rows) == 1  # одна строка на прогон (append-only)
-        status, node_timings, cost, question, sql, latency, ttft, graph_version, retries, plan = (
-            rows[0]
-        )
+        (
+            status,
+            node_timings,
+            cost,
+            question,
+            sql,
+            latency,
+            ttft,
+            graph_version,
+            retries,
+            plan,
+            query_plan,
+        ) = rows[0]
         assert status == "ok"  # контракт done → ok
         assert question == _QUESTION
-        # Валидатор перезаписывает SQL исполненным текстом (канонизация + LIMIT 1000,
-        # ruling R1 S11) — в строку идёт ровно тот SQL, что ушёл исполнителю
-        assert sql.startswith("SELECT COUNT(*) FROM orders")
-        assert "JOIN order_items" in sql and "LIMIT 1000" in sql
+        # Валидатор перезаписывает SQL исполненным текстом (канонизация + LIMIT 1000).
+        assert sql.startswith("SELECT order_id FROM orders")
+        assert "LIMIT 1000" in sql
         assert cost is not None
         assert latency is not None and latency >= 0
         assert ttft is None  # буферизованные вызовы: честный NULL
-        assert graph_version == "0"  # скриптовый план не обновляет state-пин (как S10-тест)
+        assert graph_version == "7"  # FakeGraphStore.graph_version()
         assert retries == 0
-        # FR-11: edge_id плана обязан доехать до трейса (S55-регрессия: писатель
-        # читал несуществующий ключ edge_id вместо каноничного rel_id — список
-        # всегда был пуст)
         if isinstance(plan, str):
             plan = json.loads(plan)
-        assert plan["edge_ids"] == ["e_orders_items"]
+        assert plan["edge_ids"] == []
+        assert plan["tables"] == ["orders"]
+        if isinstance(query_plan, str):
+            query_plan = json.loads(query_plan)
+        assert query_plan["join_plan"]["tables"] == ["orders"]
         timings = json.loads(node_timings) if isinstance(node_timings, str) else node_timings
-        assert len(timings) == 3  # clarify + plan_joins + generate_sql — по событию на вызов
-        assert [timing["node"] for timing in timings] == ["clarify", "plan_joins", "generate_sql"]
+        assert len(timings) == 3  # validate + execute + finish — по событию на вызов
+        assert [timing["node"] for timing in timings] == ["reason", "reason", "reason"]
+        # Три отдельных визита reason → attempt сбрасывается на каждом graph.node.
         assert [timing["attempt"] for timing in timings] == [1, 1, 1]
 
 
@@ -302,16 +274,23 @@ class TestAppendOnly:
 
 
 class TestAuditRun:
-    def test_denied_state_writes_audit_row(self, cleanup_trace, postgres_available) -> None:
+    def test_solve_tool_policy_denied_writes_audit_row(
+        self, cleanup_trace, postgres_available
+    ) -> None:
         """Путь agent_audit через реальную роль/грант/триггер (ревью S49 Important-3)."""
         trace_ids, audit_questions = cleanup_trace
         trace_hex = uuid.uuid4().hex
-        question = f"S49 audit probe {trace_hex}"
+        question = f"S11013 audit probe {trace_hex}"
         writer = PgTraceWriter(_dsn("AGENT_TRACE_DSN"))
         writer.record(
             Trace(
-                event=EVENT_VALIDATE_SQL_VERDICT,
-                payload={"outcome": "denied", "issues_count": 2},
+                event=EVENT_SOLVE_TOOL,
+                payload={
+                    "tool": "validate_sql",
+                    "step": 1,
+                    "status": "denied",
+                    "policy_denied": True,
+                },
             )
         )
         writer.write_run(
@@ -324,7 +303,6 @@ class TestAuditRun:
                 "graph_version": 2,
                 "row_count": 0,
                 "budget_used": {"rub": 0.1},
-                "validation": {"outcome": "denied", "issues_count": 2},
                 "outcome": "degrade",
             }
         )
@@ -346,7 +324,7 @@ class TestClarifyResume:
     def test_pause_writes_no_row_resume_writes_one(
         self, tmp_path, postgres_available, business_available, valkey_available, cleanup_trace
     ) -> None:
-        ck = _container(tmp_path, clarify_outcome=ClarifyOutcome.CLARIFY)
+        ck = _container(tmp_path, responses=_clarify_responses())
         thread_id = uuid.uuid4().hex
         try:
             user_id = ck.auth_provider.verify("dev-analyst-token")
@@ -369,7 +347,7 @@ class TestClarifyResume:
         timings = rows[0][1]
         if isinstance(timings, str):
             timings = json.loads(timings)
-        assert len(timings) == 3  # clarify (paза) + plan_joins + generate_sql
+        assert len(timings) == 4  # clarify + validate + execute + finish
 
 
 class TestFailOpen:

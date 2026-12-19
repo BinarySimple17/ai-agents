@@ -21,7 +21,6 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_LLM_TIMEOUT,
     EVENT_SOLVE_TOOL,
     EVENT_TRACE_WRITE_FAILED,
-    EVENT_VALIDATE_SQL_VERDICT,
 )
 from text_to_sql_agent.composition.trace_finalizer_runner import TraceFinalizerRunner
 from text_to_sql_agent.domain.entities import Assumption, Trace
@@ -103,9 +102,7 @@ def _state(**overrides: object) -> dict:
     return state
 
 
-def _feed_call(
-    writer: PgTraceWriter, *, node: str = "generate_sql", ttft: int | None = None
-) -> None:
+def _feed_call(writer: PgTraceWriter, *, node: str = "reason", ttft: int | None = None) -> None:
     writer.record(Trace(event="graph.node", payload={"node": node}))
     writer.record(
         Trace(
@@ -147,7 +144,7 @@ class TestQueryTraceRow:
 
     def test_node_and_attempt_restored_from_graph_node(self, executed) -> None:
         writer = PgTraceWriter(_DSN)
-        writer.record(Trace(event="graph.node", payload={"node": "generate_sql"}))
+        writer.record(Trace(event="graph.node", payload={"node": "reason"}))
         for _ in range(2):  # два llm.* в одном визите узла
             writer.record(
                 Trace(
@@ -157,7 +154,7 @@ class TestQueryTraceRow:
             )
         writer.write_run(_state())
         timings = executed[0][1][12].obj
-        assert [timing["node"] for timing in timings] == ["generate_sql", "generate_sql"]
+        assert [timing["node"] for timing in timings] == ["reason", "reason"]
         assert [timing["attempt"] for timing in timings] == [1, 2]
 
     def test_timeout_entry_and_null_ttft(self, executed) -> None:
@@ -185,28 +182,6 @@ class TestQueryTraceRow:
 
 
 class TestAuditRow:
-    def test_denied_validation_writes_audit_once(self, executed) -> None:
-        writer = PgTraceWriter(_DSN)
-        _feed_call(writer)
-        writer.record(
-            Trace(
-                event=EVENT_VALIDATE_SQL_VERDICT,
-                payload={"outcome": "denied", "issues_count": 1},
-            )
-        )
-        writer.write_run(
-            _state(outcome="degrade", validation={"outcome": "denied", "issues_count": 1})
-        )
-        assert len(executed) == 2  # trace + audit
-        audit = executed[1][1]
-        assert audit[0] == "u_analyst"
-        assert audit[3] == "e_orders_items,e_orders_customers"
-        assert audit[5] == 400
-        refusals = audit[6].obj
-        assert len(refusals) == 1  # событие и state — один отказ
-        assert refusals[0]["class"] == "acl_denied"
-        assert refusals[0]["outcome"] == "degrade"
-
     def test_solve_tool_policy_denied_writes_audit(self, executed) -> None:
         writer = PgTraceWriter(_DSN)
         writer.record(

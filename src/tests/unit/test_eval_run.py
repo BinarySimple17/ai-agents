@@ -24,7 +24,7 @@ from apps.eval_run import (
 )
 from text_to_sql_agent.application.ports.eval_metrics import TraceMetricsRecord
 from text_to_sql_agent.application.ports.sql_executor import QueryRequest, QueryResult
-from text_to_sql_agent.application.services.stub_nodes import initial_state
+from text_to_sql_agent.application.services.initial_state import initial_state
 from text_to_sql_agent.domain.entities import RunContext
 from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
 from text_to_sql_agent.domain.query_plan import QueryPlan

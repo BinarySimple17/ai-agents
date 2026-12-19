@@ -25,8 +25,8 @@ fail-closed в обходе services). Три исхода (ADR-005 §4): ``ok``
   CTE/UNION/LATERAL в корне = изменённый скелет (вложенные — тело проверяется
   теми же правилами).
 
-Wiring (Task 4, ea6d11e): узел FSM ``make_validate_sql_node`` подключён через
-node_overrides; fix-волна ревью S11 — whole-row/звёзды в выражениях (C1),
+Wiring (S11013): доменный валидатор подключён как ReAct-инструмент
+``validate_sql`` (``react_tool_handlers``); whole-row/звёзды в выражениях (C1),
 лексическая видимость CTE (C2), фиксированный пользовательский текст отказов (I1).
 """
 
@@ -305,8 +305,8 @@ def validate_sql(
     (план правило 4); контракт прав BL-014 (str-value → ValueError).
     Task 3 (реализовано): «скелет не изменён» — skeleton_hash (state ↔ VO),
     структура джойнов = рёбра JoinPlan, mandatory_predicates в WHERE внешнего
-    запроса. Wiring (Task 4): узел FSM ``make_validate_sql_node`` подключён в
-    composition — валидатор стоит на ребре generate_sql → executor.
+    запроса. Wiring (S11013): инструмент ``validate_sql`` в ReAct solve до
+    ``execute_query``.
     BL-055 (S42): deny SELECT … INTO — запись/DDL-класс (Postgres переписывает
     в CREATE TABLE AS), сигнал безопасности (denied, degrade без retry);
     детекция — services (``has_into``), решение — здесь.

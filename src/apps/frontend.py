@@ -200,7 +200,7 @@ INSPECTOR_SECTIONS: tuple[tuple[str, str], ...] = (
 # и `_StageTree._set_route` — расхождение ключей не должно проходить молча.
 ROUTE_ROWS: tuple[tuple[str, str], ...] = (
     ("escalation", "эскалация → пользователь"),
-    ("cycle", "цикл ретрая"),
+    ("cycle", "цикл ReAct"),
     ("stop", "аварийный стоп"),
 )
 ROUTE_ESCALATION, ROUTE_CYCLE, ROUTE_STOP = (key for key, _ in ROUTE_ROWS)
@@ -236,19 +236,9 @@ _GRAPH_RIGHT_X = 160
 STAGE_ICONS: dict[str, str] = {
     "resolve_access": "shield",
     "clarify": "help_outline",
-    "plan_joins": "account_tree",
-    "build_skeleton": "dashboard_customize",
-    "plan_query": "checklist",
-    "generate_sql": "code",
-    "generate_step_sql": "repeat",
-    "validate_sql": "fact_check",
-    "check_cost": "speed",
-    "execute_sql": "storage",
-    "merge_results": "merge",
-    "compact_result": "compress",
-    "diagnose_error": "troubleshoot",
-    "interpret_result": "chat",
-    "degrade": "block",
+    "reason": "psychology",
+    "act": "build",
+    "interpret": "chat",
 }
 
 # Статические стили страницы агента (без подстановки данных). Палитра и каркас —
@@ -915,7 +905,7 @@ body { margin: 0; background: light-dark(#f2f0eb, #0f1215); }
 #ac .tbl-rows { color: var(--ink2); }
 """
 
-# Дуга ретрая `diagnose_error → generate_sql`: статический скрипт (без данных)
+# Дуга цикла ReAct `act → reason`: статический скрипт (без данных)
 # считает координаты строк и рисует SVG-путь справа от дерева. Перерисовка — на
 # resize и по вызову из Python после каждого обновления дерева; DOM-данные
 # контракта здесь не участвуют (только id строк-констант).
@@ -923,8 +913,8 @@ _RETRY_ARC_SCRIPT = """
 (function () {
   var SVG_NS = 'http://www.w3.org/2000/svg';
   var HOST_ID = 'run-tree';
-  var FROM_ID = 'stage-diagnose_error';
-  var TO_ID = 'stage-generate_sql';
+  var FROM_ID = 'stage-act';
+  var TO_ID = 'stage-reason';
   var DOT_X = 15;
   var OUT_X = 5;
   var HEAD = 6;
@@ -1458,8 +1448,8 @@ class _StageTree:
     route_counts: dict[str, _RouteRow] = field(default_factory=dict)
     escalations: int = 0
     stops: int = 0
-    # retry_count из кадров exit — число циклов ретрая (максимум по узлам):
-    # повторные визиты пути дают 2+ на один цикл, attempt — ровно цикл.
+    # attempt из кадров exit — число циклов ReAct (максимум по узлам):
+    # повторные визиты reason/act дают 2+ визита, attempt фиксирует цикл.
     attempts: dict[str, int] = field(default_factory=dict)
 
     def apply_step(self, step: dict[str, Any]) -> None:
@@ -1644,10 +1634,10 @@ class _StageTree:
         self._redraw_arc()
 
     def _cycle_count(self) -> int:
-        """Циклы ретрая = максимальный retry_count (attempt) по кадрам exit.
+        """Циклы ReAct = максимальный attempt из кадров exit узлов.
 
-        Повторные визиты пути считают один цикл дважды (generate_sql и
-        validate_sql), поэтому маршрут показывается по счётчику гейта ретрая.
+        Кадр-факт solve.step несёт route (retry/continue/finish), а exit узла —
+        попытку; маршрут показывает счётчик повторов, не сырую историю визитов.
         """
         return max(self.attempts.values(), default=0)
 

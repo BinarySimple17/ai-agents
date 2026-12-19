@@ -18,12 +18,9 @@ from pydantic import SecretStr
 
 from apps.agent_api import create_app as create_agent_api
 from apps.auth_service import create_app as create_auth_service
-from tests.integration._legacy_v5 import build_legacy_v5_container as build_container
-from text_to_sql_agent.application.services.clarify_service import (
-    ClarifyOutcome,
-    ClarifyResult,
-)
+from tests.unit.react_fakes import FakeGraphStore, FakeVectorStore, ScriptedLLM, tool_response
 from text_to_sql_agent.composition.auth_runtime import AuthRuntime
+from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.composition.runtime import AppRuntime
 from text_to_sql_agent.config.settings import Settings
 from text_to_sql_agent.infrastructure.auth.service import AuthService
@@ -35,79 +32,11 @@ _CLARIFY_QUESTION = "Заказы за какой период?"
 _DEMO_USER = "u_analyst"
 
 
-class _ScriptedClarify:
-    """Счётчик вызовов: после 401 в agent-api он обязан остаться нулевым."""
-
-    def __init__(self) -> None:
-        self.classifications = 0
-
-    def clarify(
-        self, question: str, *, ctx: object, permissions: object, **_kwargs: object
-    ) -> ClarifyResult:
-        self.classifications += 1
-        return ClarifyResult(outcome=ClarifyOutcome.CLARIFY, question=_CLARIFY_QUESTION)
+_SQL = "SELECT id FROM orders"
 
 
-class _ScriptedPlanJoins:
-    def plan(
-        self,
-        question: str,
-        *,
-        ctx: object,
-        permissions: object,
-        retry_context: object = None,
-        **_kwargs: object,
-    ) -> object:
-        from text_to_sql_agent.application.services.plan_joins_service import (
-            PlanJoinsResult,
-            PlanOutcome,
-        )
-        from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
-
-        return PlanJoinsResult(
-            outcome=PlanOutcome.PLAN,
-            plan=JoinPlan(
-                tables=["orders", "order_items"],
-                edges=[
-                    JoinPlanEdge(
-                        rel_id="e_orders_items",
-                        from_table="orders",
-                        to_table="order_items",
-                        from_columns=("order_id",),
-                        to_columns=("order_id",),
-                        join_type="inner",
-                    )
-                ],
-                graph_version=1,
-            ),
-        )
-
-
-class _ScriptedGenerateSql:
-    def generate(self, **kwargs: object) -> object:
-        from text_to_sql_agent.application.services.generate_sql_service import (
-            GenerateSqlOutcome,
-            GenerateSqlResult,
-        )
-
-        return GenerateSqlResult(
-            outcome=GenerateSqlOutcome.SQL,
-            sql="SELECT count(*) FROM orders",
-        )
-
-
-class _ScriptedInterpret:
-    def interpret(self, **kwargs: object) -> object:
-        from text_to_sql_agent.application.services.interpret_result_service import (
-            InterpretOutcome,
-            InterpretResult,
-        )
-
-        return InterpretResult(
-            outcome=InterpretOutcome.ANSWER,
-            text="В базе 1000 заказов.",
-            llm_calls=1,
-        )
+def _flow_responses() -> list[object]:
+    return [tool_response("ask_clarification", {"question": _CLARIFY_QUESTION, "assumptions": []})]
 
 
 def _dsn(env_var: str) -> str:
@@ -211,19 +140,18 @@ def auth_client(settings: Settings, tmp_path: Path) -> TestClient:
 
 @pytest.fixture()
 def agent_api(settings: Settings, business_available, schema_snapshot_seeded):
-    service = _ScriptedClarify()
     sink = SseSinkTracer()
+    llm = ScriptedLLM(_flow_responses())
     container = build_container(
         settings,
-        clarify_service=service,  # type: ignore[arg-type]
-        plan_joins_service=_ScriptedPlanJoins(),  # type: ignore[arg-type]
-        generate_sql_service=_ScriptedGenerateSql(),  # type: ignore[arg-type]
-        interpret_service=_ScriptedInterpret(),  # type: ignore[arg-type]
+        llm=llm,
+        vector_store=FakeVectorStore(),
+        graph_store=FakeGraphStore(),
         tracer_sink=sink,
     )
     runtime = AppRuntime.from_parts(settings, container, event_sink=sink)
     with TestClient(create_agent_api(runtime=runtime)) as client:
-        yield client, service
+        yield client, llm
 
 
 def _login(auth_client: TestClient, password: str):
@@ -267,7 +195,7 @@ def test_login_cookie_grants_access_to_agent_api(settings, auth_client, agent_ap
 
 
 def test_forged_token_is_401_without_llm_call(settings, auth_client, agent_api) -> None:
-    client, scripted = agent_api
+    client, llm = agent_api
     response = _login(auth_client, _demo_password(settings))
     token = _token_from_cookie(response)
     forged = token[:-4] + "AAAA"
@@ -278,14 +206,14 @@ def test_forged_token_is_401_without_llm_call(settings, auth_client, agent_api) 
         headers={"Authorization": f"Bearer {forged}"},
     )
     assert ask.status_code == 401
-    assert scripted.classifications == 0, "граф не должен запускаться при отказе identity"
+    assert len(llm.calls) == 0, "граф не должен запускаться при отказе identity"
 
 
 def test_token_from_another_key_is_401(agent_api) -> None:
     """Токен, подписанный чужим ключом того же iss/aud, — отказ (BL-047 п.4)."""
     import jwt
 
-    client, scripted = agent_api
+    client, llm = agent_api
     foreign_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     from datetime import UTC, datetime, timedelta
 
@@ -307,4 +235,4 @@ def test_token_from_another_key_is_401(agent_api) -> None:
         headers={"Authorization": f"Bearer {token}"},
     )
     assert ask.status_code == 401
-    assert scripted.classifications == 0
+    assert len(llm.calls) == 0
