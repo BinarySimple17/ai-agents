@@ -1,0 +1,115 @@
+# S11011 — Eval-адаптер и baseline target
+
+Этап: целевая линия, батч 4 — eval, A/B, доводка (ветка батча `feat-103-eval-ab` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11010 | Оценка: 1.5 | Статус: [ ] не начата
+Фичи: feat-103 — Eval, A/B и доводка целевой ReAct-архитектуры; feat-102 — passing (батч 3 и follow-up S11015 закрыты)
+Роль по фиче: продолжает feat-103 — промежуточная, фича остаётся active
+
+## ⚠️ Прочитай перед началом
+
+К батчу 4 целевой ReAct-маршрут — единственный runtime. `feat-102` (S11007–S11010) и follow-up S11015 уже дали `QueryPlan`/`JoinPlan`, `check_cost` только `EXPLAIN`, `execute_query` probe/final с ремонтом, `ask_clarification` с interrupt/resume, `finish`-гейт и компактную интерпретацию. Но eval-контур (`src/apps/eval_run.py`, `eval_report.py`, `eval_verifier.py`, `mini_eval.py`) исторически заточен под top-level поля V5-state: `_run_once` читает `state["sql"]`, `_plan_fields` — `state["join_plan"]`, строки — `state["rows"]`, флаг — `state["truncated"]`.
+
+В целевом ядре финальный `done` пишет `final_answer` и top-level `sql`/`row_count`/`truncated`, но план лежит в `solve.artifact.query_plan` (`QueryPlan.join_plan`), счётчики — в `solve.counters`, а сырые строки результата намеренно не хранятся в state/чекпоинте/трассе: `SolveExecution.compact` без `sample` (D-070, ADR-014). Поэтому `state["rows"]` пуст, `state["join_plan"]` отсутствует, и текущий раннер занизит/сломает accuracy и join-correctness. Адаптер обязан читать целевые поля и дать eval-контуру безопасный доступ к фактически исполненным строкам агента без повторного исполнения его SQL и без утечек.
+
+Скоуп S11011:
+
+1. **Адаптер раннера к целевому состоянию:** исследовать фактическое финальное состояние после `answer_question.run`/`resume` для `done`, `degrade`, `budget_stop`, `clarification` и терминалов. Перевести `_run_once`/`_plan_fields`/`_Run` на целевые поля без возврата V5-полей в production-state:
+   - SQL — из `solve.artifact.validated_sql`/`SolveExecution.sql` или `final_answer["sql"]`; проверять согласованность с фактическим исполнением;
+   - план/рёбра — из `solve.artifact.query_plan` (`QueryPlan`/`JoinPlan`, включая валидный однотабличный zero-edge план); не путать отсутствие плана с пустым планом;
+   - флаги `row_count`/`truncated`/`incomplete` — из `SolveFinal`/`SolveExecution`/`final_answer`, а не из ожиданий;
+   - счётчики ReAct (`steps`, `llm_calls`, `tool_calls`, `m1_failures`, `sql_failures`, `clarify_rounds`) — из `solve.counters`/state;
+   - `clarify`-паузы: сценарные `clarify_answers` резюмируют тот же `thread_id`; пауза без ответа остаётся `clarification` (не `done`).
+   Для верификатора обеспечить минимальный типизированный eval-only доступ к строкам фактического исполнения агента: например, in-memory recorder/декоратор `SQLExecutor` в eval-сборке (`composition.runtime.build_eval_process`/eval-контейнер), привязанный к прогону/`trace_id` и берущий результат именно того исполнения, которое привязано к актуальному артефакту (`execution.sql`), с освобождением после прогона. Строки не пишутся в state, чекпоинт, трассу, SSE, `final_answer`, отчёт или логи; SQL агента не переисполняется; gold SQL по-прежнему исполняется верификатором один раз под `agent_ro`/правами identity (ADR-005/D-055/S55-рулинг). Прошлый/stale результат после ремонта или `clarify` не должен попадать в проверку.
+2. **Отчёт и ReAct-метрики:** адаптировать `eval_report.py`/`eval_run.py`, сохранив существующие ключи, health-гейт (`≤5%` без ответа), diff-baseline, пороги prd §6/NFR и `ACL_LEAK_HARD_GATE=0`. Добавить отдельный блок ReAct-метрик (per-case и summary): шаги `reason/act`, вызовы инструментов, LLM-вызовы, стоимость, SQL-ремонты/`sql_failures`, M1, `clarify_rounds`, `degrade`/`budget_stop`, `incomplete`/`truncated`; источники — `solve.counters`/`final_answer`/`query_trace` (latency/TTFT/стоимость). В отчёт не попадают SQL, сырые строки, вопросы, PII и секреты. Проверить `mini_eval.py` на фактическом формате stdout CLI целевого runtime (поля `Исход`/`Маршрут`/`Ответ`/`SQL`/`Допущение`/`Флаги`/`Стоимость`). Обновить unit-тесты `test_eval_run.py`, `test_eval_report.py`, `test_mini_eval.py` и при необходимости `test_eval_verifier.py`.
+3. **Baseline target на живом шлюзе:** при доступных split-инфре и `.env` выполнить `make infra-up && make infra-migrate && make refresh-schema`, затем прогнать на целевом ядре 12-вопросный `hw-05/mini-eval.json` и 29-вопросный `src/tests/eval/datasets/hw06/evaluation.json` (один набор моделей/окружения, температура 0, те же права/сиды/капы). Отчёты/логи/JSON сохранять только в `.harness/eval/...` (вне git); зафиксировать в отчёте сессии ревизию git, модели/провайдера, команды, итоговые метрики и ACL-leak=0; ключи/DSN не печатать. Если шлюз/инфра недоступны — явный skip с причиной, не подменять baseline фиктивными цифрами.
+4. **Проверки:** unit-тесты адаптера/отчёта/верификатора зелёные без реального LLM/Docker; интеграционные DB-тесты eval — при инфре или с явным skip; `make check` зелёный; `.harness/` не коммитить; `feat-103` остаётся `active` до S11013.
+
+Сознательно НЕ делается:
+- прогон A/B против V5/MVP и правки промптов/инструментов по findings (S11012);
+- удаление старого V5-кода/legacy-тестов (S11013);
+- изменение датасетов/порогов качества ради «красивого» baseline, возврат `AGENT_MODE`/старого pipeline;
+- коммит живых отчётов/логов/секретов в git; хранение сырых строк в state/трассе/SSE/логах.
+
+### Правила для исполнителя
+
+1. Работать только на ветке `feat-103-eval-ab`; `milestone/v5`/`milestone/mvp` не изменять и не мержить. База ветки — `milestone/target-arch` с закрытым батчем 3 (feat-102 passing, S11015 закрыта).
+2. Eval-верификатор детерминированный и без LLM: gold SQL исполняется под `agent_ro`/правами identity, SQL агента не переисполняется; не ослаблять ACL-leak/health/diff-гейты и не подменять метрики ожиданиями.
+3. Любой новый eval-доступ к строкам/артефакту — типизирован, ограничен, существует только в eval-контуре и не попадает в `final_answer`/SSE/трассу/логи/state; существующие контракты ответа и `answer_contract` не ломать без синхронных docs/тестов.
+4. Секреты/PII: ключи/DSN/сырые строки/вопросы не печатать и не писать в отчёт; артефакты — только `.harness/eval/` (gitignored). В тестах реальный шлюз не вызывается.
+5. Числа/лимиты — именованные константы/`Settings`; при изменении публичных полей отчёта/контракта — docs и тесты тем же коммитом. `make check` зелёный; ветки/замороженные baseline не тронуты.
+
+## Предусловия
+
+- [ ] S11010 и S11015 закрыты: `test -f solution/sessions/archive/S11010_session.md` и `test -f solution/sessions/archive/S11015_session.md` → exit 0; `feat-102` в `state=passing`
+- [ ] `git branch --show-current` → `feat-103-eval-ab`; HEAD содержит целевой runtime, `QueryPlan`, `check_cost`, `ask_clarification`, `finish`-гейт и `_NON_REPAIRABLE_SQL_FAILURE_CLASSES`
+- [ ] `feat-103` есть в `feature_list.json`; при старте сессии перевести `not_started` → `active` (WIP=1 — других активных фич нет)
+- [ ] `make check` зелёный (baseline); для живого baseline — Docker split-инфра, `.env` со шлюзом и `make refresh-schema` доступны (иначе явный skip)
+- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
+
+## Задачи
+
+### Task 1: Eval-адаптер целевого состояния
+
+Провести инвентаризацию финального `state`/`FSMResult.answer` после `run`/`resume` и перевести `eval_run._run_once`/`_plan_fields`/`_Run` на целевые поля (`solve`/артефакт/`SolveExecution`/`QueryPlan`/`JoinPlan`/`final_answer`/`SolveFinal`/`clarify_question`, счётчики/история). Обеспечить eval-only доступ к фактическим строкам исполнения агента без повторного исполнения его SQL и без утечки строк в state/трассу/SSE/логи/отчёт; stale-результат после ремонта/`clarify` не использовать. Учесть паузы `clarify` с `clarify_answers` (тот же thread_id). Добавить/обновить unit-тесты адаптера на фейковом `FSMResult` с целевым state (позитив/негатив/clarify/truncated/fatal/degrade/budget_stop) и проверить интеграционный `test_eval_set.py`.
+
+**✅ Самопроверка:**
+
+```bash
+uv run pytest -q src/tests/unit/test_eval_run.py src/tests/unit/test_eval_dataset.py src/tests/unit/test_eval_verifier.py   # passed
+uv run pytest -q src/tests/integration/test_eval_set.py   # passed или skipped без инфры
+uv run lint-imports   # exit 0
+```
+
+### Task 2: ReAct-метрики в отчёте и CLI/mini-eval
+
+Расширить/адаптировать `eval_report.py`/`eval_run.py` для целевого контура: per-case и summary-факты по ReAct (шаги, инструменты, LLM-вызовы/стоимость, ремонты/`sql_failures`, M1, `clarify_rounds`, `degrade`/`budget_stop`, `incomplete`/`truncated`) без изменения существующих ключей/health/diff/порогов и без SQL/строк/PII/секретов в отчёте. Проверить `mini_eval.py` на фактическом формате stdout CLI целевого runtime и обновить `test_eval_report.py`/`test_eval_run.py`/`test_mini_eval.py`; при изменении публичной формы отчёта — синхронные docs.
+
+**✅ Самопроверка:**
+
+```bash
+uv run pytest -q src/tests/unit/test_eval_report.py src/tests/unit/test_eval_run.py src/tests/unit/test_mini_eval.py   # passed
+make check   # EXIT=0
+```
+
+### Task 3: Baseline target на живом шлюзе
+
+При доступных инфре/`.env`: поднять split-инфру, применить миграции, обновить снимок знаний/графа (`make refresh-schema`), прогнать mini-eval (12) и HW-06 eval (29) на целевом ядре с одним набором моделей/окружением; сохранить отчёты/логи в `.harness/eval/` вне git, зафиксировать в отчёте сессии ревизию, модели, команды, метрики (качество, стоимость, латентность, шаги/инструменты, ремонт/clarify/degrade, ACL-leak=0). Проверить, что `git status` не содержит артефактов `.harness/`. Если живой шлюз/инфра недоступны — явный skip с причиной и фиксация, какие проверки не выполнены.
+
+**✅ Самопроверка:**
+
+```bash
+make infra-up && make infra-migrate && make refresh-schema   # если инфра доступна
+uv run --env-file .env python -m apps.mini_eval   # живой прогон 12; отчёты в .harness/eval/
+uv run --env-file .env python -m apps.eval_run --dataset src/tests/eval/datasets/hw06/evaluation.json --out .harness/eval/batch4/target-hw06
+make check   # EXIT=0
+```
+
+## Критерии приёмки
+
+- [ ] Eval-раннер/верификатор читают целевое состояние `solve` и артефакт корректно; gold SQL не переисполняет SQL агента; eval-only строки не попадают в state/трассу/SSE/логи/отчёт; существующие health/diff/пороги и ACL-leak-гейт сохранены.
+- [ ] Отчёт содержит ReAct-метрики (шаги/инструменты/стоимость/ремонт/M1/clarify/degrade/incomplete) и совместим с прежними ключами; unit-тесты зелёные.
+- [ ] Живой baseline target на mini-eval (12) и HW-06 eval (29) выполнен (или явный skip с причиной); отчёты в `.harness/eval/` вне git, секреты/строки не утекли.
+- [ ] `make check` зелёный; `feat-103` остаётся `active`; baseline-данные готовы для A/B S11012; продолжение зафиксировано в `progress.md` и отчёте.
+
+## Ловушки
+
+1. **V5-поля state:** не возвращать top-level `sql`/`rows`/`join_plan` в production-state ради eval; адаптер должен читать целевой артефакт/состояние, иначе появится второй контракт.
+2. **Строки результата:** `SolveExecution.compact` хранит только агрегаты/флаги без `sample` (D-070), а `state["rows"]` в целевом финале отсутствует; не тащить сырые строки в state/чекпоинт/трассу/SSE/логи/отчёт и не подменять accuracy сравнением компакта. Eval-only захват строк — только для фактического исполнения, не для повторного запуска SQL агента.
+3. **Stale-результат:** после ремонта SQL или `clarify` прошлое исполнение инвалидируется; верификатор должен сопоставлять строки с актуальным `execution.sql`/артефактом, иначе возможна проверка не того прогона.
+4. **Clarify в eval:** пауза без ответа — не `done`; сценарные `clarify_answers` должны резюмировать тот же thread_id, не новый запуск; проверить лимит раундов/пустой ответ.
+5. **Живой baseline:** не запускать с другим набором моделей/температурой/правами — иначе S11012 A/B некорректен; температура 0 и конфигурация фиксируются в `agent_info`; артефакты `.harness/` не коммитить.
+6. **Skip ≠ pass:** если шлюз/инфра недоступны, явно зафиксировать skip и не выдавать baseline за выполненный; gate батча 4 потом потребует реальные данные.
+7. **Состояние фичи:** активировать `feat-103` на старте; не закрывать её в S11011; на закрытии — `bash scripts/clean-state-check.sh . feat-103`.
+
+## Гейты субагентов (заполняется по факту, до закрытия сессии)
+
+- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+
+## Отчёт по сессии (заполняется по факту)
+
+- Сделано:
+  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+- Отклонения от плана:
+  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+- Перенесено в другие сессии:
+  - [ID сессии — что перенесено и почему; если в беклог — BL-99NNN-файл в solution/backlog/]
