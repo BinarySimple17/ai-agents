@@ -1,6 +1,6 @@
 # S11011 — Eval-адаптер и baseline target
 
-Этап: целевая линия, батч 4 — eval, A/B, доводка (ветка батча `feat-103-eval-ab` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11010 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: целевая линия, батч 4 — eval, A/B, доводка (ветка батча `feat-103-eval-ab` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11010 | Оценка: 1.5 | Статус: ◐ в работе
 Фичи: feat-103 — Eval, A/B и доводка целевой ReAct-архитектуры; feat-102 — passing (батч 3 и follow-up S11015 закрыты)
 Роль по фиче: продолжает feat-103 — промежуточная, фича остаётся active
 
@@ -39,11 +39,11 @@
 
 ## Предусловия
 
-- [ ] S11010 и S11015 закрыты: `test -f solution/sessions/archive/S11010_session.md` и `test -f solution/sessions/archive/S11015_session.md` → exit 0; `feat-102` в `state=passing`
-- [ ] `git branch --show-current` → `feat-103-eval-ab`; HEAD содержит целевой runtime, `QueryPlan`, `check_cost`, `ask_clarification`, `finish`-гейт и `_NON_REPAIRABLE_SQL_FAILURE_CLASSES`
-- [ ] `feat-103` есть в `feature_list.json`; при старте сессии перевести `not_started` → `active` (WIP=1 — других активных фич нет)
-- [ ] `make check` зелёный (baseline); для живого baseline — Docker split-инфра, `.env` со шлюзом и `make refresh-schema` доступны (иначе явный skip)
-- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
+- [x] S11010 и S11015 закрыты: `test -f solution/sessions/archive/S11010_session.md` и `test -f solution/sessions/archive/S11015_session.md` → exit 0; `feat-102` в `state=passing`
+- [x] `git branch --show-current` → `feat-103-eval-ab`; HEAD содержит целевой runtime, `QueryPlan`, `check_cost`, `ask_clarification`, `finish`-гейт и `_NON_REPAIRABLE_SQL_FAILURE_CLASSES`
+- [x] `feat-103` есть в `feature_list.json`; при старте сессии перевести `not_started` → `active` (WIP=1 — других активных фич нет)
+- [x] `make check` зелёный (baseline: `./init.sh` EXIT=0, 1919 passed / 16 skipped / 1 warning, self-tests 89+38); Docker split-инфра поднята, `.env`/`.env.local` на месте (живой baseline — Task 3)
+- [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
 
 ## Задачи
 
@@ -102,7 +102,7 @@ make check   # EXIT=0
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: ✅ canon-check architect (needs-decision → rulings R1–R6, 2026-12-19; D-072): R1 — порт+DTO `application/ports/eval_rows.py` (`CapturedRows(rows=field(repr=False), row_count, truncated)`; `EvalRowRecorder` Protocol: `capture(trace_id=None)` context-manager, `take(trace_id, sql)` одноразовый, `clear()`), декоратор `infrastructure/observability/recording_executor.py` рядом с `InstrumentedSQLExecutor` (`__getattr__` делегирует `ping`), сборка ТОЛЬКО в `composition/runtime.py::build_eval_process` через `build_container(executor=recorder)`, ссылка в `EvalEnvironment` (не в `Container`), не оборачивать `container.executor` после сборки; `apps` класс не импортирует; R2 — gold идёт через ту же цепочку `container.executor` с тем же trace_id, рекордер вооружается только вокруг run/resume в `_run_once` (gold не записывается), `take()` одноразовый, `clear()` в `finally` с `container.close()`, строки не держать в `_Run` (handle trace_id+sql); R3 — ключ `(trace_id, artifact.execution.sql)` + сверка `row_count`/`truncated` с `SolveExecution`, `QueryRequest` не расширять, брать последнее исполнение того же SQL, промах/рассогласование → `indeterminate` (не ложный pass/fail); `verify_agent_rows`/`verify_gold_against_state` берут `CapturedRows | None`; R4 — истина `state["solve"]` как `SolveState`, SQL = `execution.sql == final_answer["sql"] == state["sql"]`, план из `artifact.query_plan.join_plan` (zero-edge ≠ отсутствие плана), exception-fallback degrade/budget_stop → счётчики `None` (n/a), не 0; R5 — отчёт: только аддитивные `cases[i].react`/`summary.react` из `solve.counters`/`clarify_rounds`/outcome/флагов, `history`/payload не сериализовать; существующие ключи, health 0.05, ACL_LEAK_HARD_GATE=0, пороги и diff не менять; latency/TTFT/cost по-прежнему из `v_eval_runs`; R6 — тесты `test_eval_run`/`test_eval_verifier`/`test_eval_report` + новый `test_recording_executor`, integration `test_eval_set`; docs тем же коммитом: `docs/prd.md`, `docs/security.md`, `docs/observability.md`, `docs/ARCHITECTURE.md`, ADR-014 §4.7 fact-строка, докстроки `eval_verifier.py`/`container.py`/`runtime.py`, DECISIONS D-072; `mini_eval` не трогать (идёт через CLI); evidence: `solution/sessions/S11011_session.md`, `DECISIONS.md` D-072
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)
