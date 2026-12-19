@@ -106,6 +106,16 @@ def test_solve_step_projects_retry_attempt_from_m1_or_sql_counters() -> None:
         },
     )
     assert sql_error is not None and sql_error["attempt"] == 2
+    both = _step(
+        EVENT_SOLVE_STEP,
+        {
+            "node": "reason",
+            "route": ROUTE_RETRY,
+            "m1_failures": 2,
+            "sql_failures": 1,
+        },
+    )
+    assert both is not None and both["attempt"] == 2  # max, как в M1-политике
     normal = _step(
         EVENT_SOLVE_STEP,
         {"node": "act", "route": ROUTE_CONTINUE, "m1_failures": 1, "sql_failures": 0},
@@ -141,7 +151,7 @@ def test_solve_step_projects_whitelist_fact_frame_without_phase() -> None:
         "node": "act",
         "duration_ms": 42,
         "verdict": "finish",
-        "attempt": 3,
+        "attempt": 2,
         "tool": "finish",
         "step": 3,
         "error_class": "finish_gate_failed",

@@ -26,6 +26,7 @@ from text_to_sql_agent.composition.trace_finalizer_runner import TraceFinalizerR
 from text_to_sql_agent.domain.entities import Assumption, Trace
 from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
 from text_to_sql_agent.domain.query_plan import QueryPlan
+from text_to_sql_agent.domain.result_compact import ResultCompact
 from text_to_sql_agent.domain.solve import (
     SolveArtifact,
     SolveCounters,
@@ -302,6 +303,33 @@ class TestTargetSolveMapping:
         writer.write_run(state)
         params = executed[0][1]
         assert params[16] is True  # final.incomplete при верхнем incomplete=False
+
+    def test_row_reads_approximate_from_execution_compact(self, executed) -> None:
+        state = self._target_state()
+        solve = state["solve"]
+        artifact = solve.artifact
+        compact = ResultCompact(
+            row_count=5,
+            sample=[],
+            aggregates={},
+            truncated=True,
+            approximate=True,
+        )
+        execution = artifact.execution.model_copy(update={"compact": compact})
+        artifact = artifact.model_copy(update={"execution": execution})
+        state["solve"] = solve.model_copy(update={"artifact": artifact})
+        writer = PgTraceWriter(_DSN)
+        writer.write_run(state)
+        assert executed[0][1][15] is True  # compact.approximate при верхнем False
+
+    def test_row_terminal_degrade_without_interpret_reads_artifact(self, executed) -> None:
+        state = self._target_state(outcome="degrade")
+        writer = PgTraceWriter(_DSN)
+        writer.write_run(state)
+        params = executed[0][1]
+        assert params[7] == "SELECT orders.customer_id FROM orders LIMIT 1000"
+        assert params[14] is True  # execution.truncated без interpret
+        assert params[17] == "degrade"
 
     def test_audit_reads_artifact_plan_sql_and_row_count(self, executed) -> None:
         writer = PgTraceWriter(_DSN)

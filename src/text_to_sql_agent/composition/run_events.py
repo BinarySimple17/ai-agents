@@ -46,7 +46,7 @@ _RETRY_EVIDENCE_ROUTES = frozenset({ROUTE_RETRY, ROUTE_DEGRADE, ROUTE_BUDGET_STO
 # Поля кадра `step` — и только они (openapi `StepEvent`). Новый ключ здесь —
 # осознанное расширение контракта, а не побочный эффект проекции.
 # S11010/BL-105: +tool/step/error_class/remaining_llm_calls/remaining_rub
-# (аддитивное расширение openapi 1.4.0 для проекции `solve.step`).
+# (аддитивное расширение openapi 1.4.0; S11013/1.4.1 — attempt из solve.step).
 STEP_KEYS: frozenset[str] = frozenset(
     {
         "node",
@@ -130,15 +130,15 @@ def _as_text(value: Any) -> str | None:
 
 
 def _retry_attempt(payload: dict[str, Any]) -> int | None:
-    """Номер повтора шага ReAct из M1/SQL-счётчиков события `solve.step`."""
+    """Номер повтора шага ReAct: max(m1_failures, sql_failures) как в M1-политике."""
     m1 = _as_int(payload.get(PAYLOAD_M1_FAILURES)) or 0
     sql = _as_int(payload.get(PAYLOAD_SQL_FAILURES)) or 0
-    total = m1 + sql
-    if total <= 0:
+    retries = max(m1, sql)
+    if retries <= 0:
         return None
     route = payload.get(PAYLOAD_ROUTE)
     if route in _RETRY_EVIDENCE_ROUTES or _as_text(payload.get(PAYLOAD_ERROR_CLASS)):
-        return total
+        return retries
     return None
 
 

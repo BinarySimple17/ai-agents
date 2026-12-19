@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Text-to-SQL Agent API
-  version: 1.4.0
+  version: 1.4.1
   summary: Синхронный HTTP-вход агента (этап V5) — SSE-прогон FSM и служебные маршруты
   description: |
     Контракт `agent-api` v1 (feat-027, S50; BL-047 этап 1, D-045/ADR-012).
@@ -135,8 +135,8 @@ paths:
                   $ref: "#/components/schemas/StepEvent"
                   description: |
                     Телеметрия прогона по белому списку (вход/выход узла,
-                    вердикты, таблицы/связи/стоимость); без промптов, raw-ошибок
-                    и таблиц вне прав
+                    маршрут/повтор ReAct, стоимость); без промптов, raw-ошибок,
+                    SQL/строк данных и имён таблиц вне прав
                 clarify:
                   $ref: "#/components/schemas/ClarifyEvent"
                   description: |
@@ -430,8 +430,10 @@ components:
       additionalProperties: false
       description: |
         Шаг прогона для живой консоли (v1.3.0, S58; v1.4.0, S11010/BL-105 —
-        аддитивно добавлены поля шага ReAct `solve.step`). Белый список: полей
-        вне схемы не бывает. Промпты модели, `user_id`, сырые тексты ошибок БД,
+        аддитивно добавлены поля шага ReAct `solve.step`; v1.4.1, S11013 —
+        `attempt` также у `solve.step`, мёртвые `tables`/`join_edges` не
+        эмитятся и помечены deprecated). Белый список: полей вне схемы не
+        бывает. Промпты модели, `user_id`, сырые тексты ошибок БД,
         SQL/аргументы/строки данных и имена таблиц вне прав пользователя не
         передаются; `llm.complete` проецируется только в `cost_rub`; кадр
         `solve.step` — факт без `phase` (`reason`/`act` уже дают enter/exit).
@@ -453,10 +455,13 @@ components:
           type: integer
           minimum: 0
           description: |
-            Значение `retry_count` гейта ретрая на ТЕКУЩЕМ визите узла: 0 — узел
-            не входил под гейт ретрая в этом визите; при ретрае того же узла —
-            номер ретрая цели (`retry_count`, 1 = первый повтор; сбрасывается
-            сменой цели); порядок вызовов модели сюда не входит
+            Номер повтора (v1.4.1, S11013 — два источника):
+            - `graph.node.exit`: `retry_count` гейта ретрая на текущем визите
+              узла (0 — не входил под гейт; 1 = первый повтор);
+            - `solve.step`: `max(m1_failures, sql_failures)` — номер повтора
+              ReAct-шага по M1/SQL-счётчикам (как в политике ролей); передаётся
+              только на событиях retry/degrade/budget_stop/ошибки, на обычных
+              шагах поле отсутствует
         verdict:
           type: string
           description: |
@@ -464,7 +469,11 @@ components:
             либо `exit_kind` (`ok`/`error`/`paused`)
         tables:
           type: array
-          description: Таблицы плана/пробы — только разрешённые правами пользователя
+          deprecated: true
+          description: |
+            Deprecated (S11013, v1.4.1): панели «Таблицы»/«Связи» удалены,
+            целевые события поле не эмитят; сохранено в схеме для обратной
+            совместимости клиентов v1.3/v1.4
           items:
             type: object
             additionalProperties: false
@@ -477,7 +486,10 @@ components:
                 description: Число строк из COUNT-пробы; null — неизвестно
         join_edges:
           type: array
-          description: Пары join-рёбер скелета (направление обхода плана)
+          deprecated: true
+          description: |
+            Deprecated (S11013, v1.4.1): панели «Таблицы»/«Связи» удалены,
+            целевые события поле не эмитят; сохранено для обратной совместимости
           items:
             type: object
             additionalProperties: false
