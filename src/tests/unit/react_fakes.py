@@ -17,6 +17,7 @@ from text_to_sql_agent.application.ports.llm_provider import (
     Usage,
 )
 from text_to_sql_agent.application.ports.permission_store import RightsUnavailableError
+from text_to_sql_agent.application.ports.query_cost import QueryCostEstimate
 from text_to_sql_agent.application.ports.schema_graph_store import (
     EdgeSemantics,
     JoinEdge,
@@ -59,6 +60,32 @@ class FakeBudgetGuard:
 
     def reset(self) -> None:
         pass
+
+
+class FakeCostEstimator:
+    """Двойник QueryCostEstimator: запись вызовов, фиксированная оценка/сбой."""
+
+    def __init__(
+        self,
+        estimate: QueryCostEstimate | None = None,
+        *,
+        error: Exception | None = None,
+    ) -> None:
+        self.estimate_result = estimate or QueryCostEstimate(
+            total_cost=12.5,
+            estimated_rows=10,
+            node_count=2,
+            node_types=("Limit", "Seq Scan"),
+            warnings_count=0,
+        )
+        self.error = error
+        self.calls: list[dict[str, Any]] = []
+
+    def estimate(self, sql: str, *, ctx: Any) -> QueryCostEstimate:
+        self.calls.append({"sql": sql, "ctx": ctx})
+        if self.error is not None:
+            raise self.error
+        return self.estimate_result
 
 
 class FakeSnapshotStore:

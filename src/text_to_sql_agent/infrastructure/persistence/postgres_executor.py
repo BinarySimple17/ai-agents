@@ -50,11 +50,7 @@ FeatureNotSupported/ProgrammingError → SYNTAX (грамматика, DML, от
 обёрткой); OperationalError → CONNECTION; прочее → UNKNOWN.
 """
 
-from typing import Any
-
 import psycopg
-from psycopg import sql as pgsql
-from psycopg.rows import dict_row
 
 from text_to_sql_agent.application.ports.sql_executor import (
     CONNECT_TIMEOUT_S,
@@ -66,73 +62,24 @@ from text_to_sql_agent.application.ports.sql_executor import (
     SQLFailureClass,
 )
 from text_to_sql_agent.domain.entities import RunContext
-
-_DB_ERROR_MESSAGE_MAX_CHARS = 1200  # 300 резало LINE-контекст запроса и подсказку БД
-# (q10 EXP6a: обрыв на «WHERE (SUM(CASE W…» — diagnose не видел хвост ошибки)
-
-
-def _classify(exc: psycopg.Error) -> SQLFailureClass:
-    """psycopg 3-иерархия → класс сбоя: от специфичных к общим (порядок важен).
-
-    psycopg 3 отличен от psycopg 2: SyntaxError ⊂ ProgrammingError, а не
-    SyntaxOrAccessError; ReadOnlySqlTransaction ⊂ InternalError, а не
-    OperationalError — ветки проверены по фактическим MRO.
-    """
-    if isinstance(exc, psycopg.errors.QueryCanceled):
-        return SQLFailureClass.TIMEOUT
-    if isinstance(exc, psycopg.errors.ReadOnlySqlTransaction):
-        return SQLFailureClass.READ_ONLY
-    if isinstance(exc, psycopg.errors.InsufficientPrivilege):
-        return SQLFailureClass.PERMISSION_DENIED
-    if isinstance(exc, psycopg.errors.FeatureNotSupported):
-        # writable CTE в подзапросе и т.п.: SQL не принят каналом — как синтаксис
-        return SQLFailureClass.SYNTAX
-    # Undefined* ⊂ ProgrammingError — раньше общей ветки: «объекта нет» —
-    # семантика выборки (переписать по фактическим колонкам мира), не грамматика
-    # (аудит 2026-11-23 A4/S33; регенерация при temperature 0 с прежним классом
-    # SYNTAX повторяла тот же запрос детерминированно)
-    if isinstance(
-        exc,
-        (
-            psycopg.errors.UndefinedColumn,
-            psycopg.errors.UndefinedTable,
-            psycopg.errors.UndefinedFunction,
-        ),
-    ):
-        return SQLFailureClass.SEMANTICS
-    if isinstance(exc, psycopg.errors.ProgrammingError):
-        return SQLFailureClass.SYNTAX
-    if isinstance(exc, psycopg.OperationalError):
-        return SQLFailureClass.CONNECTION
-    return SQLFailureClass.UNKNOWN
-
-
-def _shorten(message: str) -> str:
-    message = " ".join(message.split())
-    if len(message) <= _DB_ERROR_MESSAGE_MAX_CHARS:
-        return message
-    return message[: _DB_ERROR_MESSAGE_MAX_CHARS - 1] + "…"
-
-
-def _allowed_tables_value(scope: dict[str, Any] | None) -> str:
-    """`ctx.scope` → значение `app.allowed_tables` для RLS-политики 0011.
-
-    Формат — имена через запятую без пробелов: SQL-сторона (`string_to_array`)
-    элементы не тримит, `' orders'` ≠ `'orders'` — пробел дал бы тихие 0 строк
-    (canon-check S35 note). Имена — из проверенных прав (state.permissions), не
-    из текста SQL. Отсутствующий/битый scope или пустой список → пустая строка:
-    fail-closed (0 строк), не «всё разрешено» (S00-8). Имя с запятой/пробелом
-    внутри отбрасывается (fail-closed): иначе один элемент стал бы двумя.
-    """
-    if not isinstance(scope, dict):
-        return ""
-    raw = scope.get("tables")
-    if not isinstance(raw, (list, tuple, set, frozenset)):
-        return ""
-    names = {
-        name.strip() for name in raw if isinstance(name, str) and name.strip() and "," not in name
-    }
-    return ",".join(sorted(names))
+from text_to_sql_agent.infrastructure.persistence._pg_readonly import (
+    DB_ERROR_MESSAGE_MAX_CHARS as _DB_ERROR_MESSAGE_MAX_CHARS,  # noqa: F401 — реэкспорт unit-тестов S13
+)
+from text_to_sql_agent.infrastructure.persistence._pg_readonly import (
+    allowed_tables_value as _allowed_tables_value,  # noqa: F401 — реэкспорт unit-тестов S35
+)
+from text_to_sql_agent.infrastructure.persistence._pg_readonly import (
+    classify_pg_error as _classify,
+)
+from text_to_sql_agent.infrastructure.persistence._pg_readonly import (
+    readonly_transaction as _readonly_transaction,
+)
+from text_to_sql_agent.infrastructure.persistence._pg_readonly import (
+    shorten_db_message as _shorten,
+)
+from text_to_sql_agent.infrastructure.persistence._pg_readonly import (
+    wrap_select as _wrap_select,
+)
 
 
 class PostgresExecutor:
@@ -177,38 +124,10 @@ class PostgresExecutor:
             ) from exc
 
     def _execute_sql(self, sql: str, ctx: RunContext) -> QueryResult:
-        # Нормализация под обёртку: хвостовые ";" — пустые операторы, семантики не
-        # несут, но внутри подзапроса невалидны (LLM-выдача их регулярно вешает).
-        # Это не правка текста запроса — срез только хвостовых разделителей (S13 ловушка 8).
-        normalized = sql.strip().rstrip(";").strip()
-        wrapped = f"SELECT * FROM ({normalized}) AS q LIMIT {self._row_limit + 1}"
-        with psycopg.connect(
-            self._dsn,
-            row_factory=dict_row,
-            connect_timeout=CONNECT_TIMEOUT_S,
-            # Инвариант C1 самодостаточен: prepare=True обязан уходить в extended
-            # protocol (multi-command отвергнут до исполнения); prepare_threshold=None
-            # деградировал бы в simple protocol молча — пин явно (ревью S13 Minor-2)
-            prepare_threshold=5,
+        wrapped = _wrap_select(sql, self._row_limit)
+        with _readonly_transaction(
+            self._dsn, ctx=ctx, statement_timeout_s=self._statement_timeout_s
         ) as conn:
-            conn.execute(f"SET LOCAL statement_timeout = '{self._statement_timeout_s}s'")
-            # Второй замок read-only (S45): роль-дефолт — единственный замок, и его
-            # снимают смена DSN/роли и дрейф default; SET LOCAL от них не зависит
-            conn.execute("SET LOCAL transaction_read_only = on")
-            # Рубеж 5 (C1 ревью S35): GUC — только utility-SET с безопасным
-            # литералом. set_config отозван (0012): пользовательский SQL не
-            # перепишет GUC рубежа CTE-инструкцией.
-            conn.execute(pgsql.SQL("SET LOCAL app.user_id = {}").format(pgsql.Literal(ctx.user_id)))
-            conn.execute(
-                pgsql.SQL("SET LOCAL app.trace_id = {}").format(pgsql.Literal(ctx.trace_id))
-            )
-            # Табличный скоуп прогона — RLS отдаёт строки только таблицам из
-            # списка прав; пустой scope → 0 строк (fail-closed), не «всё».
-            conn.execute(
-                pgsql.SQL("SET LOCAL app.allowed_tables = {}").format(
-                    pgsql.Literal(_allowed_tables_value(ctx.scope))
-                )
-            )
             # prepare=True → extended protocol: PostgreSQL отвергает multi-command
             # («cannot insert multiple commands…»). Без него psycopg уходит в simple
             # protocol, и текст LLM вида `SELECT 1) AS q; SET statement_timeout=0;

@@ -138,6 +138,7 @@ class TestReactBudgetCaps:
         budget.record_llm_call()
         budget.record_tool_call()
         assert budget.record_m1_failure() == 1
+        assert budget.record_sql_failure() == 1
         clock.advance(2.5)
         snapshot = budget.snapshot()
         assert snapshot == {
@@ -145,11 +146,37 @@ class TestReactBudgetCaps:
             "llm_calls": 1,
             "tool_calls": 1,
             "m1_failures": 1,
+            "sql_failures": 1,
             "elapsed_s": 2.5,
             "remaining_llm_calls": 2,
             "remaining_rub": 1.5,
             "exhausted_reason": None,
         }
+
+    def test_sql_failures_are_separate_restorable_and_resettable(self) -> None:
+        budget = _budget()
+        assert budget.record_sql_failure() == 1
+        assert budget.record_sql_failure() == 2
+        assert budget.m1_failures == 0
+        restored = ReactBudget.restore(
+            budget.counters(),
+            max_llm_calls=3,
+            deadline_s=90.0,
+            clock=FakeClock(),
+        )
+        assert restored.sql_failures == 2
+        assert restored.m1_failures == 0
+        restored.reset_sql_failures()
+        assert restored.sql_failures == 0
+        assert restored.m1_failures == 0
+        # Старые снимки без sql_failures дают 0 (обратная совместимость).
+        legacy = ReactBudget.restore(
+            {"steps": 1, "llm_calls": 1, "tool_calls": 0, "m1_failures": 1, "elapsed_s": 1.0},
+            max_llm_calls=3,
+            deadline_s=90.0,
+            clock=FakeClock(),
+        )
+        assert legacy.sql_failures == 0
 
 
 class TestM1Decision:
@@ -236,6 +263,7 @@ class TestCompositionRuntime:
             "search_knowledge",
             "find_join_paths",
             "validate_sql",
+            "check_cost",
             "execute_query",
             "finish",
         )

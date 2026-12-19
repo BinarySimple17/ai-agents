@@ -24,6 +24,7 @@ from text_to_sql_agent.application.ports.catalog_revision import CatalogRevision
 from text_to_sql_agent.application.ports.eval_metrics import EvalMetricsReader
 from text_to_sql_agent.application.ports.llm_provider import LLMProvider
 from text_to_sql_agent.application.ports.permission_store import PermissionStore
+from text_to_sql_agent.application.ports.query_cost import QueryCostEstimator
 from text_to_sql_agent.application.ports.schema_graph_store import SchemaGraphStore
 from text_to_sql_agent.application.ports.schema_snapshot import SchemaSnapshotStore
 from text_to_sql_agent.application.ports.sql_executor import SQLExecutor
@@ -62,6 +63,9 @@ from text_to_sql_agent.infrastructure.persistence.pg_schema_snapshot_store impor
     PgSchemaSnapshotStore,
 )
 from text_to_sql_agent.infrastructure.persistence.postgres_executor import PostgresExecutor
+from text_to_sql_agent.infrastructure.persistence.postgres_query_cost import (
+    PostgresQueryCostEstimator,
+)
 from text_to_sql_agent.infrastructure.token_budget import TokenBudgetGuard
 from text_to_sql_agent.orchestration.runner import LangGraphRunner
 
@@ -75,6 +79,8 @@ class Container:
     tracer: Tracer
     budget_guard: BudgetGuard
     executor: SQLExecutor
+    # S11008/D-068 R1: отдельный read-only EXPLAIN-канал (без ANALYZE/строк).
+    cost_estimator: QueryCostEstimator
     vector_store: VectorStore
     # Живой не-runtime потребитель — демо plan_joins (ADR-014:140, D-065 R10)
     plan_joins_service: PlanJoinsService
@@ -155,6 +161,7 @@ def build_container(
     catalog_revision: CatalogRevision | None = None,
     checkpointer: object | None = None,
     executor: SQLExecutor | None = None,
+    cost_estimator: QueryCostEstimator | None = None,
     tracer_sink: Tracer | None = None,
     tracer_sinks: Sequence[Tracer] = (),
     run_finalizers: Sequence[RunFinalizer] = (),
@@ -227,6 +234,11 @@ def build_container(
     # `ping`/прочие методы делегируются адаптеру (`__getattr__`) — readiness S50.
     executor = executor or PostgresExecutor(settings.agent_ro_dsn.get_secret_value())
     executor = InstrumentedSQLExecutor(executor, tracer=tracer)
+    # S11008/D-068 R1: EXPLAIN-оценка — отдельный порт/адаптер на том же
+    # AGENT_RO_DSN (общая read-only преамбула second-lock), не SQLExecutor.
+    cost_estimator = cost_estimator or PostgresQueryCostEstimator(
+        settings.agent_ro_dsn.get_secret_value()
+    )
     # Векторная память (S06/S26): поиск — agent_planner (c4-l2 v1.8 «пул agent_planner:
     # retrieval»); write_dsn (сервисный) — только офлайн-индексация
     # make index-knowledge; runtime-роли в память знаний не пишут (ruling W1).
@@ -313,6 +325,7 @@ def build_container(
         tracer=tracer,
         checkpointer=checkpointer,
         resolve_access_service=resolve_access_service,
+        cost_estimator=cost_estimator,
     )
     fsm_runner = LangGraphRunner(
         target_fsm.app,
@@ -348,6 +361,7 @@ def build_container(
         tracer=tracer,
         budget_guard=budget_guard,
         executor=executor,
+        cost_estimator=cost_estimator,
         vector_store=vector_store,
         plan_joins_service=plan_joins_service,
         graph_store=graph_store,

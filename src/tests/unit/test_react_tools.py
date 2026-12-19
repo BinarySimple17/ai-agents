@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from tests.unit.fakes import FakeExecutor, FakePermissionStore
 from tests.unit.react_fakes import (
+    FakeCostEstimator,
     FakeGraphStore,
     FakeSnapshotStore,
     FakeVectorStore,
@@ -34,6 +35,7 @@ from text_to_sql_agent.application.ports.schema_graph_store import (
 from text_to_sql_agent.application.ports.schema_snapshot import SchemaSnapshot
 from text_to_sql_agent.application.ports.sql_executor import (
     ROW_LIMIT,
+    QueryResult,
     SQLExecutionError,
     SQLFailureClass,
 )
@@ -52,7 +54,9 @@ from text_to_sql_agent.application.services.react_tool_handlers import (
     ERROR_SCHEMA_SNAPSHOT_MISSING,
     ERROR_SCHEMA_UNAVAILABLE,
     ERROR_SQL_VALIDATION_FAILED,
+    PROBE_SAMPLE_ROWS,
     build_base_tool_handlers,
+    make_check_cost_handler,
     make_execute_query_handler,
     make_find_join_paths_handler,
     make_finish_handler,
@@ -65,12 +69,14 @@ from text_to_sql_agent.application.services.solve_sql_validation import (
 )
 from text_to_sql_agent.application.services.tool_catalog import (
     BASE_SOLVE_TOOLS,
+    CHECK_COST,
     EXECUTE_QUERY,
     FIND_JOIN_PATHS,
     FINISH,
     INSPECT_SCHEMA,
     SEARCH_KNOWLEDGE,
     VALIDATE_SQL,
+    CheckCostArgs,
     ExecuteQueryArgs,
     FindJoinPathsArgs,
     FinishArgs,
@@ -531,6 +537,237 @@ class TestExecuteQuery:
         assert observation.payload["truncated"] is True
 
 
+class TestCheckCost:
+    def test_validates_acl_then_estimates_without_execution(self) -> None:
+        store, _graph, validator = _validator()
+        estimator = FakeCostEstimator()
+        handler = make_check_cost_handler(
+            permission_store=store, solve_validator=validator, cost_estimator=estimator
+        )
+
+        observation = handler(
+            CheckCostArgs(sql="SELECT id FROM orders"), _context({"orders": ["*"]})
+        )
+
+        assert observation.ok is True
+        assert observation.payload is not None
+        assert observation.payload["sql"]
+        assert "LIMIT 1000" in observation.payload["sql"]
+        assert observation.payload["query_plan"]["tables"] == ["orders"]
+        assert observation.payload["estimate"] == {
+            "total_cost": 12.5,
+            "estimated_rows": 10,
+            "node_count": 2,
+            "node_types": ["Limit", "Seq Scan"],
+            "warnings_count": 0,
+        }
+        assert len(estimator.calls) == 1
+        assert estimator.calls[0]["ctx"].scope == {"tables": ["orders"]}
+        # check_cost — только валидационный артефакт, не финальный результат
+        assert observation.artifact is not None
+        assert observation.artifact.validated_sql is not None
+        assert observation.artifact.execution is None
+        assert observation.artifact.query_plan is not None
+
+    def test_rejects_non_select_and_injection_before_estimator(self) -> None:
+        store, _graph, validator = _validator()
+        estimator = FakeCostEstimator()
+        handler = make_check_cost_handler(
+            permission_store=store, solve_validator=validator, cost_estimator=estimator
+        )
+
+        for sql in (
+            "DELETE FROM orders",
+            "EXPLAIN ANALYZE SELECT id FROM orders",
+            "SELECT nope FROM orders",
+        ):
+            observation = handler(CheckCostArgs(sql=sql), _context())
+            assert observation.ok is False
+            assert observation.error_class == ERROR_SQL_VALIDATION_FAILED
+            assert observation.retryable is True
+        assert estimator.calls == []
+
+    def test_acl_denied_is_policy_denied_without_estimator_call(self) -> None:
+        store = _store(
+            tables={"orders": ("*",)},
+            catalog=frozenset({"orders", "customers"}),
+        )
+        _store_unused, _graph, validator = _validator(store)
+        estimator = FakeCostEstimator()
+        handler = make_check_cost_handler(
+            permission_store=store, solve_validator=validator, cost_estimator=estimator
+        )
+
+        observation = handler(
+            CheckCostArgs(sql="SELECT id FROM customers"), _context({"orders": ["*"]})
+        )
+
+        assert observation.ok is False
+        assert observation.policy_denied is True
+        assert observation.retryable is False
+        assert estimator.calls == []
+
+    def test_estimator_error_is_safe_and_typed(self) -> None:
+        store, _graph, validator = _validator()
+        estimator = FakeCostEstimator(
+            error=SQLExecutionError(
+                "postgresql://u:p@host/db relation customers", SQLFailureClass.SEMANTICS
+            )
+        )
+        handler = make_check_cost_handler(
+            permission_store=store, solve_validator=validator, cost_estimator=estimator
+        )
+
+        observation = handler(CheckCostArgs(sql="SELECT id FROM orders"), _context())
+
+        assert observation.ok is False
+        assert observation.error_class == "semantics"
+        assert observation.retryable is True
+        assert "postgresql" not in (observation.message or "")
+        assert "customers" not in (observation.message or "")
+
+    def test_permission_denied_and_read_only_errors_are_non_retryable(self) -> None:
+        store, _graph, validator = _validator()
+        denied = make_check_cost_handler(
+            permission_store=store,
+            solve_validator=validator,
+            cost_estimator=FakeCostEstimator(
+                error=SQLExecutionError("denied", SQLFailureClass.PERMISSION_DENIED)
+            ),
+        )
+        denied_obs = denied(CheckCostArgs(sql="SELECT id FROM orders"), _context())
+        assert denied_obs.ok is False
+        assert denied_obs.policy_denied is True
+        assert denied_obs.retryable is False
+        assert denied_obs.error_class == ERROR_ACL_DENIED
+
+        read_only = make_check_cost_handler(
+            permission_store=store,
+            solve_validator=validator,
+            cost_estimator=FakeCostEstimator(
+                error=SQLExecutionError("read only", SQLFailureClass.READ_ONLY)
+            ),
+        )
+        ro_obs = read_only(CheckCostArgs(sql="SELECT id FROM orders"), _context())
+        assert ro_obs.ok is False
+        assert ro_obs.error_class == "read_only"
+        assert ro_obs.retryable is False
+
+
+class TestExecuteQueryProbeFinal:
+    def _handler(self, result: QueryResult | None = None):
+        store, _graph, validator = _validator()
+        rows = [{"id": index} for index in range(10)]
+        executor = FakeExecutor(
+            result=result
+            or QueryResult(columns=["id"], rows=rows, row_count=len(rows), truncated=False)
+        )
+        return (
+            make_execute_query_handler(
+                permission_store=store, solve_validator=validator, executor=executor
+            ),
+            executor,
+        )
+
+    def test_probe_returns_compact_sample_and_validation_only_artifact(self) -> None:
+        handler, executor = self._handler(
+            QueryResult(
+                columns=["id"],
+                rows=[{"id": index} for index in range(10)],
+                row_count=10,
+                truncated=False,
+            )
+        )
+
+        observation = handler(
+            ExecuteQueryArgs(sql="SELECT id FROM orders", mode="probe"), _context()
+        )
+
+        assert observation.ok is True
+        assert len(executor.requests) == 1
+        payload = observation.payload
+        assert payload is not None
+        assert payload["mode"] == "probe"
+        assert payload["row_count"] == 10
+        assert len(payload["rows"]) == PROBE_SAMPLE_ROWS
+        assert payload["rows"] == [{"id": index} for index in range(PROBE_SAMPLE_ROWS)]
+        assert observation.artifact is not None
+        assert observation.artifact.validated_sql is not None
+        assert observation.artifact.execution is None
+        # Проба не является финалом: finish отклоняет validation-only артефакт.
+        finish = make_finish_handler()
+        rejected = finish(FinishArgs(summary="итог"), _context(artifact=observation.artifact))
+        assert rejected.ok is False
+        assert rejected.error_class == ERROR_FINISH_GATE_FAILED
+
+    def test_final_is_default_and_allows_finish(self) -> None:
+        handler, _executor = self._handler()
+
+        observation = handler(ExecuteQueryArgs(sql="SELECT id FROM orders"), _context())
+
+        assert observation.ok is True
+        payload = observation.payload
+        assert payload is not None
+        assert payload["mode"] == "final"
+        assert len(payload["rows"]) == 10
+        assert observation.artifact is not None
+        assert observation.artifact.execution is not None
+        finish = make_finish_handler()
+        accepted = finish(FinishArgs(summary="итог"), _context(artifact=observation.artifact))
+        assert accepted.ok is True
+
+    def test_probe_revalidates_and_blocks_denied_sql(self) -> None:
+        store = _store(
+            tables={"orders": ("*",)},
+            catalog=frozenset({"orders", "customers"}),
+        )
+        _store_unused, _graph, validator = _validator(store)
+        executor = FakeExecutor()
+        handler = make_execute_query_handler(
+            permission_store=store, solve_validator=validator, executor=executor
+        )
+
+        observation = handler(
+            ExecuteQueryArgs(sql="SELECT id FROM customers", mode="probe"),
+            _context({"orders": ["*"]}),
+        )
+
+        assert observation.ok is False
+        assert observation.policy_denied is True
+        assert executor.requests == []
+
+    def test_new_validation_invalidates_previous_final_execution(self) -> None:
+        store, _graph, validator = _validator()
+        validate = make_validate_sql_handler(permission_store=store, solve_validator=validator)
+        execute = make_execute_query_handler(
+            permission_store=store, solve_validator=validator, executor=FakeExecutor()
+        )
+        old_validation = validate(ValidateSqlArgs(sql="SELECT id FROM orders"), _context())
+        old_execution = execute(
+            ExecuteQueryArgs(sql="SELECT id FROM orders"),
+            _context(artifact=old_validation.artifact),
+        )
+        assert old_execution.ok is True and old_execution.artifact is not None
+        # Новая валидация другого SQL несёт только validation без execution.
+        new_validation = validate(ValidateSqlArgs(sql="SELECT total FROM orders"), _context())
+        assert new_validation.artifact is not None
+        assert new_validation.artifact.execution is None
+        finish = make_finish_handler()
+        assert (
+            finish(
+                FinishArgs(summary="итог"),
+                _context(artifact=new_validation.artifact),
+            ).ok
+            is False
+        )
+        # Проба тоже не сохраняет старый финальный результат.
+        probe = execute(
+            ExecuteQueryArgs(sql="SELECT id FROM orders", mode="probe"),
+            _context(artifact=old_execution.artifact),
+        )
+        assert probe.artifact is not None and probe.artifact.execution is None
+
+
 class TestFinishGate:
     def _plan(self) -> JoinPlan:
         return JoinPlan(tables=["orders"], edges=[], graph_version=7)
@@ -604,7 +841,33 @@ class TestFinishGate:
             )
 
 
-def test_build_base_tool_handlers_covers_all_six_tools() -> None:
+def test_build_base_tool_handlers_covers_all_seven_tools() -> None:
+    from tests.unit.react_fakes import FakeCostEstimator
+
+    handlers = build_base_tool_handlers(
+        snapshot_store=FakeSnapshotStore(make_schema_snapshot()),
+        permission_store=_store(),
+        vector_store=FakeVectorStore([order_document()]),
+        graph_store=FakeGraphStore(),
+        executor=FakeExecutor(),
+        llm=ScriptedLLM(),
+        cost_estimator=FakeCostEstimator(),
+    )
+    assert tuple(name for name in BASE_SOLVE_TOOLS if name in handlers) == tuple(
+        name for name in BASE_SOLVE_TOOLS
+    )
+    assert set(handlers) == {
+        INSPECT_SCHEMA,
+        SEARCH_KNOWLEDGE,
+        FIND_JOIN_PATHS,
+        VALIDATE_SQL,
+        CHECK_COST,
+        EXECUTE_QUERY,
+        FINISH,
+    }
+
+
+def test_build_base_tool_handlers_without_estimator_skips_check_cost() -> None:
     handlers = build_base_tool_handlers(
         snapshot_store=FakeSnapshotStore(make_schema_snapshot()),
         permission_store=_store(),
@@ -613,9 +876,7 @@ def test_build_base_tool_handlers_covers_all_six_tools() -> None:
         executor=FakeExecutor(),
         llm=ScriptedLLM(),
     )
-    assert tuple(name for name in BASE_SOLVE_TOOLS if name in handlers) == tuple(
-        name for name in BASE_SOLVE_TOOLS
-    )
+    assert CHECK_COST not in handlers
     assert set(handlers) == {
         INSPECT_SCHEMA,
         SEARCH_KNOWLEDGE,

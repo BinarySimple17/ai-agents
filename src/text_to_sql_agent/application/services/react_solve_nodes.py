@@ -42,6 +42,7 @@ from text_to_sql_agent.application.ports.tracer import (
     PAYLOAD_REMAINING_RUB,
     PAYLOAD_ROLE,
     PAYLOAD_ROUTE,
+    PAYLOAD_SQL_FAILURES,
     PAYLOAD_STATUS,
     PAYLOAD_STEP,
     PAYLOAD_TOOL,
@@ -73,17 +74,22 @@ from text_to_sql_agent.application.services.solve_action_parser import (
     parse_solve_action,
 )
 from text_to_sql_agent.application.services.tool_catalog import (
+    CHECK_COST,
     EXECUTE_QUERY,
     FIND_JOIN_PATHS,
     FINISH,
     INSPECT_SCHEMA,
     SEARCH_KNOWLEDGE,
+    SQL_TOOLS,
     VALIDATE_SQL,
     ToolCatalog,
 )
 from text_to_sql_agent.application.services.tool_gateway import (
     ERROR_BUDGET_EXHAUSTED,
     ERROR_DEADLINE_EXCEEDED,
+    ERROR_HANDLER_UNAVAILABLE,
+    ERROR_INVALID_ARGUMENTS,
+    ERROR_TOOL_ERROR,
     ToolGateway,
 )
 from text_to_sql_agent.domain.entities import Assumption, RunContext, Trace
@@ -109,6 +115,11 @@ REASON_OBSERVATION_TOOL = SOLVE_NODE_REASON
 # Ограничение длины сообщения parse-ошибки в синтетическом наблюдении — контракт
 # ToolObservation уже обрезает message, отдельная логика не нужна.
 _BUDGET_ERROR_CLASSES = frozenset({ERROR_BUDGET_EXHAUSTED, ERROR_DEADLINE_EXCEEDED})
+# Шлюзовые/инфраструктурные наблюдения SQL-инструмента не являются SQL-попыткой
+# ремонта (D-068 R3b): не двигают sql_failures (остаются на прежних правилах).
+_NON_SQL_ATTEMPT_ERRORS = frozenset(
+    {ERROR_INVALID_ARGUMENTS, ERROR_HANDLER_UNAVAILABLE, ERROR_TOOL_ERROR}
+)
 _MS_PER_S = 1000.0
 _LATENCY_DIGITS = 3
 
@@ -149,6 +160,7 @@ _INTERNAL_SUMMARY_MARKERS: tuple[str, ...] = (
     SEARCH_KNOWLEDGE,
     FIND_JOIN_PATHS,
     VALIDATE_SQL,
+    CHECK_COST,
     EXECUTE_QUERY,
     "solve.step",
     "solve.tool",
@@ -205,6 +217,7 @@ def _emit_step(
         PAYLOAD_STATUS: status,
         PAYLOAD_LATENCY_MS: latency_ms,
         PAYLOAD_M1_FAILURES: budget.m1_failures,
+        PAYLOAD_SQL_FAILURES: budget.sql_failures,
         PAYLOAD_REMAINING_LLM_CALLS: budget.remaining_llm_calls(),
         PAYLOAD_REMAINING_RUB: budget.remaining_rub(),
     }
@@ -403,7 +416,9 @@ def make_reason_node(
             return store(solve, status=SolveStatus.BUDGET_STOP, pending_action=None)
 
         budget.record_step()
-        attempt = budget.m1_failures + 1
+        # D-068 R3d: роль попытки M1 для reason определяется максимумом обоих
+        # счётчиков (невалидные действия и последовательные SQL-неудачи).
+        attempt = max(budget.m1_failures, budget.sql_failures) + 1
         role = _role_for_attempt(attempt, budget)
         if role is None:
             _emit_step(
@@ -629,7 +644,7 @@ def make_act_node(
         if action.tool == FIND_JOIN_PATHS and observation.ok and observation_plans is not None:
             plan_candidates = observation_plans
 
-        if action.tool in (VALIDATE_SQL, EXECUTE_QUERY):
+        if action.tool in SQL_TOOLS:
             if not observation.ok:
                 artifact = None
             elif observation_artifact is None:
@@ -637,6 +652,21 @@ def make_act_node(
                 artifact_invalid = True
             else:
                 artifact = observation_artifact
+
+        # D-068 R3: счётчик последовательных SQL-неудач и M1-решение кодом.
+        repair_decision: M1Decision | None = None
+        if action.tool in SQL_TOOLS:
+            if observation.ok:
+                budget.reset_sql_failures()
+            elif (
+                observation.retryable
+                and not observation.policy_denied
+                and observation.error_class not in _NON_SQL_ATTEMPT_ERRORS
+            ):
+                repair_decision = decide_invalid_action(
+                    attempt=budget.record_sql_failure(),
+                    budget_exhausted=not budget.can_start_step(),
+                )
 
         status: SolveStatus | None = None
         degrade_cause = DEGRADE_CAUSE_TECHNICAL
@@ -660,6 +690,15 @@ def make_act_node(
             )
             route = ROUTE_DEGRADE
             step_status = TOOL_STATUS_DENIED if observation.policy_denied else TOOL_STATUS_ERROR
+        elif repair_decision is M1Decision.BUDGET_STOP:
+            status = SolveStatus.BUDGET_STOP
+            route = ROUTE_BUDGET_STOP
+            step_status = TOOL_STATUS_REJECTED
+        elif repair_decision is M1Decision.DEGRADE:
+            status = SolveStatus.DEGRADE
+            degrade_cause = DEGRADE_CAUSE_TECHNICAL
+            route = ROUTE_DEGRADE
+            step_status = TOOL_STATUS_ERROR
         elif action.tool == FINISH and observation.ok:
             final = observation_final
             if final is None:

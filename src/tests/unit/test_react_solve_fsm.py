@@ -245,7 +245,7 @@ def test_react_happy_path_observation_influences_next_action(tmp_path: Path) -> 
 
     assert result["outcome"] == "done"
     assert len(llm.calls) == 4
-    assert len(llm.calls[0]["tools"]) == 6
+    assert len(llm.calls[0]["tools"]) == 7
     assert all(call["role"] == "mid" for call in llm.calls)
     assert "Наблюдений пока нет" in seen_users[0]
     assert "inspect_schema" in seen_users[1] and "orders" in seen_users[1]

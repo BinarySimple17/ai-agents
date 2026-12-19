@@ -73,6 +73,10 @@ class ReactBudget:
     llm_calls: int = field(default=0, init=False)
     tool_calls: int = field(default=0, init=False)
     m1_failures: int = field(default=0, init=False)
+    # S11008 (D-068 R3): последовательные неудачные SQL-попытки (validate/
+    # check_cost/execute); отдельно от накопительного m1_failures, сбрасывается
+    # успехом SQL-инструмента.
+    sql_failures: int = field(default=0, init=False)
 
     def __post_init__(self) -> None:
         if self.max_llm_calls < 1:
@@ -94,9 +98,10 @@ class ReactBudget:
         """Восстановить счётчики из сериализуемого снимка state (S11005, ruling R2).
 
         Снимок — сырые счётчики (`steps`/`llm_calls`/`tool_calls`/`m1_failures`/
-        `elapsed_s`), не `snapshot()`: `elapsed_s` перевзводит `started_at` от
-        текущего monotonic-часа (дедлайн — кап обработки, прецедент ruling R6 S08).
-        `budget_guard` и `clock` приходят из composition, не из state.
+        `sql_failures`/`elapsed_s`), не `snapshot()`: `elapsed_s` перевзводит
+        `started_at` от текущего monotonic-часа (дедлайн — кап обработки,
+        прецедент ruling R6 S08). `budget_guard` и `clock` приходят из
+        composition, не из state.
         """
         counters = counters or {}
         budget = cls(
@@ -111,6 +116,7 @@ class ReactBudget:
         budget.llm_calls = max(0, int(counters.get("llm_calls", 0)))
         budget.tool_calls = max(0, int(counters.get("tool_calls", 0)))
         budget.m1_failures = max(0, int(counters.get("m1_failures", 0)))
+        budget.sql_failures = max(0, int(counters.get("sql_failures", 0)))
         return budget
 
     def counters(self) -> dict[str, Any]:
@@ -120,6 +126,7 @@ class ReactBudget:
             "llm_calls": self.llm_calls,
             "tool_calls": self.tool_calls,
             "m1_failures": self.m1_failures,
+            "sql_failures": self.sql_failures,
             "elapsed_s": self.elapsed_s(),
         }
 
@@ -201,6 +208,15 @@ class ReactBudget:
         self.m1_failures += 1
         return self.m1_failures
 
+    def record_sql_failure(self) -> int:
+        """Учесть неудачную SQL-попытку (validate/check_cost/execute); вернуть номер."""
+        self.sql_failures += 1
+        return self.sql_failures
+
+    def reset_sql_failures(self) -> None:
+        """Сбросить счётчик последовательных SQL-неудач (успех SQL-инструмента)."""
+        self.sql_failures = 0
+
     def snapshot(self) -> dict[str, Any]:
         """Факты счётчиков для трассы/событий (без сырых данных)."""
         remaining_rub = self.remaining_rub()
@@ -209,6 +225,7 @@ class ReactBudget:
             "llm_calls": self.llm_calls,
             "tool_calls": self.tool_calls,
             "m1_failures": self.m1_failures,
+            "sql_failures": self.sql_failures,
             "elapsed_s": round(self.elapsed_s(), _SNAPSHOT_S_DIGITS),
             "remaining_llm_calls": self.remaining_llm_calls(),
             "remaining_rub": (

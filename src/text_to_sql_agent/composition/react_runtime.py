@@ -17,6 +17,7 @@ from typing import Any
 from text_to_sql_agent.application.ports.budget_guard import BudgetGuard
 from text_to_sql_agent.application.ports.llm_provider import LLMProvider
 from text_to_sql_agent.application.ports.permission_store import PermissionStore
+from text_to_sql_agent.application.ports.query_cost import QueryCostEstimator
 from text_to_sql_agent.application.ports.schema_graph_store import SchemaGraphStore
 from text_to_sql_agent.application.ports.schema_snapshot import SchemaSnapshotStore
 from text_to_sql_agent.application.ports.sql_executor import SQLExecutor
@@ -98,12 +99,14 @@ def build_target_fsm(
     clock: Callable[[], float] | None = None,
     handlers: Mapping[str, ToolHandler] | None = None,
     resolve_access_service: ResolveAccessService | None = None,
+    cost_estimator: QueryCostEstimator | None = None,
 ) -> TargetFsmRuntime:
-    """Собрать целевой макро-FSM + ReAct solve-подграф и шесть базовых инструментов.
+    """Собрать целевой макро-FSM + ReAct solve-подграф и базовые инструменты.
 
     Composition — единственное место сборки: порты приходят сюда, application
     не знает LangGraph и Settings. Капы — из `Settings`, счётчики — per-run в
-    state (`restore_budget`). `handlers` — точечная подмена для тестов.
+    state (`restore_budget`). `handlers` — точечная подмена для тестов;
+    `cost_estimator` — порт EXPLAIN-оценки (None → check_cost без обработчика).
     """
     effective_clock = clock if clock is not None else time.monotonic
     base_handlers = build_base_tool_handlers(
@@ -113,6 +116,7 @@ def build_target_fsm(
         graph_store=graph_store,
         executor=executor,
         llm=llm,
+        cost_estimator=cost_estimator,
     )
     if handlers:
         base_handlers.update(handlers)

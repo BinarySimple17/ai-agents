@@ -2,10 +2,10 @@
 
 Единый реестр именованных инструментов с описанием схемы аргументов:
 - точный whitelist базовых имён (`inspect_schema`, `search_knowledge`,
-  `find_join_paths`, `validate_sql`, `execute_query`, `finish`); неизвестный
-  инструмент, дубликат или пустой whitelist — отказ (`ToolCatalogError`);
-- `check_cost`/`ask_clarification` приходят отдельными сессиями батча 3 через
-  тот же каталог, а не «тулом в промпте»;
+  `find_join_paths`, `validate_sql`, `check_cost`, `execute_query`, `finish`);
+  неизвестный инструмент, дубликат или пустой whitelist — отказ (`ToolCatalogError`);
+- `ask_clarification` приходит отдельной сессией батча 3 через тот же каталог,
+  а не «тулом в промпте»;
 - схемы аргументов — pydantic-модели с `extra="forbid"` (новая зависимость
   `jsonschema` не нужна; архитектор R7): недостающие/лишние/невалидные поля
   отклоняются до обработчика;
@@ -34,11 +34,12 @@ from text_to_sql_agent.domain.solve import (
     REASON_FIELD,
 )
 
-# --- Базовый whitelist батча 2 (ADR-014 §4.3; S11004) ---
+# --- Базовый whitelist батча 2 + check_cost батча 3 (ADR-014 §4.3; S11004/S11008) ---
 INSPECT_SCHEMA = "inspect_schema"
 SEARCH_KNOWLEDGE = "search_knowledge"
 FIND_JOIN_PATHS = "find_join_paths"
 VALIDATE_SQL = "validate_sql"
+CHECK_COST = "check_cost"
 EXECUTE_QUERY = "execute_query"
 FINISH = "finish"
 
@@ -47,9 +48,13 @@ BASE_SOLVE_TOOLS: tuple[str, ...] = (
     SEARCH_KNOWLEDGE,
     FIND_JOIN_PATHS,
     VALIDATE_SQL,
+    CHECK_COST,
     EXECUTE_QUERY,
     FINISH,
 )
+
+# SQL-инструменты: общий код-контур артефакта/ремонта (D-068 R2/R3).
+SQL_TOOLS: tuple[str, ...] = (VALIDATE_SQL, CHECK_COST, EXECUTE_QUERY)
 
 # --- Пределы аргументов (именованные константы: «почему такие») ---
 # Мир агента мал (бизнес-схема split-стенда — 7 таблиц); 20 — с запасом на
@@ -137,13 +142,23 @@ class ValidateSqlArgs(_ToolArgs):
     ]
 
 
+class CheckCostArgs(ValidateSqlArgs):
+    """Аргументы check_cost: SQL SELECT для EXPLAIN-оценки (без исполнения)."""
+
+
+SqlExecutionMode = Literal["probe", "final"]
+
+
 class ExecuteQueryArgs(_ToolArgs):
-    """Аргументы execute_query: SQL-текст модели для валидации и исполнения."""
+    """Аргументы execute_query: SQL-текст и режим пробы/финала (S11008/D-068 R2)."""
 
     sql: Annotated[
         str,
         StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_SOLVE_SQL_CHARS),
     ]
+    # Дефолт final сохраняет прежние вызовы (артефакт с execution для finish);
+    # probe — сэмпл строк и validation-only артефакт (не finishable).
+    mode: SqlExecutionMode = "final"
 
 
 class FinishArgs(_ToolArgs):
@@ -195,10 +210,19 @@ def base_tool_definitions() -> tuple[ToolDefinition, ...]:
             args_model=ValidateSqlArgs,
         ),
         ToolDefinition(
+            name=CHECK_COST,
+            description=(
+                "Оценить стоимость SELECT через EXPLAIN (FORMAT JSON) без ANALYZE и "
+                "без исполнения запроса после валидации/ACL; вернуть компактную сводку."
+            ),
+            args_model=CheckCostArgs,
+        ),
+        ToolDefinition(
             name=EXECUTE_QUERY,
             description=(
                 "Выполнить SELECT под read-only ролью с LIMIT и таймаутом после "
-                "повторной проверки валидации/прав; вернуть компактное наблюдение."
+                "повторной проверки валидации/прав; mode=probe — компактный сэмпл "
+                "(не финал), mode=final — результат для finish."
             ),
             args_model=ExecuteQueryArgs,
         ),
@@ -334,5 +358,5 @@ class ToolCatalog:
 
 
 def create_base_tool_catalog() -> ToolCatalog:
-    """Каталог с базовым whitelist и описаниями шести инструментов solve."""
+    """Каталог с базовым whitelist и описаниями семи инструментов solve."""
     return ToolCatalog()

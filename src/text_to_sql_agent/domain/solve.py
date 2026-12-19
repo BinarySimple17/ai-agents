@@ -496,6 +496,8 @@ class SolveCounters(BaseModel):
     llm_calls: int = Field(default=0, ge=0)
     tool_calls: int = Field(default=0, ge=0)
     m1_failures: int = Field(default=0, ge=0)
+    # S11008/R3: последовательные неудачные SQL-попытки (ремонт SQL).
+    sql_failures: int = Field(default=0, ge=0)
     elapsed_s: float = Field(default=0.0, ge=0.0)
 
 

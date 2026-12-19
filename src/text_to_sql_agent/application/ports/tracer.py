@@ -192,6 +192,8 @@ TOOL_STATUS_ERROR = "error"  # ошибка обработчика (ретраи
 EVENT_SOLVE_STEP = "solve.step"
 PAYLOAD_ROUTE = "route"
 PAYLOAD_M1_FAILURES = "m1_failures"
+# S11008/R4: последовательные неудачные SQL-попытки (ремонт SQL) в solve.step.
+PAYLOAD_SQL_FAILURES = "sql_failures"
 # Кодовые маршруты шага петли (значения payload.route)
 ROUTE_ACT = "act"  # reason: действие разобрано → act
 ROUTE_CONTINUE = "continue"  # act: наблюдение принято → следующий reason

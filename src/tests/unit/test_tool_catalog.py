@@ -16,12 +16,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from text_to_sql_agent.application.ports.tool import ToolDefinition
 from text_to_sql_agent.application.services.tool_catalog import (
     BASE_SOLVE_TOOLS,
+    CHECK_COST,
     EXECUTE_QUERY,
     FIND_JOIN_PATHS,
     FINISH,
     INSPECT_SCHEMA,
     SEARCH_KNOWLEDGE,
     VALIDATE_SQL,
+    CheckCostArgs,
+    ExecuteQueryArgs,
     FinishArgs,
     SearchKnowledgeArgs,
     ToolArgumentsError,
@@ -51,6 +54,7 @@ def test_base_whitelist_is_exact() -> None:
         "search_knowledge",
         "find_join_paths",
         "validate_sql",
+        "check_cost",
         "execute_query",
         "finish",
     )
@@ -103,17 +107,17 @@ class TestWhitelist:
     def test_extension_via_explicit_whitelist_only(self) -> None:
         # Будущий инструмент батча 3 подключается явным whitelist'ом, не «на лету».
         catalog = ToolCatalog(
-            allowed_tools=(*BASE_SOLVE_TOOLS, "check_cost"),
+            allowed_tools=(*BASE_SOLVE_TOOLS, "custom_tool"),
             definitions=(
                 *base_tool_definitions(),
                 ToolDefinition(
-                    name="check_cost",
-                    description="Оценка стоимости через EXPLAIN",
+                    name="custom_tool",
+                    description="Пользовательский инструмент расширения",
                     args_model=_CheckCostArgs,
                 ),
             ),
         )
-        assert catalog.names() == (*BASE_SOLVE_TOOLS, "check_cost")
+        assert catalog.names() == (*BASE_SOLVE_TOOLS, "custom_tool")
 
     def test_bind_handler_unknown_and_duplicate(self) -> None:
         catalog = create_base_tool_catalog()
@@ -139,7 +143,10 @@ class TestArgumentSchemas:
             (SEARCH_KNOWLEDGE, {"query": "выручка", "top_k": 3}),
             (FIND_JOIN_PATHS, {"tables": ["orders", "customers"]}),
             (VALIDATE_SQL, {"sql": "SELECT 1"}),
+            (CHECK_COST, {"sql": "SELECT 1"}),
             (EXECUTE_QUERY, {"sql": "SELECT 1"}),
+            (EXECUTE_QUERY, {"sql": "SELECT 1", "mode": "probe"}),
+            (EXECUTE_QUERY, {"sql": "SELECT 1", "mode": "final"}),
             (FINISH, {"summary": "готово"}),
             (FINISH, {"summary": "готово", "sql": "SELECT 1"}),
         ],
@@ -170,7 +177,11 @@ class TestArgumentSchemas:
             (VALIDATE_SQL, {}),
             (VALIDATE_SQL, {"sql": ""}),
             (VALIDATE_SQL, {"sql": "SELECT 1", "mode": "execute"}),
+            (CHECK_COST, {}),
+            (CHECK_COST, {"sql": ""}),
+            (CHECK_COST, {"sql": "SELECT 1", "analyze": True}),
             (EXECUTE_QUERY, {"sql": "SELECT 1", "limit": 9000}),
+            (EXECUTE_QUERY, {"sql": "SELECT 1", "mode": "explain"}),
             (FINISH, {}),
             (FINISH, {"summary": ""}),
             (FINISH, {"summary": "готово", "answer": "текст"}),
@@ -200,6 +211,11 @@ class TestArgumentSchemas:
         search = catalog.validate_arguments(SEARCH_KNOWLEDGE, {"query": "выручка"})
         assert isinstance(search, SearchKnowledgeArgs)
         assert search.top_k == 8
+        execute = catalog.validate_arguments(EXECUTE_QUERY, {"sql": "SELECT 1"})
+        assert isinstance(execute, ExecuteQueryArgs)
+        assert execute.mode == "final"
+        check = catalog.validate_arguments(CHECK_COST, {"sql": "SELECT 1"})
+        assert isinstance(check, CheckCostArgs)
         finish = catalog.validate_arguments(FINISH, {"summary": "готово"})
         assert isinstance(finish, FinishArgs)
         assert finish.sql == ""
@@ -241,21 +257,21 @@ class TestToolSpecs:
 
     def test_extension_tool_spec_is_derived_from_catalog_definition(self) -> None:
         catalog = ToolCatalog(
-            allowed_tools=(*BASE_SOLVE_TOOLS, "check_cost"),
+            allowed_tools=(*BASE_SOLVE_TOOLS, "custom_tool"),
             definitions=(
                 *base_tool_definitions(),
                 ToolDefinition(
-                    name="check_cost",
-                    description="Оценка стоимости через EXPLAIN",
+                    name="custom_tool",
+                    description="Пользовательский инструмент расширения",
                     args_model=_CheckCostArgs,
                 ),
             ),
         )
         specs = catalog.openai_tool_specs()
-        check_cost = specs[-1]["function"]
-        assert check_cost["name"] == "check_cost"
-        assert check_cost["parameters"]["required"] == ["reason", "sql"]
-        assert "sql" in check_cost["parameters"]["properties"]
+        custom = specs[-1]["function"]
+        assert custom["name"] == "custom_tool"
+        assert custom["parameters"]["required"] == ["reason", "sql"]
+        assert "sql" in custom["parameters"]["properties"]
         # JSON-сериализуемость specs (контракт ToolSpec порта LLMProvider)
         json.dumps(specs, ensure_ascii=False)
 

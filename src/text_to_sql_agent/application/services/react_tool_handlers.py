@@ -1,6 +1,6 @@
-"""Базовые обработчики инструментов solve (S11005, ADR-014 §4.3–4.4).
+"""Базовые обработчики инструментов solve (S11005/S11008, ADR-014 §4.3–4.4).
 
-Шесть инструментов за существующими портами, без IO-знаний в узлах и без
+Семь инструментов за существующими портами, без IO-знаний в узлах и без
 второго контура исполнения SQL:
 - `inspect_schema` — снимок `agent_schema_snapshot` (`SchemaSnapshotStore`),
   только таблицы/колонки из прав (`ToolContext.permissions`, deny-by-default);
@@ -12,8 +12,11 @@
 - `validate_sql` — полный рубеж через `SolveSqlValidationService` (код-план
   JoinPlan + Skeleton + AST-валидатор), без исполнения; ACL-отказ —
   политическое наблюдение (немедленный degrade без ретрая);
+- `check_cost` — та же валидация/ACL + компактная оценка через
+  `QueryCostEstimator` (только EXPLAIN без ANALYZE, без исполнения);
 - `execute_query` — единственный путь исполнения: повторная проверка
-  валидации/прав ДО вызова `SQLExecutor`, затем read-only канал;
+  валидации/прав ДО вызова `SQLExecutor`, затем read-only канал; `probe` —
+  сэмпл для пробы (validation-only артефакт), `final` — результат для finish;
 - `finish` — кодовый гейт артефакта (валидированный SQL + JoinPlan + результат
   исполнения, SQL/результат актуальны и совпадают).
 
@@ -37,6 +40,7 @@ from text_to_sql_agent.application.ports.permission_store import (
     PermissionStore,
     RightsUnavailableError,
 )
+from text_to_sql_agent.application.ports.query_cost import QueryCostEstimator
 from text_to_sql_agent.application.ports.schema_graph_store import (
     JOIN_PATH_CANDIDATES_K,
     JoinPath,
@@ -76,12 +80,14 @@ from text_to_sql_agent.application.services.solve_sql_validation import (
     SolveSqlValidationService,
 )
 from text_to_sql_agent.application.services.tool_catalog import (
+    CHECK_COST,
     EXECUTE_QUERY,
     FIND_JOIN_PATHS,
     FINISH,
     INSPECT_SCHEMA,
     SEARCH_KNOWLEDGE,
     VALIDATE_SQL,
+    CheckCostArgs,
     ExecuteQueryArgs,
     FindJoinPathsArgs,
     FinishArgs,
@@ -111,7 +117,9 @@ ERROR_SCHEMA_UNAVAILABLE = "schema_unavailable"
 ERROR_SQL_VALIDATION_FAILED = "sql_validation_failed"
 
 __all__ = [
+    "PROBE_SAMPLE_ROWS",
     "build_base_tool_handlers",
+    "make_check_cost_handler",
     "make_execute_query_handler",
     "make_finish_handler",
     "make_find_join_paths_handler",
@@ -126,6 +134,9 @@ __all__ = [
 _JOIN_PATH_CANDIDATES_K = JOIN_PATH_CANDIDATES_K
 # Подстановка '*' в карту прав: таблица разрешена целиком.
 _STAR = "*"
+# Сэмпл строк пробы execute_query.mode=probe (D-068 R2a): 5 — как
+# OBSERVATION_PREVIEW_ROWS у tracer/консоли; полный результат — только final.
+PROBE_SAMPLE_ROWS = 5
 
 _MESSAGE_SCHEMA_SNAPSHOT_MISSING = "снимок схемы недоступен — схема не может быть показана"
 _MESSAGE_SCHEMA_UNAVAILABLE = "снимок схемы временно недоступен — повторите позже"
@@ -781,8 +792,8 @@ def make_validate_sql_handler(
     return handler
 
 
-def _execution_failure(exc: SQLExecutionError) -> ToolObservation:
-    """SQL-сбой канала → безопасное структурированное наблюдение.
+def _sql_channel_failure(tool: str, exc: SQLExecutionError, *, action: str) -> ToolObservation:
+    """SQL/EXPLAIN-сбой канала → безопасное структурированное наблюдение.
 
     READ_ONLY — отказ контура прав/транзакции, а не временный сбой: повтор
     того же SQL бессмысленен → неретраибельное наблюдение (немедленный degrade).
@@ -790,18 +801,57 @@ def _execution_failure(exc: SQLExecutionError) -> ToolObservation:
     failure_class = exc.error_class
     if failure_class is SQLFailureClass.PERMISSION_DENIED:
         return _failure(
-            EXECUTE_QUERY,
+            tool,
             error_class=ERROR_ACL_DENIED,
             message=_MESSAGE_POLICY_DENIED,
             retryable=False,
             policy_denied=True,
         )
     return _failure(
-        EXECUTE_QUERY,
+        tool,
         error_class=failure_class.value,
-        message=f"SQL не выполнен (класс: {failure_class.value})",
+        message=f"{action} (класс: {failure_class.value})",
         retryable=failure_class is not SQLFailureClass.READ_ONLY,
     )
+
+
+def _execution_failure(exc: SQLExecutionError) -> ToolObservation:
+    return _sql_channel_failure(EXECUTE_QUERY, exc, action="SQL не выполнен")
+
+
+def make_check_cost_handler(
+    *,
+    permission_store: PermissionStore,
+    solve_validator: SolveSqlValidationService,
+    cost_estimator: QueryCostEstimator,
+) -> ToolHandler:
+    """Обработчик check_cost: валидация/ACL → EXPLAIN-оценка (без ANALYZE/строк)."""
+
+    def handler(arguments: CheckCostArgs, context: ToolContext) -> ToolObservation:
+        check, failure = _check_sql(
+            arguments.sql,
+            tool=CHECK_COST,
+            context=context,
+            permission_store=permission_store,
+            solve_validator=solve_validator,
+        )
+        if failure is not None:
+            return failure
+        assert check is not None and check.query_plan is not None
+        run_ctx = _effective_run_context(context)
+        try:
+            estimate = cost_estimator.estimate(check.sql, ctx=run_ctx)
+        except SQLExecutionError as exc:
+            return _sql_channel_failure(CHECK_COST, exc, action="оценка стоимости не выполнена")
+        payload = {
+            "sql": check.sql,
+            "query_plan": _query_plan_payload(check.query_plan),
+            "estimate": estimate.model_dump(mode="json"),
+        }
+        artifact = SolveArtifact().with_validation(check.sql, query_plan=check.query_plan)
+        return ToolObservation.success(CHECK_COST, payload, artifact=artifact)
+
+    return handler
 
 
 def make_execute_query_handler(
@@ -810,7 +860,12 @@ def make_execute_query_handler(
     solve_validator: SolveSqlValidationService,
     executor: SQLExecutor,
 ) -> ToolHandler:
-    """Обработчик execute_query: повторная проверка валидации/прав → SQLExecutor."""
+    """Обработчик execute_query: повторная проверка валидации/прав → SQLExecutor.
+
+    ``mode="probe"`` — компактный сэмпл строк и validation-only артефакт (не
+    finishable); ``mode="final"`` (дефолт) — полный результат и execution-
+    артефакт для ``finish`` (D-068 R2).
+    """
 
     def handler(arguments: ExecuteQueryArgs, context: ToolContext) -> ToolObservation:
         check, failure = _check_sql(
@@ -829,21 +884,27 @@ def make_execute_query_handler(
         except SQLExecutionError as exc:
             return _execution_failure(exc)
         assert check.join_plan is not None and check.query_plan is not None
+        mode = arguments.mode
+        rows = result.rows[:PROBE_SAMPLE_ROWS] if mode == "probe" else result.rows
         payload = {
+            "mode": mode,
             "sql": check.sql,
             "plan": check.join_plan.model_dump(mode="json") if check.join_plan else None,
             "query_plan": _query_plan_payload(check.query_plan),
             "columns": list(result.columns),
             "row_count": result.row_count,
             "truncated": result.truncated,
-            "rows": _json_safe(result.rows),
+            "rows": _json_safe(rows),
         }
-        artifact = SolveArtifact().with_execution(
-            check.sql,
-            row_count=result.row_count,
-            truncated=result.truncated,
-            query_plan=check.query_plan,
-        )
+        if mode == "probe":
+            artifact = SolveArtifact().with_validation(check.sql, query_plan=check.query_plan)
+        else:
+            artifact = SolveArtifact().with_execution(
+                check.sql,
+                row_count=result.row_count,
+                truncated=result.truncated,
+                query_plan=check.query_plan,
+            )
         return ToolObservation.success(EXECUTE_QUERY, payload, artifact=artifact)
 
     return handler
@@ -943,10 +1004,11 @@ def build_base_tool_handlers(
     graph_store: SchemaGraphStore,
     executor: SQLExecutor,
     llm: LLMProvider,
+    cost_estimator: QueryCostEstimator | None = None,
 ) -> dict[str, ToolHandler]:
-    """Словарь шести базовых обработчиков для `build_react_runtime(handlers=...)`."""
+    """Словарь базовых обработчиков (check_cost — только при наличии estimator)."""
     solve_validator = SolveSqlValidationService(graph_store=graph_store)
-    return {
+    handlers: dict[str, ToolHandler] = {
         INSPECT_SCHEMA: make_inspect_schema_handler(
             snapshot_store, permission_store=permission_store
         ),
@@ -967,3 +1029,10 @@ def build_base_tool_handlers(
         ),
         FINISH: make_finish_handler(),
     }
+    if cost_estimator is not None:
+        handlers[CHECK_COST] = make_check_cost_handler(
+            permission_store=permission_store,
+            solve_validator=solve_validator,
+            cost_estimator=cost_estimator,
+        )
+    return handlers
