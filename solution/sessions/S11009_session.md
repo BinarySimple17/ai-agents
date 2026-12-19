@@ -1,6 +1,6 @@
 # S11009 — ask_clarification и resume
 
-Этап: целевая линия, батч 3 — инструменты, ремонт, уточнение (ветка батча `feat-102-react-tools` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11008 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: целевая линия, батч 3 — инструменты, ремонт, уточнение (ветка батча `feat-102-react-tools` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11008 | Оценка: 1.5 | Статус: ◐ в работе
 Фичи: feat-102 — Инструменты ReAct: контекст и план, SQL-ремонт и уточнение; их dependencies уже в passing
 Роль по фиче: продолжает feat-102 — промежуточная, фича остаётся active
 
@@ -13,9 +13,8 @@
 1. **`ask_clarification` в каталоге/whitelist (восьмой базовый инструмент):** структурированная схема запроса — один бизнес-вопрос + допущения/сущности (ограниченные по длине/числу), без имён таблиц/колонок и внутренних идентификаторов (использовать/повторить guard `clarify_text_guard`/проверку schema-mentions). Невалидные/пустые аргументы или вопрос с внутренней схемой — ретраибельное наблюдение, а не interrupt. Инструмент не исполняет SQL и не вызывает LLM; он только фиксирует запрос на уточнение код-контрактом.
 2. **Переход FSM в `clarify` через interrupt/checkpoint:** `act` при успешном `ask_clarification` ставит кодовое состояние запроса уточнения (типизированное поле/статус solve) и маршрут **solve → clarify** (не `terminal_clarification`); `clarify`-узел вызывает существующий `InterruptGate` (`LangGraphInterruptGate`/порт) с вопросом и той же checkpointer-сессией (`ValkeyCheckpointer`/инъекция `MemorySaver`), прогон ставится на паузу (`FSMResult.paused == True`, `outcome=None`, `clarify_question` заполнен; событие `clarify.interrupt`/раннер — как в V5). Модель не управляет переходом — маршрут только по кодовому состоянию.
 3. **Resume в тот же `solve`:** ответ пользователя (тем же `thread_id`) добавляется в состояние как `Assumption(source="user_answer", text=...)` (плюс извлечённые/переданные сущности, если контракт предусматривает), инкрементируется `clarify_rounds`, вопрос/флаг очищаются, и код возвращает прогон в тот же `solve` — с сохранёнными историей наблюдений, артефактом/планом, счётчиками и бюджетом (без перезапуска эпизода, без повторного вызова `ask_clarification`/LLM до resume). `reason` видит ответ в допущениях/вопросе; `solve` продолжает с места остановки (следующий `reason`).
-4. **Лимит раундов и терминалы:** не более 2 завершённых раундов уточнения (`MAX_CLARIFY_ROUNDS`/D-049, переиспользовать константу): при попытке третьего вопроса — терминал `clarification` с классом `clarify_rounds_exhausted` и безопасным текстом; пустой/whitespace ответ — fail-closed `clarification` (`clarify_empty_answer`); истёкший TTL сессии — `clarification` (`clarify_session_expired`), неизвестный/непрерванный thread — валидный `clarification`, не исключение; чужой thread не резюмируется (механика `session_owner`). Вопрос и ответ не раскрывают внутреннюю схему/DSN.
-5. **Тесты и миграция покрытия:**
-   - unit (MemorySaver, fake LLM): `ask_clarification` → пауза с вопросом → resume ответом → продолжение того же solve (счётчики/история/бюджет сохранены) → `done`; ответ влияет на следующее действие; 2 раунда → терминал `clarification`; пустой ответ; невалидные аргументы/вопрос со схемой не прерывают; повторный resume/неизвестный thread — валидный `clarification`.
+4. **Лимит раундов и терминалы:** не более 2 завершённых раундов уточнения (`MAX_CLARIFY_ROUNDS`/D-049, переиспользовать константу): при попытке третьего вопроса — терминал `clarification` с классом `clarify_rounds_exhausted` и безопасным текстом; пустой/whitespace ответ — fail-closed `clarification` (`clarify_empty_answer`); истёкший TTL сессии/неизвестный thread — `clarification` (`clarify_session_expired`), а повторный/непрерванный resume существующей сессии без паузы — валидный `fail` (`resume_without_interrupt`, контракт раннера V5, R1); чужой thread не резюмируется (механика `session_owner`). Вопрос и ответ не раскрывают внутреннюю схему/DSN.
+   - unit (MemorySaver, fake LLM): `ask_clarification` → пауза с вопросом → resume ответом → продолжение того же solve (счётчики/история/бюджет сохранены) → `done`; ответ влияет на следующее действие; 2 раунда → терминал `clarification`; пустой ответ; невалидные аргументы/вопрос со схемой не прерывают; повторный resume — валидный `fail` (`resume_without_interrupt`), неизвестный thread — `clarify_session_expired`.
    - integration с живым Valkey/checkpointer через `container.answer_question`: сессия паузы физически в checkpointer, тот же `thread_id` продолжает тот же прогон; TTL-истёкший resume; чужой thread; run без `thread_id` возвращает возобновляемый id. Перенести/адаптировать V5-сценарии `test_clarify_resume.py` на целевой runtime; legacy-файл не удалять целиком до S11013, если на него ещё есть ссылки.
    - трасса: событие паузы/шага clarify, отсутствие сырых ответов/внутренних имён в событиях; `make check` зелёный.
 
@@ -35,11 +34,11 @@
 
 ## Предусловия
 
-- [ ] S11008 закрыта: `test -f solution/sessions/archive/S11008_session.md` → exit 0; SQL-контур/`check_cost`/ремонт в ветке
-- [ ] `git branch --show-current` → `feat-102-react-tools`; S11007–S11008 в истории
-- [ ] `feat-102` в `feature_list.json` в `state=active`; других активных фич нет
-- [ ] `make check` зелёный (baseline); для Valkey-интеграции при возможности инфра поднята (иначе явный skip с причиной)
-- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
+- [x] S11008 закрыта: `test -f solution/sessions/archive/S11008_session.md` → exit 0; SQL-контур/`check_cost`/ремонт в ветке
+- [x] `git branch --show-current` → `feat-102-react-tools`; S11007–S11008 в истории
+- [x] `feat-102` в `feature_list.json` в `state=active`; других активных фич нет
+- [x] `make check` зелёный (baseline): `./init.sh` EXIT=0 (1861 passed / 16 skipped / 1 warning; `lint-imports` 10/10); Docker-инфра поднята, integration прошла
+- [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A) — старт-гейт (`guard-subagents.sh --phase start`, D-027) проверяет только стартованные (◐) сессии; «[ ] не начата» — план, гейт её скипает
 
 ## Задачи
 
@@ -78,7 +77,7 @@ make check   # EXIT=0
 
 - [ ] `ask_clarification` в каталоге/whitelist со структурированной схемой и бизнес-валидацией; невалидный/схемный вопрос → ретраибельное наблюдение без паузы.
 - [ ] Успешный `ask_clarification` переводит FSM в `clarify` через interrupt/checkpoint; `FSMResult` возвращает паузу с вопросом/`thread_id`; resume тем же thread добавляет ответ-допущение и возвращает в тот же `solve` без потери истории/бюджета и без повторных вызовов.
-- [ ] Лимит 2 раундов, пустой ответ, TTL и чужой/неизвестный thread дают валидные безопасные `clarification`-исходы; ACL/права/секреты не раскрываются.
+- [ ] Лимит 2 раундов, пустой ответ, TTL и чужой/неизвестный thread дают валидные безопасные исходы (`clarification`/`fail` по R1); ACL/права/секреты не раскрываются.
 - [ ] Unit + интеграционные (Valkey, с явным skip без инфры) тесты покрывают interrupt/resume/лимиты; V5-покрытие сохранено/перенесено; `make check` зелёный.
 - [ ] `feat-102` остаётся `active`; продолжение зафиксировано в `progress.md` и отчёте.
 
@@ -95,7 +94,7 @@ make check   # EXIT=0
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: [✅ canon-check architect (needs-decision → rulings R1–R12 приняты, новый ADR не нужен): R1 — неизвестный/TTL-истёкший thread → `clarification`/`clarify_session_expired`, существующая сессия без паузы (повторный resume) → `fail`/`resume_without_interrupt` (контракт раннера V5 не менять); R2 — `route_target_solve` маппит `clarify` + ребро в `react_graph` тем же коммитом; R3 — `SolveStatus.CLARIFY` ставит `act`, `route solve→clarify`, новых полей `SolveState` нет; R4 — typed exclude-канал `ToolObservation.clarify_request` (VO `ClarifyRequest`: question+assumptions с лимитами), в state только `AgentState.clarify_question`, allowlist `ValkeyCheckpointer` не трогать; R5 — clarify-узел на resume пишет `assumptions`/`Assumption(user_answer)`/`clarify_rounds+1`/`rewritten_question`/`clarify_question=None`/флаг False/`error=None` и сбрасывает `solve.status=None` (SolveState сохраняется), следующий вход solve START→reason; R6 — `route_target_clarify` только по `FLAG_CLARIFICATION_NEEDED`; R7 — бизнес-невалидный `ask_clarification` retryable=True policy_denied=False; R8 — гвард `find_schema_mentions(world_identifiers(context.permissions))` для вопроса/допущений + общий санитайзер/маркеры (вынести из react_solve_nodes); R9 — clarify-фабрика в `application/services` через `InterruptGate`, `react_graph` — только рёбра, `clarify_node` обязателен, `LangGraphInterruptGate` в `composition`; R10 — единый `clarify_contract` (`MAX_CLARIFY_ROUNDS=2`, классы/тексты) с реэкспортом V5 `clarify_node`, `Assumption.source` не расширять; R11 — лимит/санитизация ответа в target clarify-узле; R12 — новых событий нет, `clarify.interrupt` пишет runner, ответ в события не пишется, добавить `ROUTE_CLARIFY` в `solve.step` и docs; формулировки плана R1 исправлены; Evidence: план `solution/sessions/S11009_session.md` против ADR-014 §4.1–4.5/security/observability, отчёт canon-check 2026-12-19; D-069]
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)
