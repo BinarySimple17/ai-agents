@@ -5,8 +5,8 @@
 
 Белый список полей и deny-by-default (ruling Q4). Наружу не идут: `user_id`
 (вердикты), `detail` (события `*.unavailable`), промпты/тексты ответов, `model`
-и токены (`llm.complete` → только `cost_rub`), сырые ошибки БД, имена таблиц
-вне прав (план `plan_joins` уже отфильтрован ACL — проекция наследует права).
+и токены (`llm.complete` → только `cost_rub`), сырые ошибки БД, SQL/аргументы/
+строки данных и имена таблиц вне прав; целевые события плана таблиц не несут.
 Проекция — по КЛЮЧАМ, не `dict(payload)`: будущее поле вердикта не протечёт
 в браузер само по себе (trap 11 S58).
 """
@@ -24,17 +24,24 @@ from text_to_sql_agent.application.ports.tracer import (
     PAYLOAD_ERROR_CLASS,
     PAYLOAD_EXIT_KIND,
     PAYLOAD_LATENCY_MS,
+    PAYLOAD_M1_FAILURES,
     PAYLOAD_NODE,
     PAYLOAD_REMAINING_LLM_CALLS,
     PAYLOAD_REMAINING_RUB,
     PAYLOAD_RETRY_COUNT,
     PAYLOAD_ROUTE,
+    PAYLOAD_SQL_FAILURES,
     PAYLOAD_STEP,
     PAYLOAD_TOOL,
+    ROUTE_BUDGET_STOP,
+    ROUTE_DEGRADE,
+    ROUTE_RETRY,
 )
 
 STEP_PHASE_ENTER = "enter"
 STEP_PHASE_EXIT = "exit"
+# Маршруты/признаки отказа, на которых M1/SQL-счётчик означает повтор шага.
+_RETRY_EVIDENCE_ROUTES = frozenset({ROUTE_RETRY, ROUTE_DEGRADE, ROUTE_BUDGET_STOP})
 
 # Поля кадра `step` — и только они (openapi `StepEvent`). Новый ключ здесь —
 # осознанное расширение контракта, а не побочный эффект проекции.
@@ -97,6 +104,7 @@ def build_step_event(trace: Any) -> dict[str, Any] | None:
             "node": node,
             "duration_ms": _as_int(payload.get(PAYLOAD_LATENCY_MS)),
             "verdict": _as_text(payload.get(PAYLOAD_ROUTE)),
+            "attempt": _retry_attempt(payload),
             "tool": _as_text(payload.get(PAYLOAD_TOOL)),
             "step": _as_int(payload.get(PAYLOAD_STEP)),
             "error_class": _as_text(payload.get(PAYLOAD_ERROR_CLASS)),
@@ -119,6 +127,19 @@ def build_step_event(trace: Any) -> dict[str, Any] | None:
 
 def _as_text(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+def _retry_attempt(payload: dict[str, Any]) -> int | None:
+    """Номер повтора шага ReAct из M1/SQL-счётчиков события `solve.step`."""
+    m1 = _as_int(payload.get(PAYLOAD_M1_FAILURES)) or 0
+    sql = _as_int(payload.get(PAYLOAD_SQL_FAILURES)) or 0
+    total = m1 + sql
+    if total <= 0:
+        return None
+    route = payload.get(PAYLOAD_ROUTE)
+    if route in _RETRY_EVIDENCE_ROUTES or _as_text(payload.get(PAYLOAD_ERROR_CLASS)):
+        return total
+    return None
 
 
 def _as_int(value: Any) -> int | None:

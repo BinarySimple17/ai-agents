@@ -295,8 +295,8 @@ def test_fsm_interrupt_line() -> None:
     assert stream.getvalue() == "  ⏸ interrupt — ждёт ответа: За какой период?\n"
 
 
-def test_fsm_legacy_verdict_event_is_generic() -> None:
+def test_removed_v5_event_is_generic() -> None:
     """Удалённые V5-события не рендерятся специальной веткой (generic-строка)."""
     tracer, stream = _tracer()
-    tracer.record(Trace(event="plan_joins.verdict", payload={"outcome": "plan"}))
-    assert stream.getvalue() == "  · plan_joins.verdict\n"
+    tracer.record(Trace(event="removed.legacy.event", payload={"outcome": "plan"}))
+    assert stream.getvalue() == "  · removed.legacy.event\n"

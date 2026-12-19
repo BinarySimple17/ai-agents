@@ -16,8 +16,8 @@
 stateDiagram-v2
     [*] --> resolve_access
     resolve_access --> terminal_rejected: rejected / fail (fail-closed)
-    resolve_access --> clarify: clarification needed?
-    resolve_access --> solve: permissions известны
+    resolve_access --> clarify: passthrough/классификация не нужна (обычный путь)
+    resolve_access --> terminal_fail: fail (сбой resolve_access)
 
     state solve {
         [*] --> reason
@@ -25,11 +25,12 @@ stateDiagram-v2
         reason --> reason: retry (M1 / невалидное действие)
         reason --> degrade: route=degrade
         reason --> budget_stop: route=budget_stop
-        act --> reason: reason (continue / repair / clarify request)
-        act --> clarify: ask_clarification принят (route=clarify)
+        act --> reason: route=continue (наблюдение принято / ремонт)
+        act --> clarify: route=clarify (ask_clarification принят)
         act --> degrade: ACL/неретраибельный отказ
-        act --> interpret: finish принят (route=finish)
+        act --> interpret: route=finish (finish-гейт принят)
         act --> budget_stop: исчерпан кап/дедлайн/₽
+        act --> degrade: route=degrade
     }
 
     clarify --> solve: resume (ответ пользователя добавлен)

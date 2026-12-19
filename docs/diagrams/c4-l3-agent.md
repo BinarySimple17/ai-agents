@@ -14,7 +14,7 @@ flowchart LR
         CLI["CLI / agent-api / eval_run"]
     end
     subgraph Comp["composition"]
-        CONTAINER["build_container<br/>build_target_fsm</br>build_react_runtime"]
+        CONTAINER["build_container<br/>build_target_fsm<br/>build_react_runtime"]
         WRAPPERS["SchemaFreshnessRunner<br/>GraphSyncRunner<br/>TraceFinalizerRunner"]
     end
     subgraph FSM["orchestration + application/services (целевой FSM)"]

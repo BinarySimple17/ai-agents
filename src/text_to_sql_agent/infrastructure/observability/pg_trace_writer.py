@@ -132,6 +132,50 @@ def _solve_plan_parts(state: dict[str, Any]) -> tuple[Any, Any]:
     return query_plan, join_plan
 
 
+def _target_plan(state: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+    """План снимка state: целевой `solve.artifact` или V5-совместимые поля."""
+    solve_query_plan, solve_join_plan = _solve_plan_parts(state)
+    query_plan = state.get("query_plan")
+    if query_plan is None:
+        query_plan = solve_query_plan
+    raw_plan = state.get("join_plan")
+    if not raw_plan:
+        raw_plan = solve_join_plan
+    plan = _jsonable(raw_plan) if raw_plan is not None else {}
+    if not isinstance(plan, dict):
+        plan = {}
+    return query_plan, plan
+
+
+def _solve_runtime_parts(state: dict[str, Any]) -> tuple[Any, Any, Any]:
+    """Целевой solve: (artifact, execution, final) из `state.solve`."""
+    solve = state.get("solve")
+    artifact = _field(solve, "artifact")
+    return artifact, _field(artifact, "execution"), _field(solve, "final")
+
+
+def _graph_version(state: dict[str, Any], plan: dict[str, Any], query_plan: Any) -> Any:
+    """Пин ревизии графа: план артефакта → query_plan → V5-совместимый state."""
+    graph_version = plan.get("graph_version")
+    if graph_version is None:
+        graph_version = _field(query_plan, "graph_version")
+    if graph_version is None:
+        graph_version = state.get("graph_version")
+    return graph_version
+
+
+def _target_sql(state: dict[str, Any], artifact: Any) -> Any:
+    """SQL прогона: валидированный артефакт solve, иначе V5-совместимый state."""
+    sql = _field(artifact, "validated_sql")
+    return sql if sql is not None else state.get("sql")
+
+
+def _execution_fact(state: dict[str, Any], execution: Any, key: str) -> Any:
+    """Факт исполнения solve (`execution.*`), иначе V5-совместимый state."""
+    value = _field(execution, key)
+    return value if value is not None else state.get(key)
+
+
 def _plan_edge_ids(plan: Any) -> list[str]:
     """`edge_id` рёбер плана из снимка state (FR-11).
 
@@ -292,18 +336,9 @@ class PgTraceWriter:
         latency_ms: int | None,
     ) -> tuple[Any, ...]:
         """Снимок state → параметры INSERT (юнит-тесты проверяют маппинг)."""
-        # План: совместимый верхний уровень state (V5-фикстуры) или целевой
-        # solve.artifact (S11013): QueryPlan — единственный план артефакта.
-        query_plan = state.get("query_plan")
-        solve_query_plan, solve_join_plan = _solve_plan_parts(state)
-        if query_plan is None:
-            query_plan = solve_query_plan
-        raw_plan = state.get("join_plan")
-        if not raw_plan:
-            raw_plan = solve_join_plan
-        plan = _jsonable(raw_plan) if raw_plan is not None else {}
-        if not isinstance(plan, dict):
-            plan = {}
+        # План: целевой solve.artifact (QueryPlan — единственный план артефакта)
+        # или совместимый верхний уровень state (V5-фикстуры).
+        query_plan, plan = _target_plan(state)
         edge_ids = _plan_edge_ids(plan)
         join_plan = (
             {"edge_ids": edge_ids, "tables": list(plan.get("tables") or [])} if plan else None
@@ -318,17 +353,18 @@ class PgTraceWriter:
             ),
             None,
         )
-        # Целевой solve: ревизия графа — из плана артефакта; V5-совместимый
-        # верхний уровень state используется только при отсутствии плана.
-        graph_version = plan.get("graph_version")
-        if graph_version is None:
-            graph_version = _field(query_plan, "graph_version")
-        if graph_version is None:
-            graph_version = state.get("graph_version")
+        artifact, execution, final = _solve_runtime_parts(state)
+        graph_version = _graph_version(state, plan, query_plan)
         retry_count = _optional_int(state.get("retry_count")) or 0
         if retry_count == 0:
             counters = _field(state.get("solve"), "counters")
             retry_count = _optional_int(_field(counters, "sql_failures")) or 0
+        truncated = _execution_fact(state, execution, "truncated")
+        approximate = state.get("approximate")
+        compact = _field(execution, "compact")
+        if not approximate:
+            approximate = _field(compact, "approximate")
+        incomplete = bool(state.get("incomplete") or _field(final, "incomplete"))
         return (
             _as_uuid(state.get("trace_id")),
             state.get("user_id") or "",
@@ -337,16 +373,16 @@ class PgTraceWriter:
             Jsonb(join_plan) if join_plan is not None else None,
             str(graph_version) if graph_version is not None else None,
             Jsonb(_jsonable(query_plan)) if query_plan is not None else None,
-            state.get("sql"),
+            _target_sql(state, artifact),
             retry_count,
             latency_ms,
             ttft,
             Decimal(str(cost)) if cost is not None else None,
             Jsonb(_jsonable(timings)),
             False,  # семантический кэш не построен (S16) — cache_hit фиксирован
-            bool(state.get("truncated")),
-            bool(state.get("approximate")),
-            bool(state.get("incomplete")),
+            bool(truncated),
+            bool(approximate),
+            incomplete,
             terminal_status(state),
         )
 
@@ -371,11 +407,8 @@ class PgTraceWriter:
         unique = list(by_class.values())
         for item in unique:
             item["outcome"] = outcome
-        raw_plan = state.get("join_plan")
-        if not raw_plan:
-            _, raw_plan = _solve_plan_parts(state)
-        plan = _jsonable(raw_plan) if raw_plan is not None else {}
-        edge_ids = _plan_edge_ids(plan if isinstance(plan, dict) else {})
+        query_plan, plan = _target_plan(state)
+        edge_ids = _plan_edge_ids(plan)
         budget = state.get("budget_used") or {}
         cost = budget.get("rub")
         model_levels = [
@@ -387,14 +420,16 @@ class PgTraceWriter:
             for timing in timings
             if timing.get("model") is not None
         ]
-        graph_version = state.get("graph_version")
+        artifact, execution, _final = _solve_runtime_parts(state)
+        graph_version = _graph_version(state, plan, query_plan)
+        row_count = _execution_fact(state, execution, "row_count")
         return (
             state.get("user_id") or "",
             state.get("question") or "",
-            state.get("sql"),
+            _target_sql(state, artifact),
             ",".join(edge_ids) if edge_ids else None,
             str(graph_version) if graph_version is not None else None,
-            _optional_int(state.get("row_count")),
+            _optional_int(row_count),
             Jsonb(_jsonable(unique)),
             Decimal(str(cost)) if cost is not None else None,
             Jsonb(_jsonable(model_levels)),

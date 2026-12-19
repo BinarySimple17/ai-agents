@@ -18,6 +18,8 @@ from text_to_sql_agent.application.ports.tracer import (
     EVENT_LLM_COMPLETE,
     EVENT_SOLVE_STEP,
     EVENT_SOLVE_TOOL,
+    ROUTE_CONTINUE,
+    ROUTE_RETRY,
 )
 from text_to_sql_agent.composition.run_events import STEP_KEYS, build_step_event
 from text_to_sql_agent.domain.entities import Trace
@@ -87,6 +89,30 @@ def test_llm_complete_projects_cost_only() -> None:
     assert step == {"cost_rub": 0.0123}
 
 
+def test_solve_step_projects_retry_attempt_from_m1_or_sql_counters() -> None:
+    retry = _step(
+        EVENT_SOLVE_STEP,
+        {"node": "reason", "route": ROUTE_RETRY, "m1_failures": 1, "sql_failures": 0},
+    )
+    assert retry is not None and retry["attempt"] == 1
+    sql_error = _step(
+        EVENT_SOLVE_STEP,
+        {
+            "node": "act",
+            "route": ROUTE_CONTINUE,
+            "m1_failures": 0,
+            "sql_failures": 2,
+            "error_class": "syntax",
+        },
+    )
+    assert sql_error is not None and sql_error["attempt"] == 2
+    normal = _step(
+        EVENT_SOLVE_STEP,
+        {"node": "act", "route": ROUTE_CONTINUE, "m1_failures": 1, "sql_failures": 0},
+    )
+    assert normal is not None and "attempt" not in normal
+
+
 def test_solve_step_projects_whitelist_fact_frame_without_phase() -> None:
     step = _step(
         EVENT_SOLVE_STEP,
@@ -115,6 +141,7 @@ def test_solve_step_projects_whitelist_fact_frame_without_phase() -> None:
         "node": "act",
         "duration_ms": 42,
         "verdict": "finish",
+        "attempt": 3,
         "tool": "finish",
         "step": 3,
         "error_class": "finish_gate_failed",

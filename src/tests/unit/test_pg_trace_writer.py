@@ -24,6 +24,15 @@ from text_to_sql_agent.application.ports.tracer import (
 )
 from text_to_sql_agent.composition.trace_finalizer_runner import TraceFinalizerRunner
 from text_to_sql_agent.domain.entities import Assumption, Trace
+from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
+from text_to_sql_agent.domain.query_plan import QueryPlan
+from text_to_sql_agent.domain.solve import (
+    SolveArtifact,
+    SolveCounters,
+    SolveExecution,
+    SolveFinal,
+    SolveState,
+)
 from text_to_sql_agent.infrastructure.observability.pg_trace_writer import PgTraceWriter
 
 _DSN = "postgresql://agent_trace:secret@127.0.0.1:5432/agent"
@@ -159,11 +168,11 @@ class TestQueryTraceRow:
 
     def test_timeout_entry_and_null_ttft(self, executed) -> None:
         writer = PgTraceWriter(_DSN)
-        writer.record(Trace(event="graph.node", payload={"node": "diagnose_error"}))
+        writer.record(Trace(event="graph.node", payload={"node": "act"}))
         writer.record(
             Trace(
                 event=EVENT_LLM_TIMEOUT,
-                payload={"role": "cheap", "elapsed_ms": 15000, "timeout_s": 15.0},
+                payload={"role": "mid", "elapsed_ms": 15000, "timeout_s": 15.0},
             )
         )
         writer.write_run(_state(outcome="degrade"))
@@ -216,6 +225,106 @@ class TestAuditRow:
         writer = PgTraceWriter(_DSN)
         writer.write_run(_state())
         assert len(executed) == 1
+
+
+class TestTargetSolveMapping:
+    """S11013: целевой solve.artifact/execution/final — источник плана, SQL, фактов."""
+
+    def _target_state(self, **overrides: object) -> dict:
+        sql = "SELECT orders.customer_id FROM orders LIMIT 1000"
+        edge = JoinPlanEdge(
+            rel_id="rel_orders_customers",
+            from_table="orders",
+            to_table="customers",
+            from_columns=("customer_id",),
+            to_columns=("id",),
+            join_type="inner",
+        )
+        plan = JoinPlan(tables=["orders", "customers"], edges=[edge], graph_version=7)
+        query_plan = QueryPlan(join_plan=plan)
+        execution = SolveExecution(sql=sql, row_count=5, truncated=True)
+        artifact = SolveArtifact(
+            validated_sql=sql,
+            query_plan=query_plan,
+            execution=execution,
+        )
+        solve = SolveState(
+            artifact=artifact,
+            counters=SolveCounters(steps=2, llm_calls=3, tool_calls=2, sql_failures=2),
+        )
+        state: dict = {
+            "trace_id": _TRACE_ID,
+            "user_id": "u_analyst",
+            "question": "Сколько заказов у клиентов из РФ?",
+            "assumptions": [],
+            "budget_used": {"llm_calls": 3, "rub": 0.42},
+            "outcome": "done",
+            "solve": solve,
+            "truncated": False,
+            "approximate": False,
+            "incomplete": False,
+        }
+        state.update(overrides)
+        return state
+
+    def test_row_reads_artifact_plan_execution_and_sql_failures(self, executed) -> None:
+        writer = PgTraceWriter(_DSN)
+        writer.write_run(self._target_state(), latency_ms=1200)
+
+        assert len(executed) == 1
+        params = executed[0][1]
+        assert params[4].obj == {
+            "edge_ids": ["rel_orders_customers"],
+            "tables": ["orders", "customers"],
+        }
+        assert params[5] == "7"
+        assert params[6].obj["join_plan"]["tables"] == ["orders", "customers"]
+        assert params[7] == "SELECT orders.customer_id FROM orders LIMIT 1000"
+        assert params[8] == 2  # solve.counters.sql_failures
+        assert params[14] is True  # execution.truncated важнее верхнего дефолта False
+        assert params[17] == "ok"
+
+    def test_row_reads_final_incomplete_without_top_level_flag(self, executed) -> None:
+        state = self._target_state(incomplete=False)
+        solve = state["solve"]
+        state["solve"] = solve.model_copy(
+            update={
+                "final": SolveFinal(
+                    summary="Часть строк.",
+                    sql="SELECT orders.customer_id FROM orders LIMIT 1000",
+                    row_count=5,
+                    truncated=True,
+                    incomplete=True,
+                )
+            }
+        )
+        writer = PgTraceWriter(_DSN)
+        writer.write_run(state)
+        params = executed[0][1]
+        assert params[16] is True  # final.incomplete при верхнем incomplete=False
+
+    def test_audit_reads_artifact_plan_sql_and_row_count(self, executed) -> None:
+        writer = PgTraceWriter(_DSN)
+        writer.record(
+            Trace(
+                event=EVENT_SOLVE_TOOL,
+                payload={
+                    "tool": "execute_query",
+                    "step": 2,
+                    "status": "denied",
+                    "policy_denied": True,
+                },
+            )
+        )
+        writer.write_run(self._target_state(outcome="degrade"))
+
+        assert len(executed) == 2
+        audit = executed[1][1]
+        assert audit[2] == "SELECT orders.customer_id FROM orders LIMIT 1000"
+        assert audit[3] == "rel_orders_customers"
+        assert audit[4] == "7"
+        assert audit[5] == 5
+        assert [item["class"] for item in audit[6].obj] == ["acl_denied"]
 
 
 class TestFailOpen:

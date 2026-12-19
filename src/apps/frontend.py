@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -186,8 +185,6 @@ def _stream_script() -> str:
 INSPECTOR_SECTIONS: tuple[tuple[str, str], ...] = (
     ("tree", "Дерево этапов"),
     ("log", "Лог"),
-    ("tables", "Таблицы"),
-    ("joins", "Связи"),
     # BL-083.1: панель показывает answer.usage_notes («Смысл связей»), как и
     # блок в центре; подпись соответствует содержимому (реальный поток полей
     # с ACL — отдельный BL, мини-волна его не заводит)
@@ -221,15 +218,6 @@ OUTCOME_CHIP_LABELS: dict[str, str] = {
     "budget_stop": "лимит стоимости",
     "clarification": "нужно уточнение",
 }
-
-# Геометрия графа связей (px): звезда — две колонки, цепочка — один столбец с
-# локтем в жёлобе; линии считаются по координатам. Ширина инспектора — 160 + 128.
-_GRAPH_NODE_W = 128
-_GRAPH_NODE_H = 24
-_GRAPH_ROW_H = 40
-_GRAPH_GUTTER = 16
-_GRAPH_MIN_ELBOW_H = 8.0
-_GRAPH_RIGHT_X = 160
 
 # Иконки узлов (Material, доступны в NiceGUI/Quasar): ближайшие по смыслу
 # к lucide-набору прототипа; точка узла остаётся той же, меняется только глиф.
@@ -1436,8 +1424,6 @@ class _StageTree:
     failed: str | None = None
     escalated: str | None = None
     # Факты панелей инспектора (Task 3): только белый список кадра `step`.
-    tables: dict[str, Any] = field(default_factory=dict)
-    join_edges: list[dict[str, str]] = field(default_factory=list)
     decisions: list[tuple[str, str]] = field(default_factory=list)
     log_lines: list[str] = field(default_factory=list)
     cost_rub: float = 0.0
@@ -1448,8 +1434,8 @@ class _StageTree:
     route_counts: dict[str, _RouteRow] = field(default_factory=dict)
     escalations: int = 0
     stops: int = 0
-    # attempt из кадров exit — число циклов ReAct (максимум по узлам):
-    # повторные визиты reason/act дают 2+ визита, attempt фиксирует цикл.
+    # attempt из solve.step (M1/SQL-повторы) — число циклов ReAct: максимум
+    # по узлам; кадр-факт несёт счётчик повторов, не сырую историю визитов.
     attempts: dict[str, int] = field(default_factory=dict)
 
     def apply_step(self, step: dict[str, Any]) -> None:
@@ -1467,6 +1453,7 @@ class _StageTree:
             if isinstance(verdict, str) and verdict:
                 self.rows[node].detail.set_text(verdict)
                 self.decisions.append((node, verdict))
+            self._apply_attempt(node, step)
             self._render()
         self._remember(step)
 
@@ -1514,8 +1501,6 @@ class _StageTree:
         self.active = None
         self.failed = None
         self.escalated = None
-        self.tables.clear()
-        self.join_edges.clear()
         self.decisions.clear()
         self.log_lines.clear()
         self.cost_rub = 0.0
@@ -1542,15 +1527,10 @@ class _StageTree:
         if isinstance(duration, int) and duration >= 0:
             row.timing.set_text(duration_text(duration / 1000))
         verdict = step.get("verdict")
-        attempt = step.get("attempt")
         extras: list[str] = []
         if isinstance(verdict, str) and verdict and verdict != "ok":
             extras.append(verdict)
-        if isinstance(attempt, int) and attempt > 0:
-            # attempt — retry_count гейта (trap 5): не прибавляем единицу.
-            self.attempts[node] = max(self.attempts.get(node, 0), attempt)
-            row.badge.set_text(f"повтор {attempt}")
-            row.badge.set_visibility(True)
+        self._apply_attempt(node, step)
         if extras:
             current = row.detail.text
             row.detail.set_text(" · ".join([current, *extras]) if current else " · ".join(extras))
@@ -1562,25 +1542,17 @@ class _StageTree:
             self.stops = 1
         self._render()
 
-    def _remember(self, step: dict[str, Any]) -> None:
-        """Накопить факты панелей: таблицы, связи, стоимость, журнал.
+    def _apply_attempt(self, node: str, step: dict[str, Any]) -> None:
+        """Повтор шага ReAct из solve.step: бейдж «повтор N» и счётчик цикла."""
+        attempt = step.get("attempt")
+        if isinstance(attempt, int) and attempt > 0:
+            self.attempts[node] = max(self.attempts.get(node, 0), attempt)
+            row = self._row(node)
+            row.badge.set_text(f"повтор {attempt}")
+            row.badge.set_visibility(True)
 
-        Хранятся только значения белого списка; незаполненный `rows` у таблицы
-        (план/скелет) не перезаписывает счётчик пробы, если он уже есть.
-        """
-        for table in step.get("tables") or []:
-            if isinstance(table, dict) and isinstance(table.get("name"), str):
-                name = table["name"]
-                rows = table.get("rows")
-                if rows is not None or name not in self.tables:
-                    self.tables[name] = rows
-        for edge in step.get("join_edges") or []:
-            if (
-                isinstance(edge, dict)
-                and isinstance(edge.get("from"), str)
-                and isinstance(edge.get("to"), str)
-            ):
-                self.join_edges.append({"from": edge["from"], "to": edge["to"]})
+    def _remember(self, step: dict[str, Any]) -> None:
+        """Накопить факты панелей: стоимость и журнал (белый список кадра)."""
         cost = step.get("cost_rub")
         if isinstance(cost, (int, float)) and not isinstance(cost, bool):
             self.cost_rub += float(cost)
@@ -1634,10 +1606,10 @@ class _StageTree:
         self._redraw_arc()
 
     def _cycle_count(self) -> int:
-        """Циклы ReAct = максимальный attempt из кадров exit узлов.
+        """Циклы ReAct = максимальный attempt (M1/SQL-повтор) из solve.step.
 
-        Кадр-факт solve.step несёт route (retry/continue/finish), а exit узла —
-        попытку; маршрут показывает счётчик повторов, не сырую историю визитов.
+        Кадр-факт solve.step несёт route (retry/continue/finish) и счётчик
+        повторов; маршрут показывает число повторов, не сырую историю визитов.
         """
         return max(self.attempts.values(), default=0)
 
@@ -1684,8 +1656,6 @@ class _Panels:
 
     def refresh(self, tree: _StageTree, *, outcome: str | None = None) -> None:
         self._fill_log(tree.log_lines)
-        self._fill_tables(tree.tables)
-        self._fill_joins(tree.join_edges)
         self._fill("decisions", _decision_lines(tree.decisions, outcome))
         self._fill("cost", _cost_lines(tree.cost_rub))
 
@@ -1716,110 +1686,6 @@ class _Panels:
                     with ui.element("div").classes("log-line info"):
                         ui.label(stamp).classes("log-time")
                         ui.label(text).classes("log-txt")
-
-    def _fill_tables(self, tables: dict[str, Any]) -> None:
-        """Таблицы — скруглённые чипы с именем и счётчиком строк (макет)."""
-        body = self.bodies.get("tables")
-        if body is None:
-            return
-        body.clear()
-        self._count("tables", len(tables))
-        if not tables:
-            self._empty(body)
-            return
-        with body:
-            with ui.element("div").classes("chips"):
-                for name, rows in sorted(tables.items()):
-                    with ui.element("span").classes("tbl on"):
-                        ui.label(name).classes("tbl-name")
-                        if isinstance(rows, int):
-                            count = f"{rows:,}".replace(",", " ")
-                            ui.label(count).classes("tbl-rows")
-
-    def _fill_joins(self, edges: list[dict[str, str]]) -> None:
-        """Связи — узлы-прямоугольники и линии; геометрия считается здесь.
-
-        Звезда (цели не встречаются среди источников) — две колонки. Цепочка
-        (таблица бывает и source, и target) — один столбец с локтем в жёлобе
-        справа: так ребро не рисуется «назад» и не пересекает бокс. Координаты —
-        числа, имена таблиц — только текстовые лейблы (без HTML/innerHTML).
-        """
-        body = self.bodies.get("joins")
-        if body is None:
-            return
-        body.clear()
-        pairs = list(
-            dict.fromkeys(
-                (edge["from"], edge["to"])
-                for edge in edges
-                if isinstance(edge.get("from"), str) and isinstance(edge.get("to"), str)
-            )
-        )
-        self._count("joins", len(pairs))
-        if not pairs:
-            self._empty(body)
-            return
-        sources = {source for source, _ in pairs}
-        targets = {target for _, target in pairs}
-        chain = bool(sources & targets)
-        with body:
-            with ui.element("div").classes("rel-graph on") as graph:
-                if chain:
-                    names = list(dict.fromkeys([name for pair in pairs for name in pair]))
-                    positions = {
-                        name: (0.0, 4.0 + row * _GRAPH_ROW_H) for row, name in enumerate(names)
-                    }
-                    graph.style(f"height: {len(names) * _GRAPH_ROW_H + 12}px")
-                    for name, (x, y) in positions.items():
-                        node = ui.label(name).classes("rel-node")
-                        node.style(f"left: {x}px; top: {y}px; width: {_GRAPH_NODE_W}px")
-                    for source, target in pairs:
-                        y1 = positions[source][1] + _GRAPH_NODE_H / 2
-                        y2 = positions[target][1] + _GRAPH_NODE_H / 2
-                        top, height = min(y1, y2), max(abs(y2 - y1), _GRAPH_MIN_ELBOW_H)
-                        elbow = ui.element("span").classes("rel-edge-elbow")
-                        elbow.style(
-                            f"left: {_GRAPH_NODE_W}px; top: {top:.1f}px; "
-                            f"width: {_GRAPH_GUTTER}px; height: {height:.1f}px"
-                        )
-                        label = ui.label("1:N").classes("rel-edge-label")
-                        label.style(
-                            f"left: {_GRAPH_NODE_W + _GRAPH_GUTTER + 2}px; "
-                            f"top: {(y1 + y2) / 2 - 7:.1f}px"
-                        )
-                else:
-                    positions = {}
-                    for row, name in enumerate(sources):
-                        positions[name] = (0.0, 4.0 + row * _GRAPH_ROW_H)
-                    right = [name for name in targets if name not in sources]
-                    for row, name in enumerate(right):
-                        positions[name] = (_GRAPH_RIGHT_X, 4.0 + row * _GRAPH_ROW_H)
-                    height = max(len(sources), len(right)) * _GRAPH_ROW_H + 12
-                    graph.style(f"height: {height}px")
-                    for name, (x, y) in positions.items():
-                        node = ui.label(name).classes("rel-node")
-                        node.style(f"left: {x}px; top: {y}px; width: {_GRAPH_NODE_W}px")
-                    for source, target in pairs:
-                        x1, y1 = positions[source]
-                        x2, y2 = positions[target]
-                        start_x = x1 + _GRAPH_NODE_W
-                        start_y = y1 + _GRAPH_NODE_H / 2
-                        end_x = x2
-                        end_y = y2 + _GRAPH_NODE_H / 2
-                        dx = end_x - start_x
-                        dy = end_y - start_y
-                        length = math.hypot(dx, dy)
-                        angle = math.degrees(math.atan2(dy, dx))
-                        line = ui.element("span").classes("rel-edge-line")
-                        line.style(
-                            f"left: {start_x}px; top: {start_y - 0.5}px; "
-                            f"width: {length:.1f}px; transform: rotate({angle:.1f}deg)"
-                        )
-                        label = ui.label("1:N").classes("rel-edge-label")
-                        label.style(
-                            f"left: {(start_x + end_x) / 2 - 8:.1f}px; "
-                            f"top: {(start_y + end_y) / 2 - 7:.1f}px"
-                        )
 
     def reset(self, tree: _StageTree) -> None:
         """Новый прогон: все панели (включая «Смысл связей») — снова пустые."""

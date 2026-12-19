@@ -200,24 +200,26 @@ erDiagram
 Структурированные выходы LLM — pydantic-модели (ADR-007/008, temperature 0); всё
 остальное в state — данные, которыми управляет только код:
 
-- **`JoinPlan`**: `edges[]` (каждое — `edge_id`, стороны с колонками, `join_type`,
-  `mandatory_predicates`), `tables[]`, `intent`, `candidates_ranked` (топ-5 с
-  весами). Валидируется кодом при парсинге: таблицы ∈ scope, джойны ∈ активным
-  `edge_id`, ≤ 4 таблиц, связность.
-- **`QueryPlan`**: `steps[]` (каждый — `purpose`, таблицы, `key_column` (whitelist),
-  шаблон SQL), инварианты ≤ 4 шагов / ≤ 3 таблиц / ацикличность / топологический
-  порядок.
-- **`ResultCompact`**: `row_count`, `sample` (≤ 20 строк), `aggregates` (по числовым
-  колонкам), `truncated`, `approximate`.
-- **`AgentState`** (состав, N3): `question`, `identity`/`scope`
-  (allowed_tables/columns), **`graph_version`** (пин на прогон), `assumptions` /
-  `clarification`, `join_plan`, `skeleton` + `skeleton_hash` (JOIN-скелет от кода),
-  `query_plan`, `step_results`, `current_step`, `rows`/`row_count`, `compact`
-  (ResultCompact), `diagnosis`, `retry_count` (по узлам), `route_flags`,
-  `cost_accum` / дедлайны (`deadline 90 s`, `statement_timeout 30 s`,
-  `max_sql_executions 4`), `flags` (`truncated`, `approximate`, `incomplete`),
-  `final_answer`. Аудит (S8) и трейс пишутся **вне** state — агент не может их
-  дописать или скрыть.
+- **`JoinPlan`**: `edges[]` (каждое — `rel_id`, `from_table`/`to_table`, `from_columns`/`to_columns`,
+  `join_operator`, `join_type`, `fanout_guard`/`fanout_one_side`), `tables[]` (≤ 4),
+  `graph_version`, `assumptions[]`, `mandatory_predicates` (rel_id → предикаты). Валидируется кодом при парсинге: таблицы ∈ scope, рёбра ∈ активным `rel_id`, ≤ 4 таблиц, связность.
+- **`QueryPlan`** (S11007): `join_plan` (`JoinPlan`), `required_tables[]`; производные
+  `tables`/`single_table`/`graph_version`/`assumptions`; сверка SQL-плана с кандидатом
+  `find_join_paths` по множеству таблиц и `graph_version`.
+- **`SolveState` / `SolveArtifact` / `SolveExecution` / `SolveFinal`** (ADR-014 §4.2):
+  `history` (`ToolObservation` ≤12), `pending_action`, `counters` (`SolveCounters`:
+  `steps`, `llm_calls`, `tool_calls`, `m1_failures`, `sql_failures`, `elapsed_s`),
+  `artifact` (`validated_sql`, `query_plan`, `execution` с `sql`/`row_count`/`truncated`/`compact`),
+  `final` (`summary`, `sql`, `row_count`, `truncated`, `incomplete`), `status`, `plan_candidates`.
+- **`ResultCompact`**: `row_count`, `aggregates`, `truncated`, `approximate` (без `sample` в
+  `SolveExecution.compact` — сырые строки в state не хранятся; строки — только eval-only захват).
+- **`AgentState`** (состав, N3): `question`, `user_id`, `assumptions`, `clarify_question` /
+  `clarify_rounds`, `permissions` (allowed_tables/columns), `graph_version`,
+  `join_plan`/`sql`/`validation`/`rows`/`row_count`/`compact` (совместимые поля),
+  `solve` (`SolveState` — основной контур), `final_answer`, `error`, `outcome`,
+  `route_flags`, `trace_id`, `budget_used`, `deadline_at` (90 s), `truncated` /
+  `approximate` / `incomplete`. Аудит (S8) и трейс пишутся **вне** state — агент
+  не может их дописать или скрыть.
 
 ## Чтение схемы
 

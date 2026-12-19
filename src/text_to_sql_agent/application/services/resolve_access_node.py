@@ -4,8 +4,8 @@
 входа ДО graph.invoke (CLI вызывает `AuthProvider.verify`, ruling R4 ARCH-GATE
 S05 — сырой user_id verify не обходит), узел строит карту прав
 `{tables: {table: [columns]}}` (S00 контракт 3) + пишет `graph_version=0`
-(снапшот не загружен — реальный пин ставит синк S07, ruling R6). БЕЗ LLM
-(behavior feat-005): rejected-исход уходит ДО первого LLM-узла (clarify).
+(снапшот не загружен — реальный пин ставит граф/артефакт solve). БЕЗ LLM
+(behavior feat-005): rejected-исход уходит ДО первого LLM-узла (solve).
 
 Fail-closed (ruling R6, все три случая — `FLAG_IDENTITY_FAILED` → существующее
 ребро terminal_rejected, routing не трогается):
