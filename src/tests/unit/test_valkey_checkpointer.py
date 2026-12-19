@@ -221,10 +221,11 @@ class TestLifecycle:
         # Ruling R3: TTL истёк → ключей нет → get_tuple None (раннер синтезирует
         # clarification-исход, не исключение)
         clock = _FakeClock()
-        saver, _ = _saver(monkeypatch, clock)
+        saver, client = _saver(monkeypatch, clock)
         saver.put(_config("t1"), _checkpoint(CKPT1), {}, {})
         clock.t = 601.0  # TTL 600 истёк
         assert saver.get_tuple(_config("t1")) is None
+        assert list(client.scan_iter(match="ckptr:t1:*")) == []
 
     def test_delete_thread_clears_everything(self, monkeypatch: pytest.MonkeyPatch) -> None:
         saver, client = _saver(monkeypatch, _FakeClock())

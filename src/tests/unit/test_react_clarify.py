@@ -291,6 +291,7 @@ def test_two_rounds_then_third_question_is_exhausted_terminal(tmp_path: Path) ->
     assert len(llm.calls) == 3
     answers = [a.text for a in third.state["assumptions"] if a.source == "user_answer"]
     assert answers == ["ответ 1", "ответ 2"]
+    assert _solve(third).status is None
     assert "orders" not in (third.state["error"].get("message") or "")
 
 

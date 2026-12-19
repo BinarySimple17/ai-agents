@@ -1,6 +1,6 @@
 # BL-107 — Не-ремонтные классы SQL-канала (`UNKNOWN`/`CONNECTION`) остаются ретраибельными
 
-- **Статус:** открыт
+- **Статус:** закрыт 2026-12-19 (S11015/D-071)
 - **Дата:** 2026-12-19
 - **Сессия-источник:** S11008 (code-reviewer Minor-1)
 - **Приоритет:** P3
@@ -26,3 +26,15 @@ S11008 следует действующему контракту `_execution_fa
 Явно решить (ADR-005/ADR-014 §4.5): считать ли `UNKNOWN`/`CONNECTION` (и для
 `check_cost`, и для `execute_query`) non-retryable/не-SQL-попыткой либо оставить
 ретраибельными; синхронные unit/scripted-тесты и docs (security/observability).
+
+## Закрытие
+
+Решено S11015/D-071 (canon-check architect, R1–R7): `CONNECTION` неретраибелен и не
+считается SQL-попыткой для обоих инструментов (немедленный `degrade(technical)`,
+`incomplete=False`, без `policy_denied`/ACL-событий); `UNKNOWN` остаётся
+`retryable=True` как смешанный класс (`DataError` может зависеть от SQL);
+`PERMISSION_DENIED`/`READ_ONLY` без изменений. Реализация: именованный
+`_NON_REPAIRABLE_SQL_FAILURE_CLASSES` в `react_tool_handlers._sql_channel_failure`;
+тесты handler/scripted обоих инструментов + фиксация ретраибельных классов; docs
+синхронизированы (ADR-014 §4.5, security v2.17, observability v1.24, ARCHITECTURE,
+DECISIONS D-071).

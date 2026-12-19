@@ -137,6 +137,13 @@ ERROR_SCHEMA_SNAPSHOT_MISSING = "schema_snapshot_missing"
 ERROR_SCHEMA_UNAVAILABLE = "schema_unavailable"
 ERROR_SQL_VALIDATION_FAILED = "sql_validation_failed"
 
+# Неисправимые моделью классы SQL-канала (S11015/D-071 R1): READ_ONLY — отказ
+# прав/транзакции, CONNECTION — недоступность БД; повтор того же SQL бессмыслен
+# (семантика `_FUTILE_CLASSES` V5) → немедленный degrade без SQL-попытки.
+_NON_REPAIRABLE_SQL_FAILURE_CLASSES = frozenset(
+    {SQLFailureClass.READ_ONLY, SQLFailureClass.CONNECTION}
+)
+
 __all__ = [
     "PROBE_SAMPLE_ROWS",
     "build_base_tool_handlers",
@@ -820,8 +827,11 @@ def make_validate_sql_handler(
 def _sql_channel_failure(tool: str, exc: SQLExecutionError, *, action: str) -> ToolObservation:
     """SQL/EXPLAIN-сбой канала → безопасное структурированное наблюдение.
 
-    READ_ONLY — отказ контура прав/транзакции, а не временный сбой: повтор
-    того же SQL бессмысленен → неретраибельное наблюдение (немедленный degrade).
+    READ_ONLY/CONNECTION — не исправимый моделью сбой канала (отказ контура
+    прав/транзакции или недоступность БД): повтор того же SQL бессмыслен, та же
+    семантика, что у `_FUTILE_CLASSES` V5 → неретраибельное наблюдение
+    (немедленный degrade). UNKNOWN остаётся ретраибельным: класс смешанный
+    (например, DataError может зависеть от SQL) — решение S11015/D-071 R2.
     """
     failure_class = exc.error_class
     if failure_class is SQLFailureClass.PERMISSION_DENIED:
@@ -836,7 +846,7 @@ def _sql_channel_failure(tool: str, exc: SQLExecutionError, *, action: str) -> T
         tool,
         error_class=failure_class.value,
         message=f"{action} (класс: {failure_class.value})",
-        retryable=failure_class is not SQLFailureClass.READ_ONLY,
+        retryable=failure_class not in _NON_REPAIRABLE_SQL_FAILURE_CLASSES,
     )
 
 

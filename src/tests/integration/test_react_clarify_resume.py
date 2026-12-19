@@ -47,6 +47,10 @@ _SQL = "SELECT id FROM orders"
 _QUESTION = "За какой период нужны заказы?"
 _ANSWER = "за 2025 календарный год"
 _USER_ID = "u_analyst"
+# Верхняя граница ожидания истечения TTL в polling-цикле (S11015/R8):
+# TTL в тесте 1 с; запас на медленную машину/CI, без фиксированного sleep.
+_TTL_POLL_TIMEOUT_S = 10.0
+_TTL_POLL_INTERVAL_S = 0.05
 
 
 class _Revision:
@@ -151,6 +155,19 @@ def _owner(container: Any, thread_id: str) -> str | None:
     return container.fsm_runner.session_owner(thread_id)
 
 
+def _has_checkpoint(container: Any, thread_id: str) -> bool:
+    """Публичный контракт checkpointer: сессия жива, пока `get_tuple` не None."""
+    return container.checkpointer.get_tuple({"configurable": {"thread_id": thread_id}}) is not None
+
+
+def _wait_for_expiry(container: Any, thread_id: str) -> None:
+    """Polling с верхним пределом вместо фиксированного sleep (S11015/R8)."""
+    deadline = time.monotonic() + _TTL_POLL_TIMEOUT_S
+    while time.monotonic() < deadline and _has_checkpoint(container, thread_id):
+        time.sleep(_TTL_POLL_INTERVAL_S)
+    assert not _has_checkpoint(container, thread_id), "чекпоинт не истёк за верхнюю границу"
+
+
 def test_pause_lives_in_valkey_resume_continues_same_run_and_repeat_resume_fails(
     tmp_path: Path, valkey_available
 ) -> None:
@@ -166,11 +183,8 @@ def test_pause_lives_in_valkey_resume_continues_same_run_and_repeat_resume_fails
         assert paused.clarify_question == _QUESTION
         assert len(llm.calls) == 1
         assert _owner(container, thread_id) == _USER_ID
-        # Пауза физически в Valkey: ключи чекпоинта с префиксом thread_id.
-        keys = list(
-            container.checkpointer._client.scan_iter(match=f"ckptr:{thread_id}:*")  # noqa: SLF001
-        )
-        assert keys, "чекпоинт паузы не найден в Valkey"
+        # Пауза физически в Valkey: публичный get_tuple видит чекпоинт.
+        assert _has_checkpoint(container, thread_id), "чекпоинт паузы не найден в Valkey"
 
         resumed = container.answer_question.resume(
             _ANSWER, thread_id=thread_id, question="Сколько заказов?"
@@ -230,7 +244,7 @@ def test_expired_ttl_resume_is_clarification_terminal_without_llm(
             "Сколько заказов?", user_id=_USER_ID, thread_id=thread_id
         )
         assert paused.paused is True
-        time.sleep(1.8)
+        _wait_for_expiry(container, thread_id)
         final = container.answer_question.resume(
             _ANSWER, thread_id=thread_id, question="Сколько заказов?"
         )
@@ -239,10 +253,7 @@ def test_expired_ttl_resume_is_clarification_terminal_without_llm(
         assert final.state["error"]["class"] == "clarify_session_expired"
         assert final.state["clarify_question"] is None
         assert len(llm.calls) == 1
-        keys = list(
-            container.checkpointer._client.scan_iter(match=f"ckptr:{thread_id}:*")  # noqa: SLF001
-        )
-        assert keys == []
+        assert not _has_checkpoint(container, thread_id)
     finally:
         container.close()
 
@@ -288,12 +299,7 @@ def test_run_without_thread_id_returns_resumable_id(tmp_path: Path, valkey_avail
         assert paused.paused is True
         assert paused.thread_id
         assert _owner(container, paused.thread_id) == _USER_ID
-        keys = list(
-            container.checkpointer._client.scan_iter(  # noqa: SLF001
-                match=f"ckptr:{paused.thread_id}:*"
-            )
-        )
-        assert keys
+        assert _has_checkpoint(container, paused.thread_id)
 
         final = container.answer_question.resume(_ANSWER, thread_id=paused.thread_id)
         assert final.outcome == "done"

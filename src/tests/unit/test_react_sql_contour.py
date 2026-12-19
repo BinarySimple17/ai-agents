@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
 from langgraph.checkpoint.memory import MemorySaver
 from pydantic import SecretStr
 
@@ -196,15 +197,18 @@ def _guard_graph() -> FakeGraphStore:
 class _FlakyCostEstimator(FakeCostEstimator):
     """Первые N вызовов EXPLAIN-оценки падают, затем успех (ремонт check_cost)."""
 
-    def __init__(self, *, failures: int) -> None:
+    def __init__(
+        self, *, failures: int, failure_class: SQLFailureClass = SQLFailureClass.SYNTAX
+    ) -> None:
         super().__init__()
         self._failures = failures
+        self._failure_class = failure_class
 
     def estimate(self, sql: str, *, ctx: Any):
         self.calls.append({"sql": sql, "ctx": ctx})
         if self._failures:
             self._failures -= 1
-            raise SQLExecutionError("cost failure", SQLFailureClass.SYNTAX)
+            raise SQLExecutionError("cost failure", self._failure_class)
         return self.estimate_result
 
 
@@ -431,6 +435,129 @@ def test_acl_denial_degrades_immediately_without_retry_or_counter(tmp_path: Path
     assert "customers" not in answer["text"]
     tool_events = [event.payload for event in tracer.events if event.event == EVENT_SOLVE_TOOL]
     assert len(tool_events) == 1 and tool_events[0]["policy_denied"] is True
+
+
+def test_connection_execution_error_degrades_without_retry_or_counter(tmp_path: Path) -> None:
+    executor = FakeExecutor(
+        error=SQLExecutionError("connection refused", SQLFailureClass.CONNECTION)
+    )
+    container, llm, tracer, _cost = _build(
+        tmp_path,
+        [tool_response("execute_query", {"sql": _VALID_SQL})],
+        executor=executor,
+    )
+
+    result = container.answer_question.run("Заказы?", user_id="tester", thread_id="conn-exec")
+
+    assert result.outcome == "degrade"
+    assert len(llm.calls) == 1
+    assert [call["role"] for call in llm.calls] == ["mid"]
+    solve = _solve(result)
+    assert solve.counters.sql_failures == 0
+    assert solve.counters.m1_failures == 0
+    assert solve.artifact is None
+    assert solve.history[0].error_class == "connection"
+    assert solve.history[0].retryable is False
+    assert result.state["incomplete"] is False
+    answer = result.answer
+    assert answer is not None
+    assert answer["text"] == DEGRADE_TEXT_TECHNICAL
+    assert answer["cause"] == "technical"
+    assert answer["incomplete"] is False
+    assert answer["sql"] is None
+    assert "connection" not in answer["text"]
+    tool_events = [event.payload for event in tracer.events if event.event == EVENT_SOLVE_TOOL]
+    assert len(tool_events) == 1
+    assert tool_events[0]["tool"] == "execute_query"
+    assert tool_events[0]["retryable"] is False
+    assert tool_events[0]["policy_denied"] is False
+    step_payloads = [event.payload for event in tracer.events if event.event == EVENT_SOLVE_STEP]
+    assert any(
+        payload.get(PAYLOAD_NODE) == "act"
+        and payload.get(PAYLOAD_TOOL) == "execute_query"
+        and payload["route"] == ROUTE_DEGRADE
+        for payload in step_payloads
+    )
+
+
+def test_connection_check_cost_error_degrades_without_retry_or_counter(tmp_path: Path) -> None:
+    cost = _FlakyCostEstimator(failures=1, failure_class=SQLFailureClass.CONNECTION)
+    container, llm, tracer, _cost = _build(
+        tmp_path,
+        [tool_response("check_cost", {"sql": _VALID_SQL})],
+        cost_estimator=cost,
+    )
+
+    result = container.answer_question.run("Заказы?", user_id="tester", thread_id="conn-cost")
+
+    assert result.outcome == "degrade"
+    assert len(llm.calls) == 1
+    assert [call["role"] for call in llm.calls] == ["mid"]
+    assert len(cost.calls) == 1
+    solve = _solve(result)
+    assert solve.counters.sql_failures == 0
+    assert solve.counters.m1_failures == 0
+    assert solve.artifact is None
+    assert solve.history[0].error_class == "connection"
+    assert solve.history[0].retryable is False
+    assert result.state["incomplete"] is False
+    answer = result.answer
+    assert answer is not None
+    assert answer["text"] == DEGRADE_TEXT_TECHNICAL
+    assert answer["cause"] == "technical"
+    assert answer["incomplete"] is False
+    assert answer["sql"] is None
+    tool_events = [event.payload for event in tracer.events if event.event == EVENT_SOLVE_TOOL]
+    assert len(tool_events) == 1
+    assert tool_events[0]["tool"] == "check_cost"
+    assert tool_events[0]["retryable"] is False
+    assert tool_events[0]["policy_denied"] is False
+    step_payloads = [event.payload for event in tracer.events if event.event == EVENT_SOLVE_STEP]
+    assert any(
+        payload.get(PAYLOAD_NODE) == "act"
+        and payload.get(PAYLOAD_TOOL) == "check_cost"
+        and payload["route"] == ROUTE_DEGRADE
+        for payload in step_payloads
+    )
+
+
+@pytest.mark.parametrize(
+    "failure_class",
+    [
+        SQLFailureClass.UNKNOWN,
+        SQLFailureClass.TIMEOUT,
+        SQLFailureClass.SYNTAX,
+        SQLFailureClass.SEMANTICS,
+    ],
+)
+def test_repairable_execution_failures_stay_retryable_and_count_sql_attempt(
+    tmp_path: Path, failure_class: SQLFailureClass
+) -> None:
+    executor = _FlakyExecutor([SQLExecutionError("repairable", failure_class)])
+    responses = [
+        tool_response("execute_query", {"sql": _VALID_SQL}),
+        tool_response("execute_query", {"sql": _VALID_SQL}),
+        tool_response("finish", {"summary": "Заказы найдены."}),
+    ]
+    container, llm, tracer, _cost = _build(tmp_path, responses, executor=executor)
+
+    result = container.answer_question.run(
+        "Заказы?", user_id="tester", thread_id=f"repairable-{failure_class.value}"
+    )
+
+    assert result.outcome == "done"
+    assert [call["role"] for call in llm.calls] == ["mid", "mid", "mid"]
+    solve = _solve(result)
+    assert solve.counters.sql_failures == 0  # успешный execute сбросил счётчик
+    assert solve.history[0].error_class == failure_class.value
+    assert solve.history[0].retryable is True
+    step_payloads = [event.payload for event in tracer.events if event.event == EVENT_SOLVE_STEP]
+    execute_steps = [
+        payload[PAYLOAD_SQL_FAILURES]
+        for payload in step_payloads
+        if payload.get(PAYLOAD_NODE) == "act" and payload.get(PAYLOAD_TOOL) == "execute_query"
+    ]
+    assert execute_steps == [1, 0]
 
 
 def test_probe_cannot_finish_until_final_execution(tmp_path: Path) -> None:

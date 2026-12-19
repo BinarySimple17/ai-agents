@@ -524,6 +524,25 @@ class TestExecuteQuery:
         assert observation.retryable is False
         assert observation.error_class == ERROR_ACL_DENIED
 
+    def test_connection_and_read_only_errors_are_non_retryable(self) -> None:
+        store, _graph, validator = _validator()
+        for failure_class in (SQLFailureClass.CONNECTION, SQLFailureClass.READ_ONLY):
+            executor = FakeExecutor(
+                error=SQLExecutionError("postgresql://u:p@host/db detail", failure_class)
+            )
+            handler = make_execute_query_handler(
+                permission_store=store, solve_validator=validator, executor=executor
+            )
+
+            observation = handler(ExecuteQueryArgs(sql="SELECT id FROM orders"), _context())
+
+            assert observation.ok is False
+            assert observation.error_class == failure_class.value
+            assert observation.retryable is False
+            assert observation.policy_denied is False
+            assert "postgresql" not in (observation.message or "")
+            assert "detail" not in (observation.message or "")
+
     def test_truncated_result_flag_is_preserved(self) -> None:
         from text_to_sql_agent.application.ports.sql_executor import QueryResult
 
@@ -657,6 +676,24 @@ class TestCheckCost:
         assert ro_obs.ok is False
         assert ro_obs.error_class == "read_only"
         assert ro_obs.retryable is False
+
+    def test_connection_error_is_non_retryable_and_not_policy(self) -> None:
+        store, _graph, validator = _validator()
+        estimator = FakeCostEstimator(
+            error=SQLExecutionError("postgresql://u:p@host/db detail", SQLFailureClass.CONNECTION)
+        )
+        handler = make_check_cost_handler(
+            permission_store=store, solve_validator=validator, cost_estimator=estimator
+        )
+
+        observation = handler(CheckCostArgs(sql="SELECT id FROM orders"), _context())
+
+        assert observation.ok is False
+        assert observation.error_class == "connection"
+        assert observation.retryable is False
+        assert observation.policy_denied is False
+        assert "postgresql" not in (observation.message or "")
+        assert "detail" not in (observation.message or "")
 
 
 class TestExecuteQueryProbeFinal:
