@@ -9,7 +9,8 @@
   колонки ∈ permissions (fail-closed резолюция алиасов — Ловушка 5), `*`
   разворачивается в разрешённые колонки (ADR-005 §4 п.2, ruling R2);
 - Task 3 — скелет: skeleton_hash (state ↔ VO), структура джойнов = плану
-  (тип/таблица/пары ON, порядок), mandatory_predicates в WHERE внешнего запроса;
+  (тип/таблица/пары ON, порядок), mandatory_predicates в WHERE внешнего запроса
+  (S11019/BL-113: якоря nullable-стороны left-ребра — в ON своего JOIN);
 - Task 4 — wiring FSM: три исхода → route_flags (parity с routing.FLAG_*),
   state.validation, трейс-событие; adversarial-галерея ADR-005 §4 п.8;
   property-based сверка с парсером (ruling R3).
@@ -1330,6 +1331,43 @@ class TestSafeOnFilters:
         )
         assert wrong.verdict.outcome is ValidationOutcome.HALLUCINATION
         assert "отсутствует в ON" in " ".join(wrong.verdict.issues)
+
+    def test_inner_mandatory_anchor_in_on_not_where_rejected(self):
+        # R1: якорь inner-ребра остаётся WHERE; перенос только в ON — отказ.
+        plan = JoinPlan(
+            tables=["parent_entity", "child_entity"],
+            edges=[
+                JoinPlanEdge(
+                    rel_id="rel-parent-child",
+                    from_table="parent_entity",
+                    to_table="child_entity",
+                    from_columns=("id",),
+                    to_columns=("parent_entity_id",),
+                    join_type="inner",
+                )
+            ],
+            graph_version=1,
+            mandatory_predicates={"rel-parent-child": {"child_entity.period": "X"}},
+        )
+        result = self._run(
+            "SELECT p.id FROM parent_entity p INNER JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.period = 'X' LIMIT 10",
+            plan=plan,
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "отсутствует в WHERE" in " ".join(result.verdict.issues)
+
+    def test_natural_join_rejected(self):
+        result = self._run("SELECT p.id FROM parent_entity p NATURAL JOIN child_entity c LIMIT 10")
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+
+    def test_star_in_on_rejected(self):
+        result = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.* IS NOT NULL LIMIT 10"
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "не допускает '*'" in " ".join(result.verdict.issues)
 
     def test_left_chain_anchors_placed_on_their_edges(self):
         # R1: цепочка LEFT→LEFT — якорь каждой nullable-стороны в ON своего

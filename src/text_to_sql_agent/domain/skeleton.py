@@ -90,6 +90,15 @@ def build_skeleton(plan: JoinPlan) -> Skeleton:
             f"ребра {plan.edges[0].from_table} ({plan.edges[0].rel_id}) — "
             "скелет не может быть построен"
         )
+    # S11019/BL-113 (ревью): порядок tables обязан совпадать с порядком ввода
+    # рёбер цепочки — assemble_sql привязывает ON-якоря к JOIN-секции по
+    # tables[index+1], иначе дрейф плана молча повесил бы якорь на чужой JOIN.
+    chain_tables = [plan.edges[0].from_table, *(edge.to_table for edge in plan.edges)]
+    if list(plan.tables) != chain_tables:
+        raise ValueError(
+            f"порядок таблиц плана {list(plan.tables)} не совпадает с порядком "
+            f"ввода рёбер {chain_tables} — скелет не может быть построен"
+        )
     introduced: set[str] = {plan.tables[0]}
     join_sections: list[str] = []
     for edge in plan.edges:

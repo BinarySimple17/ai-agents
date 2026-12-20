@@ -12,6 +12,8 @@ anti-join в INNER. R1/R2 canon-check S11019: якоря таблицы, вве�
 
 from __future__ import annotations
 
+import pytest
+
 from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
 from text_to_sql_agent.domain.skeleton import (
     Skeleton,
@@ -187,3 +189,63 @@ def test_assemble_sql_keeps_where_anchor_for_inner() -> None:
 def test_skeleton_roundtrip_keeps_on_predicates() -> None:
     skeleton = build_skeleton(_left_plan())
     assert Skeleton.model_validate(skeleton.model_dump()) == skeleton
+
+
+def test_reordered_tables_rejected_fail_closed() -> None:
+    # Ревью S11019: order tables обязан совпадать с вводом рёбер — иначе
+    # assemble_sql повесил бы ON-якорь на чужой JOIN.
+    plan = JoinPlan(
+        tables=["a", "c", "b"],
+        edges=[
+            JoinPlanEdge(
+                rel_id="rel-ab",
+                from_table="a",
+                to_table="b",
+                from_columns=("id",),
+                to_columns=("a_id",),
+                join_type="left",
+            ),
+            JoinPlanEdge(
+                rel_id="rel-bc",
+                from_table="b",
+                to_table="c",
+                from_columns=("id",),
+                to_columns=("b_id",),
+                join_type="left",
+            ),
+        ],
+        graph_version=1,
+        mandatory_predicates={"rel-ab": {"b.x": "1"}, "rel-bc": {"c.y": "2"}},
+    )
+    with pytest.raises(ValueError, match="порядок таблиц плана"):
+        build_skeleton(plan)
+
+
+def test_assemble_sql_left_chain_places_each_anchor_on_its_join() -> None:
+    plan = JoinPlan(
+        tables=["a", "b", "c"],
+        edges=[
+            JoinPlanEdge(
+                rel_id="rel-ab",
+                from_table="a",
+                to_table="b",
+                from_columns=("id",),
+                to_columns=("a_id",),
+                join_type="left",
+            ),
+            JoinPlanEdge(
+                rel_id="rel-bc",
+                from_table="b",
+                to_table="c",
+                from_columns=("id",),
+                to_columns=("b_id",),
+                join_type="left",
+            ),
+        ],
+        graph_version=1,
+        mandatory_predicates={"rel-ab": {"b.x": "1"}, "rel-bc": {"c.y": "2"}},
+    )
+    sql = assemble_sql(build_skeleton(plan), select_list="a.id")
+    assert "LEFT JOIN b ON a.id = b.a_id AND b.x = '1'" in sql
+    assert "LEFT JOIN c ON b.id = c.b_id AND c.y = '2'" in sql
+    assert "WHERE" not in sql
