@@ -13,7 +13,7 @@ work, and resume cleanly.
 полные исторические спецификации (вне гита, **READ ONLY** — D-011). Полная историческая
 спецификация ДЗ-1 — `.docs/hw-01/README.md` (≈89 КБ, только чтение); живые прикладные
 требования — [docs/prd.md](docs/prd.md); `hw-01/README.md` — решение ДЗ-1 (≈42 КБ).
-Архитектурный пакет v1.12 (13 ADR, C4 L1–L3, FSM, ER, prd, security) — [docs/arch-package.md](docs/arch-package.md);
+Архитектурный пакет v1.17 (14 ADR, C4 L1–L3, FSM, ER, prd, security) — [docs/arch-package.md](docs/arch-package.md);
 краткие свёртки — [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PRODUCT.md](docs/PRODUCT.md).
 
 **Стек:** Python 3.13 · LangGraph · PostgreSQL (pgvector) · Neo4j (граф связей) · Valkey ·
@@ -88,7 +88,7 @@ If baseline verification is failing, repair that first — do not add new scope 
 - `docs/ARCHITECTURE.md`, `docs/PRODUCT.md`, `docs/quality-document.md` — topic docs
 - `docs/AGENT-OPERATIONS.md` — полный операционный объём ритуалов (граф веток вех, чеклист End of Session)
 - `docs/prd.md`, `docs/security.md`, `docs/observability.md`, `docs/model-card.md`, `docs/RISKS.md` — обвязка архитектурного пакета
-- `docs/adr/` — architecture decision records (реестр: ADR-001…013 + [шаблон](docs/adr/ADR-TEMPLATE.md))
+- `docs/adr/` — architecture decision records (реестр: ADR-001…014 + [шаблон](docs/adr/ADR-TEMPLATE.md))
 - `docs/diagrams/` — C4 L1/L2/L3, state FSM, sequence, ER-модель (каноническая)
 - `solution/` — план-сессий многосессионных проектов: индекс (`solution/sessions.md`), канон ([solution/sessions/S00_session.md](solution/sessions/S00_session.md)), журнал противоречий (`solution/FIXES.md`)
 
@@ -144,16 +144,16 @@ The repo is in a consistent state when `make check` exits 0.
 
 Код-архитектура — по `code-architecture-draft.md` §2 (вне гита) с поправкой D-009 (весь код в `src/`); см. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):
 
-- `src/text_to_sql_agent/domain/` — сущности (AgentState, JoinPlan), value objects, ошибки: без IO, без LLM, без инфраструктурных зависимостей (pydantic для VO допущен — модель данных, не инфраструктура);
-- `src/text_to_sql_agent/application/ports/` — Protocol-интерфейсы стыков (LLMProvider, VectorStore, SchemaGraphStore, SQLExecutor, SemanticCache (целевой, S16 — порт не создан), Tracer, BudgetGuard);
-- `src/text_to_sql_agent/application/services/` — по одному классу на узел графа;
-- `src/text_to_sql_agent/infrastructure/` — адаптеры портов (openai_provider, pgvector_store, neo4j_graph_store, postgres_executor, jsonl_tracer; guardrails — `InputGuard`/`UserRateLimiter`, S51; auth — `JwtAuthProvider`/`AuthService`, S53; valkey_cache — целевой, S16);
-- `src/text_to_sql_agent/orchestration/` — LangGraph: граф и условные переходы — только рёбра;
+- `src/text_to_sql_agent/domain/` — сущности (`AgentState`/`SolveState`, `JoinPlan`, `QueryPlan`), value objects, ошибки: без IO, без LLM, без инфраструктурных зависимостей (pydantic для VO допущен — модель данных, не инфраструктура);
+- `src/text_to_sql_agent/application/ports/` — Protocol-интерфейсы стыков (`LLMProvider`, `VectorStore`, `SchemaGraphStore`, `SQLExecutor`, `QueryCostEstimator`, `ToolHandler`, `Tracer`, `BudgetGuard`, `InterruptGate`, `AuthProvider`, `PermissionStore`, `EvalRowRecorder` …; `SemanticCache` — целевой, S16, порт не создан);
+- `src/text_to_sql_agent/application/services/` — сервисы и общие хелперы целевого ReAct-контура (`resolve_access_node`/`resolve_access_service`, `react_clarify_node`, `react_solve_nodes` — reason/act/interpret/терминалы, `react_tool_handlers`, `tool_catalog`/`tool_gateway`, `validate_sql_service`, `m1_policy`, `safe_text`, `plan_candidates`; V5-узлы удалены в S11013);
+- `src/text_to_sql_agent/infrastructure/` — адаптеры портов (openai_provider, pgvector_store, neo4j_graph_store, postgres_executor/postgres_query_cost, jsonl_tracer, persistence — `PgPermissionStore`/`PgCatalogRevision`/`PgSchemaSnapshotStore`/`PgEdgeProposalStore`; guardrails — `InputGuard`/`UserRateLimiter`, S51; auth — `JwtAuthProvider`/`AuthService`, S53; cache — `ValkeyCheckpointer`, S08);
+- `src/text_to_sql_agent/orchestration/` — LangGraph: целевой ReAct-граф (`resolve_access → clarify? → solve(reason ⇄ act) → interpret`, `react_graph`/`react_routing`, `runner`/`lifecycle`), граф и условные переходы — только рёбра;
 - `src/text_to_sql_agent/config/` — pydantic-settings, единственная точка чтения env;
 - `src/text_to_sql_agent/composition/` — единственное место сборки зависимостей;
-- `src/apps/` — презентационный слой: cli.py, agent_api.py (HTTP v1 — SSE, `/livez`/`/readyz`/`/metrics`; S50), auth_service.py (сервис `auth` — `/auth/login`, JWKS, `/auth/livez`; S53), frontend.py + frontend_view.py (страницы `/login` и `/`: FastAPI + NiceGUI; прокси `/api/*` снят в S54 — маршрут держит Envoy), generate_auth_keys.py (`make auth-keys`), index_knowledge.py, sync_graph.py, plan_joins_demo.py, bench_retrieval.py, eval_run.py + eval_dataset/eval_verifier/eval_report (eval-сет ДЗ-06, S55);
-- `src/migrations/` — Alembic: единственный способ создать/изменить схему БД (`make infra-migrate`); правка применённой миграции запрещена;
-- `src/tests/` — unit / integration / e2e (БД-тесты скипаются без инфры).
+- `src/apps/` — презентационный слой: cli.py, agent_api.py (HTTP v1 — SSE, `/livez`/`/readyz`/`/metrics`; S50), auth_service.py (сервис `auth` — `/auth/login`, JWKS, `/auth/livez`; S53), frontend.py + frontend_view.py (страницы `/login` и `/`: FastAPI + NiceGUI; прокси `/api/*` снят в S54 — маршрут держит Envoy), generate_auth_keys.py (`make auth-keys`), ingest_schema.py (`make ingest-schema`), index_knowledge.py, sync_graph.py, plan_joins_demo.py (демо), bench_retrieval.py, mini_eval.py (`make mini-eval`), hw06_demo.py (`make hw06-demo`), eval_run.py + eval_dataset/eval_verifier/eval_report (eval-сет ДЗ-06, S55);
+- `src/migrations/` — Alembic: единственный способ создать/изменить схему БД (`make infra-migrate`); раздельные истории control/business (ADR-013), правка применённой миграции запрещена;
+- `src/tests/` — unit / integration / e2e / eval (БД-тесты скипаются без инфры).
 
 Allowed dependencies: `apps → composition → orchestration → application/services → domain`; `infrastructure` реализует порты (зависимость внутрь). Forbidden: узлы вызывают друг друга напрямую (только через state machine), бизнес-код читает `os.environ` мимо `Settings`, LLM-вызовы из `domain`, сборка зависимостей вне `composition`, CREATE TABLE вне миграций Alembic.
 
@@ -186,7 +186,7 @@ If running low on context, do not rush to finish — stop, update `progress.md`,
 
 ## Escalation
 
-- **Architecture decisions**: consult [arch-package.md](docs/arch-package.md) and the ADR index ([docs/adr/README.md](docs/adr/README.md), ADR-001…013 приняты); for complex trade-off decisions dispatch the `architect` subagent (`consult` mode: options + tradeoffs + recommendation, token-compact dispatch); significant decisions get a new ADR, otherwise ask the user
+- **Architecture decisions**: consult [arch-package.md](docs/arch-package.md) and the ADR index ([docs/adr/README.md](docs/adr/README.md), ADR-001…014 приняты); for complex trade-off decisions dispatch the `architect` subagent (`consult` mode: options + tradeoffs + recommendation, token-compact dispatch); significant decisions get a new ADR, otherwise ask the user
 - **Data changes**: sync `docs/diagrams/er-data-model.md` in the same commit as the migration/seed
 - **Unclear requirements**: check [docs/prd.md](docs/prd.md) (живые FR/NFR + трассировка) and [docs/PRODUCT.md](docs/PRODUCT.md); исторические детали — `.docs/hw-01/README.md` (READ ONLY, D-011; `hw-01/README.md` — только решение ДЗ); изменения требований фиксировать в prd.md + ADR, иначе ask the user
 - **Риски перед фичей**: свериться с [docs/RISKS.md](docs/RISKS.md) — какие риски затрагивает фича и что уже заложено в митигации
