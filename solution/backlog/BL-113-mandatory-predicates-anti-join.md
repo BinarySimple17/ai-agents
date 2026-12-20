@@ -1,6 +1,6 @@
 # BL-113 — `mandatory_predicates` рёбер только в WHERE конфликтуют с LEFT anti-join
 
-- **Статус:** открыт
+- **Статус:** закрыт 2026-12-20 (S11019, D-079: якоря nullable-стороны left-ребра — в ON своего JOIN)
 - **Дата:** 2026-12-19
 - **Сессия-источник:** S11016
 - **Приоритет:** P3
@@ -24,5 +24,4 @@ D-077 разрешил безопасные дополнительные фил�
 
 ## Закрытие (заполняется при закрытии)
 
-Пересмотреть контракт `mandatory_predicates` (WHERE vs ON для правой стороны LEFT JOIN)
-отдельным canon-check/ADR; не менять `skeleton_hash` и ACL молча.
+Закрыт S11019 (2026-12-20, ветка `harness/bl-113-mandatory-predicates`), canon-check architect → ruling R1–R7 (D-079, вариант b без изменения `skeleton_hash`): `Skeleton.on_predicates` — якоря таблицы, введённой ребром `left`, размещает код в ON своего JOIN (в WHERE не требуются), остальные якоря — в WHERE как раньше; неквалифицированный ключ расщепляется по таблицам; валидатор сверяет ON-якоря по `SqlOnFilter.text` и отклоняет копию не-IS-NULL ON-якоря в WHERE при anti-join-маркере `T.<to_key> IS NULL`; `find_join_paths` отдаёт аддитивный `on_predicates` на ребре; `JoinPlan`/ER и `skeleton_hash` не изменены, ACL/deny-list/read-only не ослаблены. Ревизии: ADR-005 v1.13, ADR-006 v1.17, ADR-014 v1.4.

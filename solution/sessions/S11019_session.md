@@ -1,6 +1,6 @@
 # S11019 — BL-113: mandatory predicates и LEFT anti-join
 
-Этап: целевая линия, follow-up S11016 — закрытие BL-113 (ветка `harness/bl-113-mandatory-predicates` от `feat-104-quality` с D-077/S11016; после merge — от `milestone/target-arch`) | Владелец: агент | Зависимости: S11016 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: целевая линия, follow-up S11016 — закрытие BL-113 (ветка `harness/bl-113-mandatory-predicates` от `feat-104-quality` с D-077/S11016; после merge — от `milestone/target-arch`) | Владелец: агент | Зависимости: S11016 | Оценка: 1.5 | Статус: ◐ в работе
 Фичи: — (сессия без фичи, states не меняются)
 Роль по фиче: — (сессия без фичи, states не меняются)
 
@@ -60,11 +60,11 @@ D-077/R-ON (S11016) разрешил безопасные дополнитель
 
 ## Предусловия
 
-- [ ] S11016 закрыта: `test -f solution/sessions/archive/S11016_session.md` → exit 0
-- [ ] Рабочая ветка содержит D-077/S11016: `git branch --show-current` → `harness/bl-113-mandatory-predicates`; `git log --oneline -3` содержит `c64b5c3`/S11016
-- [ ] BL-113 открыт в `solution/backlog/README.md` и файле; D-077/R-ON и residual прочитаны
-- [ ] `make check` зелёный (baseline репозитория; EXIT=0, guard/rituals self-test)
-- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ с ruling/ADR)
+- [x] S11016 закрыта: `test -f solution/sessions/archive/S11016_session.md` → exit 0
+- [x] Рабочая ветка содержит D-077/S11016: `git branch --show-current` → `harness/bl-113-mandatory-predicates` (от `feat-104-quality` @ `c6177e7`, S11016 в истории)
+- [x] BL-113 открыт в `solution/backlog/README.md` и файле; D-077/R-ON и residual прочитаны
+- [x] `make check` зелёный (baseline `c6177e7`: EXIT=0 — 1541 passed / 16 skipped / 1 warning, guard 89, rituals 38/38)
+- [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ с ruling/ADR)
 
 ## Задачи
 
@@ -137,13 +137,13 @@ git status --short   # чисто/allowlist; артефакты eval — вне 
 
 1. **Семантика anti-join:** `WHERE right.key IS NULL` с предикатом правой таблицы в WHERE превращает LEFT JOIN в INNER JOIN; перенос предикатов в ON меняет результат и `skeleton_hash` — не делать это без ruling/версии контракта.
 2. **D-077:** безопасные дополнительные ON-фильтры уже разрешены только по `to_table` и ключевым парам; не расширять allow-list молча и не пропускать `OR` вокруг ключей/`USING`/`NATURAL`/подзапросы/агрегаты/окна/`*`/неквалифицированные колонки.
-3. **Совместимость:** `skeleton_hash` используется в планах/кэше/чекпойнтах/тестах; изменение хэша/контракта требует явного ruling и проверки существующих снимков/потоков.
+3. **Совместимость:** `skeleton_hash` — поле `Skeleton` (VO в артефакте/чекпойнте, allowlist `ValkeyCheckpointer`) и сверка state↔VO; в этом срезе хэш считается на месте (`solve_sql_validation`) и в планах/кэше не хранится; R2 сохраняет хэш неизменным, контракт `Skeleton.on_predicates` аддитивен (дефолт пустой) и совместим со старыми чекпойнтами.
 4. **Eval:** не подгонять датасеты/пороги/health-гейт и не менять gold; при изменении поведения — только честный clean-замер на финальном коммите; при сбое шлюза — явный skip/повтор без подмены провайдера.
 5. **Гейты:** ARCH-GATE обязателен до кода (canon-check architect); сессия без фичи — `clean-state` не требует allowlist; BL-113 архивируется `make archive` в close-session; `code-reviewer` — после зелёного `make check`.
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: ✅ architect canon-check (consult): needs-decision → rulings R1–R7; вариант (b) без изменения `skeleton_hash`: якоря таблицы, введённой ребром `left`, размещает код в ON своего ребра (в WHERE не требуются), остальные якоря — в WHERE как раньше; неквалифицированный ключ расщепляется по таблицам; добавляется `Skeleton.on_predicates` (пары rel_id+предикат), `JoinPlan`/ER не меняются; валидатор проверяет ON-якоря по `SqlOnFilter.text` и отклоняет копию ON-якоря в WHERE при anti-join-маркере `T.<to_key> IS NULL`; `find_join_paths` — аддитивный `on_predicates` на ребре + предложение в описании/промпте; ревизии ADR-006 v1.17 / ADR-005 v1.13 / ADR-014 v1.4 (новый ADR не нужен), ACL/deny-list/read-only/лимиты не ослабляются; промпт меняется → clean mini-eval 12 на финальном коммите; минимальные тесты включают новый `test_skeleton.py`.
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)

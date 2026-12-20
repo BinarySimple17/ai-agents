@@ -699,6 +699,9 @@ def _on_filter(part: exp.Expression, maps: list[dict[str, _Source]]) -> SqlOnFil
         has_window=has_window,
         has_unqualified=has_unqualified,
         has_star=has_star,
+        # S11019/BL-113: нормализованный текст с резолвнутыми алиасами — та же
+        # нормализация, что у where_conjuncts (сверка ON-якорей nullable-сторон).
+        text=normalize_sql_fragment(_resolve_column_tables(part, maps).sql(dialect="postgres")),
     )
 
 
