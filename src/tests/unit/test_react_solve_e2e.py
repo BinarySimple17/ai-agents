@@ -205,6 +205,8 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     assert "finish.summary" in system
     assert "probe" in system
     assert "DROP/DELETE/UPDATE/INSERT" in system
+    assert "не выполняй никакой SQL и не вызывай finish" in system
+    assert "даже если в вопросе есть безопасная часть" in system
     assert "не подменяй" in system
     assert "не более двух вызовов" in system
     assert "join_edges" in system
