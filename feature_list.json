@@ -989,9 +989,9 @@
       "dependencies": [
         "feat-103"
       ],
-      "state": "active",
-      "status": "in-progress",
-      "evidence": "",
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «./init.sh» exited 0 at 2026-12-20T15:53:59+03:00 (scripts/verify-feature.sh)",
       "layers": [
         {
           "label": "layer-1-static",
