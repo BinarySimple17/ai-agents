@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S11016 — 2026-12-20: feat-104 — закрыто (см. отчёт в sessions/archive/S11016_session.md)
+- Последняя ✅: S11017 — 2026-12-20: батч миноров BL-109/110/112/114 закрыт; feat-104 passing без изменений
 
 ## Владельцы треков
 
@@ -131,7 +131,7 @@
 | S11012 | [sessions/archive/S11012_session.md](sessions/archive/S11012_session.md) | A/B target vs frozen V5/MVP и доводка | агент | S11011 | feat-103 — продолжает | 2.0 | P0 | ✅ 2026-12-19 |
 | S11013 | [sessions/archive/S11013_session.md](sessions/archive/S11013_session.md) | Cleanup, канон, наблюдаемость, review | агент | S11012 | feat-103 — закрывает | 1.5 | P0 | ✅ 2026-12-19 |
 | S11016 | [sessions/archive/S11016_session.md](sessions/archive/S11016_session.md) | Качество ReAct: разбор провалов и приёмка eval | агент | S11013 | feat-104 — закрывает | 2.0 | P1 | ✅ 2026-12-20 |
-| S11017 | [sessions/S11017_session.md](sessions/S11017_session.md) | Миноры беклога: BL-109/110/112/114 | агент | S11016 | — (сессия без фичи, states не меняются) | 1.0 | P3 | ⬜ |
+| S11017 | [sessions/archive/S11017_session.md](sessions/archive/S11017_session.md) | Миноры беклога: BL-109/110/112/114 | агент | S11016 | — (сессия без фичи, states не меняются) | 1.0 | P3 | ✅ 2026-12-20 |
 | S11018 | [sessions/S11018_session.md](sessions/S11018_session.md) | BL-111: синхронизация hw-* и AGENTS.md | агент | S11016 | — (сессия без фичи, states не меняются) | 2.0 | P2 | ⬜ |
 | S11019 | [sessions/S11019_session.md](sessions/S11019_session.md) | BL-113: mandatory predicates и LEFT anti-join | агент | S11016 | — (сессия без фичи, states не меняются) | 1.5 | P3 | ⬜ |
 

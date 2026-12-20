@@ -70,6 +70,22 @@ def build_fail_contract(
     }
 
 
+def note_text(note: Any) -> str:
+    """Человекочитаемый текст допущения/пояснения для рендера (BL-109).
+
+    Целевой ``final_answer["assumptions"]`` — типизированные объекты
+    ``{"source", "text"}``; JSON-контракт хранит их без изменений, а
+    человекочитаемые слои (CLI, frontend) печатают ``text``. Обычные строки
+    (``usage_notes``, legacy-элементы) проходят как есть; dict без строкового
+    ``text`` не выводится как dict-repr (пустая строка — вызывающий слой
+    отфильтрует).
+    """
+    if isinstance(note, dict):
+        text = note.get("text")
+        return text if isinstance(text, str) else ""
+    return str(note)
+
+
 def render_answer_lines(answer: dict[str, Any] | None) -> list[str]:
     """Человекочитаемые строки ответа для CLI — тот же контракт, без копирования.
 
@@ -87,7 +103,9 @@ def render_answer_lines(answer: dict[str, Any] | None) -> list[str]:
         lines.append("SQL: " + str(sql))
     notes = [*(answer.get("assumptions") or []), *(answer.get("usage_notes") or [])]
     for note in notes:
-        lines.append("Допущение: " + str(note))
+        note_value = note_text(note)
+        if note_value.strip():
+            lines.append("Допущение: " + note_value)
     flags = [
         label
         for label, value in (

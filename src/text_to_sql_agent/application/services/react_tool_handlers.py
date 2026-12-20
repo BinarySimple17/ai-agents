@@ -827,12 +827,13 @@ def _validation_payload(check: SolveSqlCheck) -> dict[str, Any]:
     effective_plan = check.query_plan
     if effective_plan is None and check.join_plan is not None:
         effective_plan = QueryPlan(join_plan=check.join_plan)
+    # BL-110: единственный источник плана в payload — компактный query_plan
+    # (tables/join_edges/mandatory_predicates), без дублирующего сырого plan.
     return {
         "outcome": "ok",
         "issues": [],
         "enforced_limit": check.verdict.enforced_limit,
         "sql": check.sql,
-        "plan": check.join_plan.model_dump(mode="json") if check.join_plan else None,
         "query_plan": _query_plan_payload(effective_plan) if effective_plan else None,
     }
 
@@ -961,7 +962,6 @@ def make_execute_query_handler(
             payload = {
                 "mode": mode,
                 "sql": check.sql,
-                "plan": check.join_plan.model_dump(mode="json") if check.join_plan else None,
                 "query_plan": _query_plan_payload(check.query_plan),
                 "columns": list(result.columns),
                 "row_count": result.row_count,
@@ -978,7 +978,6 @@ def make_execute_query_handler(
             payload = {
                 "mode": mode,
                 "sql": check.sql,
-                "plan": check.join_plan.model_dump(mode="json") if check.join_plan else None,
                 "query_plan": _query_plan_payload(check.query_plan),
                 "columns": list(result.columns),
                 "row_count": result.row_count,

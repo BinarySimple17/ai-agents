@@ -435,6 +435,19 @@ def test_answer_blocks_flags_and_cost() -> None:
     assert cost_text({"cost_rub": None}) is None
 
 
+def test_answer_blocks_render_dict_assumptions_as_text() -> None:
+    """BL-109: допущение-объект показывается текстом, без dict-repr."""
+    answer = {
+        "assumptions": [{"source": "user_answer", "text": "период — ноябрь 2025"}],
+        "usage_notes": ["строка-пояснение"],
+    }
+    blocks = answer_blocks(answer)
+    assert [block.kind for block in blocks] == ["assumptions", "usage_notes"]
+    assert blocks[0].text == "период — ноябрь 2025"
+    assert blocks[1].text == "строка-пояснение"
+    assert "source" not in blocks[0].text
+
+
 def test_contract_text_is_never_rendered_as_markup() -> None:
     """XSS-граница: JS только транспорт, данные контракта — только текст NiceGUI."""
     source = (Path(frontend.__file__)).read_text(encoding="utf-8")

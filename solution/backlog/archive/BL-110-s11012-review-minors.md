@@ -1,6 +1,6 @@
 # BL-110 — Minor-долг ревью S11012: probe payload, wide-rows, LEFT JOIN hint
 
-- **Статус:** открыт
+- **Статус:** закрыт 2026-12-20 (S11017)
 - **Дата:** 2026-12-19
 - **Сессия-источник:** S11012
 - **Приоритет:** P3
@@ -30,4 +30,4 @@ Minor-находки не блокируют приёмку S11012 и не ме�
 
 ## Закрытие (заполняется при закрытии)
 
-[убрать/ограничить дубль в probe payload, добавить wide-rows тест и LEFT JOIN hint тест]
+Закрыт S11017: из payload `validate_sql` и `execute_query` (probe/final) убран дублирующий сырой `plan`, единственный источник плана — компактный `query_plan` (`tables`/`join_edges`/`mandatory_predicates`); wide-rows тест `test_probe_wide_rows_marks_observation_truncated_within_limit` пинует `ToolObservation.truncated` и лимит `MAX_OBSERVATION_PAYLOAD_CHARS`; добавлены тесты `_join_hint` для LEFT JOIN и составных/нескольких ON-пар; `safe_text._GLUED_TEXT_RE` разделяет `45Total`/`117Orders`, сохраняя `B2B`/`KPI2024`/`events2024` (`test_safe_text`).

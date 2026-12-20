@@ -908,6 +908,46 @@ class TestSkeletonIntegrity:
         )
         assert expected in issues
 
+    def test_left_join_hint_names_left_join(self):
+        plan = _plan(
+            edges=[
+                JoinPlanEdge(
+                    rel_id="rel-orders-customers",
+                    from_table="orders",
+                    to_table="customers",
+                    from_columns=("customer_id",),
+                    to_columns=("id",),
+                    join_type="left",
+                )
+            ]
+        )
+        result = _validate(_canonical_sql(), plan=plan)
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        expected = "ожидается: FROM orders LEFT JOIN customers ON orders.customer_id = customers.id"
+        assert expected in "; ".join(result.verdict.issues)
+
+    def test_join_hint_renders_composite_and_multiple_on_pairs(self):
+        plan = _plan(
+            edges=[
+                JoinPlanEdge(
+                    rel_id="rel-orders-customers",
+                    from_table="orders",
+                    to_table="customers",
+                    from_columns=("customer_id", "status"),
+                    to_columns=("id", "region"),
+                    join_operator="=",
+                    join_type="left",
+                )
+            ]
+        )
+        result = _validate(_canonical_sql(), plan=plan)
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        expected = (
+            "ожидается: FROM orders LEFT JOIN customers "
+            "ON orders.customer_id = customers.id AND orders.status = customers.region"
+        )
+        assert expected in "; ".join(result.verdict.issues)
+
     def test_extra_table_rejected(self):
         # bonuses разрешён (таблица/колонки в правах) — отказ именно за ЛИШНИЙ
         # JOIN вне рёбер плана, не за ACL (ruling: denied доминирует, поэтому
@@ -1256,6 +1296,8 @@ class TestSafeOnFilters:
             "ON p.id = c.parent_entity_id AND c.amount > COUNT(*) LIMIT 10",
             "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
             "ON p.id = c.parent_entity_id AND c.amount > SUM(c.amount) OVER () LIMIT 10",
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.* IS NOT NULL LIMIT 10",
             "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
             "ON p.id = c.parent_entity_id AND other_entity.flag = true "
             "LEFT JOIN other_entity ON c.id = other_entity.child_id LIMIT 10",

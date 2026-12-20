@@ -21,6 +21,7 @@ from text_to_sql_agent.application.ports.tracer import (
     ROUTE_CONTINUE,
     ROUTE_RETRY,
 )
+from text_to_sql_agent.application.services.m1_policy import failed_attempts
 from text_to_sql_agent.composition.run_events import STEP_KEYS, build_step_event
 from text_to_sql_agent.domain.entities import Trace
 
@@ -87,6 +88,17 @@ def test_llm_complete_projects_cost_only() -> None:
         },
     )
     assert step == {"cost_rub": 0.0123}
+
+
+@pytest.mark.parametrize(
+    ("m1_failures", "sql_failures", "expected"),
+    [(0, 0, 0), (1, 0, 1), (0, 2, 2), (2, 1, 2), (3, 5, 5)],
+)
+def test_failed_attempts_uses_max_of_m1_and_sql_counters(
+    m1_failures: int, sql_failures: int, expected: int
+) -> None:
+    """BL-112: общая формула M1-политики (attempt reason и кадр solve.step)."""
+    assert failed_attempts(m1_failures, sql_failures) == expected
 
 
 def test_solve_step_projects_retry_attempt_from_m1_or_sql_counters() -> None:
