@@ -315,6 +315,13 @@ def test_domain_vos_roundtrip_without_unregistered_warning(
     blob2 = ckpt.serde.dumps_typed((compact,))
     (compact_back,) = ckpt.serde.loads_typed(blob2)
     assert compact_back == compact
+    from text_to_sql_agent.domain.sql_validation import SqlOnFilter
+
+    on_filter = SqlOnFilter(sources=("child",), has_unqualified=True)
+    blob3 = ckpt.serde.dumps_typed((on_filter,))
+    (filter_back,) = ckpt.serde.loads_typed(blob3)
+    assert filter_back == on_filter
+    assert isinstance(filter_back, SqlOnFilter)
 
 
 def test_solve_state_full_roundtrip_is_typed_without_unregistered_warning(

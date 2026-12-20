@@ -1058,12 +1058,19 @@ class TestSafeOnFilters:
     )
     _CATALOG = frozenset({"parent_entity", "child_entity"})
 
-    def _run(self, sql: str, *, plan: JoinPlan | None = None, permissions=None):
+    def _run(
+        self,
+        sql: str,
+        *,
+        plan: JoinPlan | None = None,
+        permissions=None,
+        catalog: frozenset[str] | None = None,
+    ):
         return _validate(
             sql,
             plan=plan or self._PLAN,
             permissions=permissions or self._PERMS,
-            catalog=self._CATALOG,
+            catalog=catalog or self._CATALOG,
         )
 
     def test_left_join_right_table_filter_in_on_passes(self):
@@ -1128,8 +1135,10 @@ class TestSafeOnFilters:
             "LEFT JOIN other_entity ON c.id = other_entity.child_id LIMIT 10",
             plan=plan,
             permissions=perms,
+            catalog=self._CATALOG | {"other_entity"},
         )
         assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "только по колонкам присоединяемой таблицы" in " ".join(result.verdict.issues)
 
     def test_unqualified_filter_rejected(self):
         result = self._run(
@@ -1176,7 +1185,7 @@ class TestSafeOnFilters:
 
     def test_aggregate_and_window_in_filter_rejected(self):
         agg = self._run(
-            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "SELECT COUNT(*) FROM parent_entity p LEFT JOIN child_entity c "
             "ON p.id = c.parent_entity_id AND c.amount > COUNT(*) LIMIT 10"
         )
         win = self._run(
@@ -1184,7 +1193,9 @@ class TestSafeOnFilters:
             "ON p.id = c.parent_entity_id AND c.amount > SUM(c.amount) OVER () LIMIT 10"
         )
         assert agg.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "не допускает агрегаты/оконные функции" in " ".join(agg.verdict.issues)
         assert win.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "не допускает агрегаты/оконные функции" in " ".join(win.verdict.issues)
 
     def test_using_join_rejected(self):
         result = self._run(
@@ -1215,6 +1226,73 @@ class TestSafeOnFilters:
             plan=plan,
         )
         assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+
+    def test_on_filter_issues_do_not_leak_schema_or_infra(self):
+        """R2: новые сообщения _check_on_filter не раскрывают схему/DSN/стек/SQL."""
+        plan = JoinPlan(
+            tables=["parent_entity", "child_entity", "other_entity"],
+            edges=[
+                *self._PLAN.edges,
+                JoinPlanEdge(
+                    rel_id="rel-child-other",
+                    from_table="child_entity",
+                    to_table="other_entity",
+                    from_columns=("id",),
+                    to_columns=("child_id",),
+                    join_type="left",
+                ),
+            ],
+            graph_version=1,
+        )
+        perms = {**self._PERMS, "other_entity": ["id", "child_id", "flag"]}
+        sqls = [
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND p.label = 'x' LIMIT 10",
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND period = 'x' LIMIT 10",
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.period IN (SELECT 'x') LIMIT 10",
+            "SELECT COUNT(*) FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.amount > COUNT(*) LIMIT 10",
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.amount > SUM(c.amount) OVER () LIMIT 10",
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND other_entity.flag = true "
+            "LEFT JOIN other_entity ON c.id = other_entity.child_id LIMIT 10",
+        ]
+        forbidden = (
+            "parent_entity",
+            "child_entity",
+            "other_entity",
+            "postgresql://",
+            "Traceback",
+            "agent_ro",
+            "SELECT",
+        )
+        for sql in sqls[:-1]:
+            result = self._run(sql)
+            assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+            on_issues = [
+                issue for issue in result.verdict.issues if issue.startswith("доп. условие ON")
+            ]
+            assert on_issues, result.verdict.issues
+            joined = " ".join(on_issues)
+            for token in forbidden:
+                assert token not in joined, (sql, token, joined)
+        result = self._run(
+            sqls[-1],
+            plan=plan,
+            permissions=perms,
+            catalog=self._CATALOG | {"other_entity"},
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        on_issues = [
+            issue for issue in result.verdict.issues if issue.startswith("доп. условие ON")
+        ]
+        assert on_issues, result.verdict.issues
+        joined = " ".join(on_issues)
+        for token in forbidden:
+            assert token not in joined, (sqls[-1], token, joined)
 
 
 # --- Task 4: adversarial-галерея ADR-005 §4 п.8 + property-сверка (ruling R3) ---

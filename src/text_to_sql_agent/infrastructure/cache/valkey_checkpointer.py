@@ -70,6 +70,7 @@ _CHECKPOINT_MSGPACK_TYPES: tuple[tuple[str, str], ...] = (
     ("text_to_sql_agent.domain.sql_validation", "SqlSource"),
     ("text_to_sql_agent.domain.sql_validation", "SqlColumn"),
     ("text_to_sql_agent.domain.sql_validation", "SqlJoin"),
+    ("text_to_sql_agent.domain.sql_validation", "SqlOnFilter"),
     ("text_to_sql_agent.domain.sql_validation", "SqlAudit"),
     # S11005: типизированное состояние solve и вложенные VO (AgentState.solve;
     # interrupt/resume clarify хранит их в чекпоинте — иначе тихий dict-дрейф).
