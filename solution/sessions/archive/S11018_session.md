@@ -1,6 +1,6 @@
 # S11018 — BL-111: синхронизация hw-* и AGENTS.md
 
-Этап: целевая линия, отдельная doc-сессия — закрытие BL-111 (ветка `harness/bl-111-hw-sync` от `feat-104-quality`; база согласована с владельцем, D-037; не смешивать с runtime-кодом) | Владелец: агент (правки `AGENTS.md` — только по явному одобрению владельца) | Зависимости: S11016 | Оценка: 2.0 | Статус: ◐ в работе
+Этап: целевая линия, отдельная doc-сессия — закрытие BL-111 (ветка `harness/bl-111-hw-sync` от `feat-104-quality`; база согласована с владельцем, D-037; не смешивать с runtime-кодом) | Владелец: агент (правки `AGENTS.md` — только по явному одобрению владельца) | Зависимости: S11016 | Оценка: 2.0 | Статус: ✅ 2026-12-20
 Фичи: — (сессия без фичи, states не меняются)
 Роль по фиче: — (сессия без фичи, states не меняются)
 
@@ -135,7 +135,7 @@ git status --short   # только allowlist/артефакты
 - [x] `hw-*` по решению владельца 2026-12-20 не изменялись (остаются как есть); `.docs/` не изменён (D-011), исторические решения сохранены.
 - [x] `AGENTS.md`: обновлён при явном одобрении владельца (2026-12-20); правила harness не изменялись.
 - [x] BL-111 закрыт по правилам беклога (статус файла и строки реестра; архивирование и ссылка `archive/` — закрывающим коммитом `make close-session`/`make archive`); журналы/отчёт синхронизированы.
-- [ ] `make check` зелёный; `code-reviewer` пройден (REVIEW-GATE), отчёт заполнен; `make close-session S=S11018` выполнен/готов; merge — по команде владельца.
+- [x] `make check` зелёный; `code-reviewer` пройден (REVIEW-GATE), отчёт заполнен; `make close-session S=S11018` — закрывающий коммит; merge — по команде владельца.
 
 ## Ловушки
 
@@ -149,7 +149,7 @@ git status --short   # только allowlist/артефакты
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: N/A — doc-сессия без изменения архитектуры: правки только в `AGENTS.md` (версия пакета/число ADR, актуализация состава слоёв/apps под целевой ReAct-контур S11013–S11016), журналах и беклоге; `hw-*` не трогаем (решение владельца), границы модулей, зависимости, схема/ER и runtime-контракты не затрагиваются.
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ code-reviewer: первый проход `c6177e7..90ee350` — Critical 0 / Important 4 (Checkpointer-Protocol, ValkeyCheckpointer/S16, битая ссылка archive BL-111 до `make archive`, рассинхрон progress.md по BL-112/114/S11017) / Minor 2 → закрыты `a551131`; re-review `90ee350..a551131` — Critical 0 / Important 0 / Minor 0, Ready to merge: Yes; общий диапазон `c6177e7..a551131`.
 
 ## Отчёт по сессии (заполняется по факту)
 
@@ -157,7 +157,7 @@ git status --short   # только allowlist/артефакты
   - Task 1: инвентаризация — `AGENTS.md` содержал 4 stale-места по ADR (пакет v1.12/13 ADR, `ADR-001…013` ×2) и устаревшее описание слоёв/структуры (`application/services` «по одному классу на узел графа», неполные `ports`/`infrastructure`/`orchestration`, `src/apps` без `ingest_schema.py`/`mini_eval.py`/`hw06_demo.py`, `src/tests` без `eval`); в `hw-*` grep нашёл V5-термины в 15 файлах (`hw-01/README.md` 28, `hw-05/README.md` 50, `hw-05/run-log.md` 42, `hw-04/README.md` 7, `hw-06/*` и др.) — по решению владельца `hw-*` не правились.
   - Task 2: не выполнялась — решение владельца 2026-12-20: `hw-*` не трогаем, остаются как есть (исторические артефакты сдачи).
   - Task 3: `AGENTS.md` обновлён (одобрение владельца 2026-12-20): пакет v1.17 / 14 ADR (`ADR-001…014`), `domain`/`ports`/`services`/`infrastructure`/`orchestration` и `src/apps`/`src/tests`/миграции приведены к фактическому составу целевого ReAct-контура S11013–S11016; правила harness и ритуалы не менялись; `hw-*`/`.docs/` не изменялись.
-  - Task 4: BL-111 закрыт (файл и строка `solution/backlog/README.md` — статус `закрыт 2026-12-20 (S11018)`; перенос в `archive/` и ссылка реестра — закрывающим коммитом `make close-session`/`make archive`), добавлен D-080, обновлены `progress.md` и `docs/quality-document.md`; `make check` EXIT=0 — 1541 passed / 16 skipped / 1 warning, `lint-imports` 10/10, guard 89 assertions, ritual 38/38; ревью `code-reviewer` — см. REVIEW-GATE; `make close-session S=S11018` — закрывающий коммит.
+  - Task 4: BL-111 закрыт (файл и строка `solution/backlog/README.md` — статус `закрыт 2026-12-20 (S11018)`; перенос в `archive/` и ссылка реестра — закрывающим коммитом `make close-session`/`make archive`), добавлен D-080, обновлены `progress.md` и `docs/quality-document.md`; `make check` EXIT=0 — 1541 passed / 16 skipped / 1 warning, `lint-imports` 10/10, guard 89 assertions, ritual 38/38; ревью `code-reviewer`: первый проход `c6177e7..90ee350` — Critical 0 / Important 4 / Minor 2, все закрыты `a551131`, re-review `90ee350..a551131` — Critical 0 / Important 0 / Minor 0, Ready to merge: Yes; `make close-session S=S11018` — закрывающий коммит.
 - Отклонения от плана:
   - Task 2 (синк `hw-*`) снята решением владельца 2026-12-20 — `hw-*` оставлены как есть, BL-111 закрыт с этим ruling (D-080).
   - Task 3 выполнен в минимальном объёме фактических расхождений: правила harness/ритуалы не переписывались, менялись только устаревшие факты (ADR-число/версия пакета, состав слоёв/`src/apps`/тестов).
