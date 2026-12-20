@@ -1,6 +1,6 @@
 # S11017 — Миноры беклога: BL-109/110/112/114
 
-Этап: целевая линия, follow-up S11016 — быстрый батч миноров (ветка `harness/backlog-minors` от `feat-104-quality` с S11016; после merge S11016 — от `milestone/target-arch`) | Владелец: агент | Зависимости: S11016 | Оценка: 1.0 | Статус: [ ] не начата
+Этап: целевая линия, follow-up S11016 — быстрый батч миноров (ветка `harness/backlog-minors` от `feat-104-quality` с S11016; после merge S11016 — от `milestone/target-arch`) | Владелец: агент | Зависимости: S11016 | Оценка: 1.0 | Статус: ✅ 2026-12-20
 Фичи: — (сессия без фичи, states не меняются)
 Роль по фиче: — (сессия без фичи, states не меняются)
 
@@ -61,11 +61,11 @@ S11016 закрыла `feat-104` и оставила в беклоге четы�
 
 ## Предусловия
 
-- [ ] S11016 закрыта: `test -f solution/sessions/archive/S11016_session.md` → exit 0
-- [ ] Рабочая ветка батча: `git branch --show-current` → `harness/backlog-minors` (база содержит S11016/`feat-104-quality`)
-- [ ] BL-109, BL-110, BL-112, BL-114 открыты в `solution/backlog/README.md` и файлах; критерии закрытия прочитаны
-- [ ] `make check` зелёный (baseline репозитория; EXIT=0, guard/rituals self-test)
-- [ ] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A); при затрагивании границ/контрактов — canon-check
+- [x] S11016 закрыта: `test -f solution/sessions/archive/S11016_session.md` → exit 0
+- [x] Рабочая ветка батча: `git branch --show-current` → `harness/backlog-minors` (база содержит S11016/`feat-104-quality`)
+- [x] BL-109, BL-110, BL-112, BL-114 открыты в `solution/backlog/README.md` и файлах; критерии закрытия прочитаны
+- [x] `make check` зелёный (baseline репозитория; EXIT=0, guard/rituals self-test)
+- [x] Сессия СТАРТУЕТ: статус в шапке переведён в «◐ в работе» и ARCH-GATE резолвлен ДО кода (canon-check architect ✅ либо обоснованный N/A); при затрагивании границ/контрактов — canon-check
 
 ## Задачи
 
@@ -142,11 +142,11 @@ git diff --check   # чисто
 
 ## Критерии приёмки
 
-- [ ] BL-109: CLI печатает текст допущения без dict-repr; JSON-контракт не изменён; тесты CLI/JSON зелёные.
-- [ ] BL-110: probe payload без лишнего дубля/в пределах лимита, wide-rows тест, тесты `_join_hint` LEFT JOIN/составных ON и `safe_text` для английских склеенных токенов добавлены; `B2B`/`KPI2024` сохранены.
-- [ ] BL-112: docstring `AgentState` актуален, мёртвый CSS удалён, формула attempt вынесена в `m1_policy.py` с тестами; по SSE-полям зафиксировано явное решение (удалены при одобрении владельца или оставлены deprecated с записью).
-- [ ] BL-114: R2-тесты покрывают ветку `has_star` и имена таблиц фикстуры; все четыре BL закрыты и архивированы по правилам беклога.
-- [ ] `make check` зелёный; `code-reviewer` пройден (REVIEW-GATE), отчёт заполнен; `make close-session S=S11017` выполнен/готов; merge — по команде владельца.
+- [x] BL-109: CLI печатает текст допущения без dict-repr; JSON-контракт не изменён; тесты CLI/JSON зелёные.
+- [x] BL-110: probe payload без лишнего дубля/в пределах лимита, wide-rows тест, тесты `_join_hint` LEFT JOIN/составных ON и `safe_text` для английских склеенных токенов добавлены; `B2B`/`KPI2024` сохранены.
+- [x] BL-112: docstring `AgentState` актуален, мёртвый CSS удалён, формула attempt вынесена в `m1_policy.py` с тестами; по SSE-полям зафиксировано явное решение (оставлены deprecated, вынесены в BL-115 до решения владельца).
+- [x] BL-114: R2-тесты покрывают ветку `has_star` и имена таблиц фикстуры; все четыре BL закрыты и архивированы по правилам беклога.
+- [x] `make check` зелёный; `code-reviewer` пройден (REVIEW-GATE), отчёт заполнен; `make close-session S=S11017` выполнен/готов; merge — по команде владельца.
 
 ## Ловушки
 
@@ -158,17 +158,19 @@ git diff --check   # чисто
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- ARCH-GATE: N/A — границы модулей, зависимости, схема/ER и внешние контракты (OpenAPI/JSON `final_answer`) не затрагиваются: BL-109 меняет только человекочитаемый рендер в `composition/answer_contract.py`; BL-110 — payload наблюдения тула, тесты `_join_hint` и `safe_text` в application/domain; BL-112 — docstring/CSS и вынос формулы `max(m1_failures, sql_failures)` в существующий `application/services/m1_policy.py` (composition → application разрешено), deprecated SSE-поля остаются без breaking-изменения до решения владельца.
+- REVIEW-GATE: ✅ code-reviewer: первый проход `c6177e7..eea8143` — Critical 0 / Important 1 (docstring `AgentState`: `rewritten_question` — живое поле целевого clarify/act) / Minor 1 (`note_text` для dict без `text`); исправлено `cdee413` (docstring, тест-пины `rewritten_question`/act, пустой `text`); re-review `eea8143..cdee413` — Critical 0 / Important 0 / Minor 0, Ready to merge: Yes; общий диапазон `c6177e7..cdee413`.
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task 1: BL-109 — ...]
-  - [Task 2: BL-110 — ...]
-  - [Task 3: BL-112 — ...]
-  - [Task 4: BL-114/закрытие — ...]
+  - Task 1: BL-109 — общий хелпер `composition/answer_contract.note_text` печатает `text` dict-элемента `{"source","text"}` и сохраняет строки; используется в CLI (`render_answer_lines`) и `frontend_view._texts`; JSON-контракт `final_answer["assumptions"]` не изменён. Тесты: `test_cli_renders_dict_assumption_text_and_json_contract_unchanged`, `test_answer_blocks_render_dict_assumptions_as_text`; `test_mini_eval`/`test_interpret`/`test_agent_api_unit` зелёные.
+  - Task 2: BL-110 — из payload `validate_sql` и `execute_query` (probe/final) убран дублирующий сырой `plan` (единственный источник — компактный `query_plan`); wide-rows тест `test_probe_wide_rows_marks_observation_truncated_within_limit` пинует `ToolObservation.truncated` и предел `MAX_OBSERVATION_PAYLOAD_CHARS`; тест-пины `_join_hint` для LEFT JOIN и составных/нескольких ON-пар; `safe_text._GLUED_TEXT_RE` делит `45Total`/`117Orders`, сохраняя `B2B`/`KPI2024`/`events2024`; тесты `test_react_tools`/`test_react_planning` переведены на `query_plan`.
+  - Task 3: BL-112 — docstring `AgentState` актуализирован (целевой `solve: SolveState`, `rewritten_question` — активное поле clarify/act, `clarify_question`/`retry_count` уточнены, V5-поля помечены историческими); удалён мёртвый CSS `.chips`/`.tbl*`/`.rel-graph` из `apps/frontend.py`; формула `max(m1_failures, sql_failures)` вынесена в `m1_policy.failed_attempts` и используется в `react_solve_nodes`/`run_events` + параметризованный тест; deprecated `StepEvent.tables`/`join_edges` оставлены (breaking) → BL-115.
+  - Task 4: BL-114 — кейс `c.* IS NOT NULL` в `test_on_filter_issues_do_not_leak_schema_or_infra` (ветка `has_star`), `orders`/`customers` в `forbidden` теста промпта/описаний; беклог синхронизирован (BL-109/110/112/114 закрыты, BL-115 создан), обновлены `progress.md`, `DECISIONS.md` (D-079), `docs/quality-document.md`, отчёт/гейты; `make check` — 1553 passed / 16 skipped / 1 warning, `lint-imports` 10/10, guard 89, rituals 38/38; ревью 1 Important + 1 Minor закрыты `cdee413`, re-review Ready to merge: Yes; `make close-session S=S11017` выполнен.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему]
+  - `plan` убран не только из probe, но и из `validate_sql` и final `execute_query` — единый источник плана `query_plan` во всём payload (BL-110); поля `fanout_guard`/`fanout_one_side` остаются в типизированном `QueryPlan`/артефакте и не нужны model-visible payload (принято ревью).
+  - По ревью уточнён docstring `AgentState` (`rewritten_question` — живое поле целевого clarify/act) и `note_text` для dict без строкового `text` возвращает пустую строку (CLI пропускает); добавлены регрессионные тест-пины (`test_act_uses_rewritten_question_for_tool_context`, уточнён тест clarify-узла).
 - Перенесено в другие сессии:
-  - [ID сессии/беклог — что перенесено и почему]
+  - BL-115 (`solution/backlog/BL-115-step-event-deprecated-fields.md`) — удаление deprecated `StepEvent.tables`/`join_edges` из OpenAPI/`STEP_KEYS`/observability — breaking-контракт, только по явному решению владельца.
+  - Merge `harness/backlog-minors` → `feat-104-quality`/`milestone/target-arch` и S11018/S11019 — по команде владельца.

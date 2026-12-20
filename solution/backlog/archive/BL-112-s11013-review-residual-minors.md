@@ -1,6 +1,6 @@
 # BL-112 — Остаточные docstring/CSS-следы V5 и зарезервированные поля SSE после S11013
 
-- **Статус:** открыт
+- **Статус:** закрыт 2026-12-20 (S11017)
 - **Дата:** 2026-12-19
 - **Сессия-источник:** S11013 (повторное ревью fix-волны, Minor)
 - **Приоритет:** P3
@@ -39,4 +39,4 @@ Minor-долг: не влияет на runtime, безопасность, кан
 
 ## Закрытие (заполняется при закрытии)
 
-[отдельная косметическая волна / решение владельца по StepEvent]
+Закрыт S11017 в согласованном объёме: docstring `AgentState` актуализирован (целевой `solve: SolveState`, V5-поля помечены историческими); мёртвые CSS-блоки `.chips`/`.tbl*`/`.rel-graph` удалены из `apps/frontend.py`; формула `max(m1_failures, sql_failures)` вынесена в `application/services/m1_policy.failed_attempts` и используется в `react_solve_nodes` и `composition/run_events` (параметризованный тест). Deprecated-поля `StepEvent.tables`/`join_edges` не удалялись (breaking для клиентов, нужно решение владельца) — вынесено в отдельную запись `solution/backlog/BL-115-step-event-deprecated-fields.md`.

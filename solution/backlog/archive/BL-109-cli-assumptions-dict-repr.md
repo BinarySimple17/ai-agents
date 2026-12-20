@@ -1,6 +1,6 @@
 # BL-109 — CLI печатает `Допущение: {'source': ..., 'text': ...}` как dict-repr
 
-- **Статус:** открыт
+- **Статус:** закрыт 2026-12-20 (S11017)
 - **Дата:** 2026-12-19
 - **Сессия-источник:** S11011
 - **Приоритет:** P3
@@ -21,4 +21,4 @@
 
 ## Закрытие (заполняется при закрытии)
 
-[Рекомендация: рендерить `text` из dict-элемента в CLI (и проверить frontend/SSE-рендер), закрепить тестом формата; JSON-контракт не менять без синхронных docs/тестов.]
+Закрыт S11017: общий хелпер `composition/answer_contract.note_text` печатает `text` для dict-элемента `{"source", "text"}` и оставляет строки как есть; использован в CLI (`render_answer_lines`) и `frontend_view._texts`; JSON-контракт `final_answer["assumptions"]` не изменён. Тесты: `test_cli_renders_dict_assumption_text_and_json_contract_unchanged`, `test_answer_blocks_render_dict_assumptions_as_text`; `test_mini_eval` не затронут.
