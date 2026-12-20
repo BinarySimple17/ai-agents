@@ -1,6 +1,6 @@
 # S11019 — BL-113: mandatory predicates и LEFT anti-join
 
-Этап: целевая линия, follow-up S11016 — закрытие BL-113 (ветка `harness/bl-113-mandatory-predicates` от `feat-104-quality` с D-077/S11016; после merge — от `milestone/target-arch`) | Владелец: агент | Зависимости: S11016 | Оценка: 1.5 | Статус: ◐ в работе
+Этап: целевая линия, follow-up S11016 — закрытие BL-113 (ветка `harness/bl-113-mandatory-predicates` от `feat-104-quality` с D-077/S11016; после merge — от `milestone/target-arch`) | Владелец: агент | Зависимости: S11016 | Оценка: 1.5 | Статус: ✅ 2026-12-20
 Фичи: — (сессия без фичи, states не меняются)
 Роль по фиче: — (сессия без фичи, states не меняются)
 
@@ -127,11 +127,11 @@ git status --short   # чисто/allowlist; артефакты eval — вне 
 
 ## Критерии приёмки
 
-- [ ] ARCH-GATE: canon-check architect проведён до кода, ruling по `mandatory_predicates` × LEFT anti-join зафиксирован (ADR/решение, влияние на скелет/`skeleton_hash`/валидатор/совместимость).
-- [ ] Код и тесты соответствуют ruling; ACL/deny-by-default/read-only/лимиты не ослаблены; anti-join и LEFT JOIN без фильтра работают по выбранной семантике; регрессии на негативы и `skeleton_hash` зелёные.
-- [ ] Канон/доки синхронизированы с ruling; при изменении runtime-поведения — clean mini-eval 12 на финальном коммите (или обоснованный N/A).
-- [ ] BL-113 закрыт и архивирован по правилам беклога; журналы/отчёт синхронизированы.
-- [ ] `make check` зелёный; `code-reviewer` пройден (REVIEW-GATE), отчёт заполнен; `make close-session S=S11019` выполнен/готов; merge — по команде владельца.
+- [x] ARCH-GATE: canon-check architect проведён до кода, ruling по `mandatory_predicates` × LEFT anti-join зафиксирован (ADR/решение, влияние на скелет/`skeleton_hash`/валидатор/совместимость).
+- [x] Код и тесты соответствуют ruling; ACL/deny-by-default/read-only/лимиты не ослаблены; anti-join и LEFT JOIN без фильтра работают по выбранной семантике; регрессии на негативы и `skeleton_hash` зелёные.
+- [x] Канон/доки синхронизированы с ruling; clean mini-eval 12 на финальном коммите `94a7d0e` (`git_dirty=false`) — 12/12 (100%), 5.0131 ₽, 279.5 с.
+- [x] BL-113 закрыт и архивирован по правилам беклога; журналы/отчёт синхронизированы.
+- [x] `make check` зелёный; `code-reviewer` пройден (REVIEW-GATE), отчёт заполнен; `make close-session S=S11019` — закрывающий коммит; merge — по команде владельца.
 
 ## Ловушки
 
@@ -144,16 +144,17 @@ git status --short   # чисто/allowlist; артефакты eval — вне 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ architect canon-check (consult): needs-decision → rulings R1–R7; вариант (b) без изменения `skeleton_hash`: якоря таблицы, введённой ребром `left`, размещает код в ON своего ребра (в WHERE не требуются), остальные якоря — в WHERE как раньше; неквалифицированный ключ расщепляется по таблицам; добавляется `Skeleton.on_predicates` (пары rel_id+предикат), `JoinPlan`/ER не меняются; валидатор проверяет ON-якоря по `SqlOnFilter.text` и отклоняет копию ON-якоря в WHERE при anti-join-маркере `T.<to_key> IS NULL`; `find_join_paths` — аддитивный `on_predicates` на ребре + предложение в описании/промпте; ревизии ADR-006 v1.17 / ADR-005 v1.13 / ADR-014 v1.4 (новый ADR не нужен), ACL/deny-list/read-only/лимиты не ослабляются; промпт меняется → clean mini-eval 12 на финальном коммите; минимальные тесты включают новый `test_skeleton.py`.
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ code-reviewer: первый проход `c6177e7..d6a65cd` — Critical 0 / Important 3 (порядок `tables` в `assemble_sql`, двусмысленность промпта/описания, невыполненный R7) / Minor 4 → исправлены `94a7d0e`; re-review `d6a65cd..94a7d0e` — Critical 0 / Important 1 (только R7) / Minor 0, кодовых находок нет; R7 закрыт clean mini-eval 12 на `94a7d0e` (12/12, 5.0131 ₽, 279.5 с); финальный вердикт по `c6177e7..94a7d0e` — Critical 0 / Important 0 / Minor 0, Ready to merge: Yes.
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task 1: canon-check/ruling — ...]
-  - [Task 2: реализация и тесты — ...]
-  - [Task 3: eval/доки/BL-113 — ...]
-  - [Task 4: ревью/закрытие — ...]
+  - Task 1: canon-check architect (consult) до кода — verdict needs-decision → ruling R1–R7 (D-079): выбран вариант (b) без изменения `skeleton_hash`; якоря nullable-стороны left-ребра — в ON своего JOIN (`Skeleton.on_predicates`), остальные — в WHERE; `SqlOnFilter.text`/проверка ON-якорей и anti-join-дубля в WHERE; `find_join_paths` — аддитивный `on_predicates`; ревизии ADR-006 v1.17, ADR-005 v1.13, ADR-014 v1.4; новый `test_skeleton.py` и исправленная команда самопроверки; ARCH-GATE заполнен до первого кода.
+  - Task 2: реализовано в `domain/skeleton.py` (`Skeleton.on_predicates`, `_split_mandatory_predicates`, `render_plan_on_predicates`, `assemble_sql`, fail-closed порядок `plan.tables` — ревью), `domain/sql_validation.py` (`SqlOnFilter.text`, `_check_on_anchors`, `_check_skeleton`), `application/services/validate_sql_service.py` (`_on_filter` → нормализованный `text`), `react_tool_handlers.py` (`on_predicates` на ребре left), `tool_catalog.py`/`react_solve_nodes.py` (однозначная инструкция: `mandatory_predicates` в WHERE, кроме перечисленных в `on_predicates` — только в ON без копии в WHERE); `JoinPlan`/ER и `skeleton_hash` не изменены, ACL/deny-list/read-only не ослаблены. Тесты: `test_skeleton.py` (золотые `skeleton_hash` zero/inner/left/no-anchor, раскладка WHERE/ON, unqualified split, цепочка LEFT→LEFT, `assemble_sql`, fail-closed порядок `tables`), `TestSafeOnFilters` (ON-якорь OK, отсутствие в ON, копия в WHERE при anti-join, копия вне anti-join, NULL-якорь, сохранённая сторона, unqualified split, цепочка, `IS NOT NULL`-негативы, inner-якорь в ON, NATURAL JOIN, `*` в ON, утечки инфра), `test_react_tools.py` (`on_predicates` на left-ребре, payload `mandatory_predicates` не изменён), `test_react_solve_e2e.py` (промпт/описание).
+  - Task 3: канон/доки синхронизированы тем же коммитом (ADR-005 v1.13, ADR-006 v1.17, ADR-014 v1.4, `docs/adr/README.md`, security v2.24, prd v1.20, model-card v1.11, ARCHITECTURE «Факт S11019», arch-package v1.18, quality-document, D-079, progress); BL-113 закрыт (файл + строка реестра, архив — `make close-session`/`make archive`). R7: clean mini-eval 12 на финальном коммите `94a7d0e` (`git_dirty=false`, датасеты/пороги не менялись) — 12/12 (100%), 5.0131 ₽, 279.5 с (q1–q10/q12 `done`, q11 `clarification`; артефакты `.harness/eval/ab/s11019-mini/`, вне git); HW-06 N/A по R7.
+  - Task 4: ревью `code-reviewer`: первый проход `c6177e7..d6a65cd` — Critical 0 / Important 3 (порядок `tables` в `assemble_sql`, двусмысленность промпта/описания, невыполненный R7) / Minor 4 → исправлены `94a7d0e`; re-review `d6a65cd..94a7d0e` — Critical 0 / Important 1 (только R7) / Minor 0, кодовых замечаний нет; R7 закрыт mini-eval на `94a7d0e`; `make check` EXIT=0 — 1566 passed / 16 skipped / 1 warning, `lint-imports` 10/10, guard 89 assertions, rituals 38/38; `make close-session S=S11019` — закрывающий коммит.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему]
+  - `assemble_sql` (production-вызовов нет) приведён в соответствие с R2 — ON-якоря в JOIN-секции, WHERE-якоря в WHERE; по ревью добавлена fail-closed проверка порядка `plan.tables` = порядок ввода рёбер цепочки и тест переставленных `tables`.
+  - Формулировка промпта/описания уточнена явным исключением для `on_predicates` (R4): `mandatory_predicates` — в WHERE, кроме перечисленных в `on_predicates` left-ребра (только в ON, без копии в WHERE).
 - Перенесено в другие сессии:
-  - [ID сессии/беклог — что перенесено и почему]
+  - Нет; merge `harness/bl-113-mandatory-predicates` → `feat-104-quality`/`milestone/target-arch`, merge других рабочих веток и выпуск — по команде владельца. Семантически эквивалентные копии ON-якоря в WHERE (`'X' = c.period`, `IN`, CAST) вне R3 (нормализованный текст) — при необходимости отдельный BL.
