@@ -136,14 +136,18 @@ class AgentState(TypedDict, total=False):
                       S05: identity только из проверенного токена, сырой user_id
                       verify не обходит); resolve_access читает, fail-closed на
                       пустом
-    rewritten_question  историческое V5; целевой clarify задаёт вопрос в solve
+    rewritten_question  clarify (S11009): дописывает "; уточнение: <ответ>" к
+                      question/предыдущему значению; act читает его как вопрос
+                      ToolContext (контекст инструментов); целевой runtime пишет
+                      и читает это поле
     assumptions       clarify (S11009; list[Assumption] — ruling R5 ARCH-GATE
                       S08): целевой clarify добавляет Assumption(user_answer);
                       interpret отдаёт их в final_answer
     clarify_question  вопрос пользователю, ожидающий ответа (interrupt-механика,
-                      ruling R1/R2 ARCH-GATE S08): целевой clarify/act
-                      (`ask_clarification`) пишет вопрос; читает
-                      route_target_clarify
+                      ruling R1/R2 ARCH-GATE S08): целевой act
+                      (`ask_clarification`) пишет вопрос; читают clarify-узел
+                      (interrupt-gate) и контур паузы/раннера (`FSMResult`);
+                      маршрут читает только флаг clarification_needed
     clarify_rounds    завершённые раунды уточнения (D-049): растёт вместе с
                       принятым ответом, гвард узла читает до вопроса; restart-safe
                       (0 — уточнений не было)
@@ -165,7 +169,9 @@ class AgentState(TypedDict, total=False):
                       пользовательский message фиксированный (S9), внутренние
                       детали — только в отдельных внутренних ключах
     diagnosis         историческое V5 (внутренний контекст ретрая M1)
-    retry_count       код-обвязка (гейт ребра ретрая; см. политику ниже)
+    retry_count       код-обвязка (историческое V5-поле ретраев; в целевом ReAct
+                      номер попытки считает m1_policy.failed_attempts, маршрут
+                      solve retry_count не читает)
     budget_used       код-обвязка (учёт вызовов/стоимости; гвард капов живой)
     route_flags       ТОЛЬКО код (S00 стык 1): каждый флаг — своего узла/ребра
     truncated         флаг неполноты результата (контракт ответа)
@@ -197,9 +203,9 @@ class AgentState(TypedDict, total=False):
     ``route_flags`` — словарь кодовых решений маршрута; состав флагов — константы
     ``FLAG_*`` в orchestration/routing.py (единственный источник имён). Пишут
     только узлы/обвязка кодом, модель не возвращает имя узла (ADR-002: карта
-    решений). LLM-текст может попадать только в содержательные поля (``solve``)
-    — маршрут читает исключительно ``route_flags``/``retry_count``
-    (инвариант, проверяемый тестом).
+    решений). Маршрут читает исключительно кодовые поля (``route_flags``,
+    ``solve.status``/``pending_action``); LLM-текст живёт только в
+    содержательных полях (``solve``) и маршрута не определяет.
     """
 
     # Контракт стыка 1, S00 дословно

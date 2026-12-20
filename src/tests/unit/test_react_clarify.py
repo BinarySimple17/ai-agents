@@ -39,16 +39,23 @@ from text_to_sql_agent.application.services.clarify_contract import (
     MAX_CLARIFY_ANSWER_CHARS,
     MAX_CLARIFY_ROUNDS,
 )
+from text_to_sql_agent.application.services.react_budget import ReactBudget
 from text_to_sql_agent.application.services.react_clarify_node import (
     make_target_clarify_node,
 )
+from text_to_sql_agent.application.services.react_solve_nodes import make_act_node
 from text_to_sql_agent.application.services.react_tool_handlers import (
     ERROR_CLARIFICATION_REJECTED,
 )
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.config.settings import Settings
 from text_to_sql_agent.domain.entities import Assumption
-from text_to_sql_agent.domain.solve import SolveState, SolveStatus
+from text_to_sql_agent.domain.solve import (
+    SolveAction,
+    SolveState,
+    SolveStatus,
+    ToolObservation,
+)
 from text_to_sql_agent.orchestration.react_routing import (
     FLAG_CLARIFICATION_NEEDED,
     route_target_clarify,
@@ -427,8 +434,36 @@ def test_clarify_node_sanitizes_and_truncates_answer() -> None:
     assert isinstance(answer, Assumption) and answer.source == "user_answer"
     assert len(answer.text) == MAX_CLARIFY_ANSWER_CHARS
     assert "\x1b" not in answer.text
-    assert answer.text in updated["rewritten_question"]
+    assert updated["rewritten_question"] == f"Исходный вопрос; уточнение: {answer.text}"
     assert updated["solve"].status is None
+
+
+def test_act_uses_rewritten_question_for_tool_context() -> None:
+    """BL-112: целевой clarify обновляет rewritten_question, act передаёт его инструментам."""
+    seen_questions: list[str] = []
+
+    class _CaptureGateway:
+        def invoke(self, action: Any, *, budget: Any, context: Any, step: Any = None):
+            seen_questions.append(context.question)
+            return ToolObservation(ok=True, tool="inspect_schema", payload={"tables": []})
+
+    def _restore(counters: Any) -> ReactBudget:
+        return ReactBudget(max_llm_calls=10, deadline_s=90.0)
+
+    node = make_act_node(gateway=_CaptureGateway(), restore_budget=_restore)
+    action = SolveAction(reason="проверяю", tool="inspect_schema", arguments={})
+    state = {
+        "solve": SolveState(pending_action=action),
+        "user_id": "tester",
+        "trace_id": "trace-rewritten-question",
+        "permissions": {"orders": ["*"]},
+        "question": "Заказы?",
+        "rewritten_question": "Заказы?; уточнение: за 2025 календарный год",
+    }
+
+    node(state)
+
+    assert seen_questions == ["Заказы?; уточнение: за 2025 календарный год"]
 
 
 def test_target_clarify_routes_read_code_flags_only() -> None:

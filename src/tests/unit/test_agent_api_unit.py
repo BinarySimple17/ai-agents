@@ -787,6 +787,7 @@ def test_cli_renders_dict_assumption_text_and_json_contract_unchanged(
     assumptions = [
         {"source": "user_answer", "text": "Считать все заказы за ноябрь"},
         "строка-пояснение",
+        {"source": "user_answer"},
     ]
     answer = dict(_DONE_ANSWER, assumptions=assumptions)
     result = _result(
@@ -802,4 +803,5 @@ def test_cli_renders_dict_assumption_text_and_json_contract_unchanged(
     assert code == 0
     assert "Допущение: Считать все заказы за ноябрь" in out
     assert "Допущение: строка-пояснение" in out
+    assert out.count("Допущение:") == 2  # dict без text не выводится как dict-repr
     assert "{'source'" not in out
