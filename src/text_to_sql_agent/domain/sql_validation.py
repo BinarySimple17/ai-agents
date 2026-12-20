@@ -22,7 +22,8 @@ retry оправдан; ``denied`` («существует, но вне прав
   «список колонок», CSV-строка → ValueError (свой CSV-парсер валидатор не заводит);
 - Task 3 (реализовано, 71506a2) — скелет: skeleton_hash (state ↔ VO), структура
   джойнов = JoinPlan (тип/таблица/пары ON/порядок), mandatory_predicates в WHERE
-  внешнего запроса; корневая структура (FROM/JOIN) фиксирована скелетом —
+  внешнего запроса (S11019/BL-113: якоря nullable-стороны left-ребра — в ON
+  своего JOIN); корневая структура (FROM/JOIN) фиксирована скелетом —
   CTE/UNION/LATERAL в корне = изменённый скелет (вложенные — тело проверяется
   теми же правилами).
 
@@ -183,12 +184,38 @@ class SqlColumn(BaseModel):
     whole_row: bool = False
 
 
+class SqlOnFilter(BaseModel):
+    """Доп. конъюнкт ON джойна (D-077/R-ON): нейтральные факты для domain.
+
+    ``sources`` — bare-имена источников колонок фильтра (квалификаторы
+    резолвнуты services); флаги фиксируют формы, запрещённые политикой ON:
+    вложенный запрос/CTE/LATERAL, агрегат/окно, звезда, неквалифицированная
+    колонка. ``text`` — нормализованный текст конъюнкта с резолвнутыми
+    алиасами (та же нормализация, что у ``where_conjuncts``; S11019/BL-113 —
+    сверка обязательных ON-якорей nullable-сторон). Решение «только колонки
+    присоединяемой таблицы» — в domain ``_check_skeleton`` (R-ON1).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    sources: tuple[str, ...] = ()
+    has_subquery: bool = False
+    has_aggregate: bool = False
+    has_window: bool = False
+    has_unqualified: bool = False
+    has_star: bool = False
+    text: str = ""
+
+
 class SqlJoin(BaseModel):
     """Джойн внешнего запроса в порядке появления (сверка со скелетом — Task 3).
 
     ``join_type`` — нормализованный токен (inner/left/comma/...); ``on_pairs`` —
     канонизированные пары колонок ON (каждая пара отсортирована — направление
-    равенства не семантично; общий порядок — по парам).
+    равенства не семантично; общий порядок — по парам). Параметризованные
+    фильтры ON (например, фильтр по периоду присоединяемой таблицы) сюда НЕ попадают —
+    они извлекаются в ``on_filters`` и проверяются политикой ``to_table``
+    отдельно (D-077).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -196,6 +223,7 @@ class SqlJoin(BaseModel):
     join_type: str = Field(min_length=1)
     table: str = Field(min_length=1)
     on_pairs: tuple[tuple[str, str], ...] = ()
+    on_filters: tuple[SqlOnFilter, ...] = ()
 
 
 class SqlAggregate(BaseModel):
@@ -305,8 +333,10 @@ def validate_sql(
     whole-row; классификация «несуществующее» vs «вне прав» по каталогу мира
     (план правило 4); контракт прав BL-014 (str-value → ValueError).
     Task 3 (реализовано): «скелет не изменён» — skeleton_hash (state ↔ VO),
-    структура джойнов = рёбра JoinPlan, mandatory_predicates в WHERE внешнего
-    запроса. Wiring (S11013): инструмент ``validate_sql`` в ReAct solve до
+    структура джойнов = рёбра JoinPlan (ключевые пары/тип/порядок), безопасные
+    доп. фильтры ON только по to_table (D-077), mandatory_predicates в WHERE
+    (S11019/BL-113: якоря nullable-стороны left-ребра — в ON своего JOIN).
+    Wiring (S11013): инструмент ``validate_sql`` в ReAct solve до
     ``execute_query``.
     BL-055 (S42): deny SELECT … INTO — запись/DDL-класс (Postgres переписывает
     в CREATE TABLE AS), сигнал безопасности (denied, degrade без retry);
@@ -639,9 +669,15 @@ def _check_skeleton(
     4 поля, ruling R1 S10). skeleton_hash — defense-in-depth: state (чекпоинт)
     обязан соответствовать VO, собранному из того же плана; расхождение —
     подмена чекпоинта, дальнейшая сверка лишена основания (ранний выход).
-    mandatory_predicates сверяются нормализованным вхождением (единый источник
-    нормализации — ``normalize_sql_fragment`` S10; алиасы SQL резолвятся
-    services к реальным именам — скелет рендерит предикаты именами таблиц).
+    mandatory_predicates (WHERE-якоря) сверяются нормализованным вхождением
+    (единый источник нормализации — ``normalize_sql_fragment`` S10; алиасы SQL
+    резолвятся services к реальным именам — скелет рендерит предикаты именами
+    таблиц). D-077/R-ON: доп. фильтры ON проверяются отдельно ``_check_on_filter``
+    только по колонкам присоединяемой таблицы; ключевые пары сверяются точно.
+    S11019/BL-113 (R1–R3): якоря таблицы, введённой ребром left, обязаны
+    входить в ON своего JOIN (``skeleton.on_predicates``) и не требуются в
+    WHERE; копия такого не-IS-NULL якоря в WHERE при anti-join-маркере
+    ``T.<to_key> IS NULL`` — hallucination (отсекла бы NULL-строки).
     """
     if skeleton_hash != skeleton.skeleton_hash:
         issues.append(
@@ -654,11 +690,19 @@ def _check_skeleton(
             f"FROM-источник {audit.from_table or '«нет»'} не соответствует скелету "
             f"(ожидался {skeleton.from_table}) — структура запроса изменена"
         )
-    if audit.joins != _expected_joins(join_plan):
+    if not _joins_match_plan(audit.joins, join_plan):
         issues.append(
             "структура джойнов не соответствует плану (тип/таблица/пары ON/порядок) — "
             f"ожидается: {_join_hint(join_plan)}"
         )
+    else:
+        expected_joins = _expected_joins(join_plan)
+        for actual, expected, edge in zip(
+            audit.joins, expected_joins, join_plan.edges, strict=True
+        ):
+            for on_filter in actual.on_filters:
+                _check_on_filter(on_filter, expected.table, issues)
+            _check_on_anchors(audit, actual, edge, skeleton, issues)
     # BL-051(a) (решение владельца 2026-11-26, D-041): «все таблицы запроса ⊆
     # план». Вложенные тела (CTE, подзапросы FROM/WHERE, LATERAL) проверены
     # ACL'ом, но таблица вне плана во вложенном теле — та же выдумка, что и
@@ -679,6 +723,91 @@ def _check_skeleton(
     for predicate in skeleton.mandatory_predicates:
         if normalize_sql_fragment(predicate) not in conjuncts:
             issues.append(f"обязательный предикат ребра отсутствует в WHERE: {predicate}")
+
+
+def _joins_match_plan(actual: tuple[SqlJoin, ...], plan: JoinPlan) -> bool:
+    """Ключевая структура JOIN = план: тип, таблица, порядок и пары ON.
+
+    Доп. ``on_filters`` не входят в сравнение — их политика отдельна
+    (``_check_on_filter``), иначе любое параметризованное условие снова
+    ломало бы сверку (D-077).
+    """
+    expected = _expected_joins(plan)
+    if len(actual) != len(expected):
+        return False
+    return all(
+        observed.join_type == target.join_type
+        and observed.table == target.table
+        and observed.on_pairs == target.on_pairs
+        for observed, target in zip(actual, expected, strict=True)
+    )
+
+
+def _check_on_anchors(
+    audit: SqlAudit,
+    actual_join: SqlJoin,
+    edge: JoinPlanEdge,
+    skeleton: Skeleton,
+    issues: list[str],
+) -> None:
+    """Якоря nullable-стороны в ON ребра left (S11019/BL-113, ruling R3).
+
+    R3(2): каждый ON-якорь (``Skeleton.on_predicates``) обязан войти в
+    ``on_filters`` своего джойна (сверка нормализованным ``text``). R3(3):
+    копия ON-якоря (не ``IS NULL``) в WHERE при anti-join-маркере
+    ``T.<to_key> IS NULL`` — hallucination: WHERE отсекает NULL-расширенные
+    строки и превращает LEFT JOIN в INNER. Вне anti-join копия в WHERE
+    допустима (R1). Ключи ребра — ``edge.to_columns`` (ключ присоединяемой
+    таблицы); маркер ищется в нормализованных ``where_conjuncts``.
+    """
+    required = [predicate for rel_id, predicate in skeleton.on_predicates if rel_id == edge.rel_id]
+    if not required:
+        return
+    observed = {normalize_sql_fragment(on_filter.text) for on_filter in actual_join.on_filters}
+    where_conjuncts = set(audit.where_conjuncts)
+    anti_join_marker = any(
+        normalize_sql_fragment(f"{edge.to_table}.{column} IS NULL") in where_conjuncts
+        for column in edge.to_columns
+    )
+    for predicate in required:
+        normalized = normalize_sql_fragment(predicate)
+        if normalized not in observed:
+            issues.append(
+                f"обязательный предикат ребра отсутствует в ON: {predicate} — "
+                "добавьте его в ON этого JOIN (в WHERE он отсечёт NULL-строки)"
+            )
+        elif (
+            anti_join_marker
+            and not normalized.endswith(" is null")
+            and normalized in where_conjuncts
+        ):
+            issues.append(
+                f"обязательный предикат ребра продублирован в WHERE при anti-join: "
+                f"{predicate} — уберите копию из WHERE"
+            )
+
+
+def _check_on_filter(on_filter: SqlOnFilter, to_table: str, issues: list[str]) -> None:
+    """Политика доп. предикатов ON (R-ON): только колонки присоединяемой таблицы.
+
+    Ключевые пары уже сверены отдельно; фильтр ON не должен содержать
+    вложенных запросов/агрегатов/окон/звёзд/неквалифицированных колонок и
+    ссылок на другие таблицы плана. Сообщение не называет таблицы/колонки
+    (безопасный текст наблюдения, R2).
+    """
+    if on_filter.has_subquery:
+        issues.append("доп. условие ON не допускает подзапросы/CTE/LATERAL")
+    elif on_filter.has_aggregate or on_filter.has_window:
+        issues.append("доп. условие ON не допускает агрегаты/оконные функции")
+    elif on_filter.has_star:
+        issues.append("доп. условие ON не допускает '*'")
+    elif on_filter.has_unqualified:
+        issues.append("доп. условие ON требует квалифицированные колонки присоединяемой таблицы")
+    elif any(source != to_table for source in on_filter.sources):
+        issues.append(
+            "доп. условие ON допустимо только по колонкам присоединяемой таблицы — "
+            "условия по другим таблицам перенесите в WHERE"
+        )
 
 
 def _join_hint(plan: JoinPlan) -> str:
@@ -702,7 +831,8 @@ def _expected_joins(plan: JoinPlan) -> tuple[SqlJoin, ...]:
     """Эталон джойнов из рёбер плана: порядок = порядок рёбер (скелет рендерит
     рёбра по цепочке); пары ON — реальными именами таблиц, каждая пара
     отсортирована (направление равенства не семантично) — тот же канон, что
-    в извлечении IR (services._on_pairs)."""
+    в извлечении IR (services._parse_on); доп. фильтры ON в эталоне пусты и
+    проверяются политикой ``_check_on_filter`` (D-077)."""
 
     def edge_pairs(edge: JoinPlanEdge) -> tuple[tuple[str, str], ...]:
         return tuple(

@@ -979,6 +979,36 @@
           "repair": "Проверить dataset/модели/права/инфру и отчёты; устранить расхождения адаптера или целевого ядра и повторить сравнение."
         }
       ]
+    },
+    {
+      "id": "feat-104",
+      "name": "Качество целевого ReAct: разбор провалов и приёмка eval",
+      "description": "Повышение качества целевого ReAct-контура после финального clean-замера S11013: диагностика провалов HW-06 (q06/q09/q15 degrade, q16/q23 неверный ответ), mini q8 и health-гейта; точечная доводка промптов/описаний/наблюдений/безопасной детерминированной логики в рамках существующих 8 инструментов, капов 10/90с/2₽ и M1≤3; регрессионные тесты; повторные живые прогоны mini-eval 12 и HW-06 eval 29 на чистом финальном коде; фиксация метрик без ослабления RBAC/ACL, AST-валидации, read-only, лимитов, честного incomplete/degrade и finish-гейта, без подмены датасетов/порогов; синхронизация канона; решение о выпуске/дальнейшем развитии — за владельцем.",
+      "behavior": "Провалы финального clean-замера S11013 разобраны по трассам/артефактам с классификацией причин (промпт/инструмент/валидатор/бюджет/данные); внесённые изменения не расширяют набор 8 инструментов и не ослабляют ACL/AST/read-only/лимиты/честный incomplete/degrade/finish, покрыты регрессионными тестами; повторный clean-замер mini-eval 12 и HW-06 29 зафиксирован в отчёте (.harness вне git, git_dirty=false), ACL-leak=0; целевые метрики качества (execution accuracy ≥0.8, join-correctness ≥0.85, health ≤5%, success ≥0.8) достигнуты или остаточные разрывы явно описаны без подгонки; make check зелёный; code-reviewer пройден; решение о выпуске зафиксировано за владельцем; R4 (D-076): при недостижении порогов passing допустим только с явной фиксацией «NFR-6 не выполнен» в отчёте/progress/RISKS, результат — последний чистый коммит, merge-гейт — ACL-leak>0 или падение accuracy более чем на 3 п.п. относительно 0.7917; degrade→clarify не считать улучшением.",
+      "verification": "./init.sh",
+      "dependencies": [
+        "feat-103"
+      ],
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «./init.sh» exited 0 at 2026-12-20T15:53:59+03:00 (scripts/verify-feature.sh)",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run ruff format --check src && uv run lint-imports",
+          "repair": "Fix lint/format and layer-boundary violations after quality changes, then re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "./init.sh",
+          "repair": "Read failing test output; fix quality changes/regressions and re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "живой clean-прогон mini-eval 12 и HW-06 eval 29 на финальном коде целевого ядра + сравнение с clean-замером S11013; артефакты в .harness/eval/ab/, сводка в отчёте сессии",
+          "repair": "Проверить dataset/модели/права/инфру и отчёты; устранить расхождения и повторить замер."
+        }
+      ]
     }
   ]
 }

@@ -205,16 +205,57 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     assert "finish.summary" in system
     assert "probe" in system
     assert "DROP/DELETE/UPDATE/INSERT" in system
+    assert "не выполняй никакой SQL и не вызывай finish" in system
+    assert "даже если в вопросе есть безопасная часть" in system
     assert "не подменяй" in system
     assert "не более двух вызовов" in system
     assert "join_edges" in system
     assert "допущениям/ответам уточнения" in system
     assert "Не вызывай probe после final" in system
     assert "NOT EXISTS" in system
+    assert "несколько tool_calls" in system
+    assert "такой ответ отклоняется" in system
+    assert "не оборачивай план в WITH/CTE" in system
+    assert "однотабличный план" in system
+    assert "ask_clarification до SQL" in system
+    assert "Одно уточнение за раунд" in system
+    assert "всего не более двух раундов" in system
+    assert "переходи к SQL и не переспрашивай то же самое" in system
+    assert "повторное уточнение только если без него SQL невозможен" in system
+    assert "ровно одного из предложенных plans" in system
+    assert "одна строка и одна метрика" in system
+    assert "не повторяй inspect_schema/search_knowledge/find_join_paths" in system
+    assert "Одного probe достаточно" in system
+    assert "ко ВСЕМ метрикам" in system
+    assert "LEFT JOIN плана" in system
+    assert "IS NOT NULL" in system
+    assert "не IS NULL" in system
+    # S11019/BL-113: on_predicates left-ребра — только в ON своего JOIN
+    assert "on_predicates" in system
+    assert "только в ON того же JOIN" in system
     specs = {spec["function"]["name"]: spec["function"] for spec in first["tools"]}
+    join_description = specs["find_join_paths"]["description"]
+    assert "однотабличный план" in join_description
+    assert "не оборачивай в CTE" in join_description
+    assert "on_predicates" in join_description
+    assert "без копии в WHERE" in join_description
+    forbidden = (
+        "postgresql://",
+        "Traceback",
+        "agent_ro",
+        "DROP TABLE",
+        "SELECT * FROM",
+        "orders",
+        "customers",
+    )
+    for text in (system, *(spec["description"] for spec in specs.values())):
+        for token in forbidden:
+            assert token not in text, token
     summary = specs["finish"]["parameters"]["properties"]["summary"]["description"]
     assert "бизнеса" in summary.lower()
     assert "без имён таблиц" in summary.lower()
+    for token in ("postgresql://", "Traceback", "agent_ro"):
+        assert token not in summary
 
 
 def test_e2e_multistep_question_observation_changes_action(tmp_path: Path) -> None:

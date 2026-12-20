@@ -731,38 +731,6 @@ _PAGE_STYLE = """
   .log-line.error .log-txt { color: var(--bad); }
   .log-line.ok .log-txt { color: var(--ok); }
 
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-  .tbl {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 5px;
-    padding: 3px 8px;
-    border-radius: 8px;
-    border: 1px solid var(--line2);
-    background: var(--panel2);
-    color: var(--ink2);
-    opacity: 0.45;
-    transition: opacity 0.25s ease, border-color 0.25s ease, background 0.25s ease;
-  }
-  .tbl b { font-family: var(--mono); font-size: 11.5px; font-weight: 400; }
-  .tbl small { font-family: var(--mono); font-size: 11px; color: var(--ink2); }
-  .tbl.on { opacity: 1; color: var(--ink); border-color: var(--accent); background: var(--soft); }
-
-  .rel-graph { margin-top: 8px; width: 100%; height: auto; display: block; }
-  .rel-graph .node-rect {
-    fill: var(--panel2);
-    stroke: var(--line2);
-    stroke-width: 1;
-    transition: stroke 0.3s ease;
-  }
-  .rel-graph .node-text { fill: var(--ink2); font-family: var(--mono); font-size: 11px; }
-  .rel-graph .edge { stroke: var(--line2); stroke-width: 1; fill: none;
-    transition: stroke 0.3s ease; }
-  .rel-graph .edge-label { fill: var(--ink2); font-family: var(--mono); font-size: 9.5px; }
-  .rel-graph.on .node-rect { stroke: var(--accent); }
-  .rel-graph.on .edge { stroke: var(--accent); }
-  .rel-graph.on .node-text { fill: var(--ink); }
-
   .fields { margin-top: 6px; }
   .field {
     display: flex;
@@ -873,24 +841,6 @@ body { margin: 0; background: light-dark(#f2f0eb, #0f1215); }
 #ac .retry-path { fill: none; stroke: var(--accent); stroke-width: 1.4;
   stroke-dasharray: 3 3; opacity: 0.9; animation: dash 1.2s linear infinite; }
 #ac .retry-head { fill: none; stroke: var(--accent); stroke-width: 1.4; }
-#ac .rel-graph { position: relative; width: 100%; margin-top: 8px; }
-#ac .rel-node { position: absolute; display: flex; align-items: center;
-  height: 24px; padding: 0 8px; border: 1px solid var(--line2); border-radius: 6px;
-  background: var(--panel2); color: var(--ink2); font-family: var(--mono);
-  font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#ac .rel-edge-line { position: absolute; height: 1px; background: var(--line2);
-  transform-origin: 0 50%; }
-#ac .rel-edge-elbow { position: absolute; border-top: 1px solid var(--line2);
-  border-right: 1px solid var(--line2); border-bottom: 1px solid var(--line2);
-  border-radius: 0 6px 6px 0; }
-#ac .rel-edge-label { position: absolute; font-family: var(--mono); font-size: 9.5px;
-  color: var(--ink2); background: var(--panel); padding: 0 2px; }
-#ac .rel-graph.on .rel-node { border-color: var(--accent); color: var(--ink); }
-#ac .rel-graph.on .rel-edge-line { background: var(--accent); }
-#ac .rel-graph.on .rel-edge-elbow { border-color: var(--accent); }
-#ac .rel-graph.on .rel-edge-label { color: var(--accent); }
-#ac .tbl-name, #ac .tbl-rows { font-family: var(--mono); font-size: 11.5px; }
-#ac .tbl-rows { color: var(--ink2); }
 """
 
 # Дуга цикла ReAct `act → reason`: статический скрипт (без данных)

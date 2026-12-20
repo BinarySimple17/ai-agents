@@ -22,3 +22,9 @@ def test_normalize_keeps_tokens_and_sanitize_only_splits_glued_words_bullets() -
     assert "45" in cleaned.split()
     assert contains_internal_marker("Через execute_query получено 2 строки.") is True
     assert contains_internal_marker("Итог по заказам получен.") is False
+
+
+def test_sanitize_splits_english_glued_tokens_and_keeps_codes() -> None:
+    # BL-110: английские склеенные токены разделяются, коды/схемные имена целы.
+    raw = "45Total 117Orders B2B KPI2024 events2024 3D"
+    assert sanitize_visible_text(raw) == ("45 Total 117 Orders B2B KPI2024 events2024 3D")

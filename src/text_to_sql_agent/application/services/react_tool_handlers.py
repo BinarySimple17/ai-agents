@@ -118,7 +118,10 @@ from text_to_sql_agent.application.services.validate_sql_service import (
 from text_to_sql_agent.domain.join_plan import MAX_JOIN_PLAN_TABLES, JoinPlan
 from text_to_sql_agent.domain.query_plan import QueryPlan, query_plan_matches_join_plan
 from text_to_sql_agent.domain.result_compact import MAX_COMPACT_ROWS, compact_rows
-from text_to_sql_agent.domain.skeleton import render_plan_mandatory_predicates
+from text_to_sql_agent.domain.skeleton import (
+    render_plan_mandatory_predicates,
+    render_plan_on_predicates,
+)
 from text_to_sql_agent.domain.solve import (
     ClarifyRequest,
     SolveArtifact,
@@ -499,8 +502,13 @@ def _query_plan_payload(query_plan: QueryPlan) -> dict[str, Any]:
     }
     join_plan = query_plan.join_plan
     if join_plan.edges:
-        payload["join_edges"] = [
-            {
+        # S11019/BL-113 (R4): on_predicates — аддитивный ключ ребра только когда
+        # якоря nullable-стороны (left) непусты; payload mandatory_predicates
+        # не меняется.
+        on_predicates = render_plan_on_predicates(join_plan)
+        join_edges: list[dict[str, Any]] = []
+        for edge in join_plan.edges:
+            entry: dict[str, Any] = {
                 "rel_id": edge.rel_id,
                 "from_table": edge.from_table,
                 "to_table": edge.to_table,
@@ -509,8 +517,10 @@ def _query_plan_payload(query_plan: QueryPlan) -> dict[str, Any]:
                 "join_type": edge.join_type,
                 "join_operator": edge.join_operator,
             }
-            for edge in join_plan.edges
-        ]
+            if edge.rel_id in on_predicates:
+                entry["on_predicates"] = on_predicates[edge.rel_id]
+            join_edges.append(entry)
+        payload["join_edges"] = join_edges
     if join_plan.mandatory_predicates:
         payload["mandatory_predicates"] = render_plan_mandatory_predicates(join_plan)
     return payload
@@ -827,12 +837,13 @@ def _validation_payload(check: SolveSqlCheck) -> dict[str, Any]:
     effective_plan = check.query_plan
     if effective_plan is None and check.join_plan is not None:
         effective_plan = QueryPlan(join_plan=check.join_plan)
+    # BL-110: единственный источник плана в payload — компактный query_plan
+    # (tables/join_edges/mandatory_predicates), без дублирующего сырого plan.
     return {
         "outcome": "ok",
         "issues": [],
         "enforced_limit": check.verdict.enforced_limit,
         "sql": check.sql,
-        "plan": check.join_plan.model_dump(mode="json") if check.join_plan else None,
         "query_plan": _query_plan_payload(effective_plan) if effective_plan else None,
     }
 
@@ -961,7 +972,6 @@ def make_execute_query_handler(
             payload = {
                 "mode": mode,
                 "sql": check.sql,
-                "plan": check.join_plan.model_dump(mode="json") if check.join_plan else None,
                 "query_plan": _query_plan_payload(check.query_plan),
                 "columns": list(result.columns),
                 "row_count": result.row_count,
@@ -978,7 +988,6 @@ def make_execute_query_handler(
             payload = {
                 "mode": mode,
                 "sql": check.sql,
-                "plan": check.join_plan.model_dump(mode="json") if check.join_plan else None,
                 "query_plan": _query_plan_payload(check.query_plan),
                 "columns": list(result.columns),
                 "row_count": result.row_count,

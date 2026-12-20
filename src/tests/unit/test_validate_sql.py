@@ -9,7 +9,8 @@
   колонки ∈ permissions (fail-closed резолюция алиасов — Ловушка 5), `*`
   разворачивается в разрешённые колонки (ADR-005 §4 п.2, ruling R2);
 - Task 3 — скелет: skeleton_hash (state ↔ VO), структура джойнов = плану
-  (тип/таблица/пары ON, порядок), mandatory_predicates в WHERE внешнего запроса;
+  (тип/таблица/пары ON, порядок), mandatory_predicates в WHERE внешнего запроса
+  (S11019/BL-113: якоря nullable-стороны left-ребра — в ON своего JOIN);
 - Task 4 — wiring FSM: три исхода → route_flags (parity с routing.FLAG_*),
   state.validation, трейс-событие; adversarial-галерея ADR-005 §4 п.8;
   property-based сверка с парсером (ruling R3).
@@ -908,6 +909,46 @@ class TestSkeletonIntegrity:
         )
         assert expected in issues
 
+    def test_left_join_hint_names_left_join(self):
+        plan = _plan(
+            edges=[
+                JoinPlanEdge(
+                    rel_id="rel-orders-customers",
+                    from_table="orders",
+                    to_table="customers",
+                    from_columns=("customer_id",),
+                    to_columns=("id",),
+                    join_type="left",
+                )
+            ]
+        )
+        result = _validate(_canonical_sql(), plan=plan)
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        expected = "ожидается: FROM orders LEFT JOIN customers ON orders.customer_id = customers.id"
+        assert expected in "; ".join(result.verdict.issues)
+
+    def test_join_hint_renders_composite_and_multiple_on_pairs(self):
+        plan = _plan(
+            edges=[
+                JoinPlanEdge(
+                    rel_id="rel-orders-customers",
+                    from_table="orders",
+                    to_table="customers",
+                    from_columns=("customer_id", "status"),
+                    to_columns=("id", "region"),
+                    join_operator="=",
+                    join_type="left",
+                )
+            ]
+        )
+        result = _validate(_canonical_sql(), plan=plan)
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        expected = (
+            "ожидается: FROM orders LEFT JOIN customers "
+            "ON orders.customer_id = customers.id AND orders.status = customers.region"
+        )
+        assert expected in "; ".join(result.verdict.issues)
+
     def test_extra_table_rejected(self):
         # bonuses разрешён (таблица/колонки в правах) — отказ именно за ЛИШНИЙ
         # JOIN вне рёбер плана, не за ACL (ruling: denied доминирует, поэтому
@@ -1025,6 +1066,469 @@ class TestSkeletonIntegrity:
             permissions=self._THREE_TABLE_PERMS,
         )
         assert result.verdict.outcome is ValidationOutcome.OK
+
+
+# --- D-077/R-ON: безопасные доп. предикаты ON (anti-join, только to_table) ---
+
+
+class TestSafeOnFilters:
+    """D-077/R-ON: параметризованный фильтр присоединяемой таблицы в ON.
+
+    LEFT JOIN с условием периода в ON сохраняет сотрудников без строки периода;
+    вынос условия в WHERE изменил бы смысл anti-join. Ключевые пары остаются
+    обязательными, extras ограничены квалифицированными колонками to_table.
+    """
+
+    _PERMS = {
+        "parent_entity": ["id", "parent_id", "period", "amount", "label"],
+        "child_entity": ["id", "parent_entity_id", "period", "amount"],
+    }
+    _PLAN = JoinPlan(
+        tables=["parent_entity", "child_entity"],
+        edges=[
+            JoinPlanEdge(
+                rel_id="rel-parent-child",
+                from_table="parent_entity",
+                to_table="child_entity",
+                from_columns=("id",),
+                to_columns=("parent_entity_id",),
+                join_type="left",
+            )
+        ],
+        graph_version=1,
+    )
+    _CATALOG = frozenset({"parent_entity", "child_entity"})
+
+    def _run(
+        self,
+        sql: str,
+        *,
+        plan: JoinPlan | None = None,
+        permissions=None,
+        catalog: frozenset[str] | None = None,
+    ):
+        return _validate(
+            sql,
+            plan=plan or self._PLAN,
+            permissions=permissions or self._PERMS,
+            catalog=catalog or self._CATALOG,
+        )
+
+    def test_left_join_right_table_filter_in_on_passes(self):
+        result = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.period = 'X' "
+            "WHERE c.parent_entity_id IS NULL LIMIT 10"
+        )
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_inner_join_right_table_filter_in_on_passes(self):
+        plan = JoinPlan(
+            tables=["parent_entity", "child_entity"],
+            edges=[
+                JoinPlanEdge(
+                    rel_id="rel-parent-child",
+                    from_table="parent_entity",
+                    to_table="child_entity",
+                    from_columns=("id",),
+                    to_columns=("parent_entity_id",),
+                    join_type="inner",
+                )
+            ],
+            graph_version=1,
+        )
+        result = self._run(
+            "SELECT p.id FROM parent_entity p INNER JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.period = 'X' LIMIT 10",
+            plan=plan,
+        )
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_filter_on_left_table_rejected(self):
+        result = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND p.label = 'x' LIMIT 10"
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "присоединяемой таблицы" in " ".join(result.verdict.issues)
+
+    def test_filter_on_third_table_rejected(self):
+        perms = {**self._PERMS, "other_entity": ["id", "child_id", "flag"]}
+        plan = JoinPlan(
+            tables=["parent_entity", "child_entity", "other_entity"],
+            edges=[
+                *self._PLAN.edges,
+                JoinPlanEdge(
+                    rel_id="rel-child-other",
+                    from_table="child_entity",
+                    to_table="other_entity",
+                    from_columns=("id",),
+                    to_columns=("child_id",),
+                    join_type="left",
+                ),
+            ],
+            graph_version=1,
+        )
+        result = self._run(
+            "SELECT p.id FROM parent_entity p "
+            "LEFT JOIN child_entity c ON p.id = c.parent_entity_id "
+            "AND other_entity.flag = true "
+            "LEFT JOIN other_entity ON c.id = other_entity.child_id LIMIT 10",
+            plan=plan,
+            permissions=perms,
+            catalog=self._CATALOG | {"other_entity"},
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "только по колонкам присоединяемой таблицы" in " ".join(result.verdict.issues)
+
+    def test_unqualified_filter_rejected(self):
+        result = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND period = 'X' LIMIT 10"
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "квалифицированные" in " ".join(result.verdict.issues)
+
+    def test_extra_column_pair_rejected(self):
+        result = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND p.period = c.period LIMIT 10"
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+
+    def test_or_around_key_rejected(self):
+        result = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON (p.id = c.parent_entity_id OR c.period = 'X') LIMIT 10"
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+
+    def test_missing_key_with_filter_rejected(self):
+        result = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c ON c.period = 'X' LIMIT 10"
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+
+    def test_duplicate_key_pair_rejected(self):
+        result = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.parent_entity_id = p.id LIMIT 10"
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+
+    def test_subquery_in_filter_rejected(self):
+        result = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.period IN (SELECT 'X') LIMIT 10"
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "подзапрос" in " ".join(result.verdict.issues)
+
+    def test_aggregate_and_window_in_filter_rejected(self):
+        agg = self._run(
+            "SELECT COUNT(*) FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.amount > COUNT(*) LIMIT 10"
+        )
+        win = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.amount > SUM(c.amount) OVER () LIMIT 10"
+        )
+        assert agg.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "не допускает агрегаты/оконные функции" in " ".join(agg.verdict.issues)
+        assert win.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "не допускает агрегаты/оконные функции" in " ".join(win.verdict.issues)
+
+    def test_using_join_rejected(self):
+        result = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "USING (parent_entity_id) LIMIT 10"
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+
+    def test_acl_denied_column_in_filter(self):
+        perms = {
+            "parent_entity": ["id", "period"],
+            "child_entity": ["parent_entity_id"],
+        }
+        result = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.period = 'X' LIMIT 10",
+            permissions=perms,
+        )
+        assert result.verdict.outcome is ValidationOutcome.DENIED
+
+    def test_left_mandatory_anchor_in_on_passes(self):
+        # S11019/BL-113 (R1): якорь nullable-стороны left-ребра обязателен в ON
+        # своего JOIN; в WHERE не требуется.
+        plan = self._PLAN.model_copy(
+            update={"mandatory_predicates": {"rel-parent-child": {"child_entity.period": "X"}}}
+        )
+        result = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.period = 'X' LIMIT 10",
+            plan=plan,
+        )
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_left_mandatory_anchor_missing_from_on_rejected(self):
+        plan = self._PLAN.model_copy(
+            update={"mandatory_predicates": {"rel-parent-child": {"child_entity.period": "X"}}}
+        )
+        result = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id WHERE c.period = 'X' LIMIT 10",
+            plan=plan,
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        issues = " ".join(result.verdict.issues)
+        assert "отсутствует в ON" in issues
+        assert "добавьте его в ON" in issues
+
+    def test_left_mandatory_anchor_duplicated_in_where_anti_join_rejected(self):
+        # R3(3): копия ON-якоря (не IS NULL) в WHERE при маркере anti-join
+        # отсекает NULL-расширенные строки и превращает LEFT JOIN в INNER.
+        plan = self._PLAN.model_copy(
+            update={"mandatory_predicates": {"rel-parent-child": {"child_entity.period": "X"}}}
+        )
+        result = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.period = 'X' "
+            "WHERE c.parent_entity_id IS NULL AND c.period = 'X' LIMIT 10",
+            plan=plan,
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        issues = " ".join(result.verdict.issues)
+        assert "продублирован в WHERE" in issues
+        assert "уберите копию из WHERE" in issues
+
+    def test_left_mandatory_anchor_duplicated_in_where_without_marker_passes(self):
+        # R1: вне anti-join копия ON-якоря в WHERE разрешена.
+        plan = self._PLAN.model_copy(
+            update={"mandatory_predicates": {"rel-parent-child": {"child_entity.period": "X"}}}
+        )
+        result = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.period = 'X' "
+            "WHERE c.period = 'X' LIMIT 10",
+            plan=plan,
+        )
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_left_mandatory_anchor_is_null_copy_in_where_anti_join_allowed(self):
+        # R3(3): исключение для якоря со значением IS NULL — копия в WHERE не
+        # отсекает NULL-расширение (семантика не ломается).
+        plan = self._PLAN.model_copy(
+            update={"mandatory_predicates": {"rel-parent-child": {"child_entity.period": None}}}
+        )
+        result = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.period IS NULL "
+            "WHERE c.parent_entity_id IS NULL AND c.period IS NULL LIMIT 10",
+            plan=plan,
+        )
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_saved_side_mandatory_anchor_stays_in_where(self):
+        # R1: якорь сохранённой стороны остаётся WHERE; в ON — отказ D-077.
+        plan = self._PLAN.model_copy(
+            update={"mandatory_predicates": {"rel-parent-child": {"parent_entity.period": "X"}}}
+        )
+        result = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND p.period = 'X' "
+            "WHERE p.period = 'X' LIMIT 10",
+            plan=plan,
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "только по колонкам присоединяемой таблицы" in " ".join(result.verdict.issues)
+
+    def test_unqualified_mandatory_key_splits_between_on_and_where(self):
+        # R1: неквалифицированный ключ рендерится на обе таблицы, каждая копия
+        # следует своей таблице — присоединяемая в ON, сохранённая в WHERE.
+        perms = {
+            **self._PERMS,
+            "parent_entity": [*self._PERMS["parent_entity"], "deleted"],
+            "child_entity": [*self._PERMS["child_entity"], "deleted"],
+        }
+        plan = self._PLAN.model_copy(
+            update={"mandatory_predicates": {"rel-parent-child": {"deleted": False}}}
+        )
+        ok = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.deleted = FALSE "
+            "WHERE p.deleted = FALSE AND c.parent_entity_id IS NULL LIMIT 10",
+            plan=plan,
+            permissions=perms,
+        )
+        assert ok.verdict.outcome is ValidationOutcome.OK
+        wrong = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id "
+            "WHERE p.deleted = FALSE AND c.deleted = FALSE AND c.parent_entity_id IS NULL "
+            "LIMIT 10",
+            plan=plan,
+            permissions=perms,
+        )
+        assert wrong.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "отсутствует в ON" in " ".join(wrong.verdict.issues)
+
+    def test_inner_mandatory_anchor_in_on_not_where_rejected(self):
+        # R1: якорь inner-ребра остаётся WHERE; перенос только в ON — отказ.
+        plan = JoinPlan(
+            tables=["parent_entity", "child_entity"],
+            edges=[
+                JoinPlanEdge(
+                    rel_id="rel-parent-child",
+                    from_table="parent_entity",
+                    to_table="child_entity",
+                    from_columns=("id",),
+                    to_columns=("parent_entity_id",),
+                    join_type="inner",
+                )
+            ],
+            graph_version=1,
+            mandatory_predicates={"rel-parent-child": {"child_entity.period": "X"}},
+        )
+        result = self._run(
+            "SELECT p.id FROM parent_entity p INNER JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.period = 'X' LIMIT 10",
+            plan=plan,
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "отсутствует в WHERE" in " ".join(result.verdict.issues)
+
+    def test_natural_join_rejected(self):
+        result = self._run("SELECT p.id FROM parent_entity p NATURAL JOIN child_entity c LIMIT 10")
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+
+    def test_star_in_on_rejected(self):
+        result = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.* IS NOT NULL LIMIT 10"
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        assert "не допускает '*'" in " ".join(result.verdict.issues)
+
+    def test_left_chain_anchors_placed_on_their_edges(self):
+        # R1: цепочка LEFT→LEFT — якорь каждой nullable-стороны в ON своего
+        # JOIN; anti-join-маркер по последней таблице.
+        perms = {
+            "parent_entity": ["id", "parent_id"],
+            "child_entity": ["id", "parent_entity_id", "period"],
+            "other_entity": ["id", "child_id", "flag"],
+        }
+        plan = JoinPlan(
+            tables=["parent_entity", "child_entity", "other_entity"],
+            edges=[
+                *self._PLAN.edges,
+                JoinPlanEdge(
+                    rel_id="rel-child-other",
+                    from_table="child_entity",
+                    to_table="other_entity",
+                    from_columns=("id",),
+                    to_columns=("child_id",),
+                    join_type="left",
+                ),
+            ],
+            graph_version=1,
+            mandatory_predicates={
+                "rel-parent-child": {"child_entity.period": "X"},
+                "rel-child-other": {"other_entity.flag": True},
+            },
+        )
+        result = self._run(
+            "SELECT p.id FROM parent_entity p "
+            "LEFT JOIN child_entity c ON p.id = c.parent_entity_id AND c.period = 'X' "
+            "LEFT JOIN other_entity o ON c.id = o.child_id AND o.flag = TRUE "
+            "WHERE o.child_id IS NULL LIMIT 10",
+            plan=plan,
+            permissions=perms,
+            catalog=self._CATALOG | {"other_entity"},
+        )
+        assert result.verdict.outcome is ValidationOutcome.OK
+
+    def test_on_anchor_issues_do_not_leak_infra(self):
+        plan = self._PLAN.model_copy(
+            update={"mandatory_predicates": {"rel-parent-child": {"child_entity.period": "X"}}}
+        )
+        result = self._run(
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id LIMIT 10",
+            plan=plan,
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        issues = " ".join(result.verdict.issues)
+        for token in ("postgresql://", "Traceback", "agent_ro", "DSN"):
+            assert token not in issues
+
+    def test_on_filter_issues_do_not_leak_schema_or_infra(self):
+        """R2: новые сообщения _check_on_filter не раскрывают схему/DSN/стек/SQL."""
+        plan = JoinPlan(
+            tables=["parent_entity", "child_entity", "other_entity"],
+            edges=[
+                *self._PLAN.edges,
+                JoinPlanEdge(
+                    rel_id="rel-child-other",
+                    from_table="child_entity",
+                    to_table="other_entity",
+                    from_columns=("id",),
+                    to_columns=("child_id",),
+                    join_type="left",
+                ),
+            ],
+            graph_version=1,
+        )
+        perms = {**self._PERMS, "other_entity": ["id", "child_id", "flag"]}
+        sqls = [
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND p.label = 'x' LIMIT 10",
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND period = 'x' LIMIT 10",
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.period IN (SELECT 'x') LIMIT 10",
+            "SELECT COUNT(*) FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.amount > COUNT(*) LIMIT 10",
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.amount > SUM(c.amount) OVER () LIMIT 10",
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND c.* IS NOT NULL LIMIT 10",
+            "SELECT p.id FROM parent_entity p LEFT JOIN child_entity c "
+            "ON p.id = c.parent_entity_id AND other_entity.flag = true "
+            "LEFT JOIN other_entity ON c.id = other_entity.child_id LIMIT 10",
+        ]
+        forbidden = (
+            "parent_entity",
+            "child_entity",
+            "other_entity",
+            "postgresql://",
+            "Traceback",
+            "agent_ro",
+            "SELECT",
+        )
+        for sql in sqls[:-1]:
+            result = self._run(sql)
+            assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+            on_issues = [
+                issue for issue in result.verdict.issues if issue.startswith("доп. условие ON")
+            ]
+            assert on_issues, result.verdict.issues
+            joined = " ".join(on_issues)
+            for token in forbidden:
+                assert token not in joined, (sql, token, joined)
+        result = self._run(
+            sqls[-1],
+            plan=plan,
+            permissions=perms,
+            catalog=self._CATALOG | {"other_entity"},
+        )
+        assert result.verdict.outcome is ValidationOutcome.HALLUCINATION
+        on_issues = [
+            issue for issue in result.verdict.issues if issue.startswith("доп. условие ON")
+        ]
+        assert on_issues, result.verdict.issues
+        joined = " ".join(on_issues)
+        for token in forbidden:
+            assert token not in joined, (sqls[-1], token, joined)
 
 
 # --- Task 4: adversarial-галерея ADR-005 §4 п.8 + property-сверка (ruling R3) ---

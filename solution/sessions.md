@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S11013 — 2026-12-19: feat-103 — закрыто (см. отчёт в sessions/archive/S11013_session.md)
+- Последняя ✅: S11019 — 2026-12-20: BL-113: mandatory predicates nullable-стороны left-ребра — в ON своего JOIN (Skeleton.on_predicates, skeleton_hash не изменён); clean mini-eval 12/12; D-081
 
 ## Владельцы треков
 
@@ -130,6 +130,10 @@
 | S11011 | [sessions/archive/S11011_session.md](sessions/archive/S11011_session.md) | Eval-адаптер и baseline target | агент | S11010 | feat-103 — продолжает | 1.5 | P0 | ✅ 2026-12-19 |
 | S11012 | [sessions/archive/S11012_session.md](sessions/archive/S11012_session.md) | A/B target vs frozen V5/MVP и доводка | агент | S11011 | feat-103 — продолжает | 2.0 | P0 | ✅ 2026-12-19 |
 | S11013 | [sessions/archive/S11013_session.md](sessions/archive/S11013_session.md) | Cleanup, канон, наблюдаемость, review | агент | S11012 | feat-103 — закрывает | 1.5 | P0 | ✅ 2026-12-19 |
+| S11016 | [sessions/archive/S11016_session.md](sessions/archive/S11016_session.md) | Качество ReAct: разбор провалов и приёмка eval | агент | S11013 | feat-104 — закрывает | 2.0 | P1 | ✅ 2026-12-20 |
+| S11017 | [sessions/archive/S11017_session.md](sessions/archive/S11017_session.md) | Миноры беклога: BL-109/110/112/114 | агент | S11016 | — (сессия без фичи, states не меняются) | 1.0 | P3 | ✅ 2026-12-20 |
+| S11018 | [sessions/archive/S11018_session.md](sessions/archive/S11018_session.md) | BL-111: синхронизация hw-* и AGENTS.md | агент | S11016 | — (сессия без фичи, states не меняются) | 2.0 | P2 | ✅ 2026-12-20 |
+| S11019 | [sessions/archive/S11019_session.md](sessions/archive/S11019_session.md) | BL-113: mandatory predicates и LEFT anti-join | агент | S11016 | — (сессия без фичи, states не меняются) | 1.5 | P3 | ✅ 2026-12-20 |
 
 Статусы: ⬜ не начата · ◐ в работе · ✅ завершена (+дата). Статус обновляется в этой таблице и в шапке файла сессии; при закрытии файл сессии переносится в [sessions/archive/](sessions/archive/) скриптом `make archive` (строка в таблице остаётся как история).
 Колонка «Фичи» — фичи из `feature_list.json`, с которыми работает сессия; в ячейке — роль сессии по фиче: **«закрывает»** (финальная сессия фичи, доводит до `passing` через `make verify-feature`) или **«продолжает»** (промежуточная; фича остаётся `active`). Одна фича может занимать несколько сессий — закрывает ровно одна; зависимости фич согласованы с графом зависимостей сессий. Порядок исполнения задаётся вехами V1–V6 (порядок ДЗ, FIX-003), а не нумерацией S-NN; приоритет P0 — сессии ближайшей вехи (например, S19 — P0: дедлайн ДЗ-03 07.12 раньше P0-сессий вехи V4).
@@ -187,6 +191,7 @@ S61←S60,S55 · S62←S60 · S63←S57,S58,S55,S50,S18
 Батч 2 (каркас FSM + ReAct, ветка `feat-101-react-core`): S11004 ← S11003/S11014 → S11005 → S11006 (закрывает feat-101); смержен в `milestone/target-arch` (`a1849a6`).
 Батч 3 (инструменты, ремонт, уточнение, ветка `feat-102-react-tools`): S11007 ← S11006 → S11008 → S11009 → S11010 (закрывает feat-102); follow-up S11015←S11010 (BL-107/108); смержен в `milestone/target-arch` (`c60da8c`).
 Батч 4 (eval, A/B, доводка, ветка `feat-103-eval-ab`): S11011 ← S11010 (после S11015) → S11012 → S11013 (закрывает feat-103); после S11013 — cleanup/review и решение владельца о выпуске.
+Follow-up S11016 (ветка `feat-104-quality`, от `milestone/target-arch`): S11017 ← S11016 — миноры BL-109/110/112/114 (ветка `harness/backlog-minors`); S11018 ← S11016 — BL-111 синк `hw-*`/`AGENTS.md` (ветка `harness/bl-111-hw-sync`); S11019 ← S11016 — BL-113 mandatory predicates × LEFT anti-join (ветка `harness/bl-113-mandatory-predicates`); независимы, старт по команде владельца; после merge S11016 — база `milestone/target-arch`.
 
 Межвеховых блокировок нет: зависимости каждой фичи/сессии лежат в её вехе или раньше
 (проверено скриптом по feature_list.json; FIX-004).

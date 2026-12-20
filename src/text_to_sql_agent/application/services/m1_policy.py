@@ -25,6 +25,16 @@ ESCALATION_RESERVE_ROUBLES = 0.6
 ROLE_UP: dict[Role, Role] = {"cheap": "mid", "mid": "strong", "strong": "strong"}
 
 
+def failed_attempts(m1_failures: int, sql_failures: int) -> int:
+    """Провалов шага ReAct: ``max(m1_failures, sql_failures)`` (D-068 R3d).
+
+    Единый источник счётчика для номера попытки ``reason`` (+1) и поля
+    ``attempt`` кадра ``solve.step`` — политика ролей и наблюдаемость не
+    разъезжаются (BL-112).
+    """
+    return max(m1_failures, sql_failures)
+
+
 def attempts_within_cap(llm_cap: int | None, used_calls: int) -> int:
     """Лимит LLM-вызовов визита: остаток глобального капа (D-050), None — M1-лимит.
 
