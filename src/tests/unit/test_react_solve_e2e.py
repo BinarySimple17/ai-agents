@@ -230,10 +230,15 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     assert "LEFT JOIN плана" in system
     assert "IS NOT NULL" in system
     assert "не IS NULL" in system
+    # S11019/BL-113: on_predicates left-ребра — только в ON своего JOIN
+    assert "on_predicates" in system
+    assert "только в ON того же JOIN" in system
     specs = {spec["function"]["name"]: spec["function"] for spec in first["tools"]}
     join_description = specs["find_join_paths"]["description"]
     assert "однотабличный план" in join_description
     assert "не оборачивай в CTE" in join_description
+    assert "on_predicates" in join_description
+    assert "без копии в WHERE" in join_description
     forbidden = (
         "postgresql://",
         "Traceback",

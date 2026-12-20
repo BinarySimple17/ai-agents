@@ -22,7 +22,8 @@ retry оправдан; ``denied`` («существует, но вне прав
   «список колонок», CSV-строка → ValueError (свой CSV-парсер валидатор не заводит);
 - Task 3 (реализовано, 71506a2) — скелет: skeleton_hash (state ↔ VO), структура
   джойнов = JoinPlan (тип/таблица/пары ON/порядок), mandatory_predicates в WHERE
-  внешнего запроса; корневая структура (FROM/JOIN) фиксирована скелетом —
+  внешнего запроса (S11019/BL-113: якоря nullable-стороны left-ребра — в ON
+  своего JOIN); корневая структура (FROM/JOIN) фиксирована скелетом —
   CTE/UNION/LATERAL в корне = изменённый скелет (вложенные — тело проверяется
   теми же правилами).
 
@@ -189,8 +190,10 @@ class SqlOnFilter(BaseModel):
     ``sources`` — bare-имена источников колонок фильтра (квалификаторы
     резолвнуты services); флаги фиксируют формы, запрещённые политикой ON:
     вложенный запрос/CTE/LATERAL, агрегат/окно, звезда, неквалифицированная
-    колонка. Решение «только колонки присоединяемой таблицы» — в domain
-    ``_check_skeleton`` (R-ON1).
+    колонка. ``text`` — нормализованный текст конъюнкта с резолвнутыми
+    алиасами (та же нормализация, что у ``where_conjuncts``; S11019/BL-113 —
+    сверка обязательных ON-якорей nullable-сторон). Решение «только колонки
+    присоединяемой таблицы» — в domain ``_check_skeleton`` (R-ON1).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -201,6 +204,7 @@ class SqlOnFilter(BaseModel):
     has_window: bool = False
     has_unqualified: bool = False
     has_star: bool = False
+    text: str = ""
 
 
 class SqlJoin(BaseModel):
@@ -331,7 +335,8 @@ def validate_sql(
     Task 3 (реализовано): «скелет не изменён» — skeleton_hash (state ↔ VO),
     структура джойнов = рёбра JoinPlan (ключевые пары/тип/порядок), безопасные
     доп. фильтры ON только по to_table (D-077), mandatory_predicates в WHERE
-    внешнего запроса. Wiring (S11013): инструмент ``validate_sql`` в ReAct solve до
+    (S11019/BL-113: якоря nullable-стороны left-ребра — в ON своего JOIN).
+    Wiring (S11013): инструмент ``validate_sql`` в ReAct solve до
     ``execute_query``.
     BL-055 (S42): deny SELECT … INTO — запись/DDL-класс (Postgres переписывает
     в CREATE TABLE AS), сигнал безопасности (denied, degrade без retry);
@@ -664,11 +669,15 @@ def _check_skeleton(
     4 поля, ruling R1 S10). skeleton_hash — defense-in-depth: state (чекпоинт)
     обязан соответствовать VO, собранному из того же плана; расхождение —
     подмена чекпоинта, дальнейшая сверка лишена основания (ранний выход).
-    mandatory_predicates сверяются нормализованным вхождением (единый источник
-    нормализации — ``normalize_sql_fragment`` S10; алиасы SQL резолвятся
-    services к реальным именам — скелет рендерит предикаты именами таблиц).
-    D-077/R-ON: доп. фильтры ON проверяются отдельно ``_check_on_filter`` только
-    по колонкам присоединяемой таблицы; ключевые пары сверяются точно.
+    mandatory_predicates (WHERE-якоря) сверяются нормализованным вхождением
+    (единый источник нормализации — ``normalize_sql_fragment`` S10; алиасы SQL
+    резолвятся services к реальным именам — скелет рендерит предикаты именами
+    таблиц). D-077/R-ON: доп. фильтры ON проверяются отдельно ``_check_on_filter``
+    только по колонкам присоединяемой таблицы; ключевые пары сверяются точно.
+    S11019/BL-113 (R1–R3): якоря таблицы, введённой ребром left, обязаны
+    входить в ON своего JOIN (``skeleton.on_predicates``) и не требуются в
+    WHERE; копия такого не-IS-NULL якоря в WHERE при anti-join-маркере
+    ``T.<to_key> IS NULL`` — hallucination (отсекла бы NULL-строки).
     """
     if skeleton_hash != skeleton.skeleton_hash:
         issues.append(
@@ -688,9 +697,12 @@ def _check_skeleton(
         )
     else:
         expected_joins = _expected_joins(join_plan)
-        for actual, expected in zip(audit.joins, expected_joins, strict=True):
+        for actual, expected, edge in zip(
+            audit.joins, expected_joins, join_plan.edges, strict=True
+        ):
             for on_filter in actual.on_filters:
                 _check_on_filter(on_filter, expected.table, issues)
+            _check_on_anchors(audit, actual, edge, skeleton, issues)
     # BL-051(a) (решение владельца 2026-11-26, D-041): «все таблицы запроса ⊆
     # план». Вложенные тела (CTE, подзапросы FROM/WHERE, LATERAL) проверены
     # ACL'ом, но таблица вне плана во вложенном теле — та же выдумка, что и
@@ -729,6 +741,50 @@ def _joins_match_plan(actual: tuple[SqlJoin, ...], plan: JoinPlan) -> bool:
         and observed.on_pairs == target.on_pairs
         for observed, target in zip(actual, expected, strict=True)
     )
+
+
+def _check_on_anchors(
+    audit: SqlAudit,
+    actual_join: SqlJoin,
+    edge: JoinPlanEdge,
+    skeleton: Skeleton,
+    issues: list[str],
+) -> None:
+    """Якоря nullable-стороны в ON ребра left (S11019/BL-113, ruling R3).
+
+    R3(2): каждый ON-якорь (``Skeleton.on_predicates``) обязан войти в
+    ``on_filters`` своего джойна (сверка нормализованным ``text``). R3(3):
+    копия ON-якоря (не ``IS NULL``) в WHERE при anti-join-маркере
+    ``T.<to_key> IS NULL`` — hallucination: WHERE отсекает NULL-расширенные
+    строки и превращает LEFT JOIN в INNER. Вне anti-join копия в WHERE
+    допустима (R1). Ключи ребра — ``edge.to_columns`` (ключ присоединяемой
+    таблицы); маркер ищется в нормализованных ``where_conjuncts``.
+    """
+    required = [predicate for rel_id, predicate in skeleton.on_predicates if rel_id == edge.rel_id]
+    if not required:
+        return
+    observed = {normalize_sql_fragment(on_filter.text) for on_filter in actual_join.on_filters}
+    where_conjuncts = set(audit.where_conjuncts)
+    anti_join_marker = any(
+        normalize_sql_fragment(f"{edge.to_table}.{column} IS NULL") in where_conjuncts
+        for column in edge.to_columns
+    )
+    for predicate in required:
+        normalized = normalize_sql_fragment(predicate)
+        if normalized not in observed:
+            issues.append(
+                f"обязательный предикат ребра отсутствует в ON: {predicate} — "
+                "добавьте его в ON этого JOIN (в WHERE он отсечёт NULL-строки)"
+            )
+        elif (
+            anti_join_marker
+            and not normalized.endswith(" is null")
+            and normalized in where_conjuncts
+        ):
+            issues.append(
+                f"обязательный предикат ребра продублирован в WHERE при anti-join: "
+                f"{predicate} — уберите копию из WHERE"
+            )
 
 
 def _check_on_filter(on_filter: SqlOnFilter, to_table: str, issues: list[str]) -> None:

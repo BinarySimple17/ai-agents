@@ -327,6 +327,40 @@ class TestFindJoinPaths:
                 "customers.archived_at IS NULL",
             ]
         }
+        # S11019/BL-113: для inner on_predicates отсутствует (ключ только непустой).
+        assert "on_predicates" not in plan["join_edges"][0]
+
+    def test_left_edge_exposes_on_predicates_without_changing_mandatory_payload(self) -> None:
+        # S11019/BL-113 (R4): предикаты присоединяемой таблицы left-ребра
+        # отдаются модели аддитивным on_predicates; mandatory_predicates — полный
+        # рендер, как раньше.
+        sem = default_semantics()
+        edge = sem["rel_orders_customers"].model_copy(
+            update={
+                "join_type": "left",
+                "mandatory_predicates": {
+                    "customers.region": "RU",
+                    "orders.status": "active",
+                },
+            }
+        )
+        graph = FakeGraphStore(sem={**sem, "rel_orders_customers": edge})
+        handler = make_find_join_paths_handler(graph)
+
+        observation = handler(
+            FindJoinPathsArgs(tables=["orders", "customers"]),
+            _context({"orders": ["*"], "customers": ["*"]}),
+        )
+
+        assert observation.ok is True
+        assert observation.payload is not None
+        plan = observation.payload["plans"][0]
+        join_edge = plan["join_edges"][0]
+        assert join_edge["join_type"] == "left"
+        assert join_edge["on_predicates"] == ["customers.region = 'RU'"]
+        assert plan["mandatory_predicates"] == {
+            "rel_orders_customers": ["customers.region = 'RU'", "orders.status = 'active'"]
+        }
 
     def test_disconnected_pair_still_has_single_table_options(self) -> None:
         handler = make_find_join_paths_handler(FakeGraphStore(paths={}))

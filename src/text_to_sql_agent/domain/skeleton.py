@@ -31,7 +31,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
+from text_to_sql_agent.domain.join_plan import JOIN_LEFT, JoinPlan, JoinPlanEdge
 
 
 class Skeleton(BaseModel):
@@ -39,10 +39,13 @@ class Skeleton(BaseModel):
 
     ``join_sections`` — готовые строки JOIN (тип/направление/ключи — из рёбер
     плана; модель не трогает; доп. фильтры ON целевого solve в скелет не входят —
-    D-077); ``mandatory_predicates`` — готовые SQL-предикаты
-    ребра (ADR-006 §4.6: MANDT/lang/deleted=false — якоря в WHERE); они уже
-    войдут в собираемый SQL — модель их не повторяет. ``skeleton_hash`` —
-    дайджест неизменяемой части (без SELECT-плейсхолдеров — ruling R3).
+    D-077); ``mandatory_predicates`` — готовые SQL-предикаты рёбер для WHERE
+    (ADR-006 §4.6: MANDT/lang/deleted=false — якоря; S11019/BL-113: только
+    якоря не-nullable сторон); ``on_predicates`` — пары (rel_id, предикат)
+    якорей таблицы, введённой ребром ``left``: код ставит их в ON своего JOIN
+    и не требует в WHERE (фильтр nullable-стороны в WHERE превращает LEFT JOIN
+    в INNER). ``skeleton_hash`` — дайджест неизменяемой части (key-only
+    join_sections + полный список якорей; без SELECT-плейсхолдеров — ruling R3).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -50,7 +53,8 @@ class Skeleton(BaseModel):
     tables: tuple[str, ...] = Field(min_length=1)  # порядок FROM/JOIN (первая — FROM)
     from_table: str = Field(min_length=1)
     join_sections: tuple[str, ...]
-    mandatory_predicates: tuple[str, ...] = Field(default_factory=())
+    mandatory_predicates: tuple[str, ...] = Field(default_factory=tuple)
+    on_predicates: tuple[tuple[str, str], ...] = Field(default_factory=tuple)
     skeleton_hash: str = Field(min_length=1)
 
 
@@ -77,6 +81,7 @@ def build_skeleton(plan: JoinPlan) -> Skeleton:
             from_table=plan.tables[0],
             join_sections=(),
             mandatory_predicates=(),
+            on_predicates=(),
             skeleton_hash=skeleton_digest((), ()),
         )
     if plan.edges[0].from_table != plan.tables[0]:
@@ -84,6 +89,15 @@ def build_skeleton(plan: JoinPlan) -> Skeleton:
             f"первая таблица плана {plan.tables[0]} не совпадает с началом первого "
             f"ребра {plan.edges[0].from_table} ({plan.edges[0].rel_id}) — "
             "скелет не может быть построен"
+        )
+    # S11019/BL-113 (ревью): порядок tables обязан совпадать с порядком ввода
+    # рёбер цепочки — assemble_sql привязывает ON-якоря к JOIN-секции по
+    # tables[index+1], иначе дрейф плана молча повесил бы якорь на чужой JOIN.
+    chain_tables = [plan.edges[0].from_table, *(edge.to_table for edge in plan.edges)]
+    if list(plan.tables) != chain_tables:
+        raise ValueError(
+            f"порядок таблиц плана {list(plan.tables)} не совпадает с порядком "
+            f"ввода рёбер {chain_tables} — скелет не может быть построен"
         )
     introduced: set[str] = {plan.tables[0]}
     join_sections: list[str] = []
@@ -103,23 +117,17 @@ def build_skeleton(plan: JoinPlan) -> Skeleton:
             )
         introduced.add(edge.to_table)
         join_sections.append(_join_section(edge))
-    predicates: list[str] = []
-    for rel_id, raw in plan.mandatory_predicates.items():
-        edge = _edge_by_rel(plan, rel_id)
-        predicates.extend(_edge_predicates(edge, raw))
-    # Дедуп: неквалифицированный предикат (mandt) рендерится на ОБЕ таблицы
-    # КАЖДОГО ребра — общая таблица двух рёбер получила бы дубль (ревью S10,
-    # minor). dict.fromkeys — дедуп с сохранением детерминированного порядка.
-    # Ревью S10 re-review I-r2: дайджест считается по ТОМУ ЖЕ дедуплицированному
-    # списку, что хранится в Skeleton — иначе S11-сверка скелета давала бы
-    # фантом «скелет изменён» на любом многотабличном пути
-    deduped = tuple(dict.fromkeys(predicates))
+    # S11019/BL-113: якоря nullable-таблиц (введены ребром left) — в ON своего
+    # ребра, остальные — в WHERE; дайджест остаётся над ПОЛНЫМ дедуплицированным
+    # списком якорей (и key-only JOIN-секциями) — skeleton_hash не меняется.
+    where_predicates, on_predicates, all_predicates = _split_mandatory_predicates(plan)
     return Skeleton(
         tables=tuple(plan.tables),
         from_table=plan.tables[0],
         join_sections=tuple(join_sections),
-        mandatory_predicates=deduped,
-        skeleton_hash=skeleton_digest(join_sections, deduped),
+        mandatory_predicates=where_predicates,
+        on_predicates=on_predicates,
+        skeleton_hash=skeleton_digest(join_sections, all_predicates),
     )
 
 
@@ -185,7 +193,18 @@ def assemble_sql(
     for field, text in fields.items():
         validate_fill_text(text.strip(), field=field)
     lines: list[str] = [f"SELECT {select_list.strip()}", f"FROM {skeleton.from_table}"]
-    lines.extend(skeleton.join_sections)
+    # S11019/BL-113: ON-якоря nullable-сторон входят в JOIN-секцию своего ребра
+    # (JOIN-секции — в порядке цепочки, таблица ребра = tables[index+1]); якорь
+    # квалифицирован таблицей (_edge_predicate_pairs), поэтому привязка точна.
+    on_by_table: dict[str, list[str]] = {}
+    for _rel_id, predicate in skeleton.on_predicates:
+        on_by_table.setdefault(predicate.split(".", 1)[0], []).append(predicate)
+    for index, section in enumerate(skeleton.join_sections):
+        table = skeleton.tables[index + 1] if index + 1 < len(skeleton.tables) else ""
+        extras = on_by_table.get(table, [])
+        if extras:
+            section = f"{section} AND " + " AND ".join(extras)
+        lines.append(section)
     predicates = list(skeleton.mandatory_predicates)
     user_where = (where or "").strip()
     if user_where:
@@ -249,14 +268,74 @@ def render_plan_mandatory_predicates(plan: JoinPlan) -> dict[str, list[str]]:
     Единый доменный рендер для наблюдения модели и сборки скелета: qualified
     ключ — на указанную таблицу, неквалифицированный — на обе таблицы ребра;
     строки/булевы/NULL получают SQL-литералы. Пустые рёбра не попадают в dict.
+    Содержимое не меняется S11019 (BL-113): якоря, которые скелет кладёт в ON,
+    дополнительно перечисляются ``render_plan_on_predicates``.
     """
     rendered: dict[str, list[str]] = {}
     for rel_id, raw in plan.mandatory_predicates.items():
         edge = _edge_by_rel(plan, rel_id)
-        predicates = _edge_predicates(edge, raw)
+        predicates = [predicate for _table, predicate in _edge_predicate_pairs(edge, raw)]
         if predicates:
             rendered[rel_id] = predicates
     return rendered
+
+
+def render_plan_on_predicates(plan: JoinPlan) -> dict[str, list[str]]:
+    """Якоря nullable-сторон по ребру, которые код кладёт в ON (S11019/BL-113).
+
+    Наблюдение модели: для ребра ``join_type=left`` предикаты присоединяемой
+    таблицы (включая копию неквалифицированного ключа) обязаны войти в ON
+    этого JOIN, а не в WHERE. Пустые рёбра не попадают в dict.
+    """
+    rendered: dict[str, list[str]] = {}
+    _where, on_predicates, _all = _split_mandatory_predicates(plan)
+    for rel_id, predicate in on_predicates:
+        rendered.setdefault(rel_id, []).append(predicate)
+    return rendered
+
+
+def _nullable_edge_intro(plan: JoinPlan) -> dict[str, str]:
+    """Таблица → rel_id ребра left, которое ввело её как nullable (S11019)."""
+    intro: dict[str, str] = {}
+    for edge in plan.edges:
+        if edge.join_type == JOIN_LEFT:
+            intro[edge.to_table] = edge.rel_id
+    return intro
+
+
+def _split_mandatory_predicates(
+    plan: JoinPlan,
+) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...], tuple[str, ...]]:
+    """Разложить якоря плана на WHERE / ON / полный список (S11019/BL-113).
+
+    R1: якорь таблицы, введённой ребром left, следует в ON этого ребра (одного
+    для таблицы); якоря остальных таблиц (сохранённая сторона, обе стороны
+    inner) — в WHERE. Неквалифицированный ключ рендерится на обе таблицы, и
+    каждая копия следует своей таблице. Возвращает (where, on-пары rel_id+
+    предикат, полный дедуплицированный список) — полный список идёт в
+    ``skeleton_digest``, поэтому skeleton_hash не меняется ни для одного плана.
+    """
+    nullable_intro = _nullable_edge_intro(plan)
+    all_predicates: list[str] = []
+    where_predicates: list[str] = []
+    on_predicates: list[tuple[str, str]] = []
+    for rel_id, raw in plan.mandatory_predicates.items():
+        edge = _edge_by_rel(plan, rel_id)
+        for table, predicate in _edge_predicate_pairs(edge, raw):
+            all_predicates.append(predicate)
+            target_rel = nullable_intro.get(table)
+            if target_rel is None:
+                where_predicates.append(predicate)
+            else:
+                on_predicates.append((target_rel, predicate))
+    # Дедуп с сохранением детерминированного порядка (ревью S10 minor/I-r2):
+    # неквалифицированный ключ рендерится на обе таблицы КАЖДОГО ребра; общая
+    # таблица двух рёбер даёт дубль в полном списке/WHERE/ON.
+    return (
+        tuple(dict.fromkeys(where_predicates)),
+        tuple(dict.fromkeys(on_predicates)),
+        tuple(dict.fromkeys(all_predicates)),
+    )
 
 
 def _join_section(edge: JoinPlanEdge) -> str:
@@ -293,9 +372,10 @@ def _render_value(value: Any) -> str:
     )
 
 
-def _edge_predicates(edge: JoinPlanEdge, raw: dict[str, Any]) -> list[str]:
-    """Предикаты ребра: qualified «таблица.колонка» → та таблица; без квалификации
-    → обе таблицы ребра (SAP MANDT/языковой ключ — ADR-006 §4.7)."""
+def _edge_predicate_pairs(edge: JoinPlanEdge, raw: dict[str, Any]) -> list[tuple[str, str]]:
+    """Предикаты ребра с целевой таблицей: qualified «таблица.колонка» → та
+    таблица; без квалификации → обе таблицы ребра (SAP MANDT/языковой ключ —
+    ADR-006 §4.7). Целевая таблица нужна раскладке WHERE/ON (S11019/BL-113)."""
 
     def render(table: str, column: str, value: Any) -> str:
         rendered = _render_value(value)
@@ -303,7 +383,7 @@ def _edge_predicates(edge: JoinPlanEdge, raw: dict[str, Any]) -> list[str]:
             return f"{table}.{column} {rendered}"
         return f"{table}.{column} = {rendered}"
 
-    predicates: list[str] = []
+    predicates: list[tuple[str, str]] = []
     for key, value in raw.items():
         if "." in key:
             table, column = key.split(".", 1)
@@ -312,9 +392,9 @@ def _edge_predicates(edge: JoinPlanEdge, raw: dict[str, Any]) -> list[str]:
                     f"предикат {key!r} ссылается на таблицу вне ребра {edge.rel_id} "
                     f"({edge.from_table}/{edge.to_table})"
                 )
-            predicates.append(render(table, column, value))
+            predicates.append((table, render(table, column, value)))
         else:
             predicates.extend(
-                render(table, key, value) for table in (edge.from_table, edge.to_table)
+                (table, render(table, key, value)) for table in (edge.from_table, edge.to_table)
             )
     return predicates

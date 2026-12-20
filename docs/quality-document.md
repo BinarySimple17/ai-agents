@@ -66,3 +66,9 @@
 - **Docs:** `AGENTS.md` синхронизирован с каноном/целевым контуром: пакет v1.17 (14 ADR, ADR-001…014), описание `domain`/`ports`/`services`/`infrastructure`/`orchestration` и `src/apps/`/`src/tests/` приведено к фактическому составу (S11013–S11016); правила harness не менялись.
 - **Решение владельца (D-080):** `hw-*` оставлены как есть (исторические артефакты сдачи); BL-111 закрыт, `hw-*` в сессии не правились, `.docs/` не изменялся (D-011).
 - **Verification:** см. отчёт/`REVIEW-GATE` S11018; `make check` exit 0.
+
+## S11019 — BL-113: mandatory predicates × LEFT anti-join (2026-12-20)
+
+- **Валидатор/скелет:** `Skeleton.on_predicates` — якоря nullable-стороны (таблица, введённая ребром `left`) код размещает в ON своего JOIN, остальные якоря — в WHERE; `JoinPlan`/ER и `skeleton_hash` не изменены (дайджест над key-only `join_sections` + полным списком якорей); `SqlOnFilter.text` — нормализованный текст с резолвнутыми алиасами; валидатор требует ON-якорь в `on_filters` своего джойна и отклоняет копию не-IS-NULL якоря в WHERE при anti-join-маркере `T.<to_key> IS NULL` (hallucination); ACL/deny-list/read-only не ослаблены. D-081/R1–R7, ADR-005 v1.13, ADR-006 v1.17, ADR-014 v1.4.
+- **Наблюдение модели:** `find_join_paths` — аддитивный `on_predicates` на ребре left (payload `mandatory_predicates` не изменён), описание/промпт `reason` кладут его в ON; BL-113 закрыт.
+- **Verification:** `make check` exit 0 — **1566 passed / 16 skipped / 1 warning** (ruff check/format, `lint-imports` 10/10, guard 89 assertions, rituals 38/38); clean mini-eval 12 на финальном коммите `94a7d0e` (`git_dirty=false`, датасеты/пороги не менялись): **12/12 (100%)**, 5.0131 ₽, 279.5 с (q1–q10/q12 `done`, q11 `clarification`; артефакты `.harness/eval/ab/s11019-mini/`, вне git); ревью — отчёт/`REVIEW-GATE` S11019.
