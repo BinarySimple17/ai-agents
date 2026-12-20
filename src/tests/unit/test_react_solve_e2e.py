@@ -234,7 +234,15 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     join_description = specs["find_join_paths"]["description"]
     assert "однотабличный план" in join_description
     assert "не оборачивай в CTE" in join_description
-    forbidden = ("postgresql://", "Traceback", "agent_ro", "DROP TABLE", "SELECT * FROM")
+    forbidden = (
+        "postgresql://",
+        "Traceback",
+        "agent_ro",
+        "DROP TABLE",
+        "SELECT * FROM",
+        "orders",
+        "customers",
+    )
     for text in (system, *(spec["description"] for spec in specs.values())):
         for token in forbidden:
             assert token not in text, token

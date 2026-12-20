@@ -372,8 +372,9 @@ class TestValidateSql:
         assert payload["issues"] == []
         assert payload["enforced_limit"] == ROW_LIMIT
         assert "LIMIT 1000" in payload["sql"]
-        assert payload["plan"]["tables"] == ["orders"]
-        assert payload["plan"]["edges"] == []
+        assert payload["query_plan"]["tables"] == ["orders"]
+        assert "join_edges" not in payload["query_plan"]
+        assert "plan" not in payload  # BL-110: без дубля plan/query_plan
 
     def test_column_acl_denial_is_policy_denied_without_execution(self) -> None:
         store = _store(
@@ -468,9 +469,9 @@ class TestValidateSql:
         assert observation.ok is True
         assert observation.payload is not None
         assert observation.payload["outcome"] == "ok"
-        plan = observation.payload["plan"]
+        plan = observation.payload["query_plan"]
         assert plan["tables"] == ["orders", "customers"]
-        assert plan["edges"][0]["rel_id"] == "rel_orders_customers"
+        assert plan["join_edges"][0]["rel_id"] == "rel_orders_customers"
         assert graph.calls[0]["from"] == "orders"
         assert graph.calls[0]["to"] == "customers"
 
@@ -492,7 +493,7 @@ class TestValidateSql:
         assert observation.ok is True
         assert observation.payload is not None
         assert observation.payload["outcome"] == "ok"
-        assert observation.payload["plan"]["tables"] == ["orders", "customers"]
+        assert observation.payload["query_plan"]["tables"] == ["orders", "customers"]
         assert graph.calls[0]["to"] == "customers"
 
     def test_catalog_unavailable_is_fail_closed(self) -> None:
@@ -531,7 +532,8 @@ class TestExecuteQuery:
         assert observation.payload["compact"]["row_count"] == 1
         assert observation.payload["row_count"] == 1
         assert observation.payload["truncated"] is False
-        assert observation.payload["plan"]["tables"] == ["orders"]
+        assert observation.payload["query_plan"]["tables"] == ["orders"]
+        assert "plan" not in observation.payload
 
     def test_does_not_trust_previous_validation_and_blocks_denied_sql(self) -> None:
         store = _store(
@@ -800,6 +802,8 @@ class TestExecuteQueryProbeFinal:
         assert payload["row_count"] == total
         assert len(payload["rows"]) == PROBE_SAMPLE_ROWS
         assert payload["rows"] == [{"id": index} for index in range(PROBE_SAMPLE_ROWS)]
+        assert payload["query_plan"]["tables"] == ["orders"]
+        assert "plan" not in payload  # BL-110: план только в query_plan
         assert observation.artifact is not None
         assert observation.artifact.validated_sql is not None
         assert observation.artifact.execution is None
@@ -808,6 +812,32 @@ class TestExecuteQueryProbeFinal:
         rejected = finish(FinishArgs(summary="итог"), _context(artifact=observation.artifact))
         assert rejected.ok is False
         assert rejected.error_class == ERROR_FINISH_GATE_FAILED
+
+    def test_probe_wide_rows_marks_observation_truncated_within_limit(self) -> None:
+        from text_to_sql_agent.domain.solve import MAX_OBSERVATION_PAYLOAD_CHARS
+
+        rows = [{"id": index, "customer_id": "x" * 500} for index in range(PROBE_SAMPLE_ROWS)]
+        handler, _executor = self._handler(
+            QueryResult(
+                columns=["id", "customer_id"],
+                rows=rows,
+                row_count=len(rows),
+                truncated=False,
+            )
+        )
+
+        observation = handler(
+            ExecuteQueryArgs(sql="SELECT id, customer_id FROM orders", mode="probe"), _context()
+        )
+
+        assert observation.ok is True
+        assert observation.truncated is True
+        payload = observation.payload
+        assert payload is not None
+        assert payload["mode"] == "probe"
+        assert "plan" not in payload
+        serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        assert len(serialized) <= MAX_OBSERVATION_PAYLOAD_CHARS
 
     def test_final_is_default_and_allows_finish(self) -> None:
         handler, _executor = self._handler()
@@ -1403,8 +1433,12 @@ class TestSolveJoinPlanSpanning:
 
         assert observation.ok is True, observation.payload
         assert observation.payload is not None
-        assert observation.payload["plan"]["tables"] == ["orders", "customers", "order_items"]
-        assert len(observation.payload["plan"]["edges"]) == 2
+        assert observation.payload["query_plan"]["tables"] == [
+            "orders",
+            "customers",
+            "order_items",
+        ]
+        assert len(observation.payload["query_plan"]["join_edges"]) == 2
 
     def test_four_table_star_is_planned(self) -> None:
         store = _star_store()
@@ -1426,13 +1460,13 @@ class TestSolveJoinPlanSpanning:
 
         assert observation.ok is True, observation.payload
         assert observation.payload is not None
-        assert observation.payload["plan"]["tables"] == [
+        assert observation.payload["query_plan"]["tables"] == [
             "orders",
             "customers",
             "order_items",
             "products",
         ]
-        assert len(observation.payload["plan"]["edges"]) == 3
+        assert len(observation.payload["query_plan"]["join_edges"]) == 3
 
     def test_reordered_star_sql_still_builds_spanning_plan(self) -> None:
         store = _star_store()
@@ -1452,12 +1486,12 @@ class TestSolveJoinPlanSpanning:
 
         assert observation.ok is True, observation.payload
         assert observation.payload is not None
-        assert set(observation.payload["plan"]["tables"]) == {
+        assert set(observation.payload["query_plan"]["tables"]) == {
             "customers",
             "orders",
             "order_items",
         }
-        assert len(observation.payload["plan"]["edges"]) == 2
+        assert len(observation.payload["query_plan"]["join_edges"]) == 2
 
     def test_reordered_star_skips_path_through_already_seen_table(self) -> None:
         # BL-104/п.3: от customers к order_items граф отдаёт двухшаговый путь
@@ -1501,8 +1535,12 @@ class TestSolveJoinPlanSpanning:
 
         assert observation.ok is True, observation.payload
         assert observation.payload is not None
-        assert observation.payload["plan"]["tables"] == ["customers", "orders", "order_items"]
-        assert len(observation.payload["plan"]["edges"]) == 2
+        assert observation.payload["query_plan"]["tables"] == [
+            "customers",
+            "orders",
+            "order_items",
+        ]
+        assert len(observation.payload["query_plan"]["join_edges"]) == 2
         assert any(call["from"] == "orders" and call["to"] == "order_items" for call in graph.calls)
 
     def test_disconnected_table_still_is_hallucination(self) -> None:

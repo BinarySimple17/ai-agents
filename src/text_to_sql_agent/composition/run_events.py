@@ -37,6 +37,7 @@ from text_to_sql_agent.application.ports.tracer import (
     ROUTE_DEGRADE,
     ROUTE_RETRY,
 )
+from text_to_sql_agent.application.services.m1_policy import failed_attempts
 
 STEP_PHASE_ENTER = "enter"
 STEP_PHASE_EXIT = "exit"
@@ -130,10 +131,10 @@ def _as_text(value: Any) -> str | None:
 
 
 def _retry_attempt(payload: dict[str, Any]) -> int | None:
-    """Номер повтора шага ReAct: max(m1_failures, sql_failures) как в M1-политике."""
+    """Номер повтора шага ReAct: общая M1-формула ``failed_attempts``."""
     m1 = _as_int(payload.get(PAYLOAD_M1_FAILURES)) or 0
     sql = _as_int(payload.get(PAYLOAD_SQL_FAILURES)) or 0
-    retries = max(m1, sql)
+    retries = failed_attempts(m1, sql)
     if retries <= 0:
         return None
     route = payload.get(PAYLOAD_ROUTE)

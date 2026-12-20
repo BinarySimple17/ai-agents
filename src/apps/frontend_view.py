@@ -24,6 +24,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from text_to_sql_agent.composition.answer_contract import note_text
+
 # Узлы FSM (state-agent.md, «Содержательные узлы») → бизнес-этап для строки
 # прогресса. Неизвестный узел показываем как есть: выдумывать текст нельзя.
 STAGE_LABELS: dict[str, str] = {
@@ -224,4 +226,9 @@ def cost_text(answer: dict[str, Any] | None) -> str | None:
 def _texts(values: Any) -> list[str]:
     if not isinstance(values, list):
         return []
-    return [str(value) for value in values if str(value).strip()]
+    texts: list[str] = []
+    for value in values:
+        text = note_text(value)
+        if text.strip():
+            texts.append(text)
+    return texts

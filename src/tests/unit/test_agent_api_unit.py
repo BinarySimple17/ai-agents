@@ -775,3 +775,31 @@ def test_cli_fail_without_text_prints_fixed_message(capsys: pytest.CaptureFixtur
     out = capsys.readouterr().out
     assert code == 1
     assert "Ошибка: фиксированный текст" in out
+
+
+def test_cli_renders_dict_assumption_text_and_json_contract_unchanged(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """BL-109: CLI печатает text допущения, JSON-контракт хранит объекты как есть."""
+    from apps.cli import _run_fsm
+    from text_to_sql_agent.composition.answer_contract import build_answer_contract
+
+    assumptions = [
+        {"source": "user_answer", "text": "Считать все заказы за ноябрь"},
+        "строка-пояснение",
+    ]
+    answer = dict(_DONE_ANSWER, assumptions=assumptions)
+    result = _result(
+        "done",
+        state={"final_answer": answer, "visited_nodes": ["interpret"]},
+    )
+
+    contract = build_answer_contract(result)
+    assert contract["answer"]["assumptions"] == assumptions
+
+    code = _run_fsm(_CliContainer(result), "вопрос", token=_TOKEN)  # type: ignore[arg-type]
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "Допущение: Считать все заказы за ноябрь" in out
+    assert "Допущение: строка-пояснение" in out
+    assert "{'source'" not in out

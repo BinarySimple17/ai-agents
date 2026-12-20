@@ -66,6 +66,7 @@ from text_to_sql_agent.application.services.m1_policy import (
     ESCALATION_ATTEMPT,
     ESCALATION_RESERVE_ROUBLES,
     ROLE_UP,
+    failed_attempts,
 )
 from text_to_sql_agent.application.services.react_budget import (
     M1Decision,
@@ -451,7 +452,7 @@ def make_reason_node(
         budget.record_step()
         # D-068 R3d: роль попытки M1 для reason определяется максимумом обоих
         # счётчиков (невалидные действия и последовательные SQL-неудачи).
-        attempt = max(budget.m1_failures, budget.sql_failures) + 1
+        attempt = failed_attempts(budget.m1_failures, budget.sql_failures) + 1
         role = _role_for_attempt(attempt, budget)
         if role is None:
             _emit_step(

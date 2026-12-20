@@ -824,7 +824,7 @@ class TestSqlValidationMatchesCandidates:
         observation = handler(ValidateSqlArgs(sql=_JOIN_SQL), context)
         assert observation.ok is True
         assert observation.payload is not None
-        assert set(observation.payload["plan"]["tables"]) == {
+        assert set(observation.payload["query_plan"]["tables"]) == {
             "orders",
             "order_items",
             "products",

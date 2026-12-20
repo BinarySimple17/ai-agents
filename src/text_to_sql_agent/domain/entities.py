@@ -118,79 +118,61 @@ class AgentState(TypedDict, total=False):
     «typed dict LangGraph»), при этом domain остаётся без инфраструктурных
     зависимостей (импорт langgraph сюда запрещён; ARCH-GATE S04, вопрос Q1).
 
+    Целевой runtime (S11005–S11013, ADR-014) — ReAct-контур
+    ``resolve_access → clarify? → solve(reason ⇄ act) → interpret``; его
+    типизированное состояние живёт в ``solve: SolveState`` (наблюдения,
+    pending_action, счётчики, артефакт, финал). Поля вне ``solve`` — контракт
+    стыка 1 и обвязки; часть — исторические поля V5 (помечены), runtime их не
+    пишет и не читает, значения переживают чекпоинты.
+
     Инвариант «узел читает только свои поля и пишет только свои» (S00 стык 1) —
     карта владения полей:
 
     ================  ==========================================================
-    Поле              Владелец (пишет)
+    Поле              Владелец (пишет) / назначение
     ================  ==========================================================
     question          точка входа (не узел); узлы только читают
     user_id           точка входа (AuthProvider.verify ДО прогона — ruling R4
                       S05: identity только из проверенного токена, сырой user_id
                       verify не обходит); resolve_access читает, fail-closed на
                       пустом
-    rewritten_question  clarify (V5) / целевой clarify-узел (S11009)
-    assumptions       clarify (V5; list[Assumption] — ruling R5 ARCH-GATE S08);
-                      целевой clarify-узел добавляет Assumption(user_answer)
-                      (S11009 — санитизированный/ограниченный ответ)
+    rewritten_question  историческое V5; целевой clarify задаёт вопрос в solve
+    assumptions       clarify (S11009; list[Assumption] — ruling R5 ARCH-GATE
+                      S08): целевой clarify добавляет Assumption(user_answer);
+                      interpret отдаёт их в final_answer
     clarify_question  вопрос пользователю, ожидающий ответа (interrupt-механика,
-                      ruling R1/R2 ARCH-GATE S08): clarify (V5) пишет вопрос
-                      вердикта классификатора, plan_joins — вопрос равных
-                      кандидатов (S10), целевой `react_solve_nodes.act` — вопрос
-                      успешного ask_clarification (S11009); читают clarify-узлы
-                      (interrupt) и ребро routing (V5: само-ребро clarify → clarify;
-                      target: route_target_clarify читает только флаг)
-    clarify_rounds    clarify (V5) / целевой clarify-узел (S11009) — завершённые
-                      раунды уточнения (D-049): растёт вместе с принятым ответом,
-                      гвард узла читает до вопроса; restart-safe (0 — уточнений
-                      не было)
+                      ruling R1/R2 ARCH-GATE S08): целевой clarify/act
+                      (`ask_clarification`) пишет вопрос; читает
+                      route_target_clarify
+    clarify_rounds    завершённые раунды уточнения (D-049): растёт вместе с
+                      принятым ответом, гвард узла читает до вопроса; restart-safe
+                      (0 — уточнений не было)
     permissions       resolve_access
     graph_version     resolve_access (0 = снапшот не загружен — ADR-006 §4.3)
-    join_plan         plan_joins
-    skeleton          build_skeleton
-    skeleton_hash     build_skeleton
-    sql               generate_sql / generate_step_sql; validate_sql перезаписывает
-                      исполненным текстом (внешний LIMIT добавлен/скламплен —
-                      ruling R1 S11, звёзды развёрнуты в разрешённые колонки —
-                      ruling R2 S11; исходный текст модели к исполнителю не идёт)
-    validation        validate_sql: {outcome: ok|hallucination|denied (ADR-005 §4),
-                      issues (внутренний контекст ретрая M1/diagnose_error — S14;
-                      пользовательский текст формулирует degrade бизнес-понятиями,
-                      БЕЗ имён таблиц — S9), enforced_limit}
-    rows/row_count    execute_sql / merge_results (слияние шагов)
-    compact           compact_result
-    final_answer      interpret_result / degrade (S15): финальный payload исхода —
+    join_plan         историческое V5 (целевой план — в SolveState/SolveArtifact)
+    skeleton          историческое V5
+    skeleton_hash     историческое V5
+    sql               историческое V5 (целевой SQL — в SolveState/SolveArtifact)
+    validation        историческое V5
+    rows/row_count    историческое V5
+    compact           историческое V5
+    final_answer      interpret/degrade: финальный payload исхода —
                       {text, sql, assumptions, usage_notes, row_count, truncated,
                       approximate, incomplete, cost_rub}; degrade добавляет cause/
                       has_variant (и пишет sql=None — SQL недоступной выборки не
-                      показывается, S9); читают CLI / HTTP-контур (FSMResult.answer).
-                      Два писателя — как у sql (generate_sql/generate_step_sql):
-                      оба узла — терминальные авторы ответа (done/degrade)
-    error             diagnose_error / узлы, поймавшие сбой; кодовое поле — читается
-                      ребром execute_sql (SQL-ошибка → diagnose_error, routing),
-                      успешный execute_sql ОБЯЗАН очищать его (ревью S04 M2);
-                      опциональные внутренние ключи (S9: CLI печатает только
-                      message, message фиксированный): "probe" (execute_sql S14)
-                      — факты COUNT-пробы для контекста diagnose_error; "detail"
-                      (execute_sql S33) — сырой текст БД: пишет execute_sql,
-                      читают diagnose_error (подсказка semantics) и generate_sql
-                      (retry-контекст сеет detail, не message — ревью S33 I-2)
-    diagnosis         diagnose_error (S14): {error_class, hint, retry_futile} —
-                      внутренний контекст ретрая M1 (подсказка регенерации,
-                      D-016); читает generate_sql при FSM-ретрае; пользовательский
-                      текст не смешивается (S9: state.error.message остаётся
-                      фиксированным)
+                      показывается, S9); читают CLI / HTTP-контур (FSMResult.answer)
+    error             узлы, поймавшие сбой, и терминалы: {class, message};
+                      пользовательский message фиксированный (S9), внутренние
+                      детали — только в отдельных внутренних ключах
+    diagnosis         историческое V5 (внутренний контекст ретрая M1)
     retry_count       код-обвязка (гейт ребра ретрая; см. политику ниже)
-    budget_used       код-обвязка (учёт узлов с LLM; заглушки имитируют — каждый
-                      вход в LLM-узел «платит» вызовом, гвард капов живой)
+    budget_used       код-обвязка (учёт вызовов/стоимости; гвард капов живой)
     route_flags       ТОЛЬКО код (S00 стык 1): каждый флаг — своего узла/ребра
-    truncated         execute_sql (LIMIT 1001+пост-срез, S13)
-    approximate       check_cost (T2 → approximate/matview, S12)
-    incomplete        BudgetGuard/interpret_result (S15: неполное не выдаётся
-                      за полное — контракт budget_stop)
+    truncated         флаг неполноты результата (контракт ответа)
+    approximate       флаг приближённости (контракт ответа)
+    incomplete        неполное не выдаётся за полное — контракт budget_stop
     ------ обвязка orchestration (не содержательные узлы; синк S00 стык 1) ----
-    visited_nodes     обвязка graph.py (порядок обхода содержательных узлов —
-                      для трейса и печати CLI; гейты/терминалы не пишут)
+    visited_nodes     обвязка graph.py (порядок обхода узлов — трейс и CLI)
     outcome           терминальный маркер graph.py (различимый payload исхода)
     deadline_at       оркестратор-раннер (monotonic-дедлайн прогона, кап 90 s;
                       при resume перевзводится раннером — ruling R6 ARCH-GATE S08)
@@ -208,16 +190,15 @@ class AgentState(TypedDict, total=False):
     ``retry_count`` — один int: счётчик ретраев УЗЛА, который сейчас ретраится
     (политика M1, D-016: попытка 2 — та же модель + текст ошибки, попытка 3 —
     уровень вверх). Инкремент — кодом ребра ретрая (гейт-узел в orchestration,
-    Task 3 S04: «инкремент — кодом ребра»), сброс — при смене ретрауемого узла
-    (гейт читает ``route_flags[FLAG_RETRY_TARGET]``). Счётчик diagnose_error на
-    ребре diagnose_error → generate_sql инкрементирует generate_sql: ретраится
-    генератор, не диагност (ARCH-GATE S04).
+    Task 3 S04: «инкремент — кодом ребра»), сброс — при смене ретраируемого узла
+    (гейт читает ``route_flags[FLAG_RETRY_TARGET]``). В целевом ReAct номер
+    попытки рассчитывает ``m1_policy.failed_attempts`` по счётчикам solve.
 
     ``route_flags`` — словарь кодовых решений маршрута; состав флагов — константы
     ``FLAG_*`` в orchestration/routing.py (единственный источник имён). Пишут
     только узлы/обвязка кодом, модель не возвращает имя узла (ADR-002: карта
-    решений). LLM-текст может попадать только в содержательные поля (sql,
-    join_plan, …) — маршрут читает исключительно ``route_flags``/``retry_count``
+    решений). LLM-текст может попадать только в содержательные поля (``solve``)
+    — маршрут читает исключительно ``route_flags``/``retry_count``
     (инвариант, проверяемый тестом).
     """
 
