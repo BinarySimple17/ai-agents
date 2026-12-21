@@ -278,6 +278,12 @@ class TestToolSpecs:
         assert "probe" in execute["description"] and "final" in execute["description"]
         assert "probe" in execute["parameters"]["properties"]["mode"]["description"]
         assert "повтор" in functions[SEARCH_KNOWLEDGE]["description"].lower()
+        # S11020: probe обязателен до final для названий/категорий/построчных значений
+        assert "обязателен до final" in execute["description"]
+        assert "обязателен до final" in execute["parameters"]["properties"]["mode"]["description"]
+        assert "перечисли все строки из наблюдения probe" in functions[FINISH]["description"]
+        assert "перечисли все строки из наблюдения probe" in summary["description"]
+        assert "не заменяя их минимумом/максимумом/средним" in summary["description"]
 
     def test_mutating_returned_spec_does_not_change_catalog(self) -> None:
         catalog = create_base_tool_catalog()
