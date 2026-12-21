@@ -201,6 +201,7 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     first = llm.calls[0]
     system = first["messages"][0]["content"]
     assert "необязательны" in system
+    assert "validate_sql и check_cost" in system
     assert "только запрошенные колонки" in system
     assert "finish.summary" in system
     assert "probe" in system
@@ -210,9 +211,9 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     assert "не подменяй" in system
     assert "не вызывай по ним SQL-инструменты" in system
     assert "после двух раундов без данных заверши уточнением-отказом" in system
-    assert "не более двух вызовов" in system
+    assert "не более одного раза" in system
     assert "join_edges" in system
-    assert "допущениям/ответам уточнения" in system
+    assert "ответа уточнения" in system
     assert "Не вызывай probe после final" in system
     assert "NOT EXISTS" in system
     assert "несколько tool_calls" in system
@@ -222,9 +223,8 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     assert "ask_clarification до SQL" in system
     assert "Одно уточнение за раунд" in system
     assert "всего не более двух раундов" in system
-    assert "переходи к SQL и не переспрашивай то же самое" in system
-    assert "повторное уточнение только если без него SQL невозможен" in system
-    assert "ровно одного из предложенных plans" in system
+    assert "переходи к SQL, не переспрашивай то же самое" in system
+    assert "одному из предложенных plans" in system
     assert "одна строка и одна метрика" in system
     assert "не повторяй inspect_schema/search_knowledge/find_join_paths" in system
     assert "Одного probe достаточно" in system
@@ -240,14 +240,26 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     # согласованность COUNT(*)/CASE-фильтра; русские названия месяцев.
     assert "обязательно вызови execute_query mode=probe до mode=final" in system
     assert "все строки из наблюдения probe" in system
-    assert "Не заменяй перечисление минимумом" in system
+    assert "не заменяй перечисление минимумом" in system
     assert "не отсылай пользователя к результату запроса" in system
     assert "Даты и месяцы в ответе называй по-русски" in system
-    assert "Не задавай уточнение ради обычных умолчаний" in system
+    assert "Не задавай уточнение только про стандартные умолчания" in system
     assert "голый COUNT(*) в запросе с фильтрованной метрикой запрещён" in system
     assert "THEN 1 ELSE 0 END" in system
     assert "фильтр обязан действовать для всего запроса" in system
     assert "уточни через ask_clarification, применять ли этот фильтр ко всем метрикам" in system
+    # S11022: приоритет явного условия вопроса/уточнения над определением из
+    # знаний, запрет псевдонимов, порядок probe ДО find_join_paths, условие
+    # сущности — через JOIN/WHERE, а не IS NOT NULL, anti-join фильтр в ON.
+    assert "приоритетнее общего определения" in system
+    assert "search_knowledge (не более" in system
+    assert "Не используй псевдонимы таблиц" in system
+    assert "после сбора значений и уточнений" in system
+    assert "не заменяй связь или условие проверкой внешнего ключа IS NOT NULL" in system
+    assert "дополнительный фильтр присоединяемой таблицы" in system
+    assert "ставь в ON, а не в WHERE" in system
+    assert "одна строка с одной метрикой" in system
+    assert "probe не нужен" in system
     specs = {spec["function"]["name"]: spec["function"] for spec in first["tools"]}
     join_description = specs["find_join_paths"]["description"]
     assert "однотабличный план" in join_description
