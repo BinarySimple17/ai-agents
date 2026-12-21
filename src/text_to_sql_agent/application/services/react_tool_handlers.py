@@ -128,7 +128,10 @@ from text_to_sql_agent.domain.solve import (
     SolveFinal,
     ToolObservation,
 )
-from text_to_sql_agent.domain.sql_validation import ValidationOutcome
+from text_to_sql_agent.domain.sql_validation import (
+    ValidationOutcome,
+    has_mixed_metric_filters,
+)
 
 # Классы ошибок наблюдений инструментов solve (стабильные имена для модели/трейса)
 ERROR_ACL_DENIED = "policy_denied"
@@ -191,6 +194,15 @@ _MESSAGE_FINISH_GATE_FAILED = (
 _MESSAGE_FINISH_SUMMARY_REJECTED = (
     "finish отклонён: summary должен быть ответом пользователю на языке бизнеса — "
     "без имён таблиц, колонок и служебных маркеров"
+)
+# S11020: детерминированная проверка согласованности фильтров метрик —
+# модель может обойти инструкцию промпта; отказ retryable с подсказкой, что
+# исправить (фильтр строк на все метрики или уточнение у пользователя).
+_MESSAGE_FINISH_METRIC_FILTER_MISMATCH = (
+    "finish отклонён: в запросе метрика с фильтром строк (CASE) смешана с "
+    "нефильтрованным числом строк COUNT(*): примени тот же фильтр ко всем "
+    "метрикам (WHERE или условие в COUNT) либо уточни через ask_clarification, "
+    "считать ли метрики по разным фильтрам, затем повтори execute_query и finish"
 )
 _MESSAGE_FINISH_SQL_MISMATCH = (
     "finish отклонён: аргумент sql не совпадает с исполненным SQL — "
@@ -1127,6 +1139,17 @@ def make_finish_handler() -> ToolHandler:
                 error_class=ERROR_FINISH_GATE_FAILED,
                 message=_MESSAGE_FINISH_GATE_FAILED,
                 retryable=True,
+            )
+        # S11020: смешение фильтрованной CASE-метрики и нефильтрованного
+        # COUNT(*) в одном запросе — класс ошибки «разные базы строк в
+        # метриках одного ответа»; отказ ретраибельный, с подсказкой починки.
+        if has_mixed_metric_filters(audit):
+            return _failure(
+                FINISH,
+                error_class=ERROR_FINISH_GATE_FAILED,
+                message=_MESSAGE_FINISH_METRIC_FILTER_MISMATCH,
+                retryable=True,
+                payload={"issues": ["sql:metric_filter_mismatch"]},
             )
         requested_sql = arguments.sql.strip()
         if requested_sql and requested_sql != artifact.validated_sql:

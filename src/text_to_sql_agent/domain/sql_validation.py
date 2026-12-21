@@ -254,6 +254,11 @@ class SqlAggregate(BaseModel):
     measure_columns: tuple[SqlColumn, ...] | None = None
     distinct: bool = False
     window: bool = False
+    # S11020: агрегат с условным фильтром строк внутри CASE (SUM(CASE WHEN …))
+    # — метрика «только часть строк»; признак для проверки согласованности
+    # фильтров метрик в finish-гейте (соседство с нефильтрованным COUNT(*) —
+    # смешение баз строк, а не «разные метрики»).
+    conditional: bool = False
 
 
 class SqlAudit(BaseModel):
@@ -297,6 +302,23 @@ class SqlAudit(BaseModel):
     # политика — domain (_check_group_by_completeness).
     projection_columns: tuple[SqlColumn, ...] = ()
     group_by_bare_only: bool = False
+
+
+def has_mixed_metric_filters(audit: SqlAudit) -> bool:
+    """Смешаны ли в одном запросе CASE-фильтрованная метрика и голый COUNT (S11020).
+
+    Признак класса ошибок «выручка считается по отфильтрованным строкам, а
+    число строк — по всем»: в корневом скоупе есть условный агрегат
+    (``conditional``: фильтр строк внутри CASE) и нефильтрованный ``COUNT``
+    (``conditional=False``). Только не-оконные агрегаты — оконные формы
+    считают по своему окну, политика к ним неприменима. Чистая функция без
+    IO: решение, что делать с признаком, принимает код-гейт finish
+    (retryable-отказ с подсказкой, не ослабление валидатора).
+    """
+    non_window = [agg for agg in audit.aggregates if not agg.window]
+    conditional = any(agg.conditional for agg in non_window)
+    unfiltered_count = any(agg.func == "count" and not agg.conditional for agg in non_window)
+    return conditional and unfiltered_count
 
 
 class ValidationVerdict(BaseModel):

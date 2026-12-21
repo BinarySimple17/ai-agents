@@ -1106,6 +1106,52 @@ class TestFinishGate:
         assert "оставь sql пустым" in (observation.message or "")
         assert observation.payload == {"issues": ["sql:mismatch"]}
 
+    def _executed_sql(self, sql: str) -> SolveArtifact:
+        from text_to_sql_agent.domain.result_compact import ResultCompact
+
+        plan = self._plan()
+        return (
+            SolveArtifact()
+            .with_validation(sql, plan)
+            .with_execution(
+                sql,
+                plan,
+                row_count=1,
+                truncated=False,
+                compact=ResultCompact(row_count=1, sample=[], truncated=False),
+            )
+        )
+
+    def test_finish_rejects_mixed_metric_filter_as_retryable(self) -> None:
+        # S11020: CASE-фильтрованная метрика рядом с голым COUNT(*) — retryable
+        # отказ finish с подсказкой (класс ошибки «разные базы строк метрик»).
+        sql = (
+            "SELECT status, SUM(CASE WHEN total > 0 THEN total ELSE 0 END) AS s, "
+            "COUNT(*) AS c FROM orders GROUP BY status LIMIT 1000"
+        )
+        observation = make_finish_handler()(
+            FinishArgs(summary="итог"), _context(artifact=self._executed_sql(sql))
+        )
+
+        assert observation.ok is False
+        assert observation.error_class == ERROR_FINISH_GATE_FAILED
+        assert observation.retryable is True
+        assert observation.payload == {"issues": ["sql:metric_filter_mismatch"]}
+        assert "COUNT(*)" in (observation.message or "")
+
+    def test_finish_accepts_consistent_metric_filters(self) -> None:
+        # S11020: фильтр строк в обеих метриках (CASE в COUNT) — гейт проходит
+        sql = (
+            "SELECT status, SUM(CASE WHEN total > 0 THEN total ELSE 0 END) AS s, "
+            "SUM(CASE WHEN total > 0 THEN 1 ELSE 0 END) AS c "
+            "FROM orders GROUP BY status LIMIT 1000"
+        )
+        observation = make_finish_handler()(
+            FinishArgs(summary="итог"), _context(artifact=self._executed_sql(sql))
+        )
+
+        assert observation.ok is True
+
     def test_finish_rejects_stale_artifact_without_execution(self) -> None:
         handler = make_finish_handler()
         artifact = self._executed(truncated=True).without_execution()

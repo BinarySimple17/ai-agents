@@ -38,6 +38,7 @@ from text_to_sql_agent.domain.sql_validation import (
     SqlColumn,
     SqlSource,
     ValidationOutcome,
+    has_mixed_metric_filters,
 )
 
 # --- Фикстуры мира агента (S00 контракт 3: {table: [columns]}, '*' — все) ---
@@ -1935,6 +1936,34 @@ class TestAuditAggregates:
         agg = audit.aggregates[0]
         assert {c.name for c in agg.columns} == {"status"}
         assert agg.measure_columns is None
+
+    def test_conditional_flag_marks_case_filtered_aggregate(self):
+        # S11020: CASE-фильтр строк внутри агрегата — признак conditional
+        audit = build_sql_audit(
+            "SELECT SUM(CASE WHEN o.status = 'paid' THEN o.total ELSE 0 END) FROM orders o"
+        )
+        assert audit.aggregates[0].conditional is True
+        plain = build_sql_audit("SELECT SUM(o.total) FROM orders o")
+        assert plain.aggregates[0].conditional is False
+
+    def test_mixed_metric_filters_detected_only_for_plain_count(self):
+        # S11020: фильтрованная CASE-метрика + голый COUNT(*) — смешение баз
+        mixed = build_sql_audit(
+            "SELECT o.status, SUM(CASE WHEN o.status = 'paid' THEN o.total ELSE 0 END) AS rev, "
+            "COUNT(*) AS cnt FROM orders o GROUP BY o.status"
+        )
+        assert has_mixed_metric_filters(mixed) is True
+        filtered_count = build_sql_audit(
+            "SELECT o.status, SUM(CASE WHEN o.status = 'paid' THEN o.total ELSE 0 END) AS rev, "
+            "COUNT(CASE WHEN o.status = 'paid' THEN 1 END) AS cnt FROM orders o "
+            "GROUP BY o.status"
+        )
+        assert has_mixed_metric_filters(filtered_count) is False
+        where_consistent = build_sql_audit(
+            "SELECT o.status, SUM(o.total) AS rev, COUNT(*) AS cnt FROM orders o "
+            "WHERE o.status = 'paid' GROUP BY o.status"
+        )
+        assert has_mixed_metric_filters(where_consistent) is False
 
     def test_having_and_order_by_aggregates_included(self):
         audit = build_sql_audit(

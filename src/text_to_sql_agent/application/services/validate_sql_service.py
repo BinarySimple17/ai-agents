@@ -917,6 +917,14 @@ def _collect_aggregates(
                 # BL-089/S65: оконная форма (узел под exp.Window) — правило
                 # полноты GROUP BY смотрит только не-оконные агрегаты
                 window=_is_window_aggregate(node),
+                # S11020: условный фильтр строк внутри CASE — метрика «часть
+                # строк» (признак для finish-проверки согласованности метрик);
+                # CASE вложенных скоупов не учитываются
+                conditional=any(
+                    case.args.get("ifs")
+                    for case in node.find_all(exp.Case)
+                    if not _inside_nested(case, node, nested)
+                ),
             )
         )
     return tuple(aggregates)

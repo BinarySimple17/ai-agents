@@ -245,6 +245,7 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     assert "голый" in system and "COUNT(*)" in system
     assert "THEN 1 ELSE 0 END" in system
     assert "фильтр обязан действовать для всего запроса" in system
+    assert "уточни через ask_clarification, применять ли этот фильтр ко всем метрикам" in system
     specs = {spec["function"]["name"]: spec["function"] for spec in first["tools"]}
     join_description = specs["find_join_paths"]["description"]
     assert "однотабличный план" in join_description
