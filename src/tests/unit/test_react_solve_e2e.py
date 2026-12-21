@@ -208,6 +208,8 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     assert "не выполняй никакой SQL и не вызывай finish" in system
     assert "даже если в вопросе есть безопасная часть" in system
     assert "не подменяй" in system
+    assert "не вызывай по ним SQL-инструменты" in system
+    assert "после двух раундов без данных заверши уточнением-отказом" in system
     assert "не более двух вызовов" in system
     assert "join_edges" in system
     assert "допущениям/ответам уточнения" in system
