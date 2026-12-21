@@ -1054,11 +1054,11 @@ def _is_window_aggregate(node: exp.Expression) -> bool:
     return isinstance(node.parent, exp.Window)
 
 
-def _inside_nested(column: exp.Column, boundary: exp.Expression, nested: set[int]) -> bool:
-    """Колонка внутри вложенного скоупа ПОД границей (аргумент агрегата с
-    подзапросом — парсерная форма, PG её не исполняет): не включать, чтобы
-    чужие кандидаты не смешались с корневыми."""
-    parent = column.parent
+def _inside_nested(node: exp.Expression, boundary: exp.Expression, nested: set[int]) -> bool:
+    """Узел (колонка/CASE/выражение) внутри вложенного скоупа ПОД границей
+    (аргумент агрегата с подзапросом — парсерная форма, PG её не исполняет):
+    не включать, чтобы чужие кандидаты не смешались с корневыми."""
+    parent = node.parent
     while parent is not None and parent is not boundary:
         if id(parent) in nested:
             return True

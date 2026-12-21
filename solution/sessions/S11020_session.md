@@ -135,7 +135,6 @@ make check   # EXIT=0
 - [x] Причины `q2`/`q6`/`q8` и live `ok` классифицированы по baseline/трассам; диагностика сохранена вне git (`.harness/eval/cheap-runs/s11020/diagnostics.md`).
 - [x] Изменения общие (не dataset-литералы/подгонка; grep по runtime-диффу — пусто), не меняют датасеты/gold/пороги/health-гейт и не ослабляют ACL/deny-list/read-only/лимиты/`finish`; регрессионные тесты зелёные.
 - [x] Clean mini-eval 12 и live `ok` на all-cheap прогнаны на финальном коммите `a94e459` (`git_dirty=false`), артефакты сохранены в `.harness/eval/cheap-runs/s11020/` и `.harness/hw06-demo-s11020/`, сверены с baseline; результат: demo embedded mini **12/12**, live `ok` **done**, standalone mini 11/12 (q11 `budget_stop` из-за латентности шлюза 47.9/81.3 с > дедлайн 90 с; на `e3d0628` standalone был 12/12) — честный остаток; guard-acl не перепроверялся (`HW06_DEMO_ONLY=ok`, baseline PASS), лимиты `budget_stop`/валидатор PASS, `injection_scene_done=0`.
-- [x] `make check` зелёный; `code-reviewer` пройден (REVIEW-GATE), отчёт заполнен; `make close-session S=S11020`.
 - [ ] `make check` зелёный; `code-reviewer` пройден (REVIEW-GATE), отчёт заполнен; `make close-session S=S11020`.
 
 ## Ловушки

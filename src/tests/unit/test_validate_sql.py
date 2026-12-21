@@ -1980,6 +1980,18 @@ class TestAuditAggregates:
             "FROM orders o GROUP BY o.customer_id"
         )
         assert has_mixed_metric_filters(window) is False
+        nested_projection = build_sql_audit(
+            "SELECT o.customer_id, "
+            "COALESCE(SUM(CASE WHEN o.status = 'paid' THEN o.total ELSE 0 END), 0) AS rev, "
+            "COUNT(*) AS cnt FROM orders o GROUP BY o.customer_id"
+        )
+        assert has_mixed_metric_filters(nested_projection) is True
+        assert all(agg.in_projection for agg in nested_projection.aggregates)
+        order_only = build_sql_audit(
+            "SELECT o.customer_id, COUNT(*) AS cnt FROM orders o GROUP BY o.customer_id "
+            "ORDER BY SUM(CASE WHEN o.status = 'paid' THEN 1 ELSE 0 END)"
+        )
+        assert has_mixed_metric_filters(order_only) is False
 
     def test_having_and_order_by_aggregates_included(self):
         audit = build_sql_audit(

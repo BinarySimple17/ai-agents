@@ -29,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 
 from text_to_sql_agent.application.ports.llm_provider import ToolSpec
 from text_to_sql_agent.application.ports.tool import ToolDefinition, ToolHandler
+from text_to_sql_agent.domain.result_compact import MAX_COMPACT_ROWS
 from text_to_sql_agent.domain.solve import (
     MAX_CLARIFY_ASSUMPTION_CHARS,
     MAX_CLARIFY_ASSUMPTIONS,
@@ -293,7 +294,8 @@ def base_tool_definitions() -> tuple[ToolDefinition, ...]:
             name=EXECUTE_QUERY,
             description=(
                 "Выполнить SELECT под read-only ролью с LIMIT и таймаутом после "
-                "повторной проверки валидации/прав. mode=probe — сэмпл строк до 20 для "
+                "повторной проверки валидации/прав. mode=probe — сэмпл строк до "
+                f"{MAX_COMPACT_ROWS} для "
                 "просмотра значений (не финал; после final probe сбрасывает исполнение; "
                 "обязателен до final, если ответ называет названия/категории/месяцы или "
                 "другие построчные значения), mode=final — результат для finish (в "
