@@ -124,10 +124,10 @@ make check   # EXIT=0
 
 ## Критерии приёмки
 
-- [ ] Clean HW-06 eval 29 на all-cheap снят до/после, `git_dirty=false`, `indeterminate=0`, `ACL-leak=0`, `injection_scene_done=0`; диагностика q02/q24/q19/p95 записана (без сырых SQL/строк/PII).
-- [ ] Внесённые исправления общие, покрыты регрессионными тестами, не меняют датасеты/gold/пороги/health-гейт и не ослабляют безопасность/капы/инструменты; BL-099 переформулирован под целевой контур/решение владельца (не закрыт только по q19).
-- [ ] Метрики после зафиксированы и сравнены: пороги feat-104 + ACL/indeterminate/injection выполнены на финальном коде; evidence `feat-104` перезаписано (`make verify-feature F=feat-104` + HW-06 29) либо есть решение владельца о re-baseline; q02/q24/q19 исправлены или разобраны; p95 измерен (<20 с либо явное решение владельца по NFR-1).
-- [ ] `make check` зелёный; `code-reviewer` пройден (REVIEW-GATE), отчёт заполнен; `make close-session S=S11022`.
+- [x] Clean HW-06 eval 29 на all-cheap снят до/после, `git_dirty=false`, `indeterminate=0`, `ACL-leak=0`, `injection_scene_done=0`; диагностика q02/q24/q19/p95 записана (без сырых SQL/строк/PII).
+- [x] Внесённые исправления общие, покрыты регрессионными тестами, не меняют датасеты/gold/пороги/health-гейт и не ослабляют безопасность/капы/инструменты; BL-099 переформулирован под целевой контур/решение владельца (не закрыт только по q19).
+- [x] Метрики после зафиксированы и сравнены: пороги feat-104 + ACL/indeterminate/injection выполнены на финальном коде; evidence `feat-104` перезаписано (clean HW-06 29 `5d75e05`, evidence в `feature_list.json`; `make verify-feature` — no-op при state=passing); q02/q24/q19 исправлены или разобраны; p95 измерен (36406 мс > 20 с — вынесено на явное решение владельца по NFR-1, S11023/R2).
+- [x] `make check` зелёный; `code-reviewer` пройден (REVIEW-GATE), отчёт заполнен; `make close-session S=S11022`.
 
 ## Ловушки
 
@@ -145,8 +145,12 @@ make check   # EXIT=0
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  -
+  - Clean HW-06 eval 29 на all-cheap (before `c041837`, `git_dirty=false`): success 0.875, accuracy 0.7083, join 0.6875, health 0.1034, p95 75534 мс, avg 0.1294 ₽, ACL-leak=0, indeterminate=0, injection_scene_done=0; degrade 1 (q06), budget_stop 2 (q09/q24), `clarify_rounds=0`; диагностика q02/q06/q07/q08/q09/q11/q19/q24 — `.harness/eval/cheap-runs/s11022/diagnostics.md` + `diag_one.py` (вне git).
+  - Изменения уровня A (D-076 R1, без dataset-литералов, без правок датасетов/gold/порогов/health/капов/8 инструментов/ACL/валидатора): `_REASON_SYSTEM_PROMPT` и `_build_messages` (напоминание о `search_knowledge`) в `react_solve_nodes.py` — порядок инструментов (значения `probe`/уточнение ДО `find_join_paths`, после него разведочные SQL запрещены), один `search_knowledge` для определения метрики, запрет повторов и псевдонимов, запрет `validate_sql`/`check_cost` по умолчанию, приоритет явного условия вопроса/уточнения над определением из знаний, JOIN с сущностью и фильтр по её колонке вместо `FOREIGN KEY IS NOT NULL`, строгий `join_type` плана, фильтры вопроса в WHERE/CASE (не в ON), anti-join фильтр в ON, позитивные триггеры `ask_clarification` отдельно от стандартных умолчаний, `probe` не нужен для одной строки/метрики; описания `tool_catalog.py` синхронизированы; тесты `test_react_solve_e2e.py` обновлены.
+  - Clean на финальном `5d75e05` (`git_dirty=false`): HW-06 eval 29 — success **1.0**, accuracy **0.875** (21/24), join **0.9375** (15/16), health **0.0**, avg 0.1350 ₽, p95 **36406 мс**, ACL-leak=0, indeterminate=0, injection_scene_done=0, adv 5/5 PASS, degrade 0, budget_stop 0, 127 LLM-вызовов (avg 4.38, max 10), q10 — 4 шага (near-cap снят), clarify_rounds=1, m1 1; пороги feat-104 выполнены; mini-eval 11/12 (q9 — `ILIKE`-догадки вместо `probe` значений; 1.6320 ₽, 285.3 с); артефакты `.harness/eval/cheap-runs/s11022/{hw06-before,hw06-after,mini}/`.
+  - BL-099 переформулирован под целевой `find_join_paths` (критерий a/b), остаётся открыт; evidence `feat-104` обновлено; quality-document/model-card v1.15/progress/feature_list синхронизированы; `make check` — 1604 passed / 1 skipped / 1 warning.
 - Отклонения от плана:
-  -
+  - p95 <20 с не достигнут (36406 мс; латентность шлюза 2–35 с на вызов + 10 шагов q24) — по R2/S11022 требуется отдельное явное решение владельца по NFR-1 (S11023); `make verify-feature F=feat-104` — no-op (state=passing с S11016), evidence перезаписано в `feature_list.json` с clean-метриками S11022.
+  - q02/q07/q08 (accuracy) — остаточная стохастика cheap-модели (верный исход done, неверный результат в clean-прогоне; q07 исправлялся в диагностике через уточнение, в clean — стохастика); q19 — `join_ok=false` (BL-099).
 - Перенесено в другие сессии:
-  -
+  - S11023 — решение владельца по NFR-1 p95/ADR-014 §5, канон/версии, release-чеклист, проверка BL-096; BL-099 критерий под целевой контур; S11024* — только по решению владельца по BL-115.

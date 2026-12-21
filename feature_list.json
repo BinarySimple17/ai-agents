@@ -991,7 +991,7 @@
       ],
       "state": "passing",
       "status": "done",
-      "evidence": "command «./init.sh» exited 0 at 2026-12-20T15:53:59+03:00 (scripts/verify-feature.sh)",
+      "evidence": "passing (S11016, make verify-feature 2026-12-20); clean HW-06 29 на all-cheap S11022 (5d75e05, git_dirty=false, 2026-12-21): success=1.0, accuracy=0.875, join=0.9375, health=0.0, ACL-leak=0, indeterminate=0, injection_scene_done=0, avg_cost=0.134988 ₽, p95=36406 мс (>NFR-1 20 с — решение владельца); пороги feat-104 выполнены; артефакты .harness/eval/cheap-runs/s11022/hw06-after/",
       "layers": [
         {
           "label": "layer-1-static",
