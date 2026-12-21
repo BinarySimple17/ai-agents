@@ -1,6 +1,6 @@
 # S11022 — Остаточное качество eval: q02/q24/q19 и p95
 
-Этап: целевая линия, хвосты после S11019 — остаточное качество eval (ветка `harness/target-tails` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11021 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: целевая линия, хвосты после S11019 — остаточное качество eval (ветка `harness/target-tails` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11021 | Оценка: 1.5 | Статус: ◐ в работе
 Фичи: — (сессия без фичи, states не меняются)
 Роль по фиче: — (сессия без фичи, states не меняются)
 
@@ -60,11 +60,11 @@ baseline cheap сохранён в `.harness/eval/cheap-baseline/`, но пол�
 
 ## Предусловия
 
-- [ ] S11021 закрыта: `test -f solution/sessions/archive/S11021_session.md` → exit 0
-- [ ] Текущий `.env` all-cheap (все три роли `qwen/qwen4-35b-a3b`); инфра/шлюз доступны для eval
-- [ ] `.harness/eval/cheap-baseline/metadata.json` и артефакты S11016 (`.harness/eval/ab/s11016-hw06/`, `s11016-diagnostics.md`) доступны
-- [ ] `make check` зелёный
-- [ ] Сессия СТАРТУЕТ: статус шапки → «◐ в работе», ARCH-GATE резолвлен ДО кода
+- [x] S11021 закрыта: `test -f solution/sessions/archive/S11021_session.md` → exit 0
+- [x] Текущий `.env` all-cheap (все три роли `qwen/qwen4-35b-a3b`); инфра/шлюз доступны для eval
+- [x] `.harness/eval/cheap-baseline/metadata.json` и артефакты S11016 (`.harness/eval/ab/s11016-hw06/`, `s11016-diagnostics.md`) доступны
+- [x] `make check` зелёный (./init.sh 2026-12-21: EXIT=0, 1604 passed / 1 skipped, ruff/format/lint-imports 10/10, guard 89, rituals 38/38)
+- [x] Сессия СТАРТУЕТ: статус шапки → «◐ в работе», ARCH-GATE резолвлен ДО кода
 
 ## Задачи
 
@@ -139,7 +139,7 @@ make check   # EXIT=0
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict> + <evidence> | N/A — <причина>]
+- ARCH-GATE: ✅ canon-check батча 2026-12-21 (verdict `needs-decision`, findings R1–R9 внесены в план/сессии; R1 закрыт D-082 в S11020; R4 — уровни D-076 R1 A/B/C, зона C — стоп до canon-check/ADR; R2 — p95<20 с либо явное решение владельца; R3 — жёсткий gate и перезапись evidence feat-104) — `docs/plans/2026-12-21-target-tails-batch.md` §Canon-check
 - REVIEW-GATE: [✅ <Ready to merge?> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)
