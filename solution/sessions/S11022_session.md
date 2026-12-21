@@ -126,7 +126,7 @@ make check   # EXIT=0
 
 - [x] Clean HW-06 eval 29 на all-cheap снят до/после, `git_dirty=false`, `indeterminate=0`, `ACL-leak=0`, `injection_scene_done=0`; диагностика q02/q24/q19/p95 записана (без сырых SQL/строк/PII).
 - [x] Внесённые исправления общие, покрыты регрессионными тестами, не меняют датасеты/gold/пороги/health-гейт и не ослабляют безопасность/капы/инструменты; BL-099 переформулирован под целевой контур/решение владельца (не закрыт только по q19).
-- [x] Метрики после зафиксированы и сравнены: пороги feat-104 + ACL/indeterminate/injection выполнены на финальном коде; evidence `feat-104` перезаписано (clean HW-06 29 `5d75e05`, evidence в `feature_list.json`; `make verify-feature` — no-op при state=passing); q02/q24/q19 исправлены или разобраны; p95 измерен (36406 мс > 20 с — вынесено на явное решение владельца по NFR-1, S11023/R2).
+- [x] Метрики после зафиксированы и сравнены: пороги feat-104 + ACL/indeterminate/injection выполнены на финальном коде; evidence `feat-104` перезаписано (clean HW-06 29 `b215733`: success 1.0, accuracy 1.0, join 0.9375, health 0.0; evidence в `feature_list.json`; `make verify-feature` — no-op при state=passing); q02/q24/q19 исправлены или разобраны; p95 измерен (30191 мс > 20 с — вынесено на явное решение владельца по NFR-1, S11023/R2).
 - [x] `make check` зелёный; `code-reviewer` пройден (REVIEW-GATE), отчёт заполнен; `make close-session S=S11022`.
 
 ## Ловушки
@@ -140,7 +140,7 @@ make check   # EXIT=0
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ canon-check батча 2026-12-21 (verdict `needs-decision`, findings R1–R9 внесены в план/сессии; R1 закрыт D-082 в S11020; R4 — уровни D-076 R1 A/B/C, зона C — стоп до canon-check/ADR; R2 — p95<20 с либо явное решение владельца; R3 — жёсткий gate и перезапись evidence feat-104) — `docs/plans/2026-12-21-target-tails-batch.md` §Canon-check
-- REVIEW-GATE: [✅ <Ready to merge?> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ Ready to merge? Yes — fb59140..12cbc5c; re-review после фикс-волны b215733: Critical 0 / Important 0 / Minor 3 (Minor 1–2 закрыты docs-синком, Minor 3 — регресс-тест условного напоминания; замечания к clean-замеру на b215733 сняты)
 
 ## Отчёт по сессии (заполняется по факту)
 

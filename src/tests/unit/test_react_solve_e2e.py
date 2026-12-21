@@ -30,10 +30,18 @@ from tests.unit.react_fakes import (
     tool_response,
 )
 from text_to_sql_agent.application.ports.tracer import EVENT_SOLVE_STEP, EVENT_SOLVE_TOOL
-from text_to_sql_agent.application.services.react_solve_nodes import BUDGET_STOP_CAUSE
+from text_to_sql_agent.application.services.react_solve_nodes import (
+    BUDGET_STOP_CAUSE,
+    _build_messages,
+)
+from text_to_sql_agent.application.services.tool_catalog import (
+    SEARCH_KNOWLEDGE,
+    create_base_tool_catalog,
+)
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.composition.runtime import AppRuntime
 from text_to_sql_agent.config.settings import Settings
+from text_to_sql_agent.domain.solve import SolveState, ToolObservation
 from text_to_sql_agent.infrastructure.observability.sse_sink_tracer import SseSinkTracer
 
 _LEGACY_NODES = {
@@ -306,6 +314,20 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     assert "без имён таблиц" in summary.lower()
     for token in ("postgresql://", "Traceback", "agent_ro"):
         assert token not in summary
+
+
+def test_reason_reminder_disappears_after_search_knowledge() -> None:
+    # S11022 review-minor: напоминание о search_knowledge добавляется в
+    # user-сообщение reason только пока поиск определения ещё не вызывался.
+    state: dict[str, Any] = {"question": "Какова выручка?", "permissions": {}}
+    catalog = create_base_tool_catalog()
+    before = _build_messages(state, SolveState(), catalog)[1]["content"]
+    assert "Напоминание:" in before
+    solve = SolveState().with_history_item(
+        ToolObservation.success(SEARCH_KNOWLEDGE, {"documents": []})
+    )
+    after = _build_messages(state, solve, catalog)[1]["content"]
+    assert "Напоминание:" not in after
 
 
 def test_e2e_multistep_question_observation_changes_action(tmp_path: Path) -> None:
