@@ -242,7 +242,7 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     assert "не отсылай пользователя к результату запроса" in system
     assert "Даты и месяцы в ответе называй по-русски" in system
     assert "Не задавай уточнение ради обычных умолчаний" in system
-    assert "голый" in system and "COUNT(*)" in system
+    assert "голый COUNT(*) в запросе с фильтрованной метрикой запрещён" in system
     assert "THEN 1 ELSE 0 END" in system
     assert "фильтр обязан действовать для всего запроса" in system
     assert "уточни через ask_clarification, применять ли этот фильтр ко всем метрикам" in system

@@ -887,6 +887,17 @@ def _collect_aggregates(
         return ()
     local_refs = {src.ref for src in local_sources}
     nested = {id(s) for s in root_select.find_all(exp.Select) if s is not root_select}
+    projection_ids = {id(expression) for expression in root_select.expressions}
+
+    def in_projection(node: exp.Expression) -> bool:
+        """Агрегат лежит в корневой проекции (SELECT), а не в HAVING/ORDER BY."""
+        current: exp.Expression | None = node
+        while current is not None and current is not root_select:
+            if id(current) in projection_ids:
+                return True
+            current = current.parent
+        return False
+
     aggregates: list[SqlAggregate] = []
     for node in _local_nodes(root_select):
         if not isinstance(node, _AGGREGATE_NODES):
@@ -925,6 +936,9 @@ def _collect_aggregates(
                     for case in node.find_all(exp.Case)
                     if not _inside_nested(case, node, nested)
                 ),
+                # S11020: метрика результата — только агрегаты проекции;
+                # HAVING/ORDER BY в подсказке смешения метрик не участвуют
+                in_projection=in_projection(node),
             )
         )
     return tuple(aggregates)

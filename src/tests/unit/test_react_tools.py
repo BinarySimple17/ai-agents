@@ -894,6 +894,30 @@ class TestExecuteQueryProbeFinal:
         accepted = finish(FinishArgs(summary="итог"), _context(artifact=observation.artifact))
         assert accepted.ok is True
 
+    def test_final_hints_mixed_metric_filters_without_blocking(self) -> None:
+        # S11020 review: подсказка о возможном смешении фильтров — адвайзори
+        # (наблюдение успешно, сообщение в message), согласованный SQL — без неё.
+        handler, _executor = self._handler()
+        mixed = (
+            "SELECT customer_id, SUM(CASE WHEN total > 0 THEN total ELSE 0 END) AS s, "
+            "COUNT(*) AS c FROM orders GROUP BY customer_id"
+        )
+
+        observation = handler(ExecuteQueryArgs(sql=mixed), _context())
+
+        assert observation.ok is True
+        assert observation.message is not None
+        assert "COUNT(*)" in observation.message
+
+        consistent = (
+            "SELECT customer_id, SUM(total) AS s, COUNT(*) AS c FROM orders "
+            "WHERE total > 0 GROUP BY customer_id"
+        )
+        plain = handler(ExecuteQueryArgs(sql=consistent), _context())
+
+        assert plain.ok is True
+        assert plain.message is None
+
     def test_final_compact_uses_executor_row_count_without_validation_crash(self) -> None:
         # S11010 review Minor: row_count исполнителя — источник факта компакта
         # даже если rows-сэмпл короче (контракт QueryResult допускает расхождение).
@@ -1122,35 +1146,28 @@ class TestFinishGate:
             )
         )
 
-    def test_finish_rejects_mixed_metric_filter_as_retryable(self) -> None:
-        # S11020: CASE-фильтрованная метрика рядом с голым COUNT(*) — retryable
-        # отказ finish с подсказкой (класс ошибки «разные базы строк метрик»).
-        sql = (
-            "SELECT status, SUM(CASE WHEN total > 0 THEN total ELSE 0 END) AS s, "
-            "COUNT(*) AS c FROM orders GROUP BY status LIMIT 1000"
-        )
-        observation = make_finish_handler()(
-            FinishArgs(summary="итог"), _context(artifact=self._executed_sql(sql))
-        )
-
-        assert observation.ok is False
-        assert observation.error_class == ERROR_FINISH_GATE_FAILED
-        assert observation.retryable is True
-        assert observation.payload == {"issues": ["sql:metric_filter_mismatch"]}
-        assert "COUNT(*)" in (observation.message or "")
-
-    def test_finish_accepts_consistent_metric_filters(self) -> None:
-        # S11020: фильтр строк в обеих метриках (CASE в COUNT) — гейт проходит
-        sql = (
-            "SELECT status, SUM(CASE WHEN total > 0 THEN total ELSE 0 END) AS s, "
-            "SUM(CASE WHEN total > 0 THEN 1 ELSE 0 END) AS c "
+    def test_finish_accepts_mixed_breakdown_and_having_metrics(self) -> None:
+        # S11020 review: адвайзори-признак не блокирует валидный SQL —
+        # «всего + подмножество» в разбивке и CASE-агрегат в HAVING/ORDER BY
+        # проходят finish-гейт.
+        handler = make_finish_handler()
+        breakdown = (
+            "SELECT status, COUNT(*) AS c, "
+            "SUM(CASE WHEN total > 0 THEN total ELSE 0 END) AS s "
             "FROM orders GROUP BY status LIMIT 1000"
         )
-        observation = make_finish_handler()(
-            FinishArgs(summary="итог"), _context(artifact=self._executed_sql(sql))
+        assert (
+            handler(FinishArgs(summary="итог"), _context(artifact=self._executed_sql(breakdown))).ok
+            is True
         )
-
-        assert observation.ok is True
+        having = (
+            "SELECT customer_id, COUNT(*) AS c FROM orders GROUP BY customer_id "
+            "HAVING SUM(CASE WHEN total > 0 THEN 1 ELSE 0 END) > 0 LIMIT 1000"
+        )
+        assert (
+            handler(FinishArgs(summary="итог"), _context(artifact=self._executed_sql(having))).ok
+            is True
+        )
 
     def test_finish_rejects_stale_artifact_without_execution(self) -> None:
         handler = make_finish_handler()

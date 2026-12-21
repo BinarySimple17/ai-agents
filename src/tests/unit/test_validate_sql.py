@@ -1965,6 +1965,22 @@ class TestAuditAggregates:
         )
         assert has_mixed_metric_filters(where_consistent) is False
 
+    def test_mixed_metric_filters_ignores_having_and_window_aggregates(self):
+        # S11020 review: CASE-агрегат только в HAVING/ORDER BY — не метрика
+        # результата; оконный CASE-агрегат считает по своему окну.
+        having = build_sql_audit(
+            "SELECT o.customer_id, COUNT(*) AS cnt FROM orders o GROUP BY o.customer_id "
+            "HAVING SUM(CASE WHEN o.status = 'paid' THEN 1 ELSE 0 END) > 0"
+        )
+        assert has_mixed_metric_filters(having) is False
+        assert all(not agg.in_projection for agg in having.aggregates if agg.conditional)
+        window = build_sql_audit(
+            "SELECT o.customer_id, COUNT(*) AS cnt, "
+            "SUM(CASE WHEN o.status = 'paid' THEN o.total ELSE 0 END) OVER () AS w "
+            "FROM orders o GROUP BY o.customer_id"
+        )
+        assert has_mixed_metric_filters(window) is False
+
     def test_having_and_order_by_aggregates_included(self):
         audit = build_sql_audit(
             "SELECT o.customer_id FROM orders o GROUP BY o.customer_id "

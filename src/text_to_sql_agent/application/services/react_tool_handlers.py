@@ -195,14 +195,15 @@ _MESSAGE_FINISH_SUMMARY_REJECTED = (
     "finish отклонён: summary должен быть ответом пользователю на языке бизнеса — "
     "без имён таблиц, колонок и служебных маркеров"
 )
-# S11020: детерминированная проверка согласованности фильтров метрик —
-# модель может обойти инструкцию промпта; отказ retryable с подсказкой, что
-# исправить (фильтр строк на все метрики или уточнение у пользователя).
-_MESSAGE_FINISH_METRIC_FILTER_MISMATCH = (
-    "finish отклонён: в запросе метрика с фильтром строк (CASE) смешана с "
-    "нефильтрованным числом строк COUNT(*): примени тот же фильтр ко всем "
-    "метрикам (WHERE или условие в COUNT) либо уточни через ask_clarification, "
-    "считать ли метрики по разным фильтрам, затем повтори execute_query и finish"
+# S11020: адвайзори-подсказка к наблюдению execute_query mode=final, если в
+# результате метрика с CASE-фильтром соседствует с голым COUNT(*). НЕ отказ:
+# «всего + подмножество» в одной разбивке — валидная аналитика, поэтому гейт
+# корректный запрос не блокирует; подсказка лишь помогает модели перепроверить
+# согласованность фильтров, когда она не намеренная.
+_MESSAGE_METRIC_FILTER_HINT = (
+    "Замечание: в результате метрика с фильтром строк (CASE) соседствует с COUNT(*) "
+    "без того же фильтра — если пользователь не просил разные фильтры, примени "
+    "одинаковый фильтр ко всем метрикам (WHERE или условие в COUNT) либо уточни."
 )
 _MESSAGE_FINISH_SQL_MISMATCH = (
     "finish отклонён: аргумент sql не совпадает с исполненным SQL — "
@@ -1013,7 +1014,16 @@ def make_execute_query_handler(
                 query_plan=check.query_plan,
                 compact=compact,
             )
-        return ToolObservation.success(EXECUTE_QUERY, payload, artifact=artifact)
+        observation = ToolObservation.success(EXECUTE_QUERY, payload, artifact=artifact)
+        if mode == "final":
+            try:
+                if has_mixed_metric_filters(build_sql_audit(check.sql)):
+                    observation = observation.model_copy(
+                        update={"message": _MESSAGE_METRIC_FILTER_HINT}
+                    )
+            except SqlAuditError:
+                return observation
+        return observation
 
     return handler
 
@@ -1139,17 +1149,6 @@ def make_finish_handler() -> ToolHandler:
                 error_class=ERROR_FINISH_GATE_FAILED,
                 message=_MESSAGE_FINISH_GATE_FAILED,
                 retryable=True,
-            )
-        # S11020: смешение фильтрованной CASE-метрики и нефильтрованного
-        # COUNT(*) в одном запросе — класс ошибки «разные базы строк в
-        # метриках одного ответа»; отказ ретраибельный, с подсказкой починки.
-        if has_mixed_metric_filters(audit):
-            return _failure(
-                FINISH,
-                error_class=ERROR_FINISH_GATE_FAILED,
-                message=_MESSAGE_FINISH_METRIC_FILTER_MISMATCH,
-                retryable=True,
-                payload={"issues": ["sql:metric_filter_mismatch"]},
             )
         requested_sql = arguments.sql.strip()
         if requested_sql and requested_sql != artifact.validated_sql:

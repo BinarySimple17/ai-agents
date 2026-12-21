@@ -255,10 +255,16 @@ class SqlAggregate(BaseModel):
     distinct: bool = False
     window: bool = False
     # S11020: агрегат с условным фильтром строк внутри CASE (SUM(CASE WHEN …))
-    # — метрика «только часть строк»; признак для проверки согласованности
-    # фильтров метрик в finish-гейте (соседство с нефильтрованным COUNT(*) —
-    # смешение баз строк, а не «разные метрики»).
+    # — метрика «только часть строк»; признак для адвайзори-подсказки
+    # согласованности фильтров метрик (соседство с нефильтрованным COUNT(*) —
+    # возможное смешение баз строк, а не твёрдый запрет: «всего + подмножество»
+    # в одной разбивке — валидная аналитика).
     conditional: bool = False
+    # S11020: агрегат лежит в корневой проекции (SELECT), а не только в
+    # HAVING/ORDER BY; подсказка о смешении метрик относится к метрикам
+    # результата, а не к предикату/сортировке. Дефолт True сохраняет
+    # прежние конструкторы IR (проекция — основной случай).
+    in_projection: bool = True
 
 
 class SqlAudit(BaseModel):
@@ -305,19 +311,22 @@ class SqlAudit(BaseModel):
 
 
 def has_mixed_metric_filters(audit: SqlAudit) -> bool:
-    """Смешаны ли в одном запросе CASE-фильтрованная метрика и голый COUNT (S11020).
+    """Возможное смешение баз строк в метриках результата (S11020, адвайзори).
 
-    Признак класса ошибок «выручка считается по отфильтрованным строкам, а
-    число строк — по всем»: в корневом скоупе есть условный агрегат
+    Эвристика класса ошибок «выручка считается по отфильтрованным строкам, а
+    число строк — по всем»: в корневой проекции есть условный агрегат
     (``conditional``: фильтр строк внутри CASE) и нефильтрованный ``COUNT``
     (``conditional=False``). Только не-оконные агрегаты — оконные формы
-    считают по своему окну, политика к ним неприменима. Чистая функция без
-    IO: решение, что делать с признаком, принимает код-гейт finish
-    (retryable-отказ с подсказкой, не ослабление валидатора).
+    считают по своему окну, политика к ним неприменима.
+
+    Это НЕ отказ валидатора/гейта: «всего + подмножество» в одной разбивке —
+    валидная аналитика, поэтому признак лишь даёт наблюдению `execute_query`
+    безопасную подсказку модели (проверить согласованность фильтров), не
+    блокируя корректные запросы. Чистая функция без IO.
     """
-    non_window = [agg for agg in audit.aggregates if not agg.window]
-    conditional = any(agg.conditional for agg in non_window)
-    unfiltered_count = any(agg.func == "count" and not agg.conditional for agg in non_window)
+    result_metrics = [agg for agg in audit.aggregates if not agg.window and agg.in_projection]
+    conditional = any(agg.conditional for agg in result_metrics)
+    unfiltered_count = any(agg.func == "count" and not agg.conditional for agg in result_metrics)
     return conditional and unfiltered_count
 
 
