@@ -1,6 +1,6 @@
 # S11020 — Cheap-качество: mini-eval и live ok
 
-Этап: целевая линия, хвосты после S11019 — cheap-качество (ветка `harness/target-tails` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11019 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: целевая линия, хвосты после S11019 — cheap-качество (ветка `harness/target-tails` от `milestone/target-arch`) | Владелец: агент | Зависимости: S11019 | Оценка: 1.5 | Статус: ◐ в работе
 Фичи: — (сессия без фичи, states не меняются)
 Роль по фиче: — (сессия без фичи, states не меняются)
 
@@ -68,12 +68,12 @@
 
 ## Предусловия
 
-- [ ] S11019 закрыта: `test -f solution/sessions/archive/S11019_session.md` → exit 0
-- [ ] **Решение владельца по статусу all-cheap (release-эталон или dev-конфиг) зафиксировано до первого кода** (D-082 + ревизия ADR-007 v1.7 + строка model-card; R1 canon-check); без решения сессия не стартует
-- [ ] All-cheap конфиг активен: `uv run --env-file .env python -c "from text_to_sql_agent.config.settings import load_settings as l; s=l(); print(s.model_cheap, s.model_mid, s.model_strong)"` → все три значения равны `qwen/qwen4-35b-a3b`
-- [ ] Baseline сохранён: `test -f .harness/eval/cheap-baseline/README.md && test -f .harness/eval/cheap-baseline/metadata.json` → exit 0
+- [x] S11019 закрыта: `test -f solution/sessions/archive/S11019_session.md` → exit 0
+- [x] **Решение владельца по статусу all-cheap (release-эталон или dev-конфиг) зафиксировано до первого кода** (D-082 + ревизия ADR-007 v1.7 + строка model-card; R1 canon-check); решение владельца 2026-12-21: all-cheap = **dev-конфиг** (release-эталон остаётся ролевой матрицей ADR-007 §4)
+- [x] All-cheap конфиг активен: `uv run --env-file .env python -c "from text_to_sql_agent.config.settings import load_settings as l; s=l(); print(s.model_cheap, s.model_mid, s.model_strong)"` → `qwen/qwen4-35b-a3b qwen/qwen4-35b-a3b qwen/qwen4-35b-a3b`
+- [x] Baseline сохранён: `test -f .harness/eval/cheap-baseline/README.md && test -f .harness/eval/cheap-baseline/metadata.json` → exit 0
 - [ ] `make check` зелёный (baseline репозитория)
-- [ ] Сессия СТАРТУЕТ: статус шапки → «◐ в работе», ARCH-GATE резолвлен ДО кода (canon-check architect ✅)
+- [x] Сессия СТАРТУЕТ: статус шапки → «◐ в работе», ARCH-GATE резолвлен ДО кода (canon-check architect ✅)
 
 ## Задачи
 
@@ -147,7 +147,7 @@ make check   # EXIT=0
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict> + <evidence> | N/A — <причина>]
+- ARCH-GATE: ✅ canon-check батча S11020–S11024 от 2026-12-21 (verdict needs-decision, findings R1–R9 внесены; evidence: docs/plans/2026-12-21-target-tails-batch.md); R1 закрыт решением владельца 2026-12-21 — all-cheap = dev-конфиг (D-082, ADR-007 v1.7, model-card v1.12); изменения только уровней A/B по D-076 R1, без новых инструментов/полей/рёбер/капов/правок eval
 - REVIEW-GATE: [✅ <Ready to merge?> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)
