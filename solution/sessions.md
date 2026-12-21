@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S11021 — 2026-12-21: harness-сессия закрыта (см. отчёт в sessions/archive/S11021_session.md)
+- Последняя ✅: S11022 — 2026-12-21: harness-сессия закрыта (см. отчёт в sessions/archive/S11022_session.md)
 
 ## Владельцы треков
 
@@ -136,7 +136,7 @@
 | S11019 | [sessions/archive/S11019_session.md](sessions/archive/S11019_session.md) | BL-113: mandatory predicates и LEFT anti-join | агент | S11016 | — (сессия без фичи, states не меняются) | 1.5 | P3 | ✅ 2026-12-20 |
 | S11020 | [sessions/archive/S11020_session.md](sessions/archive/S11020_session.md) | Cheap-качество: mini-eval и live ok | агент | S11019 | — (сессия без фичи, states не меняются) | 1.5 | P1 | ✅ 2026-12-21 |
 | S11021 | [sessions/archive/S11021_session.md](sessions/archive/S11021_session.md) | HW-06 demo: ожидания сценариев после S11016 | агент | S11020 | — (сессия без фичи, states не меняются) | 0.5 | P2 | ✅ 2026-12-21 |
-| S11022 | [sessions/S11022_session.md](sessions/S11022_session.md) | Остаточное качество eval: q02/q24/q19 и p95 | агент | S11021 | — (сессия без фичи, states не меняются) | 1.5 | P1 | ⬜ |
+| S11022 | [sessions/archive/S11022_session.md](sessions/archive/S11022_session.md) | Остаточное качество eval: q02/q24/q19 и p95 | агент | S11021 | — (сессия без фичи, states не меняются) | 1.5 | P1 | ✅ 2026-12-21 |
 | S11023 | [sessions/S11023_session.md](sessions/S11023_session.md) | Канон, решения владельца и release-готовность | агент | S11022 | — (сессия без фичи, states не меняются) | 1.0 | P1 | ⬜ |
 | S11024 | [sessions/S11024_session.md](sessions/S11024_session.md) | BL-115: StepEvent.tables/join_edges по решению | агент | S11023 | — (сессия без фичи, states не меняются) | 0.5 | P3 | ⬜ |
 
