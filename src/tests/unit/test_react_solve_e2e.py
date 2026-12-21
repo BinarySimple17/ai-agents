@@ -227,7 +227,7 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     assert "одному из предложенных plans" in system
     assert "одна строка и одна метрика" in system
     assert "не повторяй inspect_schema/search_knowledge/find_join_paths" in system
-    assert "Одного probe достаточно" in system
+    assert "Одного probe результата достаточно" in system
     assert "ко ВСЕМ метрикам" in system
     assert "LEFT JOIN плана" in system
     assert "IS NOT NULL" in system
@@ -260,15 +260,29 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     assert "ставь в ON, а не в WHERE" in system
     assert "одна строка с одной метрикой" in system
     assert "probe не нужен" in system
+    # S11022 review-fix: исключение anti-join в правиле фильтров ON и
+    # разведение probe значений (DISTINCT) и probe результата по плану.
+    assert "кроме on_predicates и фильтра присоединяемой таблицы в anti-join" in system
+    assert "execute_query mode=probe значений (DISTINCT)" in system
+    assert "probe результата по плану" in system
+    user_message = first["messages"][1]["content"]
+    assert "Напоминание:" in user_message
+    assert "search_knowledge один раз" in user_message
     specs = {spec["function"]["name"]: spec["function"] for spec in first["tools"]}
     join_description = specs["find_join_paths"]["description"]
     assert "однотабличный план" in join_description
     assert "не оборачивай в CTE" in join_description
     assert "on_predicates" in join_description
     assert "без копии в WHERE" in join_description
+    assert "не более одного раза на вопрос" in specs["search_knowledge"]["description"]
+    assert "после него разведочные SQL" in join_description
     execute_description = specs["execute_query"]["description"]
     assert "обязателен до final" in execute_description
     assert "компакт без сырых строк" in execute_description
+    assert "Не повторяй probe и execute_query с тем же SQL" in execute_description
+    assert "Вызывай до " in specs["ask_clarification"]["description"]
+    assert "обычно не нужен" in specs["validate_sql"]["description"]
+    assert "обычно не нужен" in specs["check_cost"]["description"]
     finish_description = specs["finish"]["description"]
     assert "перечисли все строки из наблюдения probe" in finish_description
     summary_field = specs["finish"]["parameters"]["properties"]["summary"]["description"]
@@ -285,6 +299,8 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     for text in (system, *(spec["description"] for spec in specs.values())):
         for token in forbidden:
             assert token not in text, token
+    for token in ("postgresql://", "Traceback", "agent_ro", "DROP TABLE", "SELECT * FROM"):
+        assert token not in user_message, token
     summary = specs["finish"]["parameters"]["properties"]["summary"]["description"]
     assert "бизнеса" in summary.lower()
     assert "без имён таблиц" in summary.lower()
