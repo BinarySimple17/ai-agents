@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S11019 — 2026-12-20: BL-113: mandatory predicates nullable-стороны left-ребра — в ON своего JOIN (Skeleton.on_predicates, skeleton_hash не изменён); clean mini-eval 12/12; D-081
+- Последняя ✅: S11023 — 2026-12-22: S11023 закрыта — канон v1.19, D-083, release-чеклист
 
 ## Владельцы треков
 
@@ -134,10 +134,10 @@
 | S11017 | [sessions/archive/S11017_session.md](sessions/archive/S11017_session.md) | Миноры беклога: BL-109/110/112/114 | агент | S11016 | — (сессия без фичи, states не меняются) | 1.0 | P3 | ✅ 2026-12-20 |
 | S11018 | [sessions/archive/S11018_session.md](sessions/archive/S11018_session.md) | BL-111: синхронизация hw-* и AGENTS.md | агент | S11016 | — (сессия без фичи, states не меняются) | 2.0 | P2 | ✅ 2026-12-20 |
 | S11019 | [sessions/archive/S11019_session.md](sessions/archive/S11019_session.md) | BL-113: mandatory predicates и LEFT anti-join | агент | S11016 | — (сессия без фичи, states не меняются) | 1.5 | P3 | ✅ 2026-12-20 |
-| S11020 | [sessions/S11020_session.md](sessions/S11020_session.md) | Cheap-качество: mini-eval и live ok | агент | S11019 | — (сессия без фичи, states не меняются) | 1.5 | P1 | ⬜ |
-| S11021 | [sessions/S11021_session.md](sessions/S11021_session.md) | HW-06 demo: ожидания сценариев после S11016 | агент | S11020 | — (сессия без фичи, states не меняются) | 0.5 | P2 | ⬜ |
-| S11022 | [sessions/S11022_session.md](sessions/S11022_session.md) | Остаточное качество eval: q02/q24/q19 и p95 | агент | S11021 | — (сессия без фичи, states не меняются) | 1.5 | P1 | ⬜ |
-| S11023 | [sessions/S11023_session.md](sessions/S11023_session.md) | Канон, решения владельца и release-готовность | агент | S11022 | — (сессия без фичи, states не меняются) | 1.0 | P1 | ⬜ |
+| S11020 | [sessions/archive/S11020_session.md](sessions/archive/S11020_session.md) | Cheap-качество: mini-eval и live ok | агент | S11019 | — (сессия без фичи, states не меняются) | 1.5 | P1 | ✅ 2026-12-21 |
+| S11021 | [sessions/archive/S11021_session.md](sessions/archive/S11021_session.md) | HW-06 demo: ожидания сценариев после S11016 | агент | S11020 | — (сессия без фичи, states не меняются) | 0.5 | P2 | ✅ 2026-12-21 |
+| S11022 | [sessions/archive/S11022_session.md](sessions/archive/S11022_session.md) | Остаточное качество eval: q02/q24/q19 и p95 | агент | S11021 | — (сессия без фичи, states не меняются) | 1.5 | P1 | ✅ 2026-12-21 |
+| S11023 | [sessions/archive/S11023_session.md](sessions/archive/S11023_session.md) | Канон, решения владельца и release-готовность | агент | S11022 | — (сессия без фичи, states не меняются) | 1.0 | P1 | ✅ 2026-12-22 |
 | S11024 | [sessions/S11024_session.md](sessions/S11024_session.md) | BL-115: StepEvent.tables/join_edges по решению | агент | S11023 | — (сессия без фичи, states не меняются) | 0.5 | P3 | ⬜ |
 
 Статусы: ⬜ не начата · ◐ в работе · ✅ завершена (+дата). Статус обновляется в этой таблице и в шапке файла сессии; при закрытии файл сессии переносится в [sessions/archive/](sessions/archive/) скриптом `make archive` (строка в таблице остаётся как история).

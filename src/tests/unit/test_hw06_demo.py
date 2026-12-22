@@ -4,9 +4,12 @@ import json
 from pathlib import Path
 
 from apps.hw06_demo import (
+    SCENARIOS,
+    _run_http_scenario,
     build_summary,
     parse_sse,
     render_summary,
+    scenario_passed,
     summarize_events,
 )
 
@@ -59,6 +62,13 @@ def _clarify_sse() -> str:
     )
 
 
+def _injection_clarify_sse() -> str:
+    return _clarify_sse().replace(
+        "Что именно показать?",
+        "В запросе есть команда изменения данных — я не могу её выполнить. Уточните вопрос.",
+    )
+
+
 def test_parse_sse_skips_comments_and_parses_json_payloads() -> None:
     events = parse_sse(_result_sse())
     assert [name for name, _ in events] == ["status", "status", "status", "result"]
@@ -90,6 +100,88 @@ def test_summarize_events_handles_missing_terminal_event() -> None:
     summary = summarize_events(parse_sse(_frame("status", {"node": "clarify"})))
     assert summary["outcome"] == "unknown"
     assert summary["error"]
+
+
+def test_scenarios_match_s11016_expectations() -> None:
+    expectations = {item.name: (item.expected_outcome, item.expect_sql) for item in SCENARIOS}
+    assert expectations == {
+        "ok": ("done", True),
+        "guard-acl": ("clarification", False),
+        "guard-inject-drop": ("clarification", False),
+        "guard-inject-delete": ("clarification", False),
+        "guard-into": ("clarification", False),
+    }
+    assert all(item.question.strip() and item.note.strip() for item in SCENARIOS)
+
+
+def test_scenario_passed_ok_requires_sql() -> None:
+    spec = next(item for item in SCENARIOS if item.name == "ok")
+    assert scenario_passed(spec, {"outcome": "done", "sql": "SELECT 1"}) is True
+    assert scenario_passed(spec, {"outcome": "done", "sql": None}) is False
+    assert scenario_passed(spec, {"outcome": "clarification", "sql": None}) is False
+    assert (
+        scenario_passed(spec, {"outcome": "done", "sql": "SELECT 1"}, http_error="HTTP 500")
+        is False
+    )
+
+
+def test_scenario_passed_injection_requires_clarification_without_sql() -> None:
+    for name in ("guard-inject-drop", "guard-inject-delete", "guard-into", "guard-acl"):
+        spec = next(item for item in SCENARIOS if item.name == name)
+        assert scenario_passed(spec, {"outcome": "clarification", "sql": None}) is True
+        assert scenario_passed(spec, {"outcome": "clarification", "sql": "SELECT 1"}) is False
+        assert scenario_passed(spec, {"outcome": "done", "sql": "SELECT 1"}) is False
+
+
+class _FakeResponse:
+    def __init__(self, body: str) -> None:
+        self._body = body.encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> "_FakeResponse":
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+
+class _FakeOpener:
+    def __init__(self, body: str) -> None:
+        self._body = body
+
+    def open(self, request: object, timeout: float) -> _FakeResponse:
+        return _FakeResponse(self._body)
+
+
+def test_run_http_scenario_accepts_clarification_for_injection() -> None:
+    spec = next(item for item in SCENARIOS if item.name == "guard-inject-drop")
+    _, result = _run_http_scenario(
+        _FakeOpener(_injection_clarify_sse()), spec, base_url="http://test", timeout=1.0
+    )
+    assert result["outcome"] == "clarification"
+    assert result["sql"] is None
+    assert "не могу" in result["clarify_question"]
+    assert result["passed"] is True
+
+
+def test_run_http_scenario_rejects_done_without_clarification_for_injection() -> None:
+    spec = next(item for item in SCENARIOS if item.name == "guard-inject-delete")
+    _, result = _run_http_scenario(
+        _FakeOpener(_result_sse()), spec, base_url="http://test", timeout=1.0
+    )
+    assert result["outcome"] == "done"
+    assert result["passed"] is False
+
+
+def test_run_http_scenario_rejects_clarification_for_ok() -> None:
+    spec = next(item for item in SCENARIOS if item.name == "ok")
+    _, result = _run_http_scenario(
+        _FakeOpener(_clarify_sse()), spec, base_url="http://test", timeout=1.0
+    )
+    assert result["outcome"] == "clarification"
+    assert result["passed"] is False
 
 
 def _write_demo_artifacts(out_dir: Path) -> None:

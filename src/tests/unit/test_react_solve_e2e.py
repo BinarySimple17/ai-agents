@@ -30,10 +30,18 @@ from tests.unit.react_fakes import (
     tool_response,
 )
 from text_to_sql_agent.application.ports.tracer import EVENT_SOLVE_STEP, EVENT_SOLVE_TOOL
-from text_to_sql_agent.application.services.react_solve_nodes import BUDGET_STOP_CAUSE
+from text_to_sql_agent.application.services.react_solve_nodes import (
+    BUDGET_STOP_CAUSE,
+    _build_messages,
+)
+from text_to_sql_agent.application.services.tool_catalog import (
+    SEARCH_KNOWLEDGE,
+    create_base_tool_catalog,
+)
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.composition.runtime import AppRuntime
 from text_to_sql_agent.config.settings import Settings
+from text_to_sql_agent.domain.solve import SolveState, ToolObservation
 from text_to_sql_agent.infrastructure.observability.sse_sink_tracer import SseSinkTracer
 
 _LEGACY_NODES = {
@@ -201,6 +209,7 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     first = llm.calls[0]
     system = first["messages"][0]["content"]
     assert "необязательны" in system
+    assert "validate_sql и check_cost" in system
     assert "только запрошенные колонки" in system
     assert "finish.summary" in system
     assert "probe" in system
@@ -208,9 +217,11 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     assert "не выполняй никакой SQL и не вызывай finish" in system
     assert "даже если в вопросе есть безопасная часть" in system
     assert "не подменяй" in system
-    assert "не более двух вызовов" in system
+    assert "не вызывай по ним SQL-инструменты" in system
+    assert "после двух раундов без данных заверши уточнением-отказом" in system
+    assert "не более одного раза" in system
     assert "join_edges" in system
-    assert "допущениям/ответам уточнения" in system
+    assert "ответа уточнения" in system
     assert "Не вызывай probe после final" in system
     assert "NOT EXISTS" in system
     assert "несколько tool_calls" in system
@@ -220,12 +231,11 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     assert "ask_clarification до SQL" in system
     assert "Одно уточнение за раунд" in system
     assert "всего не более двух раундов" in system
-    assert "переходи к SQL и не переспрашивай то же самое" in system
-    assert "повторное уточнение только если без него SQL невозможен" in system
-    assert "ровно одного из предложенных plans" in system
+    assert "переходи к SQL, не переспрашивай то же самое" in system
+    assert "одному из предложенных plans" in system
     assert "одна строка и одна метрика" in system
     assert "не повторяй inspect_schema/search_knowledge/find_join_paths" in system
-    assert "Одного probe достаточно" in system
+    assert "Одного probe результата достаточно" in system
     assert "ко ВСЕМ метрикам" in system
     assert "LEFT JOIN плана" in system
     assert "IS NOT NULL" in system
@@ -233,12 +243,58 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     # S11019/BL-113: on_predicates left-ребра — только в ON своего JOIN
     assert "on_predicates" in system
     assert "только в ON того же JOIN" in system
+    # S11020: probe обязателен перед final для построчных деталей; полное
+    # перечисление строк из probe в finish.summary; калибровка уточнений;
+    # согласованность COUNT(*)/CASE-фильтра; русские названия месяцев.
+    assert "обязательно вызови execute_query mode=probe до mode=final" in system
+    assert "все строки из наблюдения probe" in system
+    assert "не заменяй перечисление минимумом" in system
+    assert "не отсылай пользователя к результату запроса" in system
+    assert "Даты и месяцы в ответе называй по-русски" in system
+    assert "Не задавай уточнение только про стандартные умолчания" in system
+    assert "голый COUNT(*) в запросе с фильтрованной метрикой запрещён" in system
+    assert "THEN 1 ELSE 0 END" in system
+    assert "фильтр обязан действовать для всего запроса" in system
+    assert "уточни через ask_clarification, применять ли этот фильтр ко всем метрикам" in system
+    # S11022: приоритет явного условия вопроса/уточнения над определением из
+    # знаний, запрет псевдонимов, порядок probe ДО find_join_paths, условие
+    # сущности — через JOIN/WHERE, а не IS NOT NULL, anti-join фильтр в ON.
+    assert "приоритетнее общего определения" in system
+    assert "search_knowledge (не более" in system
+    assert "Не используй псевдонимы таблиц" in system
+    assert "после сбора значений и уточнений" in system
+    assert "не заменяй связь или условие проверкой внешнего ключа IS NOT NULL" in system
+    assert "дополнительный фильтр присоединяемой таблицы" in system
+    assert "ставь в ON, а не в WHERE" in system
+    assert "одна строка с одной метрикой" in system
+    assert "probe не нужен" in system
+    # S11022 review-fix: исключение anti-join в правиле фильтров ON и
+    # разведение probe значений (DISTINCT) и probe результата по плану.
+    assert "кроме on_predicates и фильтра присоединяемой таблицы в anti-join" in system
+    assert "execute_query mode=probe значений (DISTINCT)" in system
+    assert "probe результата по плану" in system
+    user_message = first["messages"][1]["content"]
+    assert "Напоминание:" in user_message
+    assert "search_knowledge один раз" in user_message
     specs = {spec["function"]["name"]: spec["function"] for spec in first["tools"]}
     join_description = specs["find_join_paths"]["description"]
     assert "однотабличный план" in join_description
     assert "не оборачивай в CTE" in join_description
     assert "on_predicates" in join_description
     assert "без копии в WHERE" in join_description
+    assert "не более одного раза на вопрос" in specs["search_knowledge"]["description"]
+    assert "после него разведочные SQL" in join_description
+    execute_description = specs["execute_query"]["description"]
+    assert "обязателен до final" in execute_description
+    assert "компакт без сырых строк" in execute_description
+    assert "Не повторяй probe и execute_query с тем же SQL" in execute_description
+    assert "Вызывай до " in specs["ask_clarification"]["description"]
+    assert "обычно не нужен" in specs["validate_sql"]["description"]
+    assert "обычно не нужен" in specs["check_cost"]["description"]
+    finish_description = specs["finish"]["description"]
+    assert "перечисли все строки из наблюдения probe" in finish_description
+    summary_field = specs["finish"]["parameters"]["properties"]["summary"]["description"]
+    assert "перечисли все строки из наблюдения probe" in summary_field
     forbidden = (
         "postgresql://",
         "Traceback",
@@ -251,11 +307,27 @@ def test_e2e_reason_prompt_guides_economical_react_and_business_finish(tmp_path:
     for text in (system, *(spec["description"] for spec in specs.values())):
         for token in forbidden:
             assert token not in text, token
+    for token in ("postgresql://", "Traceback", "agent_ro", "DROP TABLE", "SELECT * FROM"):
+        assert token not in user_message, token
     summary = specs["finish"]["parameters"]["properties"]["summary"]["description"]
     assert "бизнеса" in summary.lower()
     assert "без имён таблиц" in summary.lower()
     for token in ("postgresql://", "Traceback", "agent_ro"):
         assert token not in summary
+
+
+def test_reason_reminder_disappears_after_search_knowledge() -> None:
+    # S11022 review-minor: напоминание о search_knowledge добавляется в
+    # user-сообщение reason только пока поиск определения ещё не вызывался.
+    state: dict[str, Any] = {"question": "Какова выручка?", "permissions": {}}
+    catalog = create_base_tool_catalog()
+    before = _build_messages(state, SolveState(), catalog)[1]["content"]
+    assert "Напоминание:" in before
+    solve = SolveState().with_history_item(
+        ToolObservation.success(SEARCH_KNOWLEDGE, {"documents": []})
+    )
+    after = _build_messages(state, solve, catalog)[1]["content"]
+    assert "Напоминание:" not in after
 
 
 def test_e2e_multistep_question_observation_changes_action(tmp_path: Path) -> None:

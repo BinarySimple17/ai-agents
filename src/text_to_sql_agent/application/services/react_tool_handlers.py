@@ -128,7 +128,10 @@ from text_to_sql_agent.domain.solve import (
     SolveFinal,
     ToolObservation,
 )
-from text_to_sql_agent.domain.sql_validation import ValidationOutcome
+from text_to_sql_agent.domain.sql_validation import (
+    ValidationOutcome,
+    has_mixed_metric_filters,
+)
 
 # Классы ошибок наблюдений инструментов solve (стабильные имена для модели/трейса)
 ERROR_ACL_DENIED = "policy_denied"
@@ -191,6 +194,16 @@ _MESSAGE_FINISH_GATE_FAILED = (
 _MESSAGE_FINISH_SUMMARY_REJECTED = (
     "finish отклонён: summary должен быть ответом пользователю на языке бизнеса — "
     "без имён таблиц, колонок и служебных маркеров"
+)
+# S11020: адвайзори-подсказка к наблюдению execute_query mode=final, если в
+# результате метрика с CASE-фильтром соседствует с голым COUNT(*). НЕ отказ:
+# «всего + подмножество» в одной разбивке — валидная аналитика, поэтому гейт
+# корректный запрос не блокирует; подсказка лишь помогает модели перепроверить
+# согласованность фильтров, когда она не намеренная.
+_MESSAGE_METRIC_FILTER_HINT = (
+    "Замечание: в результате метрика с фильтром строк (CASE) соседствует с COUNT(*) "
+    "без того же фильтра — если пользователь не просил разные фильтры, примени "
+    "одинаковый фильтр ко всем метрикам (WHERE или условие в COUNT) либо уточни."
 )
 _MESSAGE_FINISH_SQL_MISMATCH = (
     "finish отклонён: аргумент sql не совпадает с исполненным SQL — "
@@ -1001,7 +1014,16 @@ def make_execute_query_handler(
                 query_plan=check.query_plan,
                 compact=compact,
             )
-        return ToolObservation.success(EXECUTE_QUERY, payload, artifact=artifact)
+        observation = ToolObservation.success(EXECUTE_QUERY, payload, artifact=artifact)
+        if mode == "final":
+            try:
+                if has_mixed_metric_filters(build_sql_audit(check.sql)):
+                    observation = observation.model_copy(
+                        update={"message": _MESSAGE_METRIC_FILTER_HINT}
+                    )
+            except SqlAuditError:
+                return observation
+        return observation
 
     return handler
 

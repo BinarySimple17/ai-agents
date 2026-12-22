@@ -1,6 +1,6 @@
 # BL-096 — ADR-006 §4.6: `fanout_guard` не исполняется в `JoinPlanEdge`/`validate_sql`
 
-- **Статус:** открыт
+- **Статус:** закрыт 2026-12-22 (S11023)
 - **Дата:** 2026-12-15
 - **Сессия-источник:** S99043 (ARCH-GATE, ruling R2)
 - **Приоритет:** P2
@@ -25,4 +25,4 @@ S99043 закрывает BL-094 (стабильность q8 mini-eval): кан
 
 ## Закрытие (заполняется при закрытии)
 
-[что решили и куда: feat-XXX / backlog другого проекта / отказ]
+Закрыт S11023 (2026-12-22) как устаревшая запись: инвариант ADR-006 §4.6 реализован в `domain/sql_validation.py::_check_fanout` (вызывается в `validate`), `JoinPlanEdge.fanout_guard`/`fanout_one_side` есть в `domain/join_plan.py`; `uv run pytest -q src/tests/unit/test_fanout_guard.py` — 36 passed; `make check` зелёный. Остаточные ограничения политики (вложенные тела/BL-060 и др.) остаются отдельными записями, к этой записи не относятся.
