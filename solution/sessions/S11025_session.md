@@ -31,8 +31,8 @@
 - [x] Интеграционная ветка `feat-105-admin-panel` содержит план и файлы сессий S11025–S11031; создана рабочая ветка `feat-105-admin-foundation` от неё
 - [x] `git branch --show-current` → `feat-105-admin-foundation`
 - [x] `feat-105` в `feature_list.json`: `state: not_started`; активировать в `active` при старте (WIP=1)
-- [ ] `make check` зелёный (baseline); инфра для миграций/интеграционных тестов поднимается (`make infra-up && make infra-migrate`)
-- [ ] Сессия СТАРТУЕТ: статус шапки → «◐ в работе», ARCH-GATE ✅ до кода (план + ruling по упрощению refresh в ADR-015)
+- [x] `make check` зелёный (baseline); инфра для миграций/интеграционных тестов поднимается (`make infra-up && make infra-migrate`)
+- [x] Сессия СТАРТУЕТ: статус шапки → «◐ в работе», ARCH-GATE ✅ до кода (план + ruling по упрощению refresh в ADR-015)
 
 ## Задачи
 
@@ -142,7 +142,7 @@ git log --oneline -3; git branch --show-current   # закрытая сесси�
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: ✅ canon-check 2026-12-24 по плану `docs/plans/2026-12-24-agent-admin-panel.md` (verdict violations: 2 blocker + 8 warning — findings закрыты в плане, 4 решения владельца внесены 2026-12-24; ruling упрощения refresh — единый full `refresh_schema` + авто-постановка после мутаций вместо `knowledge_stale`/`refresh_knowledge` — фиксируется в ADR-015 тем же коммитом, что миграция; скоуп S11025 — фундамент админ-контура, канон-границы не нарушаются)
+- ARCH-GATE: ✅ canon-check 2026-12-24 по плану `docs/plans/2026-12-24-agent-admin-panel.md` (verdict violations: 2 blocker + 8 warning — findings закрыты в плане, 4 решения владельца внесены 2026-12-24); delta canon-check 2026-12-24 (verdict violations — 0 blocker / 3 warning / 3 note): W1 `rerun_requested` + транзакционная постановка refresh (lost update), W2 `REVOKE INSERT` на `agent_edge_proposals` у `registry_writer` (dismiss = UPDATE; заявки пишет планировщик), W3 суперсессии ADR-014 v1.7 / ADR-012 v1.5 / ADR-006 v1.18 тем же коммитом, N1 stale «триггер catalog» убран, N2 событие `identity_rejected` на 403, N3 триггер append-only аудита — все findings закрыты до коммита ADR-015/миграции; скоуп S11025 канон-границы не нарушает
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)

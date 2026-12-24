@@ -80,6 +80,43 @@ EVENT_AGENT = "agent_event"
 API_ASK_PATH = "/api/ask"
 API_RESUME_PREFIX = "/api/ask/"
 
+# Админ-контур (S11025/ADR-015): каркас страницы `/admin`. Доступ к данным —
+# только через API (same-origin через дверь Envoy): браузер запрашивает
+# `/api/admin/whoami`, Python переключает «Доступ запрещён»/разделы текстом.
+EVENT_ADMIN_WHOAMI = "admin_whoami"
+API_ADMIN_WHOAMI_PATH = "/api/admin/whoami"
+ADMIN_TITLE = "Администрирование"
+ADMIN_CHECKING_MESSAGE = "Проверка доступа…"
+ADMIN_FORBIDDEN_MESSAGE = "Доступ запрещён"
+ADMIN_UNAVAILABLE_MESSAGE = "Сервис администрирования недоступен — повторите позже"
+ADMIN_STUB_MESSAGE = "Раздел в разработке"
+ADMIN_SECTIONS = (
+    "Пользователи",
+    "Роли и права",
+    "Каталог и схема",
+    "Бизнес-связи",
+    "Журнал действий",
+)
+# Задержка перед fetch whoami: странице нужно успеть дорисоваться до клиента.
+ADMIN_WHOAMI_DELAY_S = 0.1
+
+_ADMIN_SCRIPT_TEMPLATE = """
+async function checkAdmin() {
+  let response;
+  try {
+    response = await fetch(__WHOAMI_PATH__, {credentials: 'same-origin'});
+  } catch (error) {
+    emitEvent(__EVENT__, {status: 0});
+    return;
+  }
+  if (response.status === 401) {
+    window.location.assign('/login');
+    return;
+  }
+  emitEvent(__EVENT__, {status: response.status});
+}
+"""
+
 # JS — транспорт SSE (R4). Рендера данных здесь нет: события уходят в Python
 # (`emitEvent` → `ui.on`), элементы строит NiceGUI текстом (XSS-граница).
 # Подставляются только доверенные константы (имя события, фиксированный текст,
@@ -157,6 +194,17 @@ function resumeAgent(threadId, answer) {
   agentStream(__RESUME_PREFIX__ + encodeURIComponent(threadId) + '/resume', {answer: answer});
 }
 """
+
+
+def _admin_script() -> str:
+    """JS-транспорт whoami для `/admin`: только запрос/статус, разметки нет."""
+    script = _ADMIN_SCRIPT_TEMPLATE
+    for placeholder, value in {
+        "__EVENT__": json.dumps(EVENT_ADMIN_WHOAMI),
+        "__WHOAMI_PATH__": json.dumps(API_ADMIN_WHOAMI_PATH),
+    }.items():
+        script = script.replace(placeholder, value)
+    return script
 
 
 def _stream_script() -> str:
@@ -1103,6 +1151,16 @@ def _register_pages() -> None:
         )
         return None
 
+    @ui.page("/admin")
+    def admin_page(request: Request) -> Any:
+        """Каркас админки (S11025/ADR-015): вход — как у `/`, доступ — по API."""
+        host_runtime = _runtime(request)
+        sid = _session_id(request) or getattr(request.state, "frontend_settings_sid", None)
+        if host_runtime.identity_token(session_id=sid, auth_cookie=_auth_cookie(request)) is None:
+            return RedirectResponse("/login", status_code=303)
+        _build_admin_ui()
+        return None
+
 
 def _build_agent_ui(
     runtime: FrontendRuntime,
@@ -1846,6 +1904,79 @@ class _PageUi:
             ui.label(str(message) if message else UPSTREAM_UNAVAILABLE_MESSAGE).classes(
                 "text-negative"
             )
+
+
+@dataclass(slots=True)
+class _AdminUi:
+    """Элементы каркаса `/admin` одного клиента (статус + разделы-заглушки)."""
+
+    status: Any
+    sections: Any
+
+    def show_forbidden(self) -> None:
+        self.status.set_text(ADMIN_FORBIDDEN_MESSAGE)
+        self.status.set_visibility(True)
+        self.sections.set_visibility(False)
+
+    def show_unavailable(self) -> None:
+        self.status.set_text(ADMIN_UNAVAILABLE_MESSAGE)
+        self.status.set_visibility(True)
+        self.sections.set_visibility(False)
+
+    def show_admin(self) -> None:
+        self.status.set_visibility(False)
+        self.sections.set_visibility(True)
+
+
+_ADMIN_UI: dict[str, _AdminUi] = {}
+
+
+def _build_admin_ui() -> None:
+    """Каркас `/admin`: заголовок + пустые разделы; доступ проверяет API.
+
+    Изначально разделы скрыты, статус «Проверка доступа…»; JS делает
+    `GET /api/admin/whoami` (cookie-JWT через дверь), событие `admin_whoami`
+    переключает экран. Тексты/видимость — только средствами NiceGUI
+    (XSS-граница: никаких `ui.html`/`innerHTML`).
+    """
+    ui.add_head_html(f"<script>{_admin_script()}</script>")
+    with ui.element("div").classes("admin-page"):
+        with ui.element("header").classes("topbar"):
+            ui.label(ADMIN_TITLE).classes("brand-title")
+            ui.link("К агенту", "/").classes("logout")
+        status = ui.label(ADMIN_CHECKING_MESSAGE)
+        status.props("aria-live=polite")
+        sections = ui.column().classes("admin-sections w-full")
+        with sections:
+            for name in ADMIN_SECTIONS:
+                with ui.card().classes("w-full"):
+                    ui.label(name).classes("text-lg")
+                    ui.label(ADMIN_STUB_MESSAGE).classes("text-grey")
+        sections.set_visibility(False)
+    page = _AdminUi(status=status, sections=sections)
+    client = ui.context.client
+    ui.on(EVENT_ADMIN_WHOAMI, _on_admin_whoami)
+    _ADMIN_UI[client.id] = page
+    client.on_delete(lambda: _ADMIN_UI.pop(client.id, None))
+    ui.timer(ADMIN_WHOAMI_DELAY_S, lambda: ui.run_javascript("checkAdmin()"), once=True)
+
+
+def _on_admin_whoami(event: Any) -> None:
+    """Результат `GET /api/admin/whoami` из браузера → экран каркаса."""
+    client = ui.context.client
+    page = _ADMIN_UI.get(client.id)
+    if page is None:
+        return
+    args = getattr(event, "args", None)
+    if isinstance(args, list) and args:
+        args = args[0]
+    status = args.get("status") if isinstance(args, dict) else 0
+    if status == 200:
+        page.show_admin()
+    elif status == 403:
+        page.show_forbidden()
+    else:
+        page.show_unavailable()
 
 
 def _on_agent_event(event: Any) -> None:

@@ -12,8 +12,15 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any
 
+from text_to_sql_agent.application.ports.admin import (
+    ADMIN_AUDIT_LIMIT_DEFAULT,
+    ADMIN_AUDIT_LIMIT_MAX,
+    AdminUnavailableError,
+    AuditEntry,
+)
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
 from text_to_sql_agent.application.ports.eval_rows import EvalRowRecorder
+from text_to_sql_agent.composition.admin_runtime import AdminRuntime
 from text_to_sql_agent.composition.container import Container, build_container
 from text_to_sql_agent.composition.observability import build_observability, watch_breaker
 from text_to_sql_agent.config.settings import Settings, load_settings
@@ -32,7 +39,11 @@ from text_to_sql_agent.infrastructure.observability.sse_sink_tracer import SseSi
 from text_to_sql_agent.infrastructure.persistence.postgres_executor import PostgresExecutor
 
 __all__ = [
+    "ADMIN_AUDIT_LIMIT_DEFAULT",
+    "ADMIN_AUDIT_LIMIT_MAX",
+    "AdminUnavailableError",
     "AppRuntime",
+    "AuditEntry",
     "AuthenticationError",
     "EvalEnvironment",
     "build_eval_process",
@@ -133,6 +144,7 @@ class AppRuntime:
     # рода, что слот прогона, — живёт здесь, не в Container (его собирает и CLI).
     input_guard: InputGuard
     rate_limiter: UserRateLimiter
+    admin: AdminRuntime | None = None
     _run_slot: threading.Lock = field(default_factory=threading.Lock)
 
     @classmethod
@@ -166,6 +178,7 @@ class AppRuntime:
             version=version,
             input_guard=InputGuard(max_chars=settings.guard_max_input_chars),
             rate_limiter=UserRateLimiter(per_minute=settings.rate_limit_user),
+            admin=AdminRuntime.build(settings),
         )
 
     @classmethod
@@ -179,6 +192,7 @@ class AppRuntime:
         version: str = "test",
         input_guard: InputGuard | None = None,
         rate_limiter: UserRateLimiter | None = None,
+        admin: AdminRuntime | None = None,
     ) -> "AppRuntime":
         """Тестовая сборка: инъекция контейнера/метрик без инфры (прецедент S00-7)."""
         return cls(
@@ -189,6 +203,7 @@ class AppRuntime:
             version=version,
             input_guard=input_guard or InputGuard(max_chars=settings.guard_max_input_chars),
             rate_limiter=rate_limiter or UserRateLimiter(per_minute=settings.rate_limit_user),
+            admin=admin,
         )
 
     # --- identity / прогон ---
@@ -212,6 +227,20 @@ class AppRuntime:
 
     def bind_events(self, target: queue.Queue[Trace]) -> Any:
         return self.event_sink.bind(target)
+
+    # --- админ-контур (S11025/ADR-015) ---
+
+    def admin_is_admin(self, user_id: str) -> bool:
+        """Членство в `agent_admins`; контур не собран/сбой БД — fail-closed."""
+        if self.admin is None:
+            raise AdminUnavailableError("админ-контур не собран")
+        return self.admin.is_admin(user_id)
+
+    def admin_audit_recent(self, limit: int = ADMIN_AUDIT_LIMIT_DEFAULT) -> list[AuditEntry]:
+        """Последние записи append-only журнала действий администраторов."""
+        if self.admin is None:
+            raise AdminUnavailableError("админ-контур не собран")
+        return self.admin.audit_recent(limit)
 
     # --- guardrails границы API (S51/feat-028) ---
 

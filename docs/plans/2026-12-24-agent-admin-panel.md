@@ -319,8 +319,10 @@
     `GET /api/admin/proposals`, `POST /api/admin/proposals/{id}/dismiss`
     («создать связь по заявке» — предзаполнение формы в UI).
   - изменения каталога и активация/деактивация рёбер автоматически ставят
-    refresh-job (если активного нет; иначе UI показывает идущий и предлагает
-    дождаться) — знания и граф догоняют без ручной рутины.
+    refresh-job **в той же транзакции**, что и мутацию: если активного job нет —
+    INSERT нового `running`-job; если активный есть — `rerun_requested=true` на нём
+    (после завершения ставится следующий прогон; без lost update — W1 delta
+    canon-check 2026-12-24) — знания и граф догоняют без ручной рутины.
 - Валидация:
   - права: `table_name` ∈ `agent_data_sources` и ∈ снимок; колонки ∈ снимок
     (для `*` — существующая семантика; именованные — строго из снимка); роль —
@@ -369,9 +371,10 @@ release PR — отдельно по команде владельца.
 ## Критерии приёмки фичи `feat-105`
 
 - Миграция control-плоскости создаёт `agent_admins`, `agent_admin_audit_log`,
-  `agent_refresh_jobs`, nullable `granted_by/at` у `agent_user_roles`, CHECK
-  `join_operator` и триггер `catalog`; `registry_writer` расширен минимальными
-  грантами (без DELETE на реестре/заявках); `auth_owner` получает только USAGE
+  `agent_refresh_jobs` (`rerun_requested`), nullable `granted_by/at` у
+  `agent_user_roles`, CHECK `join_operator` и append-only триггер аудита;
+  `registry_writer` расширен минимальными грантами (без DELETE на
+  реестре/заявках/аудите, `agent_edge_proposals` без INSERT); `auth_owner` получает только USAGE
   public + `SELECT` на `agent_admins` + `INSERT` на `agent_admin_audit_log`;
   business-миграции/бизнес-БД не меняются; ADR-015+ER+security+prd/c4-l1 — тем же
   коммитом.

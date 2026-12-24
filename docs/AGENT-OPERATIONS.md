@@ -41,6 +41,33 @@
   (`ingest-schema` → `index-knowledge` → `sync-graph`, ADR-014 §4.6.1(6)); знания/граф
   ingest не обновляет, freshness сверяет только снимок.
 
+## Админ-контур: ведение `agent_admins` (S11025, ADR-015)
+
+- **Кто администратор:** строка в control-таблице `agent_admins` (`user_id` —
+  identity из проверенного JWT/cookie, `role` в MVP только `platform_admin`,
+  `created_by`, `created_at`). Это **не** бизнес-роль: `agent_user_roles`/`agent_permissions`
+  для админа не назначаются автоматически, мир агента для него пуст без явной
+  бизнес-роли. Демо-админ `u_admin` сидируется миграцией `ctrl_0003_admin_contour`
+  (`created_by='migration'`).
+- **Креды `u_admin`:** пароль/токен не хранятся в `.env.example`/git; для локального
+  стенда задаются в локальном `.env` (`AUTH_DEMO_USERS` или тестовый env E2E) —
+  значения не печатать/не коммитить.
+- **Добавить администратора (ops, ручной SQL под владельцем control-БД):**
+  `INSERT INTO agent_admins (user_id, role, created_by) VALUES ('<user_id>',
+  'platform_admin', 'ops:<кто>') ON CONFLICT (user_id) DO NOTHING;` — после этого
+  вход через `auth` и раздел `/admin`. **Убрать:** `DELETE FROM agent_admins WHERE
+  user_id = '<user_id>';` (членство проверяется на каждый админ-запрос — доступ
+  прекращается со следующего запроса; JWT-токен сам по себе админ-прав не даёт).
+- **Проверка:** `SELECT user_id, role, created_by, created_at FROM agent_admins;`;
+  журнал действий — `SELECT log_id, actor_user_id, action, object_type, object_id,
+  created_at FROM agent_admin_audit_log ORDER BY created_at DESC LIMIT 50;` или
+  раздел «Журнал действий» в `/admin`. Аудит append-only, чистить/править нельзя.
+- **Обновление схемы/знаний/графа:** админка запускает единый full refresh
+  (`agent_refresh_jobs`: `ingest → index-knowledge → sync-graph`) и ставит его
+  автоматически после мутаций каталога/рёбер; ручная альтернатива —
+  `make refresh-schema`. Зависший после рестарта `running`-job помечается `failed`
+  (interrupted) и может быть запущен заново из UI.
+
 ## End of Session — полный чеклист закрытия
 
 Нарратив делает агент (шаги 1–4); шаги 5–7 — прогон `make close-session`

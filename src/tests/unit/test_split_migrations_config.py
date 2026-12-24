@@ -74,21 +74,24 @@ def test_two_independent_heads_and_version_tables() -> None:
 
     control_script = ScriptDirectory.from_config(control_cfg)
     business_script = ScriptDirectory.from_config(business_cfg)
-    # S11003: control-история получила вторую ревизию снимка схемы;
-    # S11014: business-история получила ревизию COMMENT ON (BL-101).
-    assert control_script.get_heads() == ["ctrl_0002_schema_snapshot"]
+    # S11003: control-история получила ревизию снимка схемы;
+    # S11014: business-история получила ревизию COMMENT ON (BL-101);
+    # S11025/ADR-015: control — админ-контур (ctrl_0003_admin_contour).
+    assert control_script.get_heads() == ["ctrl_0003_admin_contour"]
     assert business_script.get_heads() == ["biz_0002_comments"]
-    control_head = control_script.get_revision("ctrl_0002_schema_snapshot")
+    control_head = control_script.get_revision("ctrl_0003_admin_contour")
+    snapshot = control_script.get_revision("ctrl_0002_schema_snapshot")
     control_baseline = control_script.get_revision("ctrl_0001_baseline")
     business_head = business_script.get_revision("biz_0002_comments")
     business_rev = business_script.get_revision("biz_0001_baseline")
-    assert control_head is not None and control_head.down_revision == "ctrl_0001_baseline"
+    assert control_head is not None and control_head.down_revision == "ctrl_0002_schema_snapshot"
+    assert snapshot is not None and snapshot.down_revision == "ctrl_0001_baseline"
     assert control_baseline is not None and control_baseline.down_revision is None
     assert business_head is not None and business_head.down_revision == "biz_0001_baseline"
     assert business_rev is not None and business_rev.down_revision is None
-    snapshot_sql = control_head.path if control_head is not None else ""
-    assert snapshot_sql.replace("\\", "/").endswith(
-        "src/migrations/control/versions/20261218_0002_schema_snapshot.py"
+    admin_sql = control_head.path if control_head is not None else ""
+    assert admin_sql.replace("\\", "/").endswith(
+        "src/migrations/control/versions/20261224_0003_admin_contour.py"
     )
 
 
