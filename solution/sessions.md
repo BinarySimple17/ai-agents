@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S11024 — 2026-12-22: S11024 закрыта — BL-115: оставлено deprecated (D-084), хвостовой батч S11020–S11024 завершён
+- Последняя ✅: S11025 — 2026-12-24: feat-105: фича active, продолжение зафиксировано в progress.md
 
 ## Владельцы треков
 
@@ -139,7 +139,7 @@
 | S11022 | [sessions/archive/S11022_session.md](sessions/archive/S11022_session.md) | Остаточное качество eval: q02/q24/q19 и p95 | агент | S11021 | — (сессия без фичи, states не меняются) | 1.5 | P1 | ✅ 2026-12-21 |
 | S11023 | [sessions/archive/S11023_session.md](sessions/archive/S11023_session.md) | Канон, решения владельца и release-готовность | агент | S11022 | — (сессия без фичи, states не меняются) | 1.0 | P1 | ✅ 2026-12-22 |
 | S11024 | [sessions/archive/S11024_session.md](sessions/archive/S11024_session.md) | BL-115: StepEvent.tables/join_edges по решению | агент | S11023 | — (сессия без фичи, states не меняются) | 0.5 | P3 | ✅ 2026-12-22 |
-| S11025 | [sessions/S11025_session.md](sessions/S11025_session.md) | Админ-контур: фундамент, ADR-015, миграция и доступ | агент | S11024 | feat-105 — продолжает | 1.5 | P1 | ◐ |
+| S11025 | [sessions/archive/S11025_session.md](sessions/archive/S11025_session.md) | Админ-контур: фундамент, ADR-015, миграция и доступ | агент | S11024 | feat-105 — продолжает | 1.5 | P1 | ✅ 2026-12-24 |
 | S11026 | [sessions/S11026_session.md](sessions/S11026_session.md) | Админ-контур: пользователи через auth и привязка ролей | агент | S11025 | feat-105 — продолжает | 1.5 | P1 | ⬜ |
 | S11027 | [sessions/S11027_session.md](sessions/S11027_session.md) | Админ-контур: роли и матрица прав | агент | S11026 | feat-105 — продолжает | 1.0 | P1 | ⬜ |
 | S11028 | [sessions/S11028_session.md](sessions/S11028_session.md) | Админ-контур: каталог, схема и refresh-задача | агент | S11027 | feat-105 — продолжает | 1.5 | P1 | ⬜ |
