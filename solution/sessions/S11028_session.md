@@ -1,6 +1,6 @@
 # S11028 — Админ-контур: каталог, схема и refresh-задача
 
-Этап: целевая линия, батч админ-контура S11025–S11031 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-catalog` (от неё) | Владелец: агент | Зависимости: S11027 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: целевая линия, батч админ-контура S11025–S11031 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-catalog` (от неё) | Владелец: агент | Зависимости: S11027 | Оценка: 1.5 | Статус: ◐ в работе
 Фичи: feat-105 — Админ-контур: пользователи, права, каталог и связи; их dependencies уже в passing
 Роль по фиче: продолжает feat-105 — промежуточная, фича остаётся active
 
@@ -18,6 +18,43 @@
 
 Сознательно НЕ делается: связи (S11029), экран связей/заявки (S11030), E2E/закрытие feat-105 (S11031); прямой SQL/DDL по business-БД; второй вид job/`knowledge_stale`/`source_versions`; изменение снимка в обход ingest; настройки/глоссарий/дашборды.
 
+### Решения по findings canon-check (2026-12-24, до кода)
+
+- **blocker (авто-постановка и `rerun_requested`):** постановка refresh — в **той же
+  транзакции**, что и мутация каталога (вместе с аудитом): активного job нет → `INSERT`
+  `running`-job; активный есть → `rerun_requested=true` на нём (мутация после чтения
+  каталога идущим job не теряется). Ручной `POST /admin/refresh` при активном job → 409
+  с его `job_id` (без rerun). Воркер при завершении job с `rerun_requested=true`
+  сбрасывает флаг и одной транзакцией ставит новый `running`-job, затем повторяет
+  цепочку; тест «мутация во время running-job → второй прогон».
+- **warning (лок синка графа):** advisory lock в адаптере `Neo4jGraphStore` на выделенном
+  соединении `planner_dsn` вокруг `sync()` — покрывает `/ask` (`ensure_synced`), job и CLI
+  `make sync-graph` (у job свой экземпляр store, лок на экземпляре не пересекается).
+  На пути `ensure_synced` — ограниченное ожидание (`pg_try_advisory_lock` с таймаутом,
+  затем честный `SchemaGraphError`), чтобы `/ask` не зависал. Обновить докстринг
+  `neo4j_graph_store.py` («блокировка не нужна») и покрыть тестом на двух экземплярах.
+- **warning (события):** семейство `admin.catalog.*` не вводится. Мутации каталога →
+  `admin.mutation` с actions `catalog.update`/`catalog.add`/`catalog.delete`; ручной
+  запуск → `admin.mutation` с action `refresh.start`. Новые события — только
+  зарезервированные `refresh.job.started`/`refresh.job.finished`/`refresh.job.failed`
+  (эмитятся через `AppRuntime.record_event`).
+- **warning (OpenAPI):** 9 новых путей `/admin/catalog*`, `/admin/schema/status`,
+  `/admin/refresh*` добавляются в `docs/api/agent-api-v1.openapi.yaml` тем же коммитом,
+  что эндпоинты (контракт — источник истины).
+- **warning (оркестрация):** оркестратор шагов/статусов/rerun — сервис в
+  `application/services` с инъецированными step-callable; `composition/admin_runtime.py`
+  — только сборка и фабрика одноразового контейнера (с tracer_sinks резидентного
+  контейнера); `apps` — старт фонового потока и lifespan-хуки. Провал старта потока
+  после INSERT → job помечается `failed` (нет «зомби» `running`, блокирующего 409).
+- **warning (телеметрия job):** `refresh.job.*` — через `AppRuntime.record_event`;
+  одноразовый контейнер (index/sync) собирается с `tracer_sinks` резидентного;
+  драйверы закрываются в `finally`.
+- **note:** новых миграций/грантов не требуется (`ctrl_0003`/`ctrl_0004` достаточны;
+  `agent_catalog_revision` — не таблица, а адаптер `PgCatalogRevision` под `agent_ro`);
+  рестарт `running → failed` корректен при одном процессе (`agent-api`, ADR-012) —
+  зафиксировать комментарием; обновить докстринг `container.py`
+  (`knowledge_writer` — офлайн-индексатор и refresh-job).
+
 ### Правила для исполнителя
 
 1. Рабочая ветка `feat-105-admin-catalog` от обновлённой `feat-105-admin-panel`; после закрытия — merge обратно в интеграционную ветку локально (без push/PR); `milestone/target-arch`/`dev`/`main` не трогать.
@@ -25,12 +62,12 @@
 3. Границы: каталог/снимок читаются существующими `PgSchemaSnapshotStore`/`PgCatalogRevision` (не дублировать SQL/порты); запись каталога — под `registry_writer` с аудитом в той же транзакции; `apps` не импортирует infrastructure/config; бизнес-БД только read-only через `agent_ro`/снимок.
 4. Refresh: только один running-job (partial unique index); `ingest` не дублировать — `claims`-composition-функция уже есть; `index-knowledge` требует реального эмбеддера только в живом/E2E прогоне, тесты — фейковые шаги; секреты/DSN не печатать в шагах/ошибках.
 5. Ошибка шага — честный `failed` с сохранёнными предыдущими шагами (ingest мог обновиться); повторный запуск идемпотентен; `/readyz` не должен падать из-за job.
-6. Доки/контракт: обновить `observability.md` (события `refresh.job.*`, `admin.catalog.*` — тем же коммитом), при необходимости OpenAPI/краткое описание API; `hw-*`/`.docs/` не трогать.
+6. Доки/контракт: обновить `observability.md` (события `refresh.job.started/finished/failed`, мутации — `admin.mutation` actions `catalog.update/add/delete`, `refresh.start` — тем же коммитом) и `docs/api/agent-api-v1.openapi.yaml` (все новые пути тем же коммитом, что эндпоинты); `hw-*`/`.docs/` не трогать.
 
 ## Предусловия
 
-- [ ] S11027 закрыта: `test -f solution/sessions/archive/S11027_session.md` → exit 0; изменения в `feat-105-admin-panel`
-- [ ] Рабочая ветка `feat-105-admin-catalog` от кончика `feat-105-admin-panel`; `git branch --show-current` → она
+- [x] S11027 закрыта: `test -f solution/sessions/archive/S11027_session.md` → exit 0; изменения в `feat-105-admin-panel`
+- [x] Рабочая ветка `feat-105-admin-catalog` от кончика `feat-105-admin-panel`; `git branch --show-current` → она
 - [ ] `feat-105` в `state=active`; `make check` зелёный; инфра поднята и миграции на `ctrl_0003_admin_contour`; снимок схемы доступен (`make ingest-schema` или существующий)
 - [ ] Сессия СТАРТУЕТ: шапка → «◐ в работе», ARCH-GATE ✅ до кода (план + ADR-015; ruling по единому full refresh)
 
@@ -40,7 +77,7 @@
 
 - Вынести из `apps/index_knowledge.py` и `apps/sync_graph.py` переиспользуемые composition-функции (например, `composition/refresh_steps.py`: `run_ingest(settings)`, `run_index_knowledge()`, `run_sync_graph()`), CLI-приложения оставить тонкими обёртками с тем же поведением/выводом.
 - Проверить, что `make index-knowledge`/`make sync-graph` ведут себя как прежде (регрессионные/существующие unit-тесты зелёные); выделение не ломает границы слоёв (`lint-imports`).
-- Лок синка графа: минимальный механизм, сериализующий `sync()` с `ensure_synced()` (в процессе `agent-api` + cross-process, например advisory lock на control-DSN) — не менять семантику `graph_version`/`ensure_synced`.
+- Лок синка графа: advisory lock в `Neo4jGraphStore` на выделенном соединении `planner_dsn` (сериализует `sync()` с `ensure_synced()` в процессе `agent-api`, job и CLI; `ensure_synced` — ограниченное ожидание с `pg_try_advisory_lock`), не менять семантику `graph_version`/`ensure_synced`; тест на двух экземплярах.
 
 **✅ Самопроверка:**
 
@@ -51,7 +88,7 @@ uv run pytest -q src/tests/unit/ src/tests/integration/ -k "graph or knowledge o
 
 ### Task 2: Каталог и статус свежести (`agent-api`)
 
-- Сервис/порт `AdminCatalog` (чтение снимка через существующий `PgSchemaSnapshotStore` под `agent_planner`; чтение/запись `agent_data_sources` под `registry_writer`; аудит `admin.catalog.*` в той же транзакции):
+- Сервис/порт `AdminCatalog` (чтение снимка через существующий `PgSchemaSnapshotStore` под `agent_planner`; чтение/запись `agent_data_sources` под `registry_writer`; аудит `catalog.update`/`catalog.add`/`catalog.delete` в той же транзакции; событие `admin.mutation`):
   - `GET /admin/catalog` — список таблиц снимка с колонками/типами/комментариями + метаданные каталога (display_name, description, aliases, ds_id, protocol); таблицы каталога вне снимка/снимка вне каталога — различимы в ответе;
   - `PUT /admin/catalog/{table}` — обновление display_name/description/aliases (валидация длины/формата; только существующая таблица);
   - `POST /admin/catalog` — добавить таблицу из снимка с метаданными; дефолты `ds_id`/`protocol` бизнес-источника (`pg`/`sql`, по контракту `agent_data_sources`); 409/400 при дубле/таблице вне снимка;
@@ -69,9 +106,21 @@ uv run pytest -q src/tests/integration/ -k "catalog or schema or admin"   # pass
 ### Task 3: Фоновая refresh-задача и worker
 
 - Порт `RefreshJobStore` + PG-адаптер (создать `running` с проверкой уникальности/перехватом конфликта; обновлять `steps`/`status`/`error`/`finished_at`; читать список/один/последний; при старте приложения помечать `running` → `failed` с `error='interrupted'`).
-- `composition/admin_runtime.py`/сервис: `POST /admin/refresh` — если активный running есть → 409 с его `job_id`; иначе создать job и запустить фон в потоке `agent-api` (одиночный worker по ADR-012); шаги: `ingest_schema_snapshot` → `index_knowledge` → `sync_graph`; изолированный одноразовый `build_container(knowledge_writer=True)` для index/sync (свой LLM/₽-аккумулятор), безопасные сообщения ошибок; `GET /admin/refresh/jobs` и `GET /admin/refresh/jobs/{job_id}` (шаги/статус/ошибка); `/readyz` не зависит от job.
-- Авто-постановка: после успешной мутации каталога (`PUT/POST/DELETE /admin/catalog*`) — поставить full refresh, если активного job нет (если есть — вернуть/показать его); не блокировать HTTP-ответ ожиданием job.
-- Тесты: job с фейковыми шагами (успех/ошибка шага/рестарт-пометка/один running/409/авто-постановка) + реальный ingest-шаг на БД; потокобезопасность; `readyz`.
+- `composition/admin_runtime.py`/сервис: оркестратор — сервис `application/services`
+  с инъецированными step-callable (шаги `ingest_schema_snapshot` → `index_knowledge` →
+  `sync_graph`, изолированный одноразовый контейнер со своим LLM/₽-аккумулятором и
+  `tracer_sinks` резидентного, безопасные сообщения ошибок); `POST /admin/refresh` —
+  если активный running есть → 409 с его `job_id`; иначе создать job (в транзакции) и
+  запустить фон в потоке `agent-api`; продвижение шагов/статусов в `steps`/`error`;
+  `GET /admin/refresh/jobs` и `GET /admin/refresh/jobs/{job_id}` (шаги/статус/ошибка);
+  `/readyz` не зависит от job; старт потока провалился → job `failed`.
+- Авто-постановка (ADR-015 §4 п.7): в **той же транзакции**, что мутация каталога и
+  аудит — нет активного job → `INSERT` `running`-job; есть → `rerun_requested=true`;
+  воркер при завершении с `rerun_requested=true` сбрасывает флаг и ставит следующий
+  `running`-job (одной транзакцией) и повторяет цепочку; не блокировать HTTP-ответ
+  ожиданием job; вернуть/показать job_id.
+- Тесты: job с фейковыми шагами (успех/ошибка шага/рестарт-пометка/один running/409/
+  авто-постановка/rerun во время running) + реальный ingest-шаг на БД; потокобезопасность; `readyz`.
 
 **✅ Самопроверка:**
 
@@ -106,7 +155,7 @@ git log --oneline -3; git branch --show-current
 
 - [ ] `GET/PUT/POST/DELETE /admin/catalog*` и `GET /admin/schema/status` работают; валидация по снимку; удаление при ссылках → 409; аудит всех мутаций в той же транзакции
 - [ ] Единый full refresh-job (`ingest → index-knowledge → sync-graph`): `POST /admin/refresh` (202/409), чтение статуса/шагов, один running (partial unique index), рестарт → `failed`, `/readyz` независим, изолированный контейнер, лок синка графа
-- [ ] Авто-постановка refresh после мутаций каталога (без блокировки HTTP); composition-функции выделены, CLI `make index-knowledge`/`make sync-graph` без регрессий
+- [ ] Авто-постановка refresh после мутаций каталога в той же транзакции (без блокировки HTTP; при активном job — `rerun_requested` → второй прогон); composition-функции выделены, CLI `make index-knowledge`/`make sync-graph` без регрессий; 9 новых путей в OpenAPI, события в `observability.md`
 - [ ] UI «Каталог и схема» с бейджем свежести и кнопкой/статусом refresh; XSS-тесты зелёные
 - [ ] `make check` зелёный; `code-reviewer` пройден; отчёт заполнен; `make close-session S=S11028`; merge в `feat-105-admin-panel`; `feat-105` `active`
 
@@ -122,7 +171,7 @@ git log --oneline -3; git branch --show-current
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: ✅ violations (1 blocker + 5 warnings внесены в план до кода: in-tx постановка/`rerun_requested`, advisory lock синка графа, `admin.mutation` actions вместо `admin.catalog.*`, OpenAPI 9 путей, сервис-оркестратор + старт потока в apps, `refresh.job.*` через `AppRuntime.record_event`; новых ADR/миграций не нужно) — architect canon-check 2026-12-24, план `solution/sessions/S11028_session.md`
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)
