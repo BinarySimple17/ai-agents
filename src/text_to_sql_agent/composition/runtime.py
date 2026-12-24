@@ -242,6 +242,34 @@ class AppRuntime:
             raise AdminUnavailableError("админ-контур не собран")
         return self.admin.audit_recent(limit)
 
+    # --- бизнес-роли пользователей (S11026) ---
+
+    def _require_admin_runtime(self) -> AdminRuntime:
+        if self.admin is None:
+            raise AdminUnavailableError("админ-контур не собран")
+        return self.admin
+
+    def admin_list_roles(self) -> list[str]:
+        return self._require_admin_runtime().list_roles()
+
+    def admin_list_user_roles(self, user_id: str) -> list[str]:
+        return self._require_admin_runtime().list_user_roles(user_id)
+
+    def admin_assign_role(self, *, actor_user_id: str, user_id: str, role: str) -> list[str]:
+        return self._require_admin_runtime().assign_role(
+            actor_user_id=actor_user_id, user_id=user_id, role=role
+        )
+
+    def admin_unassign_role(self, *, actor_user_id: str, user_id: str, role: str) -> list[str]:
+        return self._require_admin_runtime().unassign_role(
+            actor_user_id=actor_user_id, user_id=user_id, role=role
+        )
+
+    def admin_unassign_all_roles(self, *, actor_user_id: str, user_id: str) -> list[str]:
+        return self._require_admin_runtime().unassign_all_roles(
+            actor_user_id=actor_user_id, user_id=user_id
+        )
+
     # --- guardrails границы API (S51/feat-028) ---
 
     def sanitize_input(self, text: str) -> str:

@@ -6,6 +6,12 @@
 `AdminUnavailableError` с коротким безопасным сообщением (DSN/пароли не
 раскрываются). `before`/`after` — JSON-сериализуемые значения без секретов,
 паролей/хэшей и DSN (ответственность вызывающего кода).
+
+`append_audit(conn, ...)` (S11026) — общий writer для атомарных админ-методов:
+выполняет INSERT в открытой транзакции/соединении вызывающего (и `auth_owner`,
+и `registry_writer`) без `RETURNING` (у `auth_owner` нет SELECT на аудит) и без
+собственного commit. `record()` — standalone-запись вне транзакции мутации;
+для мутаций админки не применяется (D-086).
 """
 
 from __future__ import annotations
@@ -48,6 +54,36 @@ def _json_or_none(value: Any, field: str) -> str | None:
         raise ValueError(f"admin audit {field} не сериализуется в JSON") from exc
 
 
+def append_audit(
+    conn: psycopg.Connection,
+    *,
+    actor_user_id: str,
+    action: str,
+    object_type: str,
+    object_id: str | None = None,
+    before: Any = None,
+    after: Any = None,
+) -> None:
+    """INSERT аудита в транзакции вызывающего (без `RETURNING` и без commit).
+
+    Вызывающий код отвечает за атомарность: мутация и эта запись — в одной
+    транзакции на одном соединении (D-086). Секреты/пароли/хэши в `before`/
+    `after` не передаются.
+    """
+    if not actor_user_id or not actor_user_id.strip():
+        raise ValueError("actor_user_id обязателен")
+    if not action or not action.strip():
+        raise ValueError("action обязателен")
+    if not object_type or not object_type.strip():
+        raise ValueError("object_type обязателен")
+    before_json = _json_or_none(before, "before")
+    after_json = _json_or_none(after, "after")
+    conn.execute(
+        _INSERT_SQL,
+        (actor_user_id, action, object_type, object_id, before_json, after_json),
+    )
+
+
 class PgAdminAuditLog:
     """Append-only журнал действий администраторов (control-БД)."""
 
@@ -64,19 +100,17 @@ class PgAdminAuditLog:
         before: Any = None,
         after: Any = None,
     ) -> None:
-        if not actor_user_id or not actor_user_id.strip():
-            raise ValueError("actor_user_id обязателен")
-        if not action or not action.strip():
-            raise ValueError("action обязателен")
-        if not object_type or not object_type.strip():
-            raise ValueError("object_type обязателен")
-        before_json = _json_or_none(before, "before")
-        after_json = _json_or_none(after, "after")
+        """Standalone-запись (не для транзакции мутации — см. `append_audit`)."""
         try:
             with psycopg.connect(self._dsn, connect_timeout=CONNECT_TIMEOUT_S) as conn:
-                conn.execute(
-                    _INSERT_SQL,
-                    (actor_user_id, action, object_type, object_id, before_json, after_json),
+                append_audit(
+                    conn,
+                    actor_user_id=actor_user_id,
+                    action=action,
+                    object_type=object_type,
+                    object_id=object_id,
+                    before=before,
+                    after=after,
                 )
         except psycopg.Error as exc:
             raise AdminUnavailableError(

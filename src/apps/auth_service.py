@@ -1,20 +1,43 @@
 """HTTP-сервис `auth` (S53/feat-030; BL-047 этап 3, ADR-005).
 
 Только маршруты: `POST /auth/login` (form-encoded → cookie `auth_token`),
-`GET /auth/jwks.json` (публичный ключ для agent-api и Envoy), `GET /auth/livez`.
+`GET /auth/jwks.json` (публичный ключ для agent-api и Envoy), `GET /auth/livez`,
+админ-методы пользователей `/auth/admin/users*` (S11026, ADR-015 v1.1).
 Логика входа — `composition.auth_runtime.AuthRuntime`; apps не импортирует
 infrastructure/config напрямую (import-linter).
 
 Тексты отказов одинаковы для неизвестного логина и неверного пароля (BL-047 п.3);
 перебор ограничен двумя бакетами (R4). Наружу сервис не публикуется — только
 Envoy (S54), bind 127.0.0.1.
+
+Админ-методы: verified JWT → членство в `agent_admins` (`require_admin` из
+`apps.admin_common`), CSRF/Origin-чек на мутациях, аудит в той же транзакции;
+хэши/пароли не возвращаются и не логируются.
 """
 
+from typing import Any
+
 import uvicorn
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, Form, Path, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
+from apps.admin_common import (
+    admin_unavailable_response,
+    business_error_response,
+    csrf_rejection,
+    record_admin_mutation,
+    require_admin,
+)
+from text_to_sql_agent.application.ports.admin import (
+    ADMIN_PASSWORD_MAX_CHARS,
+    ADMIN_USER_ID_MAX_CHARS,
+    AdminActionError,
+    AdminUnavailableError,
+)
+from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
 from text_to_sql_agent.composition.auth_runtime import (
     LOGIN_FAILED_REDIRECT,
     LOGIN_SUCCESS_REDIRECT,
@@ -28,17 +51,54 @@ RATE_LIMITED_MESSAGE = "слишком много попыток входа — 
 INVALID_REQUEST_MESSAGE = "запрос не соответствует контракту входа"
 
 # Верхние границы полей формы (I-3 ревью): недоверенный логин не должен
-# становиться ключом бакета/запросом без ограничения длины. 320 — максимум
-# email по RFC 5321; 1024 — запас для парольных фраз (argon2 от длины не зависит
-# линейно, но многомегабайтные поля не принимаем).
-MAX_USERNAME_CHARS = 320
-MAX_PASSWORD_CHARS = 1024
+# становиться ключом бакета/запросом без ограничения длины. Значения — из
+# админ-порта (единый источник с `/auth/admin/users*`, S11026).
+MAX_USERNAME_CHARS = ADMIN_USER_ID_MAX_CHARS
+MAX_PASSWORD_CHARS = ADMIN_PASSWORD_MAX_CHARS
 
 _LOGIN_PATH = "/auth/login"
 _JWKS_PATH = "/auth/jwks.json"
 _LIVEZ_PATH = "/auth/livez"
 _HTTP_SEE_OTHER = 303
 _HTTP_TOO_MANY_REQUESTS = 429
+_ADMIN_USERS_PATH = "/auth/admin/users"
+
+
+class CreateUserRequest(BaseModel):
+    """Тело `POST /auth/admin/users` (без эха пароля в ошибках валидации)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: str = Field(min_length=1, max_length=ADMIN_USER_ID_MAX_CHARS)
+    password: str = Field(min_length=1, max_length=ADMIN_PASSWORD_MAX_CHARS)
+
+
+class ResetPasswordRequest(BaseModel):
+    """Тело `POST /auth/admin/users/{user_id}/password`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    password: str = Field(min_length=1, max_length=ADMIN_PASSWORD_MAX_CHARS)
+
+
+class SetActiveRequest(BaseModel):
+    """Тело `POST /auth/admin/users/{user_id}/active`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    active: bool
+
+
+def _admin_error(exc: AdminActionError) -> JSONResponse:
+    """Безопасный 4xx для бизнес-отказов админ-методов `auth`."""
+    response = business_error_response(exc)
+    if response is None:
+        raise exc
+    return response
+
+
+def _user_payload(user: Any) -> dict[str, Any]:
+    return {"user_id": user.user_id, "is_active": user.is_active, "is_admin": user.is_admin}
 
 
 def create_app(runtime: AuthRuntime) -> FastAPI:
@@ -57,6 +117,10 @@ def create_app(runtime: AuthRuntime) -> FastAPI:
             content={"code": "validation_error", "message": INVALID_REQUEST_MESSAGE},
         )
 
+    @app.exception_handler(AuthenticationError)
+    async def _on_auth_error(request: Request, exc: AuthenticationError) -> JSONResponse:
+        return JSONResponse(status_code=401, content={"code": "unauthorized", "message": str(exc)})
+
     @app.get(_LIVEZ_PATH)
     async def livez() -> dict[str, str]:
         return {"status": "ok"}
@@ -64,6 +128,109 @@ def create_app(runtime: AuthRuntime) -> FastAPI:
     @app.get(_JWKS_PATH)
     async def jwks() -> JSONResponse:
         return JSONResponse(runtime.jwks())
+
+    @app.get(_ADMIN_USERS_PATH)
+    async def admin_list_users(request: Request) -> Any:
+        actor, denied = await require_admin(request, runtime)
+        if denied is not None:
+            return denied
+        try:
+            users = await run_in_threadpool(runtime.admin_list_users)
+        except AdminUnavailableError:
+            return admin_unavailable_response(runtime, user_id=actor, path=request.url.path)
+        return {"users": [_user_payload(user) for user in users]}
+
+    @app.post(_ADMIN_USERS_PATH)
+    async def admin_create_user(request: Request, payload: CreateUserRequest) -> Any:
+        actor, denied = await require_admin(request, runtime)
+        if denied is not None:
+            return denied
+        rejected = csrf_rejection(request, runtime, user_id=actor)
+        if rejected is not None:
+            return rejected
+        try:
+            user = await run_in_threadpool(
+                runtime.admin_create_user,
+                actor_user_id=actor,
+                user_id=payload.user_id,
+                password=payload.password,
+            )
+        except AdminUnavailableError:
+            return admin_unavailable_response(runtime, user_id=actor, path=request.url.path)
+        except AdminActionError as exc:
+            return _admin_error(exc)
+        record_admin_mutation(
+            runtime,
+            actor_user_id=actor,
+            action="user.create",
+            object_type="user",
+            object_id=user.user_id,
+        )
+        return JSONResponse(status_code=201, content=_user_payload(user))
+
+    @app.post(f"{_ADMIN_USERS_PATH}/{{user_id}}/password")
+    async def admin_reset_password(
+        request: Request,
+        payload: ResetPasswordRequest,
+        user_id: str = Path(..., min_length=1, max_length=ADMIN_USER_ID_MAX_CHARS),
+    ) -> Any:
+        actor, denied = await require_admin(request, runtime)
+        if denied is not None:
+            return denied
+        rejected = csrf_rejection(request, runtime, user_id=actor)
+        if rejected is not None:
+            return rejected
+        try:
+            await run_in_threadpool(
+                runtime.admin_set_password,
+                actor_user_id=actor,
+                user_id=user_id,
+                password=payload.password,
+            )
+        except AdminUnavailableError:
+            return admin_unavailable_response(runtime, user_id=actor, path=request.url.path)
+        except AdminActionError as exc:
+            return _admin_error(exc)
+        record_admin_mutation(
+            runtime,
+            actor_user_id=actor,
+            action="user.password_reset",
+            object_type="user",
+            object_id=user_id,
+        )
+        return {"user_id": user_id, "password_reset": True}
+
+    @app.post(f"{_ADMIN_USERS_PATH}/{{user_id}}/active")
+    async def admin_set_active(
+        request: Request,
+        payload: SetActiveRequest,
+        user_id: str = Path(..., min_length=1, max_length=ADMIN_USER_ID_MAX_CHARS),
+    ) -> Any:
+        actor, denied = await require_admin(request, runtime)
+        if denied is not None:
+            return denied
+        rejected = csrf_rejection(request, runtime, user_id=actor)
+        if rejected is not None:
+            return rejected
+        try:
+            user = await run_in_threadpool(
+                runtime.admin_set_active,
+                actor_user_id=actor,
+                user_id=user_id,
+                active=payload.active,
+            )
+        except AdminUnavailableError:
+            return admin_unavailable_response(runtime, user_id=actor, path=request.url.path)
+        except AdminActionError as exc:
+            return _admin_error(exc)
+        record_admin_mutation(
+            runtime,
+            actor_user_id=actor,
+            action="user.activate" if payload.active else "user.deactivate",
+            object_type="user",
+            object_id=user_id,
+        )
+        return _user_payload(user)
 
     @app.post(_LOGIN_PATH, response_model=None)
     def login(

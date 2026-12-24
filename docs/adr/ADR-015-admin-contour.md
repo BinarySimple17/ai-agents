@@ -6,7 +6,12 @@
   (2 blocker + 8 warning), findings закрыты/решения внесены в план; delta
   canon-check 2026-12-24 после упрощения — verdict `violations` (0 blocker,
   3 warning + 3 note), findings закрыты в ADR/миграции до коммита; упрощение
-  после проверки на оверхед 2026-12-24 — см. §4 п.7)
+  после проверки на оверхед 2026-12-24 — см. §4 п.7); v1.1 (2026-12-24 — S11026:
+  `auth_owner` точечный `DELETE` на `agent_admins` (`ctrl_0004`), деактивация
+  администратора в транзакции с аудитом, защита последнего активного админа
+  (`last_admin` 409 под `pg_advisory_xact_lock`), точное правило CSRF/Origin,
+  общий `append_audit(conn, ...)`, события `admin.mutation`/`admin.access_denied`;
+  D-086)
 - **Дата:** 2026-12-24
 - **Контекст принятия:** права и реестр связей сейчас редактируются вручную в БД
   ролью `registry_writer`, пользователи заводятся через `AUTH_DEMO_USERS`/сид
@@ -130,14 +135,16 @@
    `composition/admin_runtime.py`), вынос в отдельный сервис позже — без переделки.
 
 3. **Единый CSRF/Origin-чек cookie-мутаций.**
-   Все мутации `/api/admin/*` и `/auth/admin/*` проходят общий чек: same-origin
-   `Origin` (или `Referer` при отсутствии) + обязательный заголовок
-   `X-Admin-CSRF: 1`; cookie — `HttpOnly`, `SameSite=Lax` (Secure за TLS). Чужой/
-   отсутствующий Origin на мутации → 403; тест «чужой Origin → 403» обязателен в
-   обеих группах. Ответы не-админу — 401/403 без деталей (существование объекта
-   не раскрывается); 403 не-админу на админ-маршрутах пишется событием
-   `identity_rejected` (`reason=admin_required`, `user_id`, `path`) — без деталей
-   объекта и без раскрытия прав.
+   Все мутации `/api/admin/*` и `/auth/admin/*` проходят общий чек (модуль
+   `apps/admin_common.py`): `Origin == {x-forwarded-proto}://{Host}` (Envoy не
+   переписывает `Host`; `Origin: null` → 403), при отсутствии `Origin` — `Referer`,
+   нормализованный до `scheme://host`; нет обоих источников или обязательного
+   заголовка `X-Admin-CSRF: 1` → 403. GET/HEAD чек не требуют; cookie — `HttpOnly`,
+   `SameSite=Lax` (Secure за TLS). Отказ CSRF пишет событие `admin.access_denied`
+   (403), каждая успешная мутация — `admin.mutation`. Ответы не-админу — 401/403
+   без деталей (существование объекта не раскрывается); 403 не-админу на
+   админ-маршрутах пишется событием `identity_rejected` (`reason=admin_required`,
+   `user_id`, `path`) — без деталей объекта и без раскрытия прав (в `auth` тоже).
 
 4. **Канал записи — расширение `registry_writer` (без `admin_writer`).**
    Новая роль не вводится. Миграция `ctrl_0003_admin_contour` выдаёт:
@@ -153,13 +160,13 @@
      `agent_refresh_jobs` (+ `USAGE` последовательности); `SELECT, INSERT` на
      `agent_admin_audit_log` (+ `USAGE` последовательности), без UPDATE/DELETE.
    - `auth_owner` (владелец схемы `auth`): ровно `USAGE ON SCHEMA public` +
-     `SELECT` на `agent_admins` + `INSERT` на `agent_admin_audit_log` (+ `USAGE`
-     его последовательности) — для админ-методов пользователей и аудита в той же
-     транзакции; на остальные control-таблицы грантов нет; `USAGE` на `auth` у
-     `registry_writer` и прочих агентных ролей по-прежнему нет. В S11026
-     добавляется один точечный грант — `DELETE` на `agent_admins` для
-     `auth_owner` (новой control-миграцией) — для удаления строки при
-     деактивации администратора (п.6); прочие гранты не расширяются.
+     `SELECT` на `agent_admins` + `DELETE` на `agent_admins` (точечный грант
+     `ctrl_0004`, S11026 — удаление строки при деактивации администратора, п.6) +
+     `INSERT` на `agent_admin_audit_log` (+ `USAGE` его последовательности) — для
+     админ-методов пользователей и аудита в той же транзакции; на остальные
+     control-таблицы грантов нет (`INSERT`/`UPDATE` на `agent_admins` не выданы);
+     `USAGE` на `auth` у `registry_writer` и прочих агентных ролей по-прежнему
+     нет.
    - `Settings.registry_writer_dsn` — производное свойство (как
      `agent_planner_dsn`/`auth_owner_dsn`); пустой пароль — fail-fast при сборке
      админ-контура. Снимок схемы читается существующим `PgSchemaSnapshotStore`
@@ -170,7 +177,9 @@
    NOT NULL, object_id, before jsonb, after jsonb, created_at DEFAULT now())`,
    индекс `(created_at DESC)`. Каждая мутация админки пишет запись (кто/что/объект/
    было/стало) в той же операции; секреты, пароли/хэши, DSN и сырые ответы БД в
-   аудит не попадают. Просмотр — `GET /admin/audit` (только админ, последние
+   аудит не попадают. Запись — общим `append_audit(conn, ...)` в транзакции самой
+   мутации (без `RETURNING`: у `auth_owner` нет `SELECT` на аудит; standalone
+   `record()`/`record_audit` вне транзакции мутаций не применяются). Просмотр — `GET /admin/audit` (только админ, последние
    записи с лимитом) и раздел «Журнал действий» в UI. Append-only обеспечивается
    грантами **и** триггером `agent_admin_audit_log_append_only` (`BEFORE UPDATE OR
    DELETE` → исключение): у ingress-процесса `agent-api` есть сервисный
@@ -190,9 +199,14 @@
    проверяет только `agent_admins` — поэтому деактивация администратора обязана
    **удалять строку `agent_admins`** (иначе остаточный JWT сохранял бы админ-доступ
    до `auth_token_ttl_s`) в той же транзакции с аудитом; механизм — точечный
-   `GRANT DELETE ON agent_admins TO auth_owner` новой control-миграцией S11026
-   (см. п.4), удаление и при снятии админ-прав; регрессионный тест в S11026:
-   деактивированный администратор со старым валидным JWT получает 403.
+   `GRANT DELETE ON agent_admins TO auth_owner` миграцией `ctrl_0004` (S11026,
+   см. п.4), удаление и при снятии админ-прав. **Защита последнего активного
+   администратора:** деактивация, после которой не остаётся ни одного активного
+   администратора, отклоняется 409 `last_admin`; проверка и удаление строки
+   `agent_admins` выполняются в одной транзакции под `pg_advisory_xact_lock`
+   (самодеактивация допустима, только если остаётся другой активный админ).
+   Регрессионный тест: деактивированный администратор со старым валидным JWT
+   получает 403 (`identity_rejected`, `reason=admin_required`).
 
 7. **Refresh-задача — единый full `refresh_schema` + авто-постановка (ruling
    по упрощению после проверки на оверхед).**
@@ -261,10 +275,11 @@
     `agent_analytics` сохраняют границы; `apps` не импортирует `infrastructure`/
     `config`. Валидация запросов админки fail-closed: неизвестная таблица/колонка/
     роль/ребро → безопасная 4xx без частичной записи. Наблюдаемость: события
-    `admin.*` (403 не-админу — существующее `identity_rejected` с
-    `reason=admin_required`; `admin.unavailable` — 503; зарезервированы
-    `admin.mutation` и `admin.access_denied` под мутации/CSRF-отказ) и
-    `refresh.job.*` — в `observability.md`.
+    `admin.*`: 403 не-админу — существующее `identity_rejected` с
+    `reason=admin_required` (в `agent-api` и `auth`); `admin.unavailable` — 503;
+    `admin.access_denied` — отказ CSRF/Origin (403); `admin.mutation` — успешная
+    мутация (`actor_user_id`, `action`, `object_type`, `object_id`) — реализованы
+    в S11026; зарезервированы `refresh.job.*` — в `observability.md`.
 
 **Границы MVP:** вне скоупа — настройки агента в БД (`agent_settings`),
 редактор глоссария/few-shot, дашборды наблюдаемости/eval в `/admin`, полный
@@ -330,7 +345,10 @@ SAP-адаптер.
 
 ## Трассировка
 
-Ревизии: v1.0 (2026-12-24 — S11025: ADR-015 принят, решения владельца 8 пунктов
+Ревизии: v1.1 (2026-12-24 — S11026/ADR-015: `auth_owner` + `DELETE agent_admins`
+(`ctrl_0004`), `last_admin` 409 под advisory-lock, точное правило CSRF/Origin,
+общий `append_audit`, события `admin.mutation`/`admin.access_denied`,
+`auth_owner`/ER/security синхронны) · v1.0 (2026-12-24 — S11025: ADR-015 принят, решения владельца 8 пунктов
 + решения по findings canon-check + ruling упрощения refresh и MVP-гейта рёбер;
 delta canon-check 2026-12-24 — findings W1–W3/N1–N3 закрыты:
 `rerun_requested`+транзакционная постановка refresh, `agent_edge_proposals` без

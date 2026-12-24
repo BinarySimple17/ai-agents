@@ -1,9 +1,11 @@
 """Адаптер `AdminDirectory` на PostgreSQL control-плоскости (S11025, ADR-015).
 
-Чтение `agent_admins` под `registry_writer` (SELECT-грант `ctrl_0003`). Одно
-соединение на вызов (прецедент `PgPermissionStore`); членство проверяется на
-каждый админ-запрос (ADR-015 §4 п.1). Сбой БД — `AdminUnavailableError` с
-коротким безопасным сообщением (DSN/пароли не раскрываются), не тихий `False`.
+Чтение `agent_admins` (SELECT-грант есть у `registry_writer` и `auth_owner`):
+в `agent-api` адаптер получает `registry_writer_dsn`, в процессе `auth` —
+`auth_owner_dsn` (`composition/auth_runtime.py`). Одно соединение на вызов
+(прецедент `PgPermissionStore`); членство проверяется на каждый админ-запрос
+(ADR-015 §4 п.1). Сбой БД — `AdminUnavailableError` с коротким безопасным
+сообщением (DSN/пароли не раскрываются), не тихий `False`.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ _ADMIN_SQL = "SELECT 1 FROM agent_admins WHERE user_id = %s"
 
 
 class PgAdminDirectory:
-    """Членство в `agent_admins` (control-БД, роль `registry_writer`)."""
+    """Членство в `agent_admins` (control-БД; DSN/роль задаёт composition)."""
 
     def __init__(self, dsn: str) -> None:
         self._dsn = dsn

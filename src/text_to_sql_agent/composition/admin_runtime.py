@@ -16,20 +16,24 @@ from text_to_sql_agent.application.ports.admin import (
     ADMIN_AUDIT_LIMIT_DEFAULT,
     AdminAuditLog,
     AdminDirectory,
+    AdminUnavailableError,
+    AdminUserRoles,
     AuditEntry,
 )
 from text_to_sql_agent.config.settings import Settings, load_settings
 from text_to_sql_agent.infrastructure.persistence.pg_admin_audit_log import PgAdminAuditLog
 from text_to_sql_agent.infrastructure.persistence.pg_admin_directory import PgAdminDirectory
+from text_to_sql_agent.infrastructure.persistence.pg_admin_user_roles import PgAdminUserRoles
 
 
 @dataclass(slots=True)
 class AdminRuntime:
-    """Собранный админ-контур: членство администратора и append-only аудит."""
+    """Собранный админ-контур: членство, аудит, бизнес-роли пользователей."""
 
     settings: Settings
     directory: AdminDirectory
     audit: AdminAuditLog
+    user_roles: AdminUserRoles | None = None
 
     @classmethod
     def build(cls, settings: Settings | None = None) -> AdminRuntime:
@@ -44,6 +48,7 @@ class AdminRuntime:
             settings=settings,
             directory=PgAdminDirectory(dsn),
             audit=PgAdminAuditLog(dsn),
+            user_roles=PgAdminUserRoles(dsn),
         )
 
     # --- шов для apps (без импорта infrastructure) ---
@@ -71,4 +76,32 @@ class AdminRuntime:
             object_id=object_id,
             before=before,
             after=after,
+        )
+
+    # --- бизнес-роли пользователей (S11026) ---
+
+    def _require_user_roles(self) -> AdminUserRoles:
+        if self.user_roles is None:
+            raise AdminUnavailableError("хранилище ролей админ-контура не собрано")
+        return self.user_roles
+
+    def list_roles(self) -> list[str]:
+        return self._require_user_roles().list_roles()
+
+    def list_user_roles(self, user_id: str) -> list[str]:
+        return self._require_user_roles().list_user_roles(user_id)
+
+    def assign_role(self, *, actor_user_id: str, user_id: str, role: str) -> list[str]:
+        return self._require_user_roles().assign_role(
+            actor_user_id=actor_user_id, user_id=user_id, role=role
+        )
+
+    def unassign_role(self, *, actor_user_id: str, user_id: str, role: str) -> list[str]:
+        return self._require_user_roles().unassign_role(
+            actor_user_id=actor_user_id, user_id=user_id, role=role
+        )
+
+    def unassign_all_roles(self, *, actor_user_id: str, user_id: str) -> list[str]:
+        return self._require_user_roles().unassign_all_roles(
+            actor_user_id=actor_user_id, user_id=user_id
         )
