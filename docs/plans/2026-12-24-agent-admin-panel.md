@@ -314,7 +314,7 @@
   `docs/api/agent-api-v1.openapi.yaml` или отдельный admin-контракт — тем же
   коммитом, что эндпоинты):
   - `GET /api/admin/whoami`, `GET /api/admin/audit`;
-  - права: `GET /api/admin/roles`, `GET/PUT/DELETE /api/admin/permissions`,
+  - права: `GET /api/admin/roles`, `GET/PUT/DELETE /api/admin/permissions` (S11027: `AdminPermissionsService` в `application/services`, порты `AdminPermissions`/`SchemaSnapshotStore`; `GET` с фильтром `role`, `PUT` upsert `{role, table_name, columns}` — CSV через общий кодек `permission_columns.py`, `DELETE /admin/permissions/{role}/{table_name}`; `schema_name='public'`, `table_name`/колонки lowercase; 422/404/503/403; аудит `permission.upsert`/`permission.delete` в транзакции, событие `admin.mutation` с `role`/`table_name`; снимок — `agent_planner`, отсутствие/битый снимок → 503; DELETE не валидируется по каталогу/снимку),
     `GET/POST/DELETE /api/admin/users/{user_id}/roles` (назначение/снятие бизнес-ролей,
     `granted_by`/`granted_at`; `DELETE /api/admin/users/{user_id}/roles` снимает все
     роли одной транзакцией — шаг деактивации; роль валидируется по `agent_permissions`,
@@ -340,9 +340,13 @@
     canon-check 2026-12-24) — знания и граф догоняют без ручной рутины.
 - Валидация:
   - права: `table_name` ∈ `agent_data_sources` и ∈ снимок; колонки ∈ снимок
-    (для `*` — существующая семантика; именованные — строго из снимка); роль —
-    непустая строка, совместимая с существующим CSV-контрактом; запись CSV —
-    через существующий кодек (`_normalize_columns`), без новых парсеров;
+    (для `*` — существующая семантика; именованные — строго из снимка);
+    роль/table_name — bare-идентификаторы ограниченной длины (`table_name`/колонки
+    lowercase); запись CSV — через существующий кодек (`_normalize_columns`,
+    вынесен в `permission_columns.py`), без новых парсеров; ошибка кодека → 422;
+    неизвестная таблица/колонка → 422 без записи; снимок отсутствует/бит/недоступен
+    → 503 `admin_unavailable` (не 422); `schema_name='public'`; DELETE не проверяет
+    каталог/снимок;
   - каталог: добавить можно только таблицу из снимка (с обязательными
     `ds_id`/`protocol`, дефолты бизнес-источника); удалить — нельзя, пока на
     таблицу ссылаются `agent_permissions` или `agent_relationships` (409 с
@@ -367,7 +371,7 @@
 |---|---|---|---|---|
 | S11025 | Фундамент админ-контура: ADR-015, миграция, гранты, доступ, аудит, каркас API/UI | S11024 (закрыта); рабочая ветка `feat-105-admin-foundation` от `feat-105-admin-panel` | 1.5 | **Тем же коммитом с миграцией:** ADR-015 (роль platform_admin, `agent_admins`, канал записи `registry_writer` с расширенными грантами, аудит, отступления от ADR-006/012/014, суперсессии) + `er-data-model.md` + `security.md` §2/§5 + `prd.md` §2 (актёр) + `c4-l1-context.md` + `observability.md` (события). Control-миграция (`agent_admins`, `agent_admin_audit_log`, `agent_refresh_jobs`, `granted_by/at`, CHECK `join_operator`, гранты `registry_writer`/`auth_owner`), `registry_writer_dsn`, `AdminDirectory`/`AdminAuditLog` + PG-адаптеры, `whoami`/аудит, `/admin` каркас, Envoy-маршруты; грантовые/миграционные тесты, 401/403/200; `make check` |
 | S11026 | Пользователи через `auth` и привязка ролей | S11025 | 1.5 | Админ-методы `auth` (создать/деактивировать/сбросить пароль/список) с JWT+`agent_admins`, CSRF и аудитом; деактивация админа удаляет `agent_admins` (грант `DELETE` `auth_owner` новой `ctrl_0004`) и запрещает деактивацию последнего админа (`last_admin` 409); `agent-api` — `GET /admin/roles` и привязка бизнес-ролей пользователям (`granted_by/at`, валидация роли по `agent_permissions`, collection DELETE); UI «Пользователи» (создание, роли, деактивация со снятием ролей, сброс пароля); тесты (unit/integration/e2e) |
-| S11027 | Роли и матрица прав | S11026 | 1.0 | `GET/PUT/DELETE /admin/permissions`; валидация таблиц/колонок по каталогу/снимку через существующий CSV-кодек; `updated_by`/аудит в той же транзакции; UI «Роли и права»; `settings_version('permissions')` и следующий запрос; тесты |
+| S11027 | Роли и матрица прав | S11026 | 1.0 | `GET/PUT/DELETE /admin/permissions`; валидация таблиц/колонок по каталогу/снимку через существующий CSV-кодек (вынесен в `permission_columns.py`, round-trip; lowercase, `schema_name='public'`); `AdminPermissionsService` + порты `AdminPermissions`/`SchemaSnapshotStore` (снимок — `agent_planner`, 503 при отсутствии/битом снимке); `updated_by`/аудит `permission.upsert`/`permission.delete` в той же транзакции; событие `admin.mutation`; UI «Роли и права» (текстовые поля table/columns, выбор таблицы — S11028); `settings_version('permissions')` и следующий запрос; тесты |
 | S11028 | Каталог, схема, свежесть и refresh-задача | S11027 | 1.5 | Каталог: список таблиц из снимка, CRUD метаданных (`ds_id`/`protocol`/aliases), добавление/удаление с защитой ссылок; статус свежести (снимок vs живой fingerprint) и статус последнего refresh-job; `agent_refresh_jobs` + фоновый запуск единого `refresh_schema` (изолированный контейнер, общий лок синка, один job, рестарт); UI «Каталог и схема» с кнопкой/статусом; тесты с фейковыми шагами + реальный ingest |
 | S11029 | Реестр связей: API и жизненный цикл | S11028 | 1.5 | Доменные правила валидации, порт `AdminRelationships` + PG-адаптер, `GET/POST/PUT /admin/relationships`, `activate`/`deprecate`; `draft/active/deprecated` + `replaced_by` (новая версия + UPDATE старой в одной транзакции, без DELETE), `reviewed_at`/`ci_report` (`deferred: BL-026`), CHECK `join_operator='='`; авто-постановка refresh; аудит; тесты |
 | S11030 | Экран бизнес-связей и очередь заявок | S11029 | 1.0 | `GET /admin/proposals`, `POST /admin/proposals/{id}/dismiss` (UPDATE status, без DELETE); UI «Бизнес-связи» (список/фильтры, форма черновика/новой версии, активация/деактивация, статус авто-refresh); UI заявок (dismiss, «создать по заявке» — предзаполнение формы); тесты |
