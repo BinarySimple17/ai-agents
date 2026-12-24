@@ -91,11 +91,16 @@ API_ADMIN_WHOAMI_PATH = "/api/admin/whoami"
 API_ADMIN_USERS_PATH = "/auth/admin/users"
 API_ADMIN_ROLES_PATH = "/api/admin/roles"
 API_ADMIN_PERMISSIONS_PATH = "/api/admin/permissions"
+API_ADMIN_CATALOG_PATH = "/api/admin/catalog"
+API_ADMIN_SCHEMA_STATUS_PATH = "/api/admin/schema/status"
+API_ADMIN_REFRESH_PATH = "/api/admin/refresh"
+API_ADMIN_REFRESH_JOBS_PATH = "/api/admin/refresh/jobs"
 API_ADMIN_API_USERS_PREFIX = "/api/admin/users/"
 API_ADMIN_AUTH_USERS_PREFIX = "/auth/admin/users/"
 ADMIN_TITLE = "Администрирование"
 ADMIN_USERS_SECTION = "Пользователи"
 ADMIN_PERMISSIONS_SECTION = "Роли и права"
+ADMIN_CATALOG_SECTION = "Каталог и схема"
 ADMIN_CHECKING_MESSAGE = "Проверка доступа…"
 ADMIN_FORBIDDEN_MESSAGE = "Доступ запрещён"
 ADMIN_UNAVAILABLE_MESSAGE = "Сервис администрирования недоступен — повторите позже"
@@ -140,11 +145,52 @@ ADMIN_PERMISSION_COLUMNS_LABEL = "Колонки"
 ADMIN_PERMISSION_SAVE_BUTTON = "Сохранить право"
 ADMIN_PERMISSION_EDIT_BUTTON = "Изменить"
 ADMIN_PERMISSION_DELETE_BUTTON = "Удалить право"
+ADMIN_CATALOG_LOAD_ERROR_MESSAGE = "Не удалось загрузить каталог"
+ADMIN_SCHEMA_LOAD_ERROR_MESSAGE = "Не удалось загрузить статус схемы"
+ADMIN_REFRESH_LOAD_ERROR_MESSAGE = "Не удалось загрузить задачи обновления"
+ADMIN_CATALOG_SAVED_MESSAGE = "Метаданные сохранены"
+ADMIN_CATALOG_ADDED_MESSAGE = "Таблица добавлена в каталог"
+ADMIN_CATALOG_DELETED_MESSAGE = "Таблица удалена из каталога"
+ADMIN_CATALOG_FIELDS_REQUIRED_MESSAGE = "Укажите имя таблицы"
+ADMIN_CATALOG_REFRESH_STARTED_MESSAGE = "Обновление запущено"
+ADMIN_CATALOG_REFRESH_RUNNING_MESSAGE = "Обновление уже выполняется"
+ADMIN_CATALOG_ADD_HINT = "Укажите метаданные и нажмите «Добавить таблицу»"
+ADMIN_CATALOG_NO_TABLES_MESSAGE = "Таблиц пока нет"
+ADMIN_NO_REFRESH_JOBS_MESSAGE = "Задач обновления пока нет"
+ADMIN_CATALOG_EDIT_BUTTON = "Изменить метаданные"
+ADMIN_CATALOG_SAVE_BUTTON = "Сохранить метаданные"
+ADMIN_CATALOG_ADD_TABLE_BUTTON = "Добавить таблицу"
+ADMIN_CATALOG_PICK_ADD_BUTTON = "Добавить в каталог"
+ADMIN_CATALOG_DELETE_BUTTON = "Удалить из каталога"
+ADMIN_CATALOG_REFRESH_BUTTON = "Обновить схему"
+ADMIN_CATALOG_TABLE_LABEL = "Таблица"
+ADMIN_CATALOG_DISPLAY_NAME_LABEL = "Название"
+ADMIN_CATALOG_DESCRIPTION_LABEL = "Описание"
+ADMIN_CATALOG_ALIASES_LABEL = "Алиасы (через запятую)"
+ADMIN_CATALOG_OUT_OF_CATALOG_SUFFIX = " (нет в каталоге)"
+ADMIN_CATALOG_OUT_OF_SNAPSHOT_SUFFIX = " (нет в снимке)"
+ADMIN_CATALOG_COLUMNS_PREFIX = "Колонки: "
+ADMIN_CATALOG_METADATA_PREFIX = "Метаданные: "
+ADMIN_CATALOG_ALIASES_PREFIX = "Алиасы: "
+ADMIN_SCHEMA_FRESH_TEXT = "Снимок актуален"
+ADMIN_SCHEMA_STALE_TEXT = "Снимок устарел"
+ADMIN_SCHEMA_MISSING_TEXT = "Снимка нет"
+ADMIN_SCHEMA_UNAVAILABLE_TEXT = "Свежесть недоступна"
+ADMIN_SCHEMA_STATUS_PREFIX = "Схема: "
+ADMIN_REFRESH_LABEL_PREFIX = "Обновление: "
+ADMIN_REFRESH_STEP_SUFFIX = " — "
+ADMIN_REFRESH_STATUS_NAMES = {
+    "running": "выполняется",
+    "done": "завершено",
+    "failed": "ошибка",
+    "pending": "ожидает",
+}
+ADMIN_REFRESH_POLL_MS = 1500
 ADMIN_ERROR_MAX_CHARS = 300
 ADMIN_SECTIONS = (
     ADMIN_USERS_SECTION,
     ADMIN_PERMISSIONS_SECTION,
-    "Каталог и схема",
+    ADMIN_CATALOG_SECTION,
     "Бизнес-связи",
     "Журнал действий",
 )
@@ -230,6 +276,50 @@ async function adminLoadUsers() {
   await adminEmitResult('users', result, null);
   return result;
 }
+async function adminLoadCatalog() {
+  const result = await adminFetch('GET', __CATALOG_PATH__, null);
+  await adminEmitResult('catalog', result, null);
+}
+async function adminLoadSchemaStatus() {
+  const result = await adminFetch('GET', __SCHEMA_STATUS_PATH__, null);
+  await adminEmitResult('schema_status', result, null);
+}
+async function adminLoadRefreshJobs() {
+  const result = await adminFetch('GET', __REFRESH_JOBS_PATH__, null);
+  await adminEmitResult('refresh_jobs', result, null);
+  return result;
+}
+async function adminSaveCatalog(tableName, displayName, description, aliases) {
+  const path = __CATALOG_PATH__ + '/' + encodeURIComponent(tableName);
+  const result = await adminFetch(
+    'PUT', path, {display_name: displayName, description: description, aliases: aliases}
+  );
+  await adminEmitResult('catalog_save', result, null);
+}
+async function adminAddCatalog(tableName, displayName, description, aliases) {
+  const result = await adminFetch(
+    'POST', __CATALOG_PATH__,
+    {table_name: tableName, display_name: displayName, description: description, aliases: aliases}
+  );
+  await adminEmitResult('catalog_add', result, null);
+}
+async function adminDeleteCatalog(tableName) {
+  const path = __CATALOG_PATH__ + '/' + encodeURIComponent(tableName);
+  const result = await adminFetch('DELETE', path, null);
+  await adminEmitResult('catalog_delete', result, null);
+}
+async function adminStartRefresh() {
+  const result = await adminFetch('POST', __REFRESH_PATH__, {});
+  await adminEmitResult('refresh_start', result, null);
+}
+let adminRefreshTimer = null;
+function adminPollRefresh() {
+  if (adminRefreshTimer !== null) { clearTimeout(adminRefreshTimer); }
+  adminRefreshTimer = setTimeout(function() {
+    adminRefreshTimer = null;
+    adminLoadRefreshJobs();
+  }, __POLL_MS__);
+}
 async function adminLoadData() {
   await adminLoadRoles();
   await adminLoadPermissions();
@@ -241,6 +331,9 @@ async function adminLoadData() {
       await adminLoadUserRoles(user.user_id);
     }
   }
+  await adminLoadCatalog();
+  await adminLoadSchemaStatus();
+  await adminLoadRefreshJobs();
 }
 async function adminCreateUser(userId, password) {
   const result = await adminFetch(
@@ -390,6 +483,11 @@ def _admin_script() -> str:
         "__USERS_PATH__": json.dumps(API_ADMIN_USERS_PATH),
         "__ROLES_PATH__": json.dumps(API_ADMIN_ROLES_PATH),
         "__PERMISSIONS_PATH__": json.dumps(API_ADMIN_PERMISSIONS_PATH),
+        "__CATALOG_PATH__": json.dumps(API_ADMIN_CATALOG_PATH),
+        "__SCHEMA_STATUS_PATH__": json.dumps(API_ADMIN_SCHEMA_STATUS_PATH),
+        "__REFRESH_PATH__": json.dumps(API_ADMIN_REFRESH_PATH),
+        "__REFRESH_JOBS_PATH__": json.dumps(API_ADMIN_REFRESH_JOBS_PATH),
+        "__POLL_MS__": str(ADMIN_REFRESH_POLL_MS),
         "__API_USERS_PREFIX__": json.dumps(API_ADMIN_API_USERS_PREFIX),
         "__AUTH_USERS_PREFIX__": json.dumps(API_ADMIN_AUTH_USERS_PREFIX),
         "__CSRF_HEADER__": json.dumps(ADMIN_CSRF_HEADER),
@@ -2121,6 +2219,19 @@ class _AdminUi:
     permission_table: Any = None
     permission_columns: Any = None
     permissions: list[dict[str, Any]] = field(default_factory=list)
+    catalog_message: Any = None
+    catalog_badge: Any = None
+    schema_details: Any = None
+    catalog_box: Any = None
+    catalog_table: Any = None
+    catalog_display_name: Any = None
+    catalog_description: Any = None
+    catalog_aliases: Any = None
+    refresh_message: Any = None
+    refresh_box: Any = None
+    catalog_tables: list[dict[str, Any]] = field(default_factory=list)
+    schema_status: dict[str, Any] | None = None
+    refresh_jobs: list[dict[str, Any]] = field(default_factory=list)
 
     def show_forbidden(self) -> None:
         self.status.set_text(ADMIN_FORBIDDEN_MESSAGE)
@@ -2137,6 +2248,7 @@ class _AdminUi:
         self.sections.set_visibility(True)
         self.set_message(ADMIN_LOADING_MESSAGE)
         self.set_permissions_message(ADMIN_LOADING_MESSAGE)
+        self.set_catalog_message(ADMIN_LOADING_MESSAGE)
 
     def set_message(self, text: str) -> None:
         if self.message is None:
@@ -2149,6 +2261,18 @@ class _AdminUi:
             return
         self.permissions_message.set_text(text)
         self.permissions_message.set_visibility(bool(text))
+
+    def set_catalog_message(self, text: str) -> None:
+        if self.catalog_message is None:
+            return
+        self.catalog_message.set_text(text)
+        self.catalog_message.set_visibility(bool(text))
+
+    def set_refresh_message(self, text: str) -> None:
+        if self.refresh_message is None:
+            return
+        self.refresh_message.set_text(text)
+        self.refresh_message.set_visibility(bool(text))
 
     def handle_result(self, payload: dict[str, Any]) -> str | None:
         """Обработать результат fetch из браузера; вернуть JS-команду обновления."""
@@ -2227,6 +2351,73 @@ class _AdminUi:
                     _admin_error_message(data, ADMIN_OPERATION_ERROR_MESSAGE, status)
                 )
             return "adminLoadRoles(); adminLoadPermissions()"
+
+        if kind == "catalog":
+            if (
+                status == ADMIN_HTTP_OK
+                and isinstance(data, dict)
+                and isinstance(data.get("tables"), list)
+            ):
+                self.catalog_tables = _normalize_catalog_tables(data["tables"])
+                self._rebuild_catalog()
+                self._clear_catalog_loading_message()
+            else:
+                self.set_catalog_message(
+                    _admin_error_message(data, ADMIN_CATALOG_LOAD_ERROR_MESSAGE, status)
+                )
+            return None
+        if kind == "schema_status":
+            if status == ADMIN_HTTP_OK and isinstance(data, dict):
+                self.schema_status = _normalize_schema_status(data)
+                self._update_schema_badge()
+                self._rebuild_refresh()
+                self._clear_catalog_loading_message()
+            else:
+                self.set_catalog_message(
+                    _admin_error_message(data, ADMIN_SCHEMA_LOAD_ERROR_MESSAGE, status)
+                )
+            return None
+        if kind == "refresh_jobs":
+            if (
+                status == ADMIN_HTTP_OK
+                and isinstance(data, dict)
+                and isinstance(data.get("jobs"), list)
+            ):
+                self.refresh_jobs = _normalize_refresh_jobs(data["jobs"])
+                self._rebuild_refresh()
+                if self._has_running_refresh():
+                    return "adminPollRefresh()"
+            else:
+                self.set_refresh_message(
+                    _admin_error_message(data, ADMIN_REFRESH_LOAD_ERROR_MESSAGE, status)
+                )
+            return None
+        if kind in {"catalog_save", "catalog_add", "catalog_delete"}:
+            if isinstance(status, int) and 200 <= status < 300:
+                message = {
+                    "catalog_save": ADMIN_CATALOG_SAVED_MESSAGE,
+                    "catalog_add": ADMIN_CATALOG_ADDED_MESSAGE,
+                    "catalog_delete": ADMIN_CATALOG_DELETED_MESSAGE,
+                }[kind]
+                self.set_catalog_message(message)
+            else:
+                self.set_catalog_message(
+                    _admin_error_message(data, ADMIN_OPERATION_ERROR_MESSAGE, status)
+                )
+            return "adminLoadCatalog(); adminLoadSchemaStatus(); adminLoadRefreshJobs()"
+        if kind == "refresh_start":
+            if isinstance(status, int) and 200 <= status < 300:
+                self.set_refresh_message(ADMIN_CATALOG_REFRESH_STARTED_MESSAGE)
+                return "adminLoadRefreshJobs(); adminLoadSchemaStatus(); adminPollRefresh()"
+            if status == 409:
+                self.set_refresh_message(
+                    _admin_error_message(data, ADMIN_CATALOG_REFRESH_RUNNING_MESSAGE, status)
+                )
+                return "adminLoadRefreshJobs(); adminPollRefresh()"
+            self.set_refresh_message(
+                _admin_error_message(data, ADMIN_OPERATION_ERROR_MESSAGE, status)
+            )
+            return "adminLoadRefreshJobs()"
 
         # Мутации (create_user/reset_password/set_active/activate/assign/unassign/deactivate).
         if isinstance(status, int) and 200 <= status < 300:
@@ -2349,6 +2540,197 @@ class _AdminUi:
         ):
             if input_field is not None and hasattr(input_field, "set_value"):
                 input_field.set_value(value)
+
+    # --- каталог и схема (S11028) ---
+
+    def _clear_catalog_loading_message(self) -> None:
+        if (
+            self.catalog_message is not None
+            and getattr(self.catalog_message, "text", None) == ADMIN_LOADING_MESSAGE
+        ):
+            self.set_catalog_message("")
+
+    def _has_running_refresh(self) -> bool:
+        return any(job.get("status") == "running" for job in self.refresh_jobs)
+
+    def _catalog_form_values(self) -> tuple[str, str, str, list[str]] | None:
+        table_name = (
+            (self.catalog_table.value or "").strip() if self.catalog_table is not None else ""
+        )
+        if not table_name:
+            self.set_catalog_message(ADMIN_CATALOG_FIELDS_REQUIRED_MESSAGE)
+            return None
+        display_name = (
+            (self.catalog_display_name.value or "").strip()
+            if self.catalog_display_name is not None
+            else ""
+        )
+        description = (
+            (self.catalog_description.value or "").strip()
+            if self.catalog_description is not None
+            else ""
+        )
+        raw_aliases = self.catalog_aliases.value or "" if self.catalog_aliases is not None else ""
+        return table_name, display_name, description, _split_aliases(raw_aliases)
+
+    def _save_catalog(self) -> None:
+        values = self._catalog_form_values()
+        if values is None:
+            return
+        table_name, display_name, description, aliases = values
+        _admin_run_js("adminSaveCatalog", table_name, display_name, description, aliases)
+
+    def _add_catalog(self) -> None:
+        values = self._catalog_form_values()
+        if values is None:
+            return
+        table_name, display_name, description, aliases = values
+        _admin_run_js("adminAddCatalog", table_name, display_name, description, aliases)
+
+    def _delete_catalog(self, table_name: str) -> None:
+        _admin_run_js("adminDeleteCatalog", table_name)
+
+    def _start_refresh(self) -> None:
+        _admin_run_js("adminStartRefresh")
+
+    def _pick_catalog_add(self, table_name: str) -> None:
+        if self.catalog_table is not None and hasattr(self.catalog_table, "set_value"):
+            self.catalog_table.set_value(table_name)
+        self.set_catalog_message(ADMIN_CATALOG_ADD_HINT)
+
+    def _fill_catalog_form(self, entry: dict[str, Any]) -> None:
+        metadata = entry.get("metadata")
+        if not isinstance(metadata, dict):
+            metadata = {}
+        aliases = metadata.get("aliases")
+        aliases_text = ", ".join(aliases) if isinstance(aliases, list) else ""
+        for input_field, value in (
+            (self.catalog_table, str(entry.get("table_name", ""))),
+            (self.catalog_display_name, str(metadata.get("display_name") or "")),
+            (self.catalog_description, str(metadata.get("description") or "")),
+            (self.catalog_aliases, aliases_text),
+        ):
+            if input_field is not None and hasattr(input_field, "set_value"):
+                input_field.set_value(value)
+
+    def _update_schema_badge(self) -> None:
+        status = self.schema_status
+        if self.catalog_badge is not None:
+            if status is None:
+                self.catalog_badge.set_visibility(False)
+            else:
+                text = {
+                    "fresh": ADMIN_SCHEMA_FRESH_TEXT,
+                    "stale": ADMIN_SCHEMA_STALE_TEXT,
+                    "missing": ADMIN_SCHEMA_MISSING_TEXT,
+                    "unavailable": ADMIN_SCHEMA_UNAVAILABLE_TEXT,
+                }.get(status["status"], ADMIN_SCHEMA_UNAVAILABLE_TEXT)
+                self.catalog_badge.set_text(f"{ADMIN_SCHEMA_STATUS_PREFIX}{text}")
+                self.catalog_badge.set_visibility(True)
+        if self.schema_details is not None:
+            if status is None:
+                self.schema_details.set_visibility(False)
+            else:
+                details: list[str] = []
+                if status["tables_count"] or status["columns_count"]:
+                    details.append(
+                        f"таблиц: {status['tables_count']}, колонок: {status['columns_count']}"
+                    )
+                if status["taken_at"]:
+                    details.append(f"снимок: {status['taken_at']}")
+                if status["live_error"]:
+                    details.append(f"причина: {status['live_error']}")
+                self.schema_details.set_text("; ".join(details))
+                self.schema_details.set_visibility(bool(details))
+
+    def _rebuild_catalog(self) -> None:
+        if self.catalog_box is None:
+            return
+        self.catalog_box.clear()
+        with self.catalog_box:
+            if not self.catalog_tables:
+                ui.label(ADMIN_CATALOG_NO_TABLES_MESSAGE).classes("text-grey")
+                return
+            for entry in self.catalog_tables:
+                table_name = entry["table_name"]
+                title = table_name
+                if not entry["in_catalog"]:
+                    title += ADMIN_CATALOG_OUT_OF_CATALOG_SUFFIX
+                if not entry["in_snapshot"]:
+                    title += ADMIN_CATALOG_OUT_OF_SNAPSHOT_SUFFIX
+                with ui.card().classes("w-full admin-catalog-table"):
+                    ui.label(title).classes("text-lg")
+                    meta = entry["metadata"]
+                    if meta is not None:
+                        ui.label(
+                            f"{ADMIN_CATALOG_METADATA_PREFIX}{meta['display_name'] or '—'}; "
+                            f"ds_id={meta['ds_id']}; protocol={meta['protocol']}"
+                        )
+                        if meta["description"]:
+                            ui.label(meta["description"])
+                        if meta["aliases"]:
+                            ui.label(f"{ADMIN_CATALOG_ALIASES_PREFIX}{', '.join(meta['aliases'])}")
+                    if entry["snapshot_description"]:
+                        ui.label(entry["snapshot_description"]).classes("text-grey")
+                    if entry["columns"]:
+                        ui.label(f"{ADMIN_CATALOG_COLUMNS_PREFIX}{len(entry['columns'])}").classes(
+                            "text-grey"
+                        )
+                        for column in entry["columns"]:
+                            parts = [column["name"], column["data_type"]]
+                            if column["nullable"] is False:
+                                parts.append("NOT NULL")
+                            text = " ".join(part for part in parts if part)
+                            if column["description"]:
+                                text += f" — {column['description']}"
+                            ui.label(text)
+                    with ui.row():
+                        if entry["in_catalog"]:
+                            ui.button(
+                                ADMIN_CATALOG_EDIT_BUTTON,
+                                on_click=lambda e=entry: self._fill_catalog_form(e),
+                            )
+                            ui.button(
+                                ADMIN_CATALOG_DELETE_BUTTON,
+                                on_click=lambda t=table_name: self._delete_catalog(t),
+                            )
+                        if entry["in_snapshot"] and not entry["in_catalog"]:
+                            ui.button(
+                                ADMIN_CATALOG_PICK_ADD_BUTTON,
+                                on_click=lambda t=table_name: self._pick_catalog_add(t),
+                            )
+
+    def _rebuild_refresh(self) -> None:
+        if self.refresh_box is None:
+            return
+        self.refresh_box.clear()
+        with self.refresh_box:
+            if not self.refresh_jobs:
+                ui.label(ADMIN_NO_REFRESH_JOBS_MESSAGE).classes("text-grey")
+                return
+            for job in self.refresh_jobs[:5]:
+                status_name = ADMIN_REFRESH_STATUS_NAMES.get(job["status"], job["status"])
+                with ui.card().classes("w-full admin-refresh-job"):
+                    ui.label(
+                        f"{ADMIN_REFRESH_LABEL_PREFIX}{job['job_id']} — {status_name}"
+                    ).classes("text-lg")
+                    started_meta = [
+                        f"начато: {job['started_at']}" if job["started_at"] else "",
+                        f"автор: {job['started_by']}" if job["started_by"] else "",
+                    ]
+                    meta_text = "; ".join(part for part in started_meta if part)
+                    if meta_text:
+                        ui.label(meta_text).classes("text-grey")
+                    for step in job["steps"]:
+                        step_status = ADMIN_REFRESH_STATUS_NAMES.get(step["status"], step["status"])
+                        line = f"{step['name']}{ADMIN_REFRESH_STEP_SUFFIX}{step_status}"
+                        if step["detail"]:
+                            line += f": {step['detail']}"
+                        ui.label(line)
+                    if job["error"]:
+                        ui.label(f"ошибка: {job['error']}")
+                    if job["rerun_requested"]:
+                        ui.label("запрошен повторный запуск").classes("text-grey")
 
     def _rebuild_permissions(self) -> None:
         if self.permissions_box is None:
@@ -2490,6 +2872,147 @@ def _normalize_admin_permissions(raw_permissions: list[Any]) -> list[dict[str, A
     return normalized
 
 
+def _split_aliases(text: str) -> list[str]:
+    return [part.strip() for part in text.split(",") if part.strip()]
+
+
+def _str_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _int_or_zero(value: Any) -> int:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return 0
+
+
+def _normalize_catalog_metadata(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    table_name = raw.get("table_name")
+    ds_id = raw.get("ds_id")
+    protocol = raw.get("protocol")
+    if not all(isinstance(value, str) and value for value in (table_name, ds_id, protocol)):
+        return None
+    raw_aliases = raw.get("aliases")
+    aliases = (
+        [alias for alias in raw_aliases if isinstance(alias, str) and alias]
+        if isinstance(raw_aliases, list)
+        else []
+    )
+    return {
+        "table_name": table_name,
+        "ds_id": ds_id,
+        "protocol": protocol,
+        "display_name": _str_or_none(raw.get("display_name")),
+        "description": _str_or_none(raw.get("description")),
+        "aliases": aliases,
+    }
+
+
+def _normalize_catalog_tables(raw_tables: list[Any]) -> list[dict[str, Any]]:
+    """Не доверять форме JSON: только строки/флаги/колонки (XSS-граница)."""
+    normalized: list[dict[str, Any]] = []
+    for raw in raw_tables:
+        if not isinstance(raw, dict):
+            continue
+        table_name = raw.get("table_name")
+        if not isinstance(table_name, str) or not table_name.strip():
+            continue
+        columns: list[dict[str, Any]] = []
+        raw_columns = raw.get("columns")
+        if isinstance(raw_columns, list):
+            for column in raw_columns:
+                if not isinstance(column, dict):
+                    continue
+                name = column.get("name")
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                data_type = column.get("data_type")
+                nullable = column.get("nullable")
+                columns.append(
+                    {
+                        "name": name,
+                        "data_type": data_type if isinstance(data_type, str) else "",
+                        "nullable": nullable if isinstance(nullable, bool) else None,
+                        "description": _str_or_none(column.get("description")),
+                    }
+                )
+        normalized.append(
+            {
+                "table_name": table_name,
+                "in_snapshot": bool(raw.get("in_snapshot")),
+                "in_catalog": bool(raw.get("in_catalog")),
+                "snapshot_description": _str_or_none(raw.get("snapshot_description")),
+                "columns": columns,
+                "metadata": _normalize_catalog_metadata(raw.get("metadata")),
+            }
+        )
+    return normalized
+
+
+def _normalize_refresh_job(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    job_id = raw.get("job_id")
+    if not isinstance(job_id, int) or isinstance(job_id, bool):
+        return None
+    status = raw.get("status")
+    steps: list[dict[str, Any]] = []
+    raw_steps = raw.get("steps")
+    if isinstance(raw_steps, list):
+        for step in raw_steps:
+            if not isinstance(step, dict):
+                continue
+            name = step.get("name")
+            if not isinstance(name, str) or not name:
+                continue
+            step_status = step.get("status")
+            steps.append(
+                {
+                    "name": name,
+                    "status": step_status if isinstance(step_status, str) else "pending",
+                    "detail": _str_or_none(step.get("detail")),
+                }
+            )
+    started_by = raw.get("started_by")
+    return {
+        "job_id": job_id,
+        "status": status if isinstance(status, str) else "failed",
+        "steps": steps,
+        "error": _str_or_none(raw.get("error")),
+        "started_by": started_by if isinstance(started_by, str) else "",
+        "started_at": _str_or_none(raw.get("started_at")),
+        "finished_at": _str_or_none(raw.get("finished_at")),
+        "rerun_requested": bool(raw.get("rerun_requested")),
+    }
+
+
+def _normalize_refresh_jobs(raw_jobs: list[Any]) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    for raw in raw_jobs:
+        job = _normalize_refresh_job(raw)
+        if job is not None:
+            normalized.append(job)
+    return normalized
+
+
+def _normalize_schema_status(raw: dict[str, Any]) -> dict[str, Any]:
+    fresh = raw.get("fresh")
+    status = raw.get("status")
+    return {
+        "status": status if isinstance(status, str) else "unavailable",
+        "fresh": fresh if isinstance(fresh, bool) else None,
+        "snapshot_revision_hash": _str_or_none(raw.get("snapshot_revision_hash")),
+        "live_revision_hash": _str_or_none(raw.get("live_revision_hash")),
+        "tables_count": _int_or_zero(raw.get("tables_count")),
+        "columns_count": _int_or_zero(raw.get("columns_count")),
+        "taken_at": _str_or_none(raw.get("taken_at")),
+        "live_error": _str_or_none(raw.get("live_error")),
+        "last_job": _normalize_refresh_job(raw.get("last_job")),
+    }
+
+
 def _admin_error_message(data: Any, fallback: str, status: Any) -> str:
     if status == ADMIN_NETWORK_ERROR_STATUS:
         return ADMIN_UNAVAILABLE_MESSAGE
@@ -2527,6 +3050,16 @@ def _build_admin_ui() -> None:
     permission_role = None
     permission_table = None
     permission_columns = None
+    catalog_message = None
+    catalog_badge = None
+    schema_details = None
+    catalog_box = None
+    catalog_table = None
+    catalog_display_name = None
+    catalog_description = None
+    catalog_aliases = None
+    refresh_message = None
+    refresh_box = None
     holder: dict[str, _AdminUi] = {}
     with ui.element("div").classes("admin-page"):
         with ui.element("header").classes("topbar"):
@@ -2564,6 +3097,38 @@ def _build_admin_ui() -> None:
                                 on_click=lambda: holder["page"]._save_permission(),
                             )
                         permissions_box = ui.column().classes("w-full admin-permissions")
+                    elif name == ADMIN_CATALOG_SECTION:
+                        catalog_badge = ui.label().classes("text-lg")
+                        catalog_badge.set_visibility(False)
+                        schema_details = ui.label().classes("text-grey")
+                        schema_details.set_visibility(False)
+                        catalog_message = ui.label().classes("text-grey admin-message")
+                        catalog_message.set_visibility(False)
+                        ui.label(ADMIN_CATALOG_ADD_HINT).classes("text-grey")
+                        with ui.row().classes("items-end"):
+                            catalog_table = ui.input(ADMIN_CATALOG_TABLE_LABEL)
+                            catalog_display_name = ui.input(ADMIN_CATALOG_DISPLAY_NAME_LABEL)
+                            catalog_description = ui.input(ADMIN_CATALOG_DESCRIPTION_LABEL)
+                            catalog_aliases = ui.input(ADMIN_CATALOG_ALIASES_LABEL)
+                        with ui.row():
+                            ui.button(
+                                ADMIN_CATALOG_SAVE_BUTTON,
+                                on_click=lambda: holder["page"]._save_catalog(),
+                            )
+                            ui.button(
+                                ADMIN_CATALOG_ADD_TABLE_BUTTON,
+                                on_click=lambda: holder["page"]._add_catalog(),
+                            )
+                        catalog_box = ui.column().classes("w-full admin-catalog")
+                        ui.separator()
+                        with ui.row().classes("items-center"):
+                            ui.button(
+                                ADMIN_CATALOG_REFRESH_BUTTON,
+                                on_click=lambda: holder["page"]._start_refresh(),
+                            )
+                        refresh_message = ui.label().classes("text-grey admin-message")
+                        refresh_message.set_visibility(False)
+                        refresh_box = ui.column().classes("w-full admin-refresh-jobs")
                     else:
                         ui.label(ADMIN_STUB_MESSAGE).classes("text-grey")
         sections.set_visibility(False)
@@ -2580,6 +3145,16 @@ def _build_admin_ui() -> None:
         permission_role=permission_role,
         permission_table=permission_table,
         permission_columns=permission_columns,
+        catalog_message=catalog_message,
+        catalog_badge=catalog_badge,
+        schema_details=schema_details,
+        catalog_box=catalog_box,
+        catalog_table=catalog_table,
+        catalog_display_name=catalog_display_name,
+        catalog_description=catalog_description,
+        catalog_aliases=catalog_aliases,
+        refresh_message=refresh_message,
+        refresh_box=refresh_box,
     )
     holder["page"] = page
     client = ui.context.client

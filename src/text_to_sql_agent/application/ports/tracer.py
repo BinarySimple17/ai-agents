@@ -105,6 +105,15 @@ PAYLOAD_ERROR_CLASS = "error_class"
 # прогон — событие в JSONL/консоль, ответ пользователю не теряется.
 EVENT_TRACE_WRITE_FAILED = "trace_write_failed"
 
+# Refresh-job админ-контура (S11028, ADR-015 §4 п.7, observability.md v1.30):
+# фоновая цепочка ingest → index-knowledge → sync-graph. payload: job_id,
+# status; у started — started_by, у finished/failed — duration_ms, steps
+# (имя+статус шагов, без каталога/данных/секретов), у failed — failed_step.
+# События эмитятся через AppRuntime.record_event (резидентный tracer).
+EVENT_REFRESH_JOB_STARTED = "refresh.job.started"
+EVENT_REFRESH_JOB_FINISHED = "refresh.job.finished"
+EVENT_REFRESH_JOB_FAILED = "refresh.job.failed"
+
 # ReAct solve (S11004, ADR-014 §4.2/§4.7): шаг инструмента через ToolGateway —
 # аудит каждого вызова. payload: tool, step, status, latency_ms, retryable,
 # policy_denied, truncated, remaining_llm_calls, remaining_rub[, error_class];

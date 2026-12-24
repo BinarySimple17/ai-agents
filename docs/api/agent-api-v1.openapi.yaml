@@ -1,12 +1,19 @@
 openapi: 3.1.0
 info:
   title: Text-to-SQL Agent API
-  version: 1.7.0
+  version: 1.8.0
   summary: Синхронный HTTP-вход агента (этап V5) — SSE-прогон FSM и служебные маршруты
   description: |
     Контракт `agent-api` v1 (feat-027, S50; BL-047 этап 1, D-045/ADR-012).
     Источник истины для реализации: хендлеры и pydantic-модели приводятся к
     этому файлу, а не наоборот. Ревизия после canon-check архитектора (R1–R6).
+    v1.8.0 (S11028/ADR-015 §4 п.7): админ-маршруты каталога и схемы
+    (`/admin/catalog*`, `/admin/schema/status`) и фонового refresh-job
+    (`/admin/refresh*`): мутации каталога в одной транзакции с аудитом и
+    постановкой refresh (`rerun_requested` при активном running-job), ручной
+    запуск 202/409 с `job_id` активного, шаги `ingest → index-knowledge →
+    sync-graph`, статусы `fresh|stale|missing|unavailable` (недоступность
+    live-пробы — безопасный текст `live_error` в 200, а не 503).
 
     ## Топология этапа (ADR-012)
 
@@ -603,6 +610,267 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PermissionDeleteResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AdminNotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/catalog:
+    get:
+      tags: [admin]
+      operationId: adminListCatalog
+      summary: Каталог таблиц и снимок схемы
+      description: |
+        Только администратор. Union таблиц снимка (`agent_schema_snapshot` под
+        `agent_planner`) и каталога (`agent_data_sources` под `registry_writer`):
+        поля `in_snapshot`/`in_catalog` различают таблицу снимка без каталога и
+        каталог без снимка; колонки/типы/описания — из снимка, метаданные
+        (`display_name`/`description`/`aliases`/`ds_id`/`protocol`) — из каталога.
+        Снимок недоступен/повреждён — 503 `admin_unavailable`; снимка нет — 200
+        с `snapshot_present: false` (видны только строки каталога). Через дверь —
+        `GET /api/admin/catalog`.
+      responses:
+        "200":
+          description: Таблицы каталога/снимка и состояние снимка
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminCatalogResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+    post:
+      tags: [admin]
+      operationId: adminAddCatalog
+      summary: Добавить таблицу из снимка в каталог
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Таблица обязана быть в снимке (иначе 422; снимок отсутствует/
+        недоступен/повреждён — 503), дубль — 409 `conflict`. `ds_id`/`protocol`
+        по умолчанию `pg`/`sql` (бизнес-источник). Аудит `catalog.add`, событие
+        `admin.mutation`; в той же транзакции — постановка refresh: нет активного
+        running-job → новый (возвращается его `refresh_job_id`), есть → `rerun_requested:
+        true`. Через дверь — `POST /api/admin/catalog`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddCatalogRequest"
+      responses:
+        "200":
+          description: Таблица добавлена; результат постановки refresh
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CatalogMutationResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/AdminConflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/catalog/{table_name}:
+    parameters:
+      - name: table_name
+        in: path
+        required: true
+        schema: {type: string, minLength: 1, maxLength: 128}
+      - $ref: "#/components/parameters/AdminCsrfHeader"
+    put:
+      tags: [admin]
+      operationId: adminUpdateCatalog
+      summary: Обновить метаданные таблицы каталога
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Полная замена метаданных (`display_name`, `description`,
+        `aliases`; пустая строка/`null` очищает); `table_name` нормализуется в
+        нижний регистр, отсутствие строки — 404 `not_found`. Аудит
+        `catalog.update` и событие `admin.mutation`; постановка refresh — в той
+        же транзакции (новый job или `rerun_requested`). Через дверь —
+        `PUT /api/admin/catalog/{table_name}`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCatalogRequest"
+      responses:
+        "200":
+          description: Метаданные сохранены; результат постановки refresh
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CatalogMutationResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AdminNotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+    delete:
+      tags: [admin]
+      operationId: adminDeleteCatalog
+      summary: Удалить таблицу из каталога
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Удаление запрещено (409 `conflict`), если на таблицу ссылаются
+        `agent_permissions` или `agent_relationships` (любой статус); отсутствие
+        строки — 404. Аудит `catalog.delete`, событие `admin.mutation`; постановка
+        refresh — в той же транзакции. Через дверь —
+        `DELETE /api/admin/catalog/{table_name}`.
+      responses:
+        "200":
+          description: Таблица удалена; результат постановки refresh
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CatalogDeleteResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AdminNotFound"
+        "409":
+          $ref: "#/components/responses/AdminConflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/schema/status:
+    get:
+      tags: [admin]
+      operationId: adminSchemaStatus
+      summary: Статус свежести снимка схемы vs живой fingerprint
+      description: |
+        Только администратор. Сравнивает `revision_hash` снимка с живым
+        fingerprint business-схемы под `agent_ro`: `status` = `fresh` | `stale` |
+        `missing` (снимка нет) | `unavailable` (снимок или живой срез недоступен/
+        повреждён) со `live_error` сокращённым безопасным текстом; счётчики
+        таблиц/колонок, `taken_at` снимка и последний refresh-job (`last_job`).
+        Ошибка live-пробы не превращает ответ в 503 — статус виден безопасно.
+        Через дверь — `GET /api/admin/schema/status`.
+      responses:
+        "200":
+          description: Статус свежести
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SchemaStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/refresh:
+    post:
+      tags: [admin]
+      operationId: adminStartRefresh
+      summary: Запустить полный refresh (ingest → index-knowledge → sync-graph)
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Создаёт `running`-job в `agent_refresh_jobs` (один running —
+        частичный уникальный индекс) и запускает фоновый воркер в процессе
+        `agent-api`; фоновый поток — daemon, `POST` не ждёт завершения цепочки.
+        Активный running-job есть — 409 `conflict` с его `job_id` (ручной запуск
+        без rerun; ADR-015 §4 п.7). Аудит `refresh.start`, событие
+        `admin.mutation`. Через дверь — `POST /api/admin/refresh`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      responses:
+        "202":
+          description: Job создан и поставлен в фон
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefreshJob"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Активный running-job
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [code, message, job_id]
+                properties:
+                  code: {type: string, const: conflict}
+                  message: {type: string}
+                  job_id: {type: integer, minimum: 1}
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/refresh/jobs:
+    get:
+      tags: [admin]
+      operationId: adminListRefreshJobs
+      summary: История refresh-job (новые первыми)
+      description: |
+        Только администратор. Последние задачи `agent_refresh_jobs` (до `limit`,
+        по умолчанию 20); шаги/статус/ошибка — безопасным текстом. Через дверь —
+        `GET /api/admin/refresh/jobs`.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      responses:
+        "200":
+          description: Список задач
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefreshJobsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/refresh/jobs/{job_id}:
+    parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema: {type: integer, minimum: 1}
+    get:
+      tags: [admin]
+      operationId: adminGetRefreshJob
+      summary: Статус и шаги одной refresh-job
+      description: |
+        Только администратор. Отсутствие — 404 `not_found`. Через дверь —
+        `GET /api/admin/refresh/jobs/{job_id}`.
+      responses:
+        "200":
+          description: Задача обновления
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefreshJob"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1224,6 +1492,189 @@ components:
         role: {type: string}
         table_name: {type: string}
         deleted: {type: boolean, const: true}
+    CatalogColumn:
+      type: object
+      additionalProperties: false
+      required: [name, data_type, nullable, description]
+      properties:
+        name: {type: string}
+        data_type: {type: string}
+        nullable: {type: [boolean, "null"]}
+        description: {type: [string, "null"]}
+    CatalogMetadata:
+      type: object
+      additionalProperties: false
+      required: [table_name, ds_id, protocol, display_name, description, aliases]
+      properties:
+        table_name: {type: string}
+        ds_id: {type: string}
+        protocol: {type: string}
+        display_name: {type: [string, "null"]}
+        description: {type: [string, "null"]}
+        aliases:
+          type: array
+          items: {type: string}
+    CatalogTable:
+      type: object
+      additionalProperties: false
+      required:
+        - table_name
+        - in_snapshot
+        - in_catalog
+        - snapshot_description
+        - columns
+        - metadata
+      properties:
+        table_name: {type: string}
+        in_snapshot: {type: boolean}
+        in_catalog: {type: boolean}
+        snapshot_description: {type: [string, "null"]}
+        columns:
+          type: array
+          items:
+            $ref: "#/components/schemas/CatalogColumn"
+        metadata:
+          oneOf:
+            - $ref: "#/components/schemas/CatalogMetadata"
+            - type: "null"
+    AdminCatalogResponse:
+      type: object
+      additionalProperties: false
+      required: [tables, snapshot_present, revision_hash, taken_at]
+      properties:
+        tables:
+          type: array
+          items:
+            $ref: "#/components/schemas/CatalogTable"
+        snapshot_present: {type: boolean}
+        revision_hash: {type: [string, "null"]}
+        taken_at: {type: [string, "null"], format: date-time}
+    CatalogAliases:
+      type: array
+      maxItems: 64
+      items:
+        type: string
+        minLength: 1
+        maxLength: 128
+    UpdateCatalogRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        display_name: {type: [string, "null"], maxLength: 256}
+        description: {type: [string, "null"], maxLength: 2048}
+        aliases:
+          $ref: "#/components/schemas/CatalogAliases"
+    AddCatalogRequest:
+      type: object
+      additionalProperties: false
+      required: [table_name]
+      properties:
+        table_name: {type: string, minLength: 1, maxLength: 128}
+        ds_id: {type: [string, "null"], maxLength: 256}
+        protocol: {type: [string, "null"], maxLength: 256}
+        display_name: {type: [string, "null"], maxLength: 256}
+        description: {type: [string, "null"], maxLength: 2048}
+        aliases:
+          $ref: "#/components/schemas/CatalogAliases"
+    CatalogMutationResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - table_name
+        - ds_id
+        - protocol
+        - display_name
+        - description
+        - aliases
+        - refresh_job_id
+        - rerun_requested
+      properties:
+        table_name: {type: string}
+        ds_id: {type: string}
+        protocol: {type: string}
+        display_name: {type: [string, "null"]}
+        description: {type: [string, "null"]}
+        aliases:
+          type: array
+          items: {type: string}
+        refresh_job_id: {type: [integer, "null"], minimum: 1}
+        rerun_requested: {type: boolean}
+    CatalogDeleteResponse:
+      type: object
+      additionalProperties: false
+      required: [table_name, deleted, refresh_job_id, rerun_requested]
+      properties:
+        table_name: {type: string}
+        deleted: {type: boolean, const: true}
+        refresh_job_id: {type: [integer, "null"], minimum: 1}
+        rerun_requested: {type: boolean}
+    RefreshStep:
+      type: object
+      additionalProperties: false
+      required: [name, status]
+      properties:
+        name: {type: string}
+        status: {type: string, enum: [pending, running, done, failed]}
+        detail: {type: [string, "null"]}
+    RefreshJob:
+      type: object
+      additionalProperties: false
+      required:
+        - job_id
+        - status
+        - steps
+        - error
+        - started_by
+        - started_at
+        - finished_at
+        - rerun_requested
+      properties:
+        job_id: {type: integer, minimum: 1}
+        status: {type: string, enum: [running, done, failed]}
+        steps:
+          type: array
+          items:
+            $ref: "#/components/schemas/RefreshStep"
+        error: {type: [string, "null"]}
+        started_by: {type: string}
+        started_at: {type: [string, "null"], format: date-time}
+        finished_at: {type: [string, "null"], format: date-time}
+        rerun_requested: {type: boolean}
+    RefreshJobsResponse:
+      type: object
+      additionalProperties: false
+      required: [jobs]
+      properties:
+        jobs:
+          type: array
+          items:
+            $ref: "#/components/schemas/RefreshJob"
+    SchemaStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - fresh
+        - snapshot_revision_hash
+        - live_revision_hash
+        - tables_count
+        - columns_count
+        - taken_at
+        - live_error
+        - last_job
+      properties:
+        status: {type: string, enum: [fresh, stale, missing, unavailable]}
+        fresh: {type: [boolean, "null"]}
+        snapshot_revision_hash: {type: [string, "null"]}
+        live_revision_hash: {type: [string, "null"]}
+        tables_count: {type: integer, minimum: 0}
+        columns_count: {type: integer, minimum: 0}
+        taken_at: {type: [string, "null"], format: date-time}
+        live_error: {type: [string, "null"]}
+        last_job:
+          oneOf:
+            - $ref: "#/components/schemas/RefreshJob"
+            - type: "null"
     Liveness:
       type: object
       additionalProperties: false

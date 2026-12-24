@@ -16,7 +16,8 @@
 
 Синк — ПОЛНАЯ перезагрузка снапшота (свои labels: `:Table` + `:GraphMeta` —
 wipe не задевает чужие данные в БД; uniqueness-констрейнт на :Table.name
-исключает дубли конкурентов-синков), идемпотентен. Почему без диффа: топология
+исключает дубли конкурентов-синков), идемпотентен, сериализован advisory lock
+на planner-DSN (S11028: job, `/ask` и CLI не пересекаются). Почему без диффа: топология
 демо-масштаба — десятки рёбер (ADR-003 §3), дифф добавил бы код, в котором
 заводится расхождение, без выигрыша; контракт — «детерминированный ETL»
 (ADR-006 §4.3), потеря графа не потеря данных (перестраивается из реестра).
@@ -38,6 +39,9 @@ rel_id — детерминизм между прогонами. Финальн�
 VectorStoreError), не сырой psycopg/neo4j-эксепшен.
 """
 
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import psycopg
@@ -76,6 +80,16 @@ MAX_JOIN_PATH_HOPS = 3
 
 # Счётчик-триггер перестройки снапшота (ADR-006 §4.3; триггеры миграции 0001).
 RELATIONSHIPS_COUNTER_NAME = "relationships"
+
+# Сериализация синка графа (S11028): advisory lock на выделенном соединении
+# planner-DSN — покрывает /ask (`ensure_synced`), refresh-job и CLI `sync-graph`
+# (у job свой экземпляр store — лок на экземпляре не пересекается). Ключ —
+# ASCII 'GRAP'; константа, чтобы правка ключа была осознанной.
+GRAPH_SYNC_LOCK_KEY = 0x47524150
+GRAPH_SYNC_LOCK_POLL_S = 0.05
+# ensure_synced (/ask) ждёт лок ограниченно, чтобы прогон не зависал на чужом
+# синке; не дождались — честный SchemaGraphError (fail-closed).
+GRAPH_SYNC_LOCK_TIMEOUT_S = 5.0
 
 # Активные строки реестра — единственный источник рёбер снапшота (ruling R1).
 _ACTIVE_EDGES_SQL = """
@@ -184,6 +198,11 @@ class Neo4jGraphStore:
     # --- Синк: детерминированный ETL «активные строки реестра → рёбра графа» ---
 
     def sync(self) -> SyncReport:
+        """Полная перезагрузка снапшота под advisory lock (ждёт освобождения)."""
+        with self._sync_lock(wait_s=None):
+            return self._sync_locked()
+
+    def _sync_locked(self) -> SyncReport:
         try:
             rows, graph_version = self._read_registry()
         except psycopg.Error as exc:
@@ -250,9 +269,11 @@ class Neo4jGraphStore:
 
         «Счётчик будит синк» на старте прогона: ревизии равны — снапшот свеж
         (`None`, без сети в Neo4j на запись); расходятся — `sync()` (полная
-        перезагрузка, идемпотентна). Окно гонки (реестр изменился после чтения
-        счётчика) даёт максимум один прогон по прежнему снапшоту — следующий
-        прогон увидит расхождение; блокировка не нужна.
+        перезагрузка, идемпотентна) под advisory lock с ограниченным ожиданием
+        (`GRAPH_SYNC_LOCK_TIMEOUT_S`): пока refresh-job или CLI перезагружают
+        граф, `/ask` не стартует второй синк и не зависает бесконечно; не
+        дождались лока — `SchemaGraphError` (fail-closed). После получения
+        лока ревизии перепроверяются: если чужой синк уже догнал реестр — `None`.
         Сбой PG/Neo4j → `SchemaGraphError` (fail-closed: не «продолжим молча»).
         """
         try:
@@ -261,7 +282,60 @@ class Neo4jGraphStore:
             raise SchemaGraphError(f"реестр связей недоступен: {_shorten(str(exc))}") from exc
         if registry_version == self.graph_version():
             return None
-        return self.sync()
+        with self._sync_lock(wait_s=GRAPH_SYNC_LOCK_TIMEOUT_S):
+            try:
+                current = self._read_registry_version()
+            except psycopg.Error as exc:
+                raise SchemaGraphError(f"реестр связей недоступен: {_shorten(str(exc))}") from exc
+            if current == self.graph_version():
+                return None
+            return self._sync_locked()
+
+    @contextmanager
+    def _sync_lock(self, *, wait_s: float | None) -> Iterator[None]:
+        """Advisory lock синка графа на отдельном соединении planner-DSN.
+
+        Session-level `pg_advisory_lock` держится, пока открыто соединение;
+        `wait_s=None` — блокирующее ожидание (job/CLI), число — опрос
+        `pg_try_advisory_lock` до дедлайна (ensure_synced пути /ask). Сбой
+        соединения/запроса — `SchemaGraphError` без сырого текста БД.
+        """
+        try:
+            conn = psycopg.connect(
+                self._planner_dsn,
+                connect_timeout=CONNECT_TIMEOUT_S,
+                autocommit=True,
+            )
+        except psycopg.Error as exc:
+            raise SchemaGraphError(f"лок синка графа недоступен: {_shorten(str(exc))}") from exc
+        try:
+            if wait_s is None:
+                conn.execute("SELECT pg_advisory_lock(%s)", (GRAPH_SYNC_LOCK_KEY,))
+            else:
+                deadline = time.monotonic() + wait_s
+                while True:
+                    row = conn.execute(
+                        "SELECT pg_try_advisory_lock(%s)", (GRAPH_SYNC_LOCK_KEY,)
+                    ).fetchone()
+                    if row is not None and bool(row[0]):
+                        break
+                    if time.monotonic() >= deadline:
+                        conn.close()
+                        raise SchemaGraphError(
+                            "синк графа выполняется другим процессом — повторите позже"
+                        )
+                    time.sleep(GRAPH_SYNC_LOCK_POLL_S)
+        except psycopg.Error as exc:
+            conn.close()
+            raise SchemaGraphError(f"лок синка графа недоступен: {_shorten(str(exc))}") from exc
+        try:
+            yield
+        finally:
+            try:
+                conn.execute("SELECT pg_advisory_unlock(%s)", (GRAPH_SYNC_LOCK_KEY,))
+            except psycopg.Error:
+                pass
+            conn.close()
 
     def _load_snapshot(
         self, tables: list[str], edges: list[dict[str, Any]], graph_version: int

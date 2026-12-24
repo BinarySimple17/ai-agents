@@ -17,7 +17,11 @@ from text_to_sql_agent.application.ports.admin import (
     ADMIN_AUDIT_LIMIT_MAX,
     AdminUnavailableError,
     AuditEntry,
+    CatalogMutationResult,
+    CatalogView,
     PermissionEntry,
+    RefreshJob,
+    SchemaStatus,
 )
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
 from text_to_sql_agent.application.ports.eval_rows import EvalRowRecorder
@@ -171,6 +175,12 @@ class AppRuntime:
         # R2: gauge `agent_breaker_open` — состояние breaker из адаптера (события
         # «закрыт» в потоке нет); порт LLMProvider геттера не обещает — getattr.
         watch_breaker(telemetry, container.llm)
+
+        def _record_admin_event(event: str, payload: dict[str, Any]) -> None:
+            # События админ-контура/refresh-job — через резидентный tracer (S11028):
+            # одноразовые контейнеры шагов закрываются и OTel-sink'ов не держат.
+            container.tracer.record(Trace(event=event, payload=payload))
+
         return cls(
             settings=settings,
             container=container,
@@ -179,7 +189,12 @@ class AppRuntime:
             version=version,
             input_guard=InputGuard(max_chars=settings.guard_max_input_chars),
             rate_limiter=UserRateLimiter(per_minute=settings.rate_limit_user),
-            admin=AdminRuntime.build(settings),
+            admin=AdminRuntime.build(
+                settings,
+                tracer_sinks=observability.tracer_sinks,
+                run_finalizers=[telemetry],
+                record_event=_record_admin_event,
+            ),
         )
 
     @classmethod
@@ -303,6 +318,84 @@ class AppRuntime:
             role=role,
             table_name=table_name,
         )
+
+    # --- каталог и статус свежести (S11028) ---
+
+    def admin_list_catalog(self) -> CatalogView:
+        return self._require_admin_runtime().list_catalog()
+
+    def admin_schema_status(self) -> SchemaStatus:
+        return self._require_admin_runtime().schema_status()
+
+    def admin_update_catalog(
+        self,
+        *,
+        actor_user_id: str,
+        table_name: str,
+        display_name: str | None,
+        description: str | None,
+        aliases: list[str] | tuple[str, ...] | None,
+    ) -> CatalogMutationResult:
+        return self._require_admin_runtime().update_catalog_table(
+            actor_user_id=actor_user_id,
+            table_name=table_name,
+            display_name=display_name,
+            description=description,
+            aliases=aliases,
+        )
+
+    def admin_add_catalog(
+        self,
+        *,
+        actor_user_id: str,
+        table_name: str,
+        ds_id: str | None = None,
+        protocol: str | None = None,
+        display_name: str | None = None,
+        description: str | None = None,
+        aliases: list[str] | tuple[str, ...] | None = None,
+    ) -> CatalogMutationResult:
+        return self._require_admin_runtime().add_catalog_table(
+            actor_user_id=actor_user_id,
+            table_name=table_name,
+            ds_id=ds_id,
+            protocol=protocol,
+            display_name=display_name,
+            description=description,
+            aliases=aliases,
+        )
+
+    def admin_delete_catalog(self, *, actor_user_id: str, table_name: str) -> CatalogMutationResult:
+        return self._require_admin_runtime().delete_catalog_table(
+            actor_user_id=actor_user_id, table_name=table_name
+        )
+
+    # --- refresh-job (S11028) ---
+
+    def admin_list_refresh_jobs(self, limit: int) -> list[RefreshJob]:
+        return self._require_admin_runtime().list_refresh_jobs(limit)
+
+    def admin_get_refresh_job(self, job_id: int) -> RefreshJob:
+        return self._require_admin_runtime().get_refresh_job(job_id)
+
+    def admin_start_refresh(self, *, actor_user_id: str) -> RefreshJob:
+        return self._require_admin_runtime().start_refresh(actor_user_id=actor_user_id)
+
+    def admin_process_refresh_job(self, job_id: int) -> None:
+        self._require_admin_runtime().process_refresh_job(job_id)
+
+    def admin_fail_refresh_start(self, job_id: int) -> None:
+        self._require_admin_runtime().fail_refresh_start(job_id)
+
+    def admin_on_startup(self) -> int:
+        """Lifespan-start хуки админ-контура (S11028): прерванные job → failed.
+
+        Корректно только при одном процессе `agent-api` (ADR-012): другой живой
+        процесс мог бы вести свой running-job, но uvicorn запущен в один worker.
+        """
+        if self.admin is None:
+            return 0
+        return self.admin.mark_refresh_interrupted()
 
     # --- guardrails границы API (S51/feat-028) ---
 

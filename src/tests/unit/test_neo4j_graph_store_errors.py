@@ -64,11 +64,24 @@ def test_find_join_paths_typed_error_on_service_unavailable(monkeypatch: pytest.
 
 
 def test_sync_typed_error_on_service_unavailable(monkeypatch: pytest.MonkeyPatch):
-    """PG здоров (реестр подменён), но Neo4j недоступен — синк тоже типизирован."""
+    """PG здоров (реестр и лок подменены), но Neo4j недоступен — синк тоже типизирован."""
     store = _store(monkeypatch)
     monkeypatch.setattr(store, "_read_registry", lambda: ([], 5))
+    monkeypatch.setattr(
+        neo4j_graph_store.Neo4jGraphStore, "_sync_lock", lambda self, **kw: _noop_lock()
+    )
     with pytest.raises(SchemaGraphError, match="загрузка снапшота"):
         store.sync()
+
+
+class _noop_lock:
+    """Контекст-менеджер без захвата advisory lock (юнит без живой БД)."""
+
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, *exc_info: object) -> bool:
+        return False
 
 
 # --- BL-050(c) (S39): контракт v1 — только join_operator='='; fail-closed в
