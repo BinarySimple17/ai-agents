@@ -30,6 +30,16 @@ ADMIN_AUDIT_LIMIT_MAX = 200
 ADMIN_USER_ID_MAX_CHARS = 320
 ADMIN_PASSWORD_MAX_CHARS = 1024
 ADMIN_ROLE_MAX_CHARS = 128
+ADMIN_TABLE_NAME_MAX_CHARS = 128
+ADMIN_PERMISSION_COLUMNS_MAX_CHARS = 4096
+
+# Литералы audit/event actions админ-контура (единый источник для адаптеров и
+# apps; SoT имён — observability.md v1.29).
+ADMIN_ACTION_USER_ROLE_ASSIGN = "user_role.assign"
+ADMIN_ACTION_USER_ROLE_UNASSIGN = "user_role.unassign"
+ADMIN_ACTION_PERMISSION_UPSERT = "permission.upsert"
+ADMIN_ACTION_PERMISSION_DELETE = "permission.delete"
+ADMIN_OBJECT_TYPE_PERMISSION = "permission"
 # Ключ pg_advisory_xact_lock для сериализации проверки «последний админ»
 # при деактивации администратора (ASCII 'ADMI' = 0x41444D49; константа, не
 # литерал в SQL — правка ключа должна быть осознанной).
@@ -67,6 +77,17 @@ class AdminUser:
     user_id: str
     is_active: bool
     is_admin: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class PermissionEntry:
+    """Право роли на таблицу (`agent_permissions`, schema `public`, S11027)."""
+
+    role: str
+    table_name: str
+    columns: str
+    updated_by: str | None
+    updated_at: datetime | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +132,37 @@ class AdminUserRoles(Protocol):
     def unassign_role(self, *, actor_user_id: str, user_id: str, role: str) -> list[str]: ...
 
     def unassign_all_roles(self, *, actor_user_id: str, user_id: str) -> list[str]: ...
+
+
+@runtime_checkable
+class AdminPermissions(Protocol):
+    """Матрица прав `agent_permissions` (`registry_writer`, S11027).
+
+    Адаптер читает каталог `agent_data_sources` и пишет строки прав/аудит в
+    одной транзакции на одном соединении. Валидация значений по снимку —
+    зона `AdminPermissionsService` (снимок читает `SchemaSnapshotStore`).
+    """
+
+    def list_permissions(self, role: str | None = None) -> list[PermissionEntry]: ...
+
+    def catalog_tables(self) -> frozenset[str]: ...
+
+    def upsert_permission(
+        self,
+        *,
+        actor_user_id: str,
+        role: str,
+        table_name: str,
+        columns: str,
+    ) -> PermissionEntry: ...
+
+    def delete_permission(
+        self,
+        *,
+        actor_user_id: str,
+        role: str,
+        table_name: str,
+    ) -> PermissionEntry: ...
 
 
 @runtime_checkable

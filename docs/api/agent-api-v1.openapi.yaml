@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Text-to-SQL Agent API
-  version: 1.6.0
+  version: 1.7.0
   summary: Синхронный HTTP-вход агента (этап V5) — SSE-прогон FSM и служебные маршруты
   description: |
     Контракт `agent-api` v1 (feat-027, S50; BL-047 этап 1, D-045/ADR-012).
@@ -74,7 +74,7 @@ info:
     событий SSE или полей `result` — обратно совместимо (клиенты обязаны
     игнорировать неизвестные поля).
 
-    ## Админ-контур (v1.6.0, S11025–S11026/ADR-015)
+    ## Админ-контур (v1.7.0, S11025–S11027/ADR-015)
 
     Админ-роутер живёт в том же процессе `agent-api` (`/admin/*`); наружу через
     Envoy — `/api/admin/*` (`prefix_rewrite: /admin`, `requires: auth_service`).
@@ -89,7 +89,16 @@ info:
     аудита в той же транзакции. Модули `AdminDirectory`/`AdminAuditLog`/
     `AdminUserRoles` работают через `composition/` (control-БД:
     `registry_writer` для ролей/аудита/админов, `auth_owner` — для
-    пользователей в `auth`).
+    пользователей в `auth`). Матрица прав `/admin/permissions*` (S11027):
+    `AdminPermissionsService` (`registry_writer` для `agent_permissions` и
+    аудита, валидация по `agent_data_sources` и снимку схемы
+    `agent_schema_snapshot` через `agent_planner`), таблица и колонки
+    нормализуются в нижний регистр, `schema_name='public'`, ошибки валидации —
+    422, отсутствие права — 404, недоступность снимка/БД — 503
+    `admin_unavailable`. Событие `admin.mutation` с action
+    `permission.upsert`/`permission.delete`, `object_type=permission`,
+    `object_id=<role>:<table_name>` и полями `role`/`table_name` (колонок в
+    событии нет).
 servers:
   - url: http://127.0.0.1:{api_port}
     description: |
@@ -497,6 +506,113 @@ paths:
           $ref: "#/components/responses/ValidationError"
         "503":
           $ref: "#/components/responses/AdminUnavailable"
+  /admin/permissions:
+    get:
+      tags: [admin]
+      operationId: adminListPermissions
+      summary: Матрица прав (список, опционально по роли)
+      description: |
+        Только администратор. Возвращает строки `agent_permissions` схемы
+        `public` (сортировка `role`, `table_name`): `columns` — канонический CSV
+        (`*` или список колонок). `role` фильтрует по роли; недопустимый формат
+        — 422. Чтение недоступно при сбое control-БД — 503 `admin_unavailable`.
+      parameters:
+        - name: role
+          in: query
+          required: false
+          schema: {type: string, minLength: 1, maxLength: 128}
+          description: Фильтр по роли (bare identifier).
+      responses:
+        "200":
+          description: Список прав
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminPermissionsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+    put:
+      tags: [admin]
+      operationId: adminUpsertPermission
+      summary: Создать или обновить право роли на таблицу
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. `table_name` и `columns` нормализуются в нижний регистр,
+        `columns` — CSV (`*` или список колонок); `schema_name` фиксирован
+        `public`. Валидация: таблица есть в `agent_data_sources`, снимок схемы
+        доступен и содержит таблицу и колонки; иначе 422 (снимок недоступен/
+        повреждён — 503 `admin_unavailable`). Запись и аудит
+        `permission.upsert` — одной транзакцией; `updated_by` — актор,
+        `updated_at` — now(); меняется `settings_version('permissions')`
+        (NFR-5). Событие `admin.mutation`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PermissionUpsertRequest"
+      responses:
+        "200":
+          description: Сохранённое право
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionEntry"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/permissions/{role}/{table_name}:
+    parameters:
+      - name: role
+        in: path
+        required: true
+        schema: {type: string, minLength: 1, maxLength: 128}
+      - name: table_name
+        in: path
+        required: true
+        schema: {type: string, minLength: 1, maxLength: 128}
+      - $ref: "#/components/parameters/AdminCsrfHeader"
+    delete:
+      tags: [admin]
+      operationId: adminDeletePermission
+      summary: Удалить право роли на таблицу
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Удаляет строку схемы `public` (`table_name` нормализуется в
+        нижний регистр); отсутствие — 404 `not_found`. Снимок схемы и каталог
+        при удалении не проверяются. Аудит `permission.delete` и событие
+        `admin.mutation` — в той же транзакции; меняется
+        `settings_version('permissions')` (NFR-5).
+      responses:
+        "200":
+          description: Право удалено
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionDeleteResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AdminNotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
 components:
   securitySchemes:
     bearerAuth:
@@ -648,9 +764,10 @@ components:
             message: роль не назначена пользователю
     AdminUnavailable:
       description: |
-        Control-БД недоступна для проверки членства/чтения аудита — fail-closed
-        (права не подтверждены). Событие `admin.unavailable`; сырой текст БД
-        наружу не идёт.
+        Control-БД недоступна для проверки членства/чтения аудита или снимок
+        схемы недоступен/отсутствует/повреждён при валидации права — fail-closed
+        (права не подтверждены / не записаны). Событие `admin.unavailable`;
+        сырой текст БД/DSN наружу не идёт.
       content:
         application/json:
           schema:
@@ -1058,6 +1175,55 @@ components:
           type: string
           minLength: 1
           maxLength: 128
+    PermissionEntry:
+      type: object
+      additionalProperties: false
+      required: [role, table_name, columns, updated_by, updated_at]
+      properties:
+        role: {type: string}
+        table_name: {type: string}
+        columns:
+          type: string
+          description: Канонический CSV (`*` или колонки в нижнем регистре)
+        updated_by: {type: [string, "null"]}
+        updated_at:
+          type: [string, "null"]
+          format: date-time
+    AdminPermissionsResponse:
+      type: object
+      additionalProperties: false
+      required: [permissions]
+      properties:
+        permissions:
+          type: array
+          items:
+            $ref: "#/components/schemas/PermissionEntry"
+    PermissionUpsertRequest:
+      type: object
+      additionalProperties: false
+      required: [role, table_name, columns]
+      properties:
+        role:
+          type: string
+          minLength: 1
+          maxLength: 128
+        table_name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        columns:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: CSV колонок или `*`; нормализуется в нижний регистр и дедуплицируется
+    PermissionDeleteResponse:
+      type: object
+      additionalProperties: false
+      required: [role, table_name, deleted]
+      properties:
+        role: {type: string}
+        table_name: {type: string}
+        deleted: {type: boolean, const: true}
     Liveness:
       type: object
       additionalProperties: false

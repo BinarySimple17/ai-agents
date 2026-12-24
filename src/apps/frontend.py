@@ -90,10 +90,12 @@ EVENT_ADMIN_RESULT = "admin_result"
 API_ADMIN_WHOAMI_PATH = "/api/admin/whoami"
 API_ADMIN_USERS_PATH = "/auth/admin/users"
 API_ADMIN_ROLES_PATH = "/api/admin/roles"
+API_ADMIN_PERMISSIONS_PATH = "/api/admin/permissions"
 API_ADMIN_API_USERS_PREFIX = "/api/admin/users/"
 API_ADMIN_AUTH_USERS_PREFIX = "/auth/admin/users/"
 ADMIN_TITLE = "Администрирование"
 ADMIN_USERS_SECTION = "Пользователи"
+ADMIN_PERMISSIONS_SECTION = "Роли и права"
 ADMIN_CHECKING_MESSAGE = "Проверка доступа…"
 ADMIN_FORBIDDEN_MESSAGE = "Доступ запрещён"
 ADMIN_UNAVAILABLE_MESSAGE = "Сервис администрирования недоступен — повторите позже"
@@ -101,6 +103,7 @@ ADMIN_LOADING_MESSAGE = "Загрузка данных…"
 ADMIN_STUB_MESSAGE = "Раздел в разработке"
 ADMIN_USERS_LOAD_ERROR_MESSAGE = "Не удалось загрузить пользователей"
 ADMIN_ROLES_LOAD_ERROR_MESSAGE = "Не удалось загрузить роли"
+ADMIN_PERMISSIONS_LOAD_ERROR_MESSAGE = "Не удалось загрузить права"
 ADMIN_OPERATION_ERROR_MESSAGE = "Операция не выполнена"
 ADMIN_OPERATION_OK_MESSAGE = "Операция выполнена"
 ADMIN_USER_CREATED_MESSAGE = "Пользователь создан"
@@ -125,10 +128,22 @@ ADMIN_DEACTIVATE_BUTTON = "Деактивировать"
 ADMIN_ACTIVATE_BUTTON = "Активировать"
 ADMIN_LAST_ADMIN_BLOCKED_MESSAGE = "Нельзя деактивировать последнего администратора"
 ADMIN_ROLE_SELECT_LABEL = "Роль"
+ADMIN_PERMISSION_SAVED_MESSAGE = "Право сохранено"
+ADMIN_PERMISSION_DELETED_MESSAGE = "Право удалено"
+ADMIN_PERMISSION_FIELDS_REQUIRED_MESSAGE = "Укажите роль, таблицу и колонки"
+ADMIN_NO_PERMISSIONS_MESSAGE = "Прав пока нет"
+ADMIN_PERMISSIONS_ROLES_PREFIX = "Роли: "
+ADMIN_PERMISSION_HINT = "Колонки: * — все колонки; иначе список через запятую"
+ADMIN_PERMISSION_ROLE_LABEL = "Роль"
+ADMIN_PERMISSION_TABLE_LABEL = "Таблица"
+ADMIN_PERMISSION_COLUMNS_LABEL = "Колонки"
+ADMIN_PERMISSION_SAVE_BUTTON = "Сохранить право"
+ADMIN_PERMISSION_EDIT_BUTTON = "Изменить"
+ADMIN_PERMISSION_DELETE_BUTTON = "Удалить право"
 ADMIN_ERROR_MAX_CHARS = 300
 ADMIN_SECTIONS = (
     ADMIN_USERS_SECTION,
-    "Роли и права",
+    ADMIN_PERMISSIONS_SECTION,
     "Каталог и схема",
     "Бизнес-связи",
     "Журнал действий",
@@ -200,6 +215,10 @@ async function adminLoadRoles() {
   const result = await adminFetch('GET', __ROLES_PATH__, null);
   await adminEmitResult('roles', result, null);
 }
+async function adminLoadPermissions() {
+  const result = await adminFetch('GET', __PERMISSIONS_PATH__, null);
+  await adminEmitResult('permissions', result, null);
+}
 async function adminLoadUserRoles(userId) {
   const path = __API_USERS_PREFIX__
     + encodeURIComponent(userId) + '/roles';
@@ -213,6 +232,7 @@ async function adminLoadUsers() {
 }
 async function adminLoadData() {
   await adminLoadRoles();
+  await adminLoadPermissions();
   const usersResult = await adminLoadUsers();
   if (usersResult.status === __HTTP_OK__ && usersResult.data
       && Array.isArray(usersResult.data.users)) {
@@ -252,6 +272,18 @@ async function adminUnassignRole(userId, role) {
     + encodeURIComponent(role);
   const result = await adminFetch('DELETE', path, null);
   await adminEmitResult('unassign_role', result, userId);
+}
+async function adminSavePermission(role, tableName, columns) {
+  const result = await adminFetch(
+    'PUT', __PERMISSIONS_PATH__, {role: role, table_name: tableName, columns: columns}
+  );
+  await adminEmitResult('permission_save', result, null);
+}
+async function adminDeletePermission(role, tableName) {
+  const path = __PERMISSIONS_PATH__ + '/'
+    + encodeURIComponent(role) + '/' + encodeURIComponent(tableName);
+  const result = await adminFetch('DELETE', path, null);
+  await adminEmitResult('permission_delete', result, null);
 }
 async function adminDeactivateUser(userId) {
   const rolesPath = __API_USERS_PREFIX__
@@ -357,6 +389,7 @@ def _admin_script() -> str:
         "__WHOAMI_PATH__": json.dumps(API_ADMIN_WHOAMI_PATH),
         "__USERS_PATH__": json.dumps(API_ADMIN_USERS_PATH),
         "__ROLES_PATH__": json.dumps(API_ADMIN_ROLES_PATH),
+        "__PERMISSIONS_PATH__": json.dumps(API_ADMIN_PERMISSIONS_PATH),
         "__API_USERS_PREFIX__": json.dumps(API_ADMIN_API_USERS_PREFIX),
         "__AUTH_USERS_PREFIX__": json.dumps(API_ADMIN_AUTH_USERS_PREFIX),
         "__CSRF_HEADER__": json.dumps(ADMIN_CSRF_HEADER),
@@ -2070,7 +2103,7 @@ class _PageUi:
 
 @dataclass(slots=True)
 class _AdminUi:
-    """Экран `/admin` одного клиента: статус, сообщение, список пользователей."""
+    """Экран `/admin` одного клиента: статус, пользователи и матрица прав."""
 
     status: Any
     sections: Any
@@ -2081,6 +2114,13 @@ class _AdminUi:
     users: list[dict[str, Any]] = field(default_factory=list)
     roles: list[str] = field(default_factory=list)
     user_roles: dict[str, list[str] | None] = field(default_factory=dict)
+    permissions_message: Any = None
+    permissions_roles_label: Any = None
+    permissions_box: Any = None
+    permission_role: Any = None
+    permission_table: Any = None
+    permission_columns: Any = None
+    permissions: list[dict[str, Any]] = field(default_factory=list)
 
     def show_forbidden(self) -> None:
         self.status.set_text(ADMIN_FORBIDDEN_MESSAGE)
@@ -2096,12 +2136,19 @@ class _AdminUi:
         self.status.set_visibility(False)
         self.sections.set_visibility(True)
         self.set_message(ADMIN_LOADING_MESSAGE)
+        self.set_permissions_message(ADMIN_LOADING_MESSAGE)
 
     def set_message(self, text: str) -> None:
         if self.message is None:
             return
         self.message.set_text(text)
         self.message.set_visibility(bool(text))
+
+    def set_permissions_message(self, text: str) -> None:
+        if self.permissions_message is None:
+            return
+        self.permissions_message.set_text(text)
+        self.permissions_message.set_visibility(bool(text))
 
     def handle_result(self, payload: dict[str, Any]) -> str | None:
         """Обработать результат fetch из браузера; вернуть JS-команду обновления."""
@@ -2133,10 +2180,25 @@ class _AdminUi:
                 self.roles = sorted(
                     {str(role) for role in data["roles"] if isinstance(role, str) and role}
                 )
+                self._update_permissions_roles_label()
                 self._rebuild_users()
                 self._clear_loading_message()
             else:
                 self.set_message(_admin_error_message(data, ADMIN_ROLES_LOAD_ERROR_MESSAGE, status))
+            return None
+        if kind == "permissions":
+            if (
+                status == ADMIN_HTTP_OK
+                and isinstance(data, dict)
+                and isinstance(data.get("permissions"), list)
+            ):
+                self.permissions = _normalize_admin_permissions(data["permissions"])
+                self._rebuild_permissions()
+                self._clear_permissions_loading_message()
+            else:
+                self.set_permissions_message(
+                    _admin_error_message(data, ADMIN_PERMISSIONS_LOAD_ERROR_MESSAGE, status)
+                )
             return None
         if kind == "user_roles":
             if (
@@ -2152,6 +2214,19 @@ class _AdminUi:
             elif status != ADMIN_HTTP_OK:
                 self.set_message(_admin_error_message(data, ADMIN_OPERATION_ERROR_MESSAGE, status))
             return None
+
+        if kind in {"permission_save", "permission_delete"}:
+            if isinstance(status, int) and 200 <= status < 300:
+                self.set_permissions_message(
+                    ADMIN_PERMISSION_SAVED_MESSAGE
+                    if kind == "permission_save"
+                    else ADMIN_PERMISSION_DELETED_MESSAGE
+                )
+            else:
+                self.set_permissions_message(
+                    _admin_error_message(data, ADMIN_OPERATION_ERROR_MESSAGE, status)
+                )
+            return "adminLoadRoles(); adminLoadPermissions()"
 
         # Мутации (create_user/reset_password/set_active/activate/assign/unassign/deactivate).
         if isinstance(status, int) and 200 <= status < 300:
@@ -2176,6 +2251,13 @@ class _AdminUi:
             and getattr(self.message, "text", None) == ADMIN_LOADING_MESSAGE
         ):
             self.set_message("")
+
+    def _clear_permissions_loading_message(self) -> None:
+        if (
+            self.permissions_message is not None
+            and getattr(self.permissions_message, "text", None) == ADMIN_LOADING_MESSAGE
+        ):
+            self.set_permissions_message("")
 
     def _clear_password_inputs(self) -> None:
         if self.create_password is not None and hasattr(self.create_password, "set_value"):
@@ -2226,6 +2308,81 @@ class _AdminUi:
 
     def _activate_user(self, user_id: str) -> None:
         _admin_run_js("adminSetActive", user_id, True)
+
+    def _update_permissions_roles_label(self) -> None:
+        if self.permission_role is not None and hasattr(self.permission_role, "set_options"):
+            self.permission_role.set_options(list(self.roles))
+        if self.permissions_roles_label is None:
+            return
+        text = (
+            f"{ADMIN_PERMISSIONS_ROLES_PREFIX}{', '.join(self.roles)}"
+            if self.roles
+            else f"{ADMIN_PERMISSIONS_ROLES_PREFIX}—"
+        )
+        self.permissions_roles_label.set_text(text)
+
+    def _save_permission(self) -> None:
+        role = (
+            (self.permission_role.value or "").strip() if self.permission_role is not None else ""
+        )
+        table_name = (
+            (self.permission_table.value or "").strip() if self.permission_table is not None else ""
+        )
+        columns = (
+            (self.permission_columns.value or "").strip()
+            if self.permission_columns is not None
+            else ""
+        )
+        if not role or not table_name or not columns:
+            self.set_permissions_message(ADMIN_PERMISSION_FIELDS_REQUIRED_MESSAGE)
+            return
+        _admin_run_js("adminSavePermission", role, table_name, columns)
+
+    def _delete_permission(self, role: str, table_name: str) -> None:
+        _admin_run_js("adminDeletePermission", role, table_name)
+
+    def _edit_permission(self, role: str, table_name: str, columns: str) -> None:
+        for input_field, value in (
+            (self.permission_role, role),
+            (self.permission_table, table_name),
+            (self.permission_columns, columns),
+        ):
+            if input_field is not None and hasattr(input_field, "set_value"):
+                input_field.set_value(value)
+
+    def _rebuild_permissions(self) -> None:
+        if self.permissions_box is None:
+            return
+        self.permissions_box.clear()
+        with self.permissions_box:
+            if not self.permissions:
+                ui.label(ADMIN_NO_PERMISSIONS_MESSAGE).classes("text-grey")
+                return
+            for entry in self.permissions:
+                role = entry["role"]
+                table_name = entry["table_name"]
+                columns = entry["columns"]
+                with ui.card().classes("w-full admin-permission"):
+                    ui.label(f"{role} → {table_name}").classes("text-lg")
+                    ui.label(f"Колонки: {columns}")
+                    meta_parts = [
+                        f"изменил: {entry['updated_by']}" if entry.get("updated_by") else "",
+                        f"обновлено: {entry['updated_at']}" if entry.get("updated_at") else "",
+                    ]
+                    meta = "; ".join(part for part in meta_parts if part)
+                    if meta:
+                        ui.label(meta).classes("text-grey")
+                    with ui.row():
+                        ui.button(
+                            ADMIN_PERMISSION_EDIT_BUTTON,
+                            on_click=lambda r=role, t=table_name, c=columns: self._edit_permission(
+                                r, t, c
+                            ),
+                        )
+                        ui.button(
+                            ADMIN_PERMISSION_DELETE_BUTTON,
+                            on_click=lambda r=role, t=table_name: self._delete_permission(r, t),
+                        )
 
     def _rebuild_users(self) -> None:
         if self.users_box is None:
@@ -2308,6 +2465,31 @@ def _normalize_admin_users(raw_users: list[Any]) -> list[dict[str, Any]]:
     return normalized
 
 
+def _normalize_admin_permissions(raw_permissions: list[Any]) -> list[dict[str, Any]]:
+    """Не доверять форме JSON: role/table_name/columns + метаданные строками."""
+    normalized: list[dict[str, Any]] = []
+    for raw in raw_permissions:
+        if not isinstance(raw, dict):
+            continue
+        role = raw.get("role")
+        table_name = raw.get("table_name")
+        columns = raw.get("columns")
+        if not all(isinstance(value, str) and value for value in (role, table_name, columns)):
+            continue
+        updated_by = raw.get("updated_by")
+        updated_at = raw.get("updated_at")
+        normalized.append(
+            {
+                "role": role,
+                "table_name": table_name,
+                "columns": columns,
+                "updated_by": updated_by if isinstance(updated_by, str) else None,
+                "updated_at": updated_at if isinstance(updated_at, str) else None,
+            }
+        )
+    return normalized
+
+
 def _admin_error_message(data: Any, fallback: str, status: Any) -> str:
     if status == ADMIN_NETWORK_ERROR_STATUS:
         return ADMIN_UNAVAILABLE_MESSAGE
@@ -2328,7 +2510,7 @@ _ADMIN_UI: dict[str, _AdminUi] = {}
 
 
 def _build_admin_ui() -> None:
-    """Страница `/admin`: каркас и раздел «Пользователи» (S11025–S11026).
+    """Страница `/admin`: каркас, «Пользователи» и «Роли и права» (S11025–S11027).
 
     Доступ проверяет API; данные — только через `fetch` same-origin (cookie-JWT
     за дверью, мутации с `X-Admin-CSRF: 1`). Тексты/видимость — только NiceGUI
@@ -2339,6 +2521,12 @@ def _build_admin_ui() -> None:
     users_box = None
     create_user = None
     create_password = None
+    permissions_message = None
+    permissions_roles_label = None
+    permissions_box = None
+    permission_role = None
+    permission_table = None
+    permission_columns = None
     holder: dict[str, _AdminUi] = {}
     with ui.element("div").classes("admin-page"):
         with ui.element("header").classes("topbar"):
@@ -2362,6 +2550,20 @@ def _build_admin_ui() -> None:
                                 on_click=lambda: holder["page"]._create_user(),
                             )
                         users_box = ui.column().classes("w-full admin-users")
+                    elif name == ADMIN_PERMISSIONS_SECTION:
+                        permissions_message = ui.label().classes("text-grey admin-message")
+                        permissions_message.set_visibility(False)
+                        permissions_roles_label = ui.label().classes("text-grey")
+                        ui.label(ADMIN_PERMISSION_HINT).classes("text-grey")
+                        with ui.row().classes("items-end"):
+                            permission_role = ui.select([], label=ADMIN_PERMISSION_ROLE_LABEL)
+                            permission_table = ui.input(ADMIN_PERMISSION_TABLE_LABEL)
+                            permission_columns = ui.input(ADMIN_PERMISSION_COLUMNS_LABEL)
+                            ui.button(
+                                ADMIN_PERMISSION_SAVE_BUTTON,
+                                on_click=lambda: holder["page"]._save_permission(),
+                            )
+                        permissions_box = ui.column().classes("w-full admin-permissions")
                     else:
                         ui.label(ADMIN_STUB_MESSAGE).classes("text-grey")
         sections.set_visibility(False)
@@ -2372,6 +2574,12 @@ def _build_admin_ui() -> None:
         users_box=users_box,
         create_user=create_user,
         create_password=create_password,
+        permissions_message=permissions_message,
+        permissions_roles_label=permissions_roles_label,
+        permissions_box=permissions_box,
+        permission_role=permission_role,
+        permission_table=permission_table,
+        permission_columns=permission_columns,
     )
     holder["page"] = page
     client = ui.context.client

@@ -29,6 +29,9 @@ from text_to_sql_agent.application.ports.schema_snapshot import (
     parse_snapshot_tables,
 )
 from text_to_sql_agent.domain.text_matching import normalize_matching_text
+from text_to_sql_agent.infrastructure.persistence.permission_columns import (
+    _normalize_columns,
+)
 
 _CONNECT_TIMEOUT_S = 10  # slow-фейл узла лучше висячего соединения (S00 правило 9)
 
@@ -61,26 +64,6 @@ _METADATA_SQL = (
 
 def _shorten(message: str) -> str:
     return " ".join(str(message).split())
-
-
-def _normalize_columns(raw: str, table_name: str) -> tuple[str, ...]:
-    """CSV-текст БД → кортеж колонок; '*' литералом (ruling R5, прецедент I4 S09)."""
-    stripped = raw.strip()
-    if not stripped:
-        raise RightsUnavailableError(
-            f"agent_permissions.columns пуст для '{table_name}' — отказ, не угадывание"
-        )
-    columns: list[str] = []
-    for entry in stripped.split(","):
-        name = entry.strip()
-        if not name:
-            raise RightsUnavailableError(
-                f"agent_permissions.columns повреждён для '{table_name}' — отказ, не сужение"
-            )
-        columns.append(name)
-    if "*" in columns:  # '*' = вся таблица — сильнее любого списка колонок
-        return ("*",)
-    return tuple(dict.fromkeys(columns))  # дедупликация с сохранением порядка
 
 
 def _merge_columns(acc: dict[str, tuple[str, ...]], table: str, cols: tuple[str, ...]) -> None:

@@ -17,6 +17,7 @@ from text_to_sql_agent.application.ports.admin import (
     ADMIN_AUDIT_LIMIT_MAX,
     AdminUnavailableError,
     AuditEntry,
+    PermissionEntry,
 )
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
 from text_to_sql_agent.application.ports.eval_rows import EvalRowRecorder
@@ -268,6 +269,39 @@ class AppRuntime:
     def admin_unassign_all_roles(self, *, actor_user_id: str, user_id: str) -> list[str]:
         return self._require_admin_runtime().unassign_all_roles(
             actor_user_id=actor_user_id, user_id=user_id
+        )
+
+    # --- матрица прав (S11027) ---
+
+    def admin_list_permissions(self, role: str | None = None) -> list[PermissionEntry]:
+        return self._require_admin_runtime().list_permissions(role)
+
+    def admin_upsert_permission(
+        self,
+        *,
+        actor_user_id: str,
+        role: str,
+        table_name: str,
+        columns: str,
+    ) -> PermissionEntry:
+        return self._require_admin_runtime().upsert_permission(
+            actor_user_id=actor_user_id,
+            role=role,
+            table_name=table_name,
+            columns=columns,
+        )
+
+    def admin_delete_permission(
+        self,
+        *,
+        actor_user_id: str,
+        role: str,
+        table_name: str,
+    ) -> PermissionEntry:
+        return self._require_admin_runtime().delete_permission(
+            actor_user_id=actor_user_id,
+            role=role,
+            table_name=table_name,
         )
 
     # --- guardrails границы API (S51/feat-028) ---

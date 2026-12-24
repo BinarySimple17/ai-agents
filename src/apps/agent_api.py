@@ -54,10 +54,18 @@ from apps.admin_common import (
     verified_user_from_request,
 )
 from text_to_sql_agent.application.ports.admin import (
+    ADMIN_ACTION_PERMISSION_DELETE,
+    ADMIN_ACTION_PERMISSION_UPSERT,
+    ADMIN_ACTION_USER_ROLE_ASSIGN,
+    ADMIN_ACTION_USER_ROLE_UNASSIGN,
+    ADMIN_OBJECT_TYPE_PERMISSION,
+    ADMIN_PERMISSION_COLUMNS_MAX_CHARS,
     ADMIN_ROLE_MAX_CHARS,
+    ADMIN_TABLE_NAME_MAX_CHARS,
     ADMIN_USER_ID_MAX_CHARS,
     AdminActionError,
     AdminUnavailableError,
+    PermissionEntry,
 )
 from text_to_sql_agent.composition.answer_contract import (
     API_BOUNDARY_ERROR_CODE,
@@ -133,6 +141,16 @@ class AssignRoleRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     role: str = Field(min_length=1, max_length=ADMIN_ROLE_MAX_CHARS)
+
+
+class UpsertPermissionRequest(BaseModel):
+    """Тело `PUT /admin/permissions` (S11027): CSV-колонки через общий кодек."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: str = Field(min_length=1, max_length=ADMIN_ROLE_MAX_CHARS)
+    table_name: str = Field(min_length=1, max_length=ADMIN_TABLE_NAME_MAX_CHARS)
+    columns: str = Field(min_length=1, max_length=ADMIN_PERMISSION_COLUMNS_MAX_CHARS)
 
 
 class ResumeRequest(BaseModel):
@@ -289,7 +307,7 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
         record_admin_mutation(
             active,
             actor_user_id=actor,
-            action="user_role.assign",
+            action=ADMIN_ACTION_USER_ROLE_ASSIGN,
             object_type="user_role",
             object_id=user_id,
             role=payload.role,
@@ -324,7 +342,7 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
         record_admin_mutation(
             active,
             actor_user_id=actor,
-            action="user_role.unassign",
+            action=ADMIN_ACTION_USER_ROLE_UNASSIGN,
             object_type="user_role",
             object_id=user_id,
         )
@@ -360,12 +378,112 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
         record_admin_mutation(
             active,
             actor_user_id=actor,
-            action="user_role.unassign",
+            action=ADMIN_ACTION_USER_ROLE_UNASSIGN,
             object_type="user_role",
             object_id=user_id,
             role=role,
         )
         return {"user_id": user_id, "roles": roles}
+
+    @app.get("/admin/permissions")
+    async def admin_list_permissions(
+        request: Request,
+        role: str | None = Query(
+            default=None,
+            min_length=1,
+            max_length=ADMIN_ROLE_MAX_CHARS,
+        ),
+    ) -> Any:
+        active = _runtime(request)
+        actor, denied = await require_admin(request, active)
+        if denied is not None:
+            return denied
+        try:
+            entries = await run_in_threadpool(active.admin_list_permissions, role)
+        except AdminUnavailableError:
+            return admin_unavailable_response(active, user_id=actor, path=request.url.path)
+        except AdminActionError as exc:
+            response = business_error_response(exc)
+            if response is None:
+                raise
+            return response
+        return {"permissions": [_permission_payload(entry) for entry in entries]}
+
+    @app.put("/admin/permissions")
+    async def admin_upsert_permission(
+        request: Request,
+        payload: UpsertPermissionRequest,
+    ) -> Any:
+        active = _runtime(request)
+        actor, denied = await require_admin(request, active)
+        if denied is not None:
+            return denied
+        rejected = csrf_rejection(request, active, user_id=actor)
+        if rejected is not None:
+            return rejected
+        try:
+            entry = await run_in_threadpool(
+                active.admin_upsert_permission,
+                actor_user_id=actor,
+                role=payload.role,
+                table_name=payload.table_name,
+                columns=payload.columns,
+            )
+        except AdminUnavailableError:
+            return admin_unavailable_response(active, user_id=actor, path=request.url.path)
+        except AdminActionError as exc:
+            response = business_error_response(exc)
+            if response is None:
+                raise
+            return response
+        record_admin_mutation(
+            active,
+            actor_user_id=actor,
+            action=ADMIN_ACTION_PERMISSION_UPSERT,
+            object_type=ADMIN_OBJECT_TYPE_PERMISSION,
+            object_id=f"{entry.role}:{entry.table_name}",
+            role=entry.role,
+            table_name=entry.table_name,
+        )
+        return _permission_payload(entry)
+
+    @app.delete("/admin/permissions/{role}/{table_name}")
+    async def admin_delete_permission(
+        request: Request,
+        role: str = Path(..., min_length=1, max_length=ADMIN_ROLE_MAX_CHARS),
+        table_name: str = Path(..., min_length=1, max_length=ADMIN_TABLE_NAME_MAX_CHARS),
+    ) -> Any:
+        active = _runtime(request)
+        actor, denied = await require_admin(request, active)
+        if denied is not None:
+            return denied
+        rejected = csrf_rejection(request, active, user_id=actor)
+        if rejected is not None:
+            return rejected
+        try:
+            entry = await run_in_threadpool(
+                active.admin_delete_permission,
+                actor_user_id=actor,
+                role=role,
+                table_name=table_name,
+            )
+        except AdminUnavailableError:
+            return admin_unavailable_response(active, user_id=actor, path=request.url.path)
+        except AdminActionError as exc:
+            response = business_error_response(exc)
+            if response is None:
+                raise
+            return response
+        record_admin_mutation(
+            active,
+            actor_user_id=actor,
+            action=ADMIN_ACTION_PERMISSION_DELETE,
+            object_type=ADMIN_OBJECT_TYPE_PERMISSION,
+            object_id=f"{entry.role}:{entry.table_name}",
+            role=entry.role,
+            table_name=entry.table_name,
+        )
+        return {"role": entry.role, "table_name": entry.table_name, "deleted": True}
 
     @app.post("/ask")
     async def ask(payload: AskRequest, request: Request) -> Any:
@@ -450,6 +568,18 @@ def _busy_response(runtime: AppRuntime) -> JSONResponse:
         },
         headers={"Retry-After": str(retry_after)},
     )
+
+
+def _permission_payload(entry: PermissionEntry) -> dict[str, Any]:
+    """Запись матрицы прав → JSON (updated_at — ISO-8601 или null)."""
+    updated = entry.updated_at
+    return {
+        "role": entry.role,
+        "table_name": entry.table_name,
+        "columns": entry.columns,
+        "updated_by": entry.updated_by,
+        "updated_at": updated.isoformat() if updated is not None else None,
+    }
 
 
 def _audit_entry_payload(entry: AuditEntry) -> dict[str, Any]:

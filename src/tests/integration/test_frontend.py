@@ -1125,10 +1125,13 @@ def test_admin_script_transport_literals() -> None:
     assert f"emitEvent({json.dumps(frontend.EVENT_ADMIN_WHOAMI)}" in script
     assert json.dumps(frontend.API_ADMIN_USERS_PATH) in script
     assert json.dumps(frontend.API_ADMIN_ROLES_PATH) in script
+    assert json.dumps(frontend.API_ADMIN_PERMISSIONS_PATH) in script
     assert json.dumps(frontend.EVENT_ADMIN_RESULT) in script
     assert json.dumps(ADMIN_CSRF_HEADER) in script
     assert json.dumps(ADMIN_CSRF_VALUE) in script
     assert "adminDeactivateUser" in script and "adminLoadData" in script
+    assert "adminLoadPermissions" in script
+    assert "adminSavePermission" in script and "adminDeletePermission" in script
     assert "window.location.assign('/login')" in script
     assert f"response.status === {frontend.HTTP_UNAUTHORIZED}" in script
     deactivate_fn = script[script.index("async function adminDeactivateUser") :]
@@ -1143,6 +1146,7 @@ def test_admin_script_transport_literals() -> None:
         "__WHOAMI_PATH__",
         "__USERS_PATH__",
         "__ROLES_PATH__",
+        "__PERMISSIONS_PATH__",
         "__API_USERS_PREFIX__",
         "__AUTH_USERS_PREFIX__",
         "__CSRF_HEADER__",
@@ -1297,6 +1301,113 @@ def test_admin_ui_blocks_last_admin_before_clearing_roles(monkeypatch) -> None:
     )
     page._deactivate_user("u_admin")
     assert calls == [("adminDeactivateUser", ("u_admin",))]
+
+
+def test_admin_permissions_ui_renders_text_and_handlers(api, monkeypatch) -> None:
+    """S11027: матрица прав рендерится текстом; форма/кнопки валидируют ввод."""
+    client, _, _ = api
+    _login(client)
+    before = set(Client.instances)
+    response = client.get("/admin")
+    assert response.status_code == 200
+    page_client = next(c for cid, c in Client.instances.items() if cid not in before)
+    layout = page_client.layout
+    listeners = [
+        listener
+        for listener in layout._event_listeners.values()  # noqa: SLF001 — шов диспетчеризации NiceGUI
+        if listener.type == frontend.EVENT_ADMIN_RESULT
+    ]
+    assert listeners, "admin_result должен быть зарегистрирован на клиенте страницы"
+    page = frontend._ADMIN_UI[page_client.id]
+    malicious = "<img src=x onerror=alert(1)>"
+
+    def send(payload: dict[str, object]) -> None:
+        page_client.handle_event(
+            {
+                "id": layout.id,
+                "listener_id": listeners[0].id,
+                "args": [json.dumps(payload, ensure_ascii=False)],
+            }
+        )
+
+    send(
+        {
+            "kind": "roles",
+            "status": frontend.ADMIN_HTTP_OK,
+            "data": {"roles": ["analyst", "hr_viewer"]},
+        }
+    )
+    send(
+        {
+            "kind": "permissions",
+            "status": frontend.ADMIN_HTTP_OK,
+            "data": {
+                "permissions": [
+                    {
+                        "role": "analyst",
+                        "table_name": malicious,
+                        "columns": "id,name",
+                        "updated_by": "u_admin",
+                        "updated_at": "2026-12-24T12:00:00+00:00",
+                    }
+                ]
+            },
+        }
+    )
+    elements = _layout_elements(page_client)
+    texts = [text for el in elements if isinstance(text := getattr(el, "text", None), str)]
+    assert any(malicious in text for text in texts)
+    assert page.permissions == [
+        {
+            "role": "analyst",
+            "table_name": malicious,
+            "columns": "id,name",
+            "updated_by": "u_admin",
+            "updated_at": "2026-12-24T12:00:00+00:00",
+        }
+    ]
+    assert not any(getattr(el, "tag", None) == "img" for el in elements)
+
+    calls: list[tuple[str, tuple[object, ...]]] = []
+    monkeypatch.setattr(frontend, "_admin_run_js", lambda fn, *args: calls.append((fn, args)))
+    page._save_permission()
+    assert calls == []
+    assert page.permissions_message.text == frontend.ADMIN_PERMISSION_FIELDS_REQUIRED_MESSAGE
+    page.permission_role.value = "analyst"
+    page.permission_table.value = "orders"
+    page.permission_columns.value = "id,name"
+    page._save_permission()
+    assert calls == [("adminSavePermission", ("analyst", "orders", "id,name"))]
+    calls.clear()
+    page._delete_permission("analyst", "orders")
+    assert calls == [("adminDeletePermission", ("analyst", "orders"))]
+    page._edit_permission("hr_viewer", "employees", "*")
+    assert (
+        page.permission_role.value,
+        page.permission_table.value,
+        page.permission_columns.value,
+    ) == ("hr_viewer", "employees", "*")
+
+    message = _FakeElement()
+    page.permissions_message = message
+    assert (
+        page.handle_result(
+            {"kind": "permission_save", "status": frontend.ADMIN_HTTP_OK, "data": {}}
+        )
+        == "adminLoadRoles(); adminLoadPermissions()"
+    )
+    assert message.text == frontend.ADMIN_PERMISSION_SAVED_MESSAGE
+    assert (
+        page.handle_result(
+            {
+                "kind": "permission_delete",
+                "status": 422,
+                "data": {"code": "validation_error", "message": "ошибка права"},
+            }
+        )
+        == "adminLoadRoles(); adminLoadPermissions()"
+    )
+    assert message.text == "ошибка права"
 
 
 def test_admin_ui_handle_result_roles_and_mutations() -> None:
