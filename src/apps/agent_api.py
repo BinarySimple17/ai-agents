@@ -38,6 +38,27 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
+from apps.admin_common import (
+    ADMIN_ACCESS_DENIED_EVENT,
+    ADMIN_ACCESS_DENIED_REASON,
+    ADMIN_FORBIDDEN_CODE,
+    ADMIN_FORBIDDEN_MESSAGE,
+    ADMIN_UNAVAILABLE_CODE,
+    ADMIN_UNAVAILABLE_EVENT,
+    ADMIN_UNAVAILABLE_MESSAGE,
+    admin_unavailable_response,
+    business_error_response,
+    csrf_rejection,
+    record_admin_mutation,
+    require_admin,
+    verified_user_from_request,
+)
+from text_to_sql_agent.application.ports.admin import (
+    ADMIN_ROLE_MAX_CHARS,
+    ADMIN_USER_ID_MAX_CHARS,
+    AdminActionError,
+    AdminUnavailableError,
+)
 from text_to_sql_agent.composition.answer_contract import (
     API_BOUNDARY_ERROR_CODE,
     API_BOUNDARY_ERROR_MESSAGE,
@@ -53,11 +74,21 @@ from text_to_sql_agent.composition.run_events import build_step_event
 from text_to_sql_agent.composition.runtime import (
     ADMIN_AUDIT_LIMIT_DEFAULT,
     ADMIN_AUDIT_LIMIT_MAX,
-    AdminUnavailableError,
     AppRuntime,
     AuditEntry,
     AuthenticationError,
 )
+
+__all__ = [
+    "ADMIN_ACCESS_DENIED_EVENT",
+    "ADMIN_ACCESS_DENIED_REASON",
+    "ADMIN_FORBIDDEN_CODE",
+    "ADMIN_FORBIDDEN_MESSAGE",
+    "ADMIN_UNAVAILABLE_CODE",
+    "ADMIN_UNAVAILABLE_EVENT",
+    "ADMIN_UNAVAILABLE_MESSAGE",
+    "create_app",
+]
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -67,17 +98,10 @@ EMPTY_INPUT_MESSAGE = "тело запроса не соответствует �
 INPUT_TOO_LONG_MESSAGE = "текст запроса превышает допустимую длину — сократите формулировку"
 RATE_LIMITED_MESSAGE = "слишком много запросов — повторите позже"
 
-# Админ-контур (S11025/ADR-015): тексты отказов — фиксированные, без деталей
-# существования объекта/прав и без сырого текста БД (security §3).
-ADMIN_FORBIDDEN_CODE = "forbidden"
-ADMIN_FORBIDDEN_MESSAGE = "доступ запрещён"
-ADMIN_UNAVAILABLE_CODE = "admin_unavailable"
-ADMIN_UNAVAILABLE_MESSAGE = "админ-контур временно недоступен"
-# События админ-контура (observability.md, S11025): 403 не-админу пишется
-# существующим событием identity_rejected с reason=admin_required.
-ADMIN_ACCESS_DENIED_EVENT = "identity_rejected"
-ADMIN_ACCESS_DENIED_REASON = "admin_required"
-ADMIN_UNAVAILABLE_EVENT = "admin.unavailable"
+# Коды/тексты админ-контура (S11025/ADR-015): реэкспорт из admin_common для
+# существующего контракта импорта тестов/вызовов.
+ADMIN_NOT_FOUND_CODE = "not_found"
+ADMIN_NOT_FOUND_MESSAGE = "роль не назначена пользователю"
 
 # SSE: имена событий и служебные кадры (контракт yaml, `x-sse-events`)
 EVENT_STATUS = "status"
@@ -106,6 +130,14 @@ class AskRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     question: str = Field(min_length=1)
+
+
+class AssignRoleRequest(BaseModel):
+    """Тело `POST /admin/users/{user_id}/roles` (S11026)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: str = Field(min_length=1, max_length=ADMIN_ROLE_MAX_CHARS)
 
 
 class ResumeRequest(BaseModel):
@@ -176,7 +208,7 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
     @app.get("/admin/whoami")
     async def admin_whoami(request: Request) -> Any:
         active = _runtime(request)
-        user_id, denied = await _require_admin(active, request)
+        user_id, denied = await require_admin(request, active)
         if denied is not None:
             return denied
         return {"user_id": user_id, "is_admin": True}
@@ -191,19 +223,157 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
         ),
     ) -> Any:
         active = _runtime(request)
-        user_id, denied = await _require_admin(active, request)
+        user_id, denied = await require_admin(request, active)
         if denied is not None:
             return denied
         try:
             entries = await run_in_threadpool(active.admin_audit_recent, limit)
         except AdminUnavailableError:
-            return _admin_unavailable(active, user_id=user_id, path=request.url.path)
+            return admin_unavailable_response(active, user_id=user_id, path=request.url.path)
         return {"entries": [_audit_entry_payload(entry) for entry in entries]}
+
+    @app.get("/admin/roles")
+    async def admin_list_roles(request: Request) -> Any:
+        active = _runtime(request)
+        _user_id, denied = await require_admin(request, active)
+        if denied is not None:
+            return denied
+        try:
+            roles = await run_in_threadpool(active.admin_list_roles)
+        except AdminUnavailableError:
+            return admin_unavailable_response(active, user_id=_user_id, path=request.url.path)
+        return {"roles": roles}
+
+    @app.get("/admin/users/{user_id}/roles")
+    async def admin_user_roles(
+        request: Request,
+        user_id: str = Path(..., min_length=1, max_length=ADMIN_USER_ID_MAX_CHARS),
+    ) -> Any:
+        active = _runtime(request)
+        actor, denied = await require_admin(request, active)
+        if denied is not None:
+            return denied
+        try:
+            roles = await run_in_threadpool(active.admin_list_user_roles, user_id)
+        except AdminUnavailableError:
+            return admin_unavailable_response(active, user_id=actor, path=request.url.path)
+        except AdminActionError as exc:
+            response = business_error_response(exc)
+            if response is None:
+                raise
+            return response
+        return {"user_id": user_id, "roles": roles}
+
+    @app.post("/admin/users/{user_id}/roles")
+    async def admin_assign_user_role(
+        request: Request,
+        payload: AssignRoleRequest,
+        user_id: str = Path(..., min_length=1, max_length=ADMIN_USER_ID_MAX_CHARS),
+    ) -> Any:
+        active = _runtime(request)
+        actor, denied = await require_admin(request, active)
+        if denied is not None:
+            return denied
+        rejected = csrf_rejection(request, active, user_id=actor)
+        if rejected is not None:
+            return rejected
+        try:
+            roles = await run_in_threadpool(
+                active.admin_assign_role,
+                actor_user_id=actor,
+                user_id=user_id,
+                role=payload.role,
+            )
+        except AdminUnavailableError:
+            return admin_unavailable_response(active, user_id=actor, path=request.url.path)
+        except AdminActionError as exc:
+            response = business_error_response(exc)
+            if response is None:
+                raise
+            return response
+        record_admin_mutation(
+            active,
+            actor_user_id=actor,
+            action="user_role.assign",
+            object_type="user_role",
+            object_id=user_id,
+        )
+        return {"user_id": user_id, "roles": roles}
+
+    @app.delete("/admin/users/{user_id}/roles")
+    async def admin_unassign_all_user_roles(
+        request: Request,
+        user_id: str = Path(..., min_length=1, max_length=ADMIN_USER_ID_MAX_CHARS),
+    ) -> Any:
+        active = _runtime(request)
+        actor, denied = await require_admin(request, active)
+        if denied is not None:
+            return denied
+        rejected = csrf_rejection(request, active, user_id=actor)
+        if rejected is not None:
+            return rejected
+        try:
+            roles = await run_in_threadpool(
+                active.admin_unassign_all_roles,
+                actor_user_id=actor,
+                user_id=user_id,
+            )
+        except AdminUnavailableError:
+            return admin_unavailable_response(active, user_id=actor, path=request.url.path)
+        except AdminActionError as exc:
+            response = business_error_response(exc)
+            if response is None:
+                raise
+            return response
+        record_admin_mutation(
+            active,
+            actor_user_id=actor,
+            action="user_role.unassign",
+            object_type="user_role",
+            object_id=user_id,
+        )
+        return {"user_id": user_id, "roles": roles}
+
+    @app.delete("/admin/users/{user_id}/roles/{role}")
+    async def admin_unassign_user_role(
+        request: Request,
+        user_id: str = Path(..., min_length=1, max_length=ADMIN_USER_ID_MAX_CHARS),
+        role: str = Path(..., min_length=1, max_length=ADMIN_ROLE_MAX_CHARS),
+    ) -> Any:
+        active = _runtime(request)
+        actor, denied = await require_admin(request, active)
+        if denied is not None:
+            return denied
+        rejected = csrf_rejection(request, active, user_id=actor)
+        if rejected is not None:
+            return rejected
+        try:
+            roles = await run_in_threadpool(
+                active.admin_unassign_role,
+                actor_user_id=actor,
+                user_id=user_id,
+                role=role,
+            )
+        except AdminUnavailableError:
+            return admin_unavailable_response(active, user_id=actor, path=request.url.path)
+        except AdminActionError as exc:
+            response = business_error_response(exc)
+            if response is None:
+                raise
+            return response
+        record_admin_mutation(
+            active,
+            actor_user_id=actor,
+            action="user_role.unassign",
+            object_type="user_role",
+            object_id=user_id,
+        )
+        return {"user_id": user_id, "roles": roles}
 
     @app.post("/ask")
     async def ask(payload: AskRequest, request: Request) -> Any:
         active = _runtime(request)
-        user_id = _verified_user(active, request)
+        user_id = verified_user_from_request(request, active)
         # Guardrails — до слота: отказ не занимает слот и не запускает граф.
         question = active.sanitize_input(payload.question)
         rejection = _guard_rejection(active, user_id=user_id, text=question)
@@ -234,7 +404,7 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
         thread_id: str = Path(..., pattern=r"^[A-Za-z0-9_-]{1,128}$"),
     ) -> Any:
         active = _runtime(request)
-        user_id = _verified_user(active, request)
+        user_id = verified_user_from_request(request, active)
         # Порядок R1 canon-check S51: identity → санитайзер → длина → бакет →
         # владелец (404) → слот. Бакет ограничивает и чтение чекпоинта.
         answer = active.sanitize_input(payload.answer)
@@ -273,26 +443,6 @@ def _runtime(request: Request) -> AppRuntime:
     return request.app.state.runtime
 
 
-def _verified_user(runtime: AppRuntime, request: Request) -> str:
-    """Cookie `auth_token` (дверь) → verified user_id; fallback — Bearer (CLI/тесты).
-
-    За Envoy токен приходит cookie: `jwt_authn` проверяет его, но `forward` для
-    cookie в Authorization не превращает (proto: «has no effect … from_cookies»),
-    поэтому агент проверяет cookie сам — вторая линия защиты (ADR-012 v1.3 §3.1 п.6,
-    ADR-005). Cookie приоритетнее Bearer: подставленный клиентом Bearer чужой
-    identity не должен перебивать проверенную дверью cookie (fail-closed).
-    Отсутствие/подделка — `AuthenticationError` (401).
-    """
-    cookie_token = request.cookies.get(runtime.settings.auth_cookie_name, "").strip()
-    if cookie_token:
-        return runtime.verify(cookie_token)
-    header = request.headers.get("authorization", "")
-    scheme, _, token = header.partition(" ")
-    if scheme.lower() != "bearer" or not token.strip():
-        raise AuthenticationError("требуется токен входа — запрос отклонён (fail-closed)")
-    return runtime.verify(token.strip())
-
-
 def _busy_response(runtime: AppRuntime) -> JSONResponse:
     retry_after = runtime.settings.api_run_retry_after_s
     return JSONResponse(
@@ -303,39 +453,6 @@ def _busy_response(runtime: AppRuntime) -> JSONResponse:
         },
         headers={"Retry-After": str(retry_after)},
     )
-
-
-async def _require_admin(runtime: AppRuntime, request: Request) -> tuple[str, JSONResponse | None]:
-    """Админ-гард: verified identity → членство в `agent_admins` (fail-closed).
-
-    401 — нет/невалидна identity (`AuthenticationError` → общий обработчик);
-    403 — не администратор (событие `identity_rejected`, `reason=admin_required`);
-    503 — control-БД недоступна (событие `admin.unavailable`), без деталей.
-    """
-    user_id = _verified_user(runtime, request)
-    try:
-        is_admin = await run_in_threadpool(runtime.admin_is_admin, user_id)
-    except AdminUnavailableError:
-        return user_id, _admin_unavailable(runtime, user_id=user_id, path=request.url.path)
-    if not is_admin:
-        runtime.record_event(
-            ADMIN_ACCESS_DENIED_EVENT,
-            {
-                "reason": ADMIN_ACCESS_DENIED_REASON,
-                "user_id": user_id,
-                "path": request.url.path,
-            },
-        )
-        return user_id, _error_response(403, ADMIN_FORBIDDEN_CODE, ADMIN_FORBIDDEN_MESSAGE)
-    return user_id, None
-
-
-def _admin_unavailable(runtime: AppRuntime, *, user_id: str, path: str) -> JSONResponse:
-    runtime.record_event(
-        ADMIN_UNAVAILABLE_EVENT,
-        {"user_id": user_id, "path": path, "error_class": AdminUnavailableError.__name__},
-    )
-    return _error_response(503, ADMIN_UNAVAILABLE_CODE, ADMIN_UNAVAILABLE_MESSAGE)
 
 
 def _audit_entry_payload(entry: AuditEntry) -> dict[str, Any]:

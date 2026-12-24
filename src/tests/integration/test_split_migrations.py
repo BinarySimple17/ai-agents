@@ -129,7 +129,7 @@ def test_fresh_scratch_both_histories_roles_rls_and_idempotent(
         _upgrade("alembic.ini", control_dsn)
         _upgrade("alembic-business.ini", business_dsn)
 
-        assert _version(control_dsn, "alembic_version_control") == "ctrl_0003_admin_contour"
+        assert _version(control_dsn, "alembic_version_control") == "ctrl_0004_admin_user_grant"
         assert _version(business_dsn, "alembic_version_business") == "biz_0002_comments"
         assert _public_tables(control_dsn) == _CONTROL_TABLES | {"alembic_version_control"}
         assert _public_tables(business_dsn) == _BUSINESS_TABLES | {"alembic_version_business"}
@@ -174,7 +174,7 @@ def test_fresh_scratch_both_histories_roles_rls_and_idempotent(
         # Повторный прогон обеих историй — no-op (та же версия, те же объёмы).
         _upgrade("alembic.ini", control_dsn)
         _upgrade("alembic-business.ini", business_dsn)
-        assert _version(control_dsn, "alembic_version_control") == "ctrl_0003_admin_contour"
+        assert _version(control_dsn, "alembic_version_control") == "ctrl_0004_admin_user_grant"
         assert _version(business_dsn, "alembic_version_business") == "biz_0002_comments"
         with psycopg.connect(business_dsn) as conn:
             assert conn.execute("SELECT count(*) FROM orders").fetchone()[0] == 400

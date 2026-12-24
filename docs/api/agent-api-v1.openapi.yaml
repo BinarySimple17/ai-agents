@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Text-to-SQL Agent API
-  version: 1.5.0
+  version: 1.6.0
   summary: Синхронный HTTP-вход агента (этап V5) — SSE-прогон FSM и служебные маршруты
   description: |
     Контракт `agent-api` v1 (feat-027, S50; BL-047 этап 1, D-045/ADR-012).
@@ -74,18 +74,22 @@ info:
     событий SSE или полей `result` — обратно совместимо (клиенты обязаны
     игнорировать неизвестные поля).
 
-    ## Админ-контур (v1.5.0, S11025/ADR-015)
+    ## Админ-контур (v1.6.0, S11025–S11026/ADR-015)
 
     Админ-роутер живёт в том же процессе `agent-api` (`/admin/*`); наружу через
     Envoy — `/api/admin/*` (`prefix_rewrite: /admin`, `requires: auth_service`).
     Идентичность — тот же cookie `auth_token` / Bearer (`AuthProvider.verify`),
     затем проверка членства в `agent_admins` (не бизнес-роль). Ответы не-админу —
     401 (identity) / 403 (не админ, без деталей); 403 пишется событием
-    `identity_rejected` (`reason=admin_required`). Mutations администратора
-    (S11026+) требуют same-origin `Origin` + заголовок `X-Admin-CSRF: 1`;
-    `GET`-эндпоинты идемпотентны. Модули `AdminDirectory`/`AdminAuditLog`
-    работают через `composition/admin_runtime.py` (control-БД, роль
-    `registry_writer`).
+    `identity_rejected` (`reason=admin_required`). Мутации администратора
+    требуют `X-Admin-CSRF: 1` и same-origin `Origin ==
+    {x-forwarded-proto}://{Host}` (`Origin: null`/чужой/отсутствующий без
+    `Referer` → 403, событие `admin.access_denied`); `GET`-эндпоинты
+    идемпотентны. Успешные мутации пишут событие `admin.mutation` и запись
+    аудита в той же транзакции. Модули `AdminDirectory`/`AdminAuditLog`/
+    `AdminUserRoles` работают через `composition/` (control-БД:
+    `registry_writer` для ролей/аудита/админов, `auth_owner` — для
+    пользователей в `auth`).
 servers:
   - url: http://127.0.0.1:{api_port}
     description: |
@@ -351,6 +355,148 @@ paths:
           $ref: "#/components/responses/ValidationError"
         "503":
           $ref: "#/components/responses/AdminUnavailable"
+  /admin/roles:
+    get:
+      tags: [admin]
+      operationId: adminListRoles
+      summary: Каталог ролей для назначения пользователям
+      description: |
+        Только администратор. Объединение ролей `agent_permissions` и уже
+        назначенных ролей `agent_user_roles` (отсортировано). Через дверь —
+        `GET /api/admin/roles`.
+      responses:
+        "200":
+          description: Роли
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminRoleList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/users/{user_id}/roles:
+    parameters:
+      - $ref: "#/components/parameters/AdminUserId"
+    get:
+      tags: [admin]
+      operationId: adminListUserRoles
+      summary: Роли пользователя
+      description: |
+        Только администратор. Через дверь — `GET /api/admin/users/{user_id}/roles`.
+      responses:
+        "200":
+          description: Роли пользователя (пустой список, если ролей нет)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserRoles"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+    post:
+      tags: [admin]
+      operationId: adminAssignRole
+      summary: Назначить роль пользователю
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Роль обязана существовать в `agent_permissions` (иначе 422);
+        повторное назначение — 409. Пишет `granted_by`/`granted_at`, аудит
+        `user_role.assign`, событие `admin.mutation`. Через дверь —
+        `POST /api/admin/users/{user_id}/roles`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AssignRoleRequest"
+      responses:
+        "200":
+          description: Роли пользователя после назначения
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserRoles"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/AdminConflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+    delete:
+      tags: [admin]
+      operationId: adminUnassignAllRoles
+      summary: Снять все роли пользователя (collection)
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Одной транзакцией удаляет все роли пользователя (если ролей
+        не было — без аудита). Аудит `user_role.unassign`, событие
+        `admin.mutation`. Через дверь —
+        `DELETE /api/admin/users/{user_id}/roles`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      responses:
+        "200":
+          description: Роли пользователя после снятия (пустой список)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserRoles"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/users/{user_id}/roles/{role}:
+    parameters:
+      - $ref: "#/components/parameters/AdminUserId"
+      - name: role
+        in: path
+        required: true
+        schema: {type: string, minLength: 1, maxLength: 128}
+      - $ref: "#/components/parameters/AdminCsrfHeader"
+    delete:
+      tags: [admin]
+      operationId: adminUnassignRole
+      summary: Снять одну роль пользователя
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Не назначенная роль — 404 (`code: not_found`). Аудит
+        `user_role.unassign`, событие `admin.mutation`. Через дверь —
+        `DELETE /api/admin/users/{user_id}/roles/{role}`.
+      responses:
+        "200":
+          description: Роли пользователя после снятия
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserRoles"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AdminNotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
 components:
   securitySchemes:
     bearerAuth:
@@ -370,6 +516,21 @@ components:
         невалидный cookie — 401 без fallback на Bearer; cookie отсутствует —
         используется `Authorization: Bearer` (CLI/интеграции). Имя cookie —
         настройка `AUTH_COOKIE_NAME` (S54/ADR-012 v1.3).
+  parameters:
+    AdminUserId:
+      name: user_id
+      in: path
+      required: true
+      schema: {type: string, minLength: 1, maxLength: 320}
+    AdminCsrfHeader:
+      name: X-Admin-CSRF
+      in: header
+      required: true
+      schema: {type: string, const: "1"}
+      description: |
+        Обязательный CSRF-заголовок мутаций; вместе с ним проверяется
+        same-origin `Origin == {x-forwarded-proto}://{Host}` (fallback
+        `Referer`). Отсутствие/несовпадение → 403 `forbidden`.
   responses:
     Unauthorized:
       description: |
@@ -452,8 +613,10 @@ components:
     Forbidden:
       description: |
         Authenticated identity не является администратором (`agent_admins`) либо
-        запрос отклонён CSRF/Origin-чеком (мутации, S11026+). Без деталей
-        существования объекта; событие `identity_rejected` (`reason=admin_required`).
+        запрос отклонён CSRF/Origin-чеком (мутации; `X-Admin-CSRF: 1` +
+        same-origin `Origin`). Без деталей существования объекта; событие
+        `identity_rejected` (`reason=admin_required`) или `admin.access_denied`
+        (`reason=csrf_failed`).
       content:
         application/json:
           schema:
@@ -461,6 +624,28 @@ components:
           example:
             code: forbidden
             message: доступ запрещён
+    AdminConflict:
+      description: |
+        Конфликт состояния: роль уже назначена (`conflict`) либо попытка
+        деактивировать последнего активного администратора (`last_admin`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: conflict
+            message: роль уже назначена пользователю
+    AdminNotFound:
+      description: |
+        Объект админ-контура не найден (например, роль не назначена
+        пользователю). Без раскрытия деталей хранилища.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: not_found
+            message: роль не назначена пользователю
     AdminUnavailable:
       description: |
         Control-БД недоступна для проверки членства/чтения аудита — fail-closed
@@ -846,6 +1031,33 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/AdminAuditEntry"
+    AdminRoleList:
+      type: object
+      additionalProperties: false
+      required: [roles]
+      properties:
+        roles:
+          type: array
+          items: {type: string}
+          description: Отсортированный каталог ролей (agent_permissions ∪ agent_user_roles)
+    AdminUserRoles:
+      type: object
+      additionalProperties: false
+      required: [user_id, roles]
+      properties:
+        user_id: {type: string}
+        roles:
+          type: array
+          items: {type: string}
+    AssignRoleRequest:
+      type: object
+      additionalProperties: false
+      required: [role]
+      properties:
+        role:
+          type: string
+          minLength: 1
+          maxLength: 128
     Liveness:
       type: object
       additionalProperties: false

@@ -25,9 +25,47 @@ from typing import Any, Protocol, runtime_checkable
 ADMIN_AUDIT_LIMIT_DEFAULT = 50
 ADMIN_AUDIT_LIMIT_MAX = 200
 
+# Валидация полей админ-контура (S11026): длины — как у входа (RFC 5321 для
+# user_id/email, парольная фраза 1024); роль — имя в agent_permissions.
+ADMIN_USER_ID_MAX_CHARS = 320
+ADMIN_PASSWORD_MAX_CHARS = 1024
+ADMIN_ROLE_MAX_CHARS = 128
+# Ключ pg_advisory_xact_lock для сериализации проверки «последний админ»
+# при деактивации администратора (ASCII 'ADMI' = 0x41444D49; константа, не
+# литерал в SQL — правка ключа должна быть осознанной).
+ADMIN_ADMINS_LOCK_KEY = 0x41444D49
+
 
 class AdminUnavailableError(Exception):
     """Сбой control-БД админ-контура: человекочитаемое безопасное сообщение."""
+
+
+class AdminActionError(Exception):
+    """Бизнес-отказ админ-действия (безопасный текст для 4xx)."""
+
+
+class AdminValidationError(AdminActionError):
+    """Невалидные входные данные/роль/пользователь (422)."""
+
+
+class AdminNotFoundError(AdminActionError):
+    """Объект админ-действия не найден (404)."""
+
+
+class AdminConflictError(AdminActionError):
+    """Конфликт состояния (дубль/повтор, 409)."""
+
+
+class AdminLastAdminError(AdminConflictError):
+    """Нельзя деактивировать последнего активного администратора (409 last_admin)."""
+
+
+@dataclass(frozen=True, slots=True)
+class AdminUser:
+    """Пользователь `auth.auth_users` в админ-API (без хэша/пароля)."""
+
+    user_id: str
+    is_active: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +89,27 @@ class AdminDirectory(Protocol):
     def is_admin(self, user_id: str) -> bool:
         """True — пользователь администратор; сбой БД → `AdminUnavailableError`."""
         ...
+
+
+@runtime_checkable
+class AdminUserRoles(Protocol):
+    """Привязка бизнес-ролей пользователям (`agent_user_roles`, S11026).
+
+    Запись и аудит — в одной транзакции на одном соединении; роль обязана
+    существовать в `agent_permissions` (таблица `agent_user_roles` без FK).
+    Существование `user_id` в `auth` здесь не проверяется — `agent-api` не
+    читает схему `auth` (граница ADR-015 §4 п.3).
+    """
+
+    def list_roles(self) -> list[str]: ...
+
+    def list_user_roles(self, user_id: str) -> list[str]: ...
+
+    def assign_role(self, *, actor_user_id: str, user_id: str, role: str) -> list[str]: ...
+
+    def unassign_role(self, *, actor_user_id: str, user_id: str, role: str) -> list[str]: ...
+
+    def unassign_all_roles(self, *, actor_user_id: str, user_id: str) -> list[str]: ...
 
 
 @runtime_checkable

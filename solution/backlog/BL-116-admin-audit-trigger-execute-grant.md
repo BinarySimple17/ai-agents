@@ -1,6 +1,6 @@
 # BL-116 — `forbid_admin_audit_mutation()`: нет `REVOKE EXECUTE ... FROM PUBLIC`
 
-- **Статус:** открыт
+- **Статус:** закрыт (S11026, миграция `ctrl_0004_admin_user_grant`)
 - **Дата:** 2026-12-24
 - **Сессия-источник:** S11025 (REVIEW-GATE, Minor 3)
 - **Приоритет:** P3
@@ -25,6 +25,8 @@
 
 ## Закрытие (заполняется при закрытии)
 
-Добавить `REVOKE EXECUTE ON FUNCTION forbid_admin_audit_mutation() FROM PUBLIC;` в
-ближайшую новую control-миграцию (S11026+/S11028) либо закрыть отказом, если
-консистентность с `bump_settings_version` не требуется.
+Закрыто в S11026 миграцией `ctrl_0004_admin_user_grant`: добавлен
+`REVOKE EXECUTE ON FUNCTION forbid_admin_audit_mutation() FROM PUBLIC;`
+(downgrade восстанавливает `GRANT ... TO PUBLIC`). Проверено интеграционным
+тестом `test_admin_contour_schema.py` (`has_function_privilege('public', ...,
+'EXECUTE') is False` после upgrade).

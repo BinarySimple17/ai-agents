@@ -443,8 +443,10 @@ def test_apps_never_read_identity_headers() -> None:
         for header in forbidden:
             assert header not in text, f"{path.name} читает identity-заголовок {header}"
 
+    admin_common = (apps_dir / "admin_common.py").read_text(encoding="utf-8").lower()
     agent_api = (apps_dir / "agent_api.py").read_text(encoding="utf-8").lower()
-    assert 'request.headers.get("authorization"' in agent_api
+    assert 'request.headers.get("authorization"' in admin_common
+    assert "verified_user_from_request" in agent_api
 
 
 def test_openapi_security_schemes_are_defined() -> None:

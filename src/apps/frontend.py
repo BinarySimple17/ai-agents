@@ -85,14 +85,47 @@ API_RESUME_PREFIX = "/api/ask/"
 # только через API (same-origin через дверь Envoy): браузер запрашивает
 # `/api/admin/whoami`, Python переключает «Доступ запрещён»/разделы текстом.
 EVENT_ADMIN_WHOAMI = "admin_whoami"
+EVENT_ADMIN_RESULT = "admin_result"
 API_ADMIN_WHOAMI_PATH = "/api/admin/whoami"
+API_ADMIN_USERS_PATH = "/auth/admin/users"
+API_ADMIN_ROLES_PATH = "/api/admin/roles"
+API_ADMIN_API_USERS_PREFIX = "/api/admin/users/"
+API_ADMIN_AUTH_USERS_PREFIX = "/auth/admin/users/"
 ADMIN_TITLE = "Администрирование"
+ADMIN_USERS_SECTION = "Пользователи"
 ADMIN_CHECKING_MESSAGE = "Проверка доступа…"
 ADMIN_FORBIDDEN_MESSAGE = "Доступ запрещён"
 ADMIN_UNAVAILABLE_MESSAGE = "Сервис администрирования недоступен — повторите позже"
+ADMIN_LOADING_MESSAGE = "Загрузка данных…"
 ADMIN_STUB_MESSAGE = "Раздел в разработке"
+ADMIN_USERS_LOAD_ERROR_MESSAGE = "Не удалось загрузить пользователей"
+ADMIN_ROLES_LOAD_ERROR_MESSAGE = "Не удалось загрузить роли"
+ADMIN_OPERATION_ERROR_MESSAGE = "Операция не выполнена"
+ADMIN_OPERATION_OK_MESSAGE = "Операция выполнена"
+ADMIN_USER_CREATED_MESSAGE = "Пользователь создан"
+ADMIN_PASSWORD_RESET_MESSAGE = "Пароль изменён"
+ADMIN_DEACTIVATED_MESSAGE = "Пользователь деактивирован"
+ADMIN_ACTIVATED_MESSAGE = "Пользователь активирован"
+ADMIN_FIELDS_REQUIRED_MESSAGE = "Укажите логин и пароль"
+ADMIN_PASSWORD_REQUIRED_MESSAGE = "Укажите новый пароль"
+ADMIN_ROLE_REQUIRED_MESSAGE = "Выберите роль"
+ADMIN_NO_USERS_MESSAGE = "Пользователей пока нет"
+ADMIN_ROLES_UNKNOWN_TEXT = "не загружены"
+ADMIN_USER_ACTIVE_TEXT = "активен"
+ADMIN_USER_INACTIVE_TEXT = "неактивен"
+ADMIN_USER_LOGIN_LABEL = "Логин"
+ADMIN_USER_PASSWORD_LABEL = "Пароль"
+ADMIN_NEW_PASSWORD_LABEL = "Новый пароль"
+ADMIN_CREATE_USER_BUTTON = "Создать"
+ADMIN_RESET_PASSWORD_BUTTON = "Сбросить пароль"
+ADMIN_ASSIGN_ROLE_BUTTON = "Назначить роль"
+ADMIN_UNASSIGN_ROLE_BUTTON = "Снять роль"
+ADMIN_DEACTIVATE_BUTTON = "Деактивировать"
+ADMIN_ACTIVATE_BUTTON = "Активировать"
+ADMIN_ROLE_SELECT_LABEL = "Роль"
+ADMIN_ERROR_MAX_CHARS = 300
 ADMIN_SECTIONS = (
-    "Пользователи",
+    ADMIN_USERS_SECTION,
     "Роли и права",
     "Каталог и схема",
     "Бизнес-связи",
@@ -121,6 +154,116 @@ async function checkAdmin() {
     return;
   }
   emitEvent(__EVENT__, {status: response.status});
+  if (response.status === __HTTP_OK__) {
+    adminLoadData();
+  }
+}
+async function adminFetch(method, path, body) {
+  const options = {method: method, credentials: 'same-origin', headers: {}};
+  if (body !== null && body !== undefined) {
+    options.headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(body);
+  }
+  if (method !== 'GET' && method !== 'HEAD') {
+    options.headers[__CSRF_HEADER__] = __CSRF_VALUE__;
+  }
+  let response;
+  try {
+    response = await fetch(path, options);
+  } catch (error) {
+    return {status: __NETWORK_ERROR_STATUS__, data: null};
+  }
+  if (response.status === __UNAUTHORIZED__) {
+    window.location.assign('/login');
+    return {status: __UNAUTHORIZED__, data: null};
+  }
+  let data = null;
+  try {
+    data = await response.json();
+  } catch (error) {
+    data = null;
+  }
+  return {status: response.status, data: data};
+}
+async function adminEmitResult(kind, result, userId) {
+  if (result.status === __UNAUTHORIZED__) { return; }
+  emitEvent(__RESULT_EVENT__, {
+    kind: kind,
+    status: result.status,
+    data: result.data,
+    user_id: userId || null
+  });
+}
+async function adminLoadRoles() {
+  const result = await adminFetch('GET', __ROLES_PATH__, null);
+  await adminEmitResult('roles', result, null);
+}
+async function adminLoadUserRoles(userId) {
+  const path = __API_USERS_PREFIX__
+    + encodeURIComponent(userId) + '/roles';
+  const result = await adminFetch('GET', path, null);
+  await adminEmitResult('user_roles', result, userId);
+}
+async function adminLoadUsers() {
+  const result = await adminFetch('GET', __USERS_PATH__, null);
+  await adminEmitResult('users', result, null);
+}
+async function adminLoadData() {
+  await adminLoadRoles();
+  const usersResult = await adminFetch('GET', __USERS_PATH__, null);
+  await adminEmitResult('users', usersResult, null);
+  if (usersResult.status === __HTTP_OK__ && usersResult.data
+      && Array.isArray(usersResult.data.users)) {
+    for (const user of usersResult.data.users) {
+      if (!user || typeof user.user_id !== 'string') { continue; }
+      await adminLoadUserRoles(user.user_id);
+    }
+  }
+}
+async function adminCreateUser(userId, password) {
+  const result = await adminFetch(
+    'POST', __USERS_PATH__, {user_id: userId, password: password}
+  );
+  await adminEmitResult('create_user', result, userId);
+}
+async function adminResetPassword(userId, password) {
+  const path = __AUTH_USERS_PREFIX__
+    + encodeURIComponent(userId) + '/password';
+  const result = await adminFetch('POST', path, {password: password});
+  await adminEmitResult('reset_password', result, userId);
+}
+async function adminSetActive(userId, active) {
+  const path = __AUTH_USERS_PREFIX__
+    + encodeURIComponent(userId) + '/active';
+  const result = await adminFetch('POST', path, {active: active});
+  await adminEmitResult(active ? 'activate' : 'set_active', result, userId);
+}
+async function adminAssignRole(userId, role) {
+  const path = __API_USERS_PREFIX__
+    + encodeURIComponent(userId) + '/roles';
+  const result = await adminFetch('POST', path, {role: role});
+  await adminEmitResult('assign_role', result, userId);
+}
+async function adminUnassignRole(userId, role) {
+  const path = __API_USERS_PREFIX__
+    + encodeURIComponent(userId) + '/roles/'
+    + encodeURIComponent(role);
+  const result = await adminFetch('DELETE', path, null);
+  await adminEmitResult('unassign_role', result, userId);
+}
+async function adminDeactivateUser(userId) {
+  const rolesPath = __API_USERS_PREFIX__
+    + encodeURIComponent(userId) + '/roles';
+  const cleared = await adminFetch('DELETE', rolesPath, null);
+  if (cleared.status === __UNAUTHORIZED__) { return; }
+  if (cleared.status < 200 || cleared.status >= 300) {
+    await adminEmitResult('deactivate', cleared, userId);
+    return;
+  }
+  const activePath = __AUTH_USERS_PREFIX__
+    + encodeURIComponent(userId) + '/active';
+  const result = await adminFetch('POST', activePath, {active: false});
+  await adminEmitResult('deactivate', result, userId);
 }
 """
 
@@ -204,13 +347,21 @@ function resumeAgent(threadId, answer) {
 
 
 def _admin_script() -> str:
-    """JS-транспорт whoami для `/admin`: только запрос/статус, разметки нет."""
+    """JS-транспорт админ-контура: whoami + fetch-вызовы пользователей/ролей."""
     script = _ADMIN_SCRIPT_TEMPLATE
     for placeholder, value in {
         "__EVENT__": json.dumps(EVENT_ADMIN_WHOAMI),
+        "__RESULT_EVENT__": json.dumps(EVENT_ADMIN_RESULT),
         "__WHOAMI_PATH__": json.dumps(API_ADMIN_WHOAMI_PATH),
+        "__USERS_PATH__": json.dumps(API_ADMIN_USERS_PATH),
+        "__ROLES_PATH__": json.dumps(API_ADMIN_ROLES_PATH),
+        "__API_USERS_PREFIX__": json.dumps(API_ADMIN_API_USERS_PREFIX),
+        "__AUTH_USERS_PREFIX__": json.dumps(API_ADMIN_AUTH_USERS_PREFIX),
+        "__CSRF_HEADER__": json.dumps("X-Admin-CSRF"),
+        "__CSRF_VALUE__": json.dumps("1"),
         "__UNAUTHORIZED__": str(HTTP_UNAUTHORIZED),
         "__NETWORK_ERROR_STATUS__": str(ADMIN_NETWORK_ERROR_STATUS),
+        "__HTTP_OK__": str(ADMIN_HTTP_OK),
     }.items():
         script = script.replace(placeholder, value)
     return script
@@ -1917,10 +2068,17 @@ class _PageUi:
 
 @dataclass(slots=True)
 class _AdminUi:
-    """Элементы каркаса `/admin` одного клиента (статус + разделы-заглушки)."""
+    """Экран `/admin` одного клиента: статус, сообщение, список пользователей."""
 
     status: Any
     sections: Any
+    message: Any = None
+    users_box: Any = None
+    create_user: Any = None
+    create_password: Any = None
+    users: list[dict[str, Any]] = field(default_factory=list)
+    roles: list[str] = field(default_factory=list)
+    user_roles: dict[str, list[str]] = field(default_factory=dict)
 
     def show_forbidden(self) -> None:
         self.status.set_text(ADMIN_FORBIDDEN_MESSAGE)
@@ -1935,20 +2093,227 @@ class _AdminUi:
     def show_admin(self) -> None:
         self.status.set_visibility(False)
         self.sections.set_visibility(True)
+        self.set_message(ADMIN_LOADING_MESSAGE)
+
+    def set_message(self, text: str) -> None:
+        if self.message is None:
+            return
+        self.message.set_text(text)
+        self.message.set_visibility(bool(text))
+
+    def handle_result(self, payload: dict[str, Any]) -> str | None:
+        """Обработать результат fetch из браузера; вернуть JS-команду обновления."""
+        kind = payload.get("kind")
+        status = payload.get("status")
+        data = payload.get("data")
+        user_id = payload.get("user_id") if isinstance(payload.get("user_id"), str) else None
+        if kind == "users":
+            if (
+                status == ADMIN_HTTP_OK
+                and isinstance(data, dict)
+                and isinstance(data.get("users"), list)
+            ):
+                self.users = _normalize_admin_users(data["users"])
+                self.user_roles = {
+                    user["user_id"]: self.user_roles.get(user["user_id"], []) for user in self.users
+                }
+                self._rebuild_users()
+                self.set_message("")
+            else:
+                self.set_message(_admin_error_message(data, ADMIN_USERS_LOAD_ERROR_MESSAGE, status))
+            return None
+        if kind == "roles":
+            if (
+                status == ADMIN_HTTP_OK
+                and isinstance(data, dict)
+                and isinstance(data.get("roles"), list)
+            ):
+                self.roles = sorted(
+                    {str(role) for role in data["roles"] if isinstance(role, str) and role}
+                )
+                self._rebuild_users()
+                self.set_message("")
+            else:
+                self.set_message(_admin_error_message(data, ADMIN_ROLES_LOAD_ERROR_MESSAGE, status))
+            return None
+        if kind == "user_roles":
+            if (
+                status == ADMIN_HTTP_OK
+                and user_id is not None
+                and isinstance(data, dict)
+                and isinstance(data.get("roles"), list)
+            ):
+                self.user_roles[user_id] = [
+                    str(role) for role in data["roles"] if isinstance(role, str)
+                ]
+                self._rebuild_users()
+            elif status != ADMIN_HTTP_OK:
+                self.set_message(_admin_error_message(data, ADMIN_OPERATION_ERROR_MESSAGE, status))
+            return None
+
+        # Мутации (create_user/reset_password/set_active/activate/assign/unassign/deactivate).
+        if isinstance(status, int) and 200 <= status < 300:
+            if kind == "create_user":
+                self.set_message(ADMIN_USER_CREATED_MESSAGE)
+                self._clear_password_inputs()
+            elif kind == "reset_password":
+                self.set_message(ADMIN_PASSWORD_RESET_MESSAGE)
+            elif kind == "deactivate":
+                self.set_message(ADMIN_DEACTIVATED_MESSAGE)
+            elif kind == "activate":
+                self.set_message(ADMIN_ACTIVATED_MESSAGE)
+            else:
+                self.set_message(ADMIN_OPERATION_OK_MESSAGE)
+            return "adminLoadData()"
+        self.set_message(_admin_error_message(data, ADMIN_OPERATION_ERROR_MESSAGE, status))
+        return None
+
+    def _clear_password_inputs(self) -> None:
+        if self.create_password is not None and hasattr(self.create_password, "set_value"):
+            self.create_password.set_value("")
+
+    def _create_user(self) -> None:
+        user_id = (self.create_user.value or "").strip() if self.create_user is not None else ""
+        password = self.create_password.value or "" if self.create_password is not None else ""
+        if not user_id or not password:
+            self.set_message(ADMIN_FIELDS_REQUIRED_MESSAGE)
+            return
+        _admin_run_js("adminCreateUser", user_id, password)
+
+    def _reset_password(self, user_id: str, password_input: Any) -> None:
+        password = password_input.value or ""
+        if not password:
+            self.set_message(ADMIN_PASSWORD_REQUIRED_MESSAGE)
+            return
+        _admin_run_js("adminResetPassword", user_id, password)
+
+    def _assign_role(self, user_id: str, role_select: Any) -> None:
+        role = role_select.value
+        if not role:
+            self.set_message(ADMIN_ROLE_REQUIRED_MESSAGE)
+            return
+        _admin_run_js("adminAssignRole", user_id, role)
+
+    def _unassign_role(self, user_id: str, role_select: Any) -> None:
+        role = role_select.value
+        if not role:
+            self.set_message(ADMIN_ROLE_REQUIRED_MESSAGE)
+            return
+        _admin_run_js("adminUnassignRole", user_id, role)
+
+    def _deactivate_user(self, user_id: str) -> None:
+        _admin_run_js("adminDeactivateUser", user_id)
+
+    def _activate_user(self, user_id: str) -> None:
+        _admin_run_js("adminSetActive", user_id, True)
+
+    def _rebuild_users(self) -> None:
+        if self.users_box is None:
+            return
+        self.users_box.clear()
+        with self.users_box:
+            if not self.users:
+                ui.label(ADMIN_NO_USERS_MESSAGE).classes("text-grey")
+                return
+            for user in self.users:
+                user_id = user["user_id"]
+                is_active = bool(user["is_active"])
+                with ui.card().classes("w-full admin-user"):
+                    with ui.row().classes("items-center"):
+                        ui.label(user_id).classes("text-lg")
+                        state_text = (
+                            ADMIN_USER_ACTIVE_TEXT if is_active else ADMIN_USER_INACTIVE_TEXT
+                        )
+                        ui.label(state_text).classes("text-grey")
+                    roles = self.user_roles.get(user_id)
+                    roles_text = (
+                        ", ".join(roles)
+                        if roles
+                        else (ADMIN_ROLES_UNKNOWN_TEXT if roles is None else "нет")
+                    )
+                    ui.label(f"Роли: {roles_text}")
+                    with ui.row().classes("items-end"):
+                        role_select = (
+                            ui.select(list(self.roles), label=ADMIN_ROLE_SELECT_LABEL)
+                            if self.roles
+                            else None
+                        )
+                        if role_select is None:
+                            ui.label(ADMIN_ROLES_UNKNOWN_TEXT).classes("text-grey")
+                        else:
+                            ui.button(
+                                ADMIN_ASSIGN_ROLE_BUTTON,
+                                on_click=lambda u=user_id, s=role_select: self._assign_role(u, s),
+                            )
+                            ui.button(
+                                ADMIN_UNASSIGN_ROLE_BUTTON,
+                                on_click=lambda u=user_id, s=role_select: self._unassign_role(u, s),
+                            )
+                    with ui.row().classes("items-end"):
+                        reset_input = ui.input(ADMIN_NEW_PASSWORD_LABEL, password=True)
+                        ui.button(
+                            ADMIN_RESET_PASSWORD_BUTTON,
+                            on_click=lambda u=user_id, field=reset_input: self._reset_password(
+                                u, field
+                            ),
+                        )
+                    if is_active:
+                        ui.button(
+                            ADMIN_DEACTIVATE_BUTTON,
+                            on_click=lambda u=user_id: self._deactivate_user(u),
+                        )
+                    else:
+                        ui.button(
+                            ADMIN_ACTIVATE_BUTTON,
+                            on_click=lambda u=user_id: self._activate_user(u),
+                        )
+
+
+def _normalize_admin_users(raw_users: list[Any]) -> list[dict[str, Any]]:
+    """Не доверять форме JSON: оставить только user_id/is_active."""
+    normalized: list[dict[str, Any]] = []
+    for raw in raw_users:
+        if not isinstance(raw, dict):
+            continue
+        user_id = raw.get("user_id")
+        if not isinstance(user_id, str) or not user_id.strip():
+            continue
+        normalized.append({"user_id": user_id, "is_active": bool(raw.get("is_active"))})
+    return normalized
+
+
+def _admin_error_message(data: Any, fallback: str, status: Any) -> str:
+    if status == ADMIN_NETWORK_ERROR_STATUS:
+        return ADMIN_UNAVAILABLE_MESSAGE
+    if isinstance(data, dict):
+        message = data.get("message")
+        if isinstance(message, str) and message.strip():
+            return message.strip()[:ADMIN_ERROR_MAX_CHARS]
+    return fallback
+
+
+def _admin_run_js(function: str, *args: Any) -> None:
+    """Вызвать доверенную JS-функцию с экранированными аргументами."""
+    encoded = ", ".join(json.dumps(arg, ensure_ascii=True) for arg in args)
+    ui.run_javascript(f"{function}({encoded})")
 
 
 _ADMIN_UI: dict[str, _AdminUi] = {}
 
 
 def _build_admin_ui() -> None:
-    """Каркас `/admin`: заголовок + пустые разделы; доступ проверяет API.
+    """Страница `/admin`: каркас и раздел «Пользователи» (S11025–S11026).
 
-    Изначально разделы скрыты, статус «Проверка доступа…»; JS делает
-    `GET /api/admin/whoami` (cookie-JWT через дверь), событие `admin_whoami`
-    переключает экран. Тексты/видимость — только средствами NiceGUI
-    (XSS-граница: никаких `ui.html`/`innerHTML`).
+    Доступ проверяет API; данные — только через `fetch` same-origin (cookie-JWT
+    за дверью, мутации с `X-Admin-CSRF: 1`). Тексты/видимость — только NiceGUI
+    (XSS-граница: никаких html/markdown-вставок и ручного DOM-рендера).
     """
     ui.add_head_html(f"<script>{_admin_script()}</script>")
+    message = None
+    users_box = None
+    create_user = None
+    create_password = None
+    holder: dict[str, _AdminUi] = {}
     with ui.element("div").classes("admin-page"):
         with ui.element("header").classes("topbar"):
             ui.label(ADMIN_TITLE).classes("brand-title")
@@ -1960,11 +2325,32 @@ def _build_admin_ui() -> None:
             for name in ADMIN_SECTIONS:
                 with ui.card().classes("w-full"):
                     ui.label(name).classes("text-lg")
-                    ui.label(ADMIN_STUB_MESSAGE).classes("text-grey")
+                    if name == ADMIN_USERS_SECTION:
+                        message = ui.label().classes("text-grey admin-message")
+                        message.set_visibility(False)
+                        with ui.row().classes("items-end"):
+                            create_user = ui.input(ADMIN_USER_LOGIN_LABEL)
+                            create_password = ui.input(ADMIN_USER_PASSWORD_LABEL, password=True)
+                            ui.button(
+                                ADMIN_CREATE_USER_BUTTON,
+                                on_click=lambda: holder["page"]._create_user(),
+                            )
+                        users_box = ui.column().classes("w-full admin-users")
+                    else:
+                        ui.label(ADMIN_STUB_MESSAGE).classes("text-grey")
         sections.set_visibility(False)
-    page = _AdminUi(status=status, sections=sections)
+    page = _AdminUi(
+        status=status,
+        sections=sections,
+        message=message,
+        users_box=users_box,
+        create_user=create_user,
+        create_password=create_password,
+    )
+    holder["page"] = page
     client = ui.context.client
     ui.on(EVENT_ADMIN_WHOAMI, _on_admin_whoami)
+    ui.on(EVENT_ADMIN_RESULT, _on_admin_result)
     _ADMIN_UI[client.id] = page
     client.on_delete(lambda: _ADMIN_UI.pop(client.id, None))
     ui.timer(ADMIN_WHOAMI_DELAY_S, lambda: ui.run_javascript("checkAdmin()"), once=True)
@@ -1986,6 +2372,22 @@ def _on_admin_whoami(event: Any) -> None:
         page.show_forbidden()
     else:
         page.show_unavailable()
+
+
+def _on_admin_result(event: Any) -> None:
+    """Результат fetch админ-раздела из браузера → обновление состояния/экрана."""
+    client = ui.context.client
+    page = _ADMIN_UI.get(client.id)
+    if page is None:
+        return
+    args = getattr(event, "args", None)
+    if isinstance(args, list) and args:
+        args = args[0]
+    if not isinstance(args, dict):
+        return
+    command = page.handle_result(args)
+    if command:
+        ui.run_javascript(command)
 
 
 def _on_agent_event(event: Any) -> None:

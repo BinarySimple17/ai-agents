@@ -1,10 +1,11 @@
-"""Integration-тесты control-миграции админ-контура (S11025, ADR-015).
+"""Integration-тесты control-миграций админ-контура (S11025–S11026, ADR-015).
 
 Свежие scratch-БД control-кластера: применяется control-история Alembic,
 проверяются объекты `ctrl_0003_admin_contour` (agent_admins/agent_admin_audit_log/
-agent_refresh_jobs, granted_by/at, CHECK join_operator), append-only аудит,
-гранты `registry_writer` и `auth_owner`, downgrade/повторный upgrade.
-Скипаются без инфры с понятной причиной (conftest).
+agent_refresh_jobs, granted_by/at, CHECK join_operator), `ctrl_0004_admin_user_grant`
+(DELETE agent_admins у auth_owner, REVOKE EXECUTE trigger-функции аудита),
+append-only аудит, гранты `registry_writer` и `auth_owner`, downgrade/повторный
+upgrade. Скипаются без инфры с понятной причиной (conftest).
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ from psycopg.conninfo import make_conninfo
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 _SCRATCH_PREFIX = "agent_s11025_it_"
-_HEAD = "ctrl_0003_admin_contour"
+_HEAD = "ctrl_0004_admin_user_grant"
+# Полный откат control-истории до ctrl_0002 (проверка ctrl_0003+ctrl_0004).
 _PREV = "ctrl_0002_schema_snapshot"
 
 
@@ -286,14 +288,15 @@ def test_registry_writer_live_boundaries(scratch_control: str) -> None:
 
 
 def test_auth_owner_grants_allowlist(scratch_control: str) -> None:
-    """auth_owner: ровно USAGE public + SELECT agent_admins + INSERT аудита."""
+    """auth_owner: USAGE public + SELECT/DELETE agent_admins + INSERT аудита."""
     with psycopg.connect(scratch_control) as conn:
         # Явный прямой грант (PUBLIC-дефолт USAGE на public не считается).
         assert _direct_schema_grants(conn, "auth_owner", "public") == {"USAGE"}
         assert _privilege(conn, "auth_owner", "agent_admins", "SELECT")
         assert not _privilege(conn, "auth_owner", "agent_admins", "INSERT")
         assert not _privilege(conn, "auth_owner", "agent_admins", "UPDATE")
-        assert not _privilege(conn, "auth_owner", "agent_admins", "DELETE")
+        # S11026/ctrl_0004: точечный DELETE — деактивация администратора.
+        assert _privilege(conn, "auth_owner", "agent_admins", "DELETE")
 
         assert _privilege(conn, "auth_owner", "agent_admin_audit_log", "INSERT")
         assert not _privilege(conn, "auth_owner", "agent_admin_audit_log", "SELECT")
@@ -333,6 +336,10 @@ def test_auth_owner_live_boundaries(scratch_control: str) -> None:
             "INSERT INTO agent_admin_audit_log (actor_user_id, action, object_type) "
             "VALUES ('u_admin', 'user.create', 'user')"
         )
+        conn.rollback()
+        # S11026/ctrl_0004: DELETE agent_admins разрешён (деактивация админа).
+        conn.execute("DELETE FROM agent_admins WHERE user_id = 'u_admin'")
+        assert conn.execute("SELECT count(*) FROM agent_admins").fetchone()[0] == 0
         conn.rollback()
         for denied_sql in (
             "SELECT * FROM agent_permissions LIMIT 1",
@@ -386,6 +393,9 @@ def test_downgrade_restores_previous_state(scratch_control: str) -> None:
         assert not _privilege(conn, "registry_writer", "settings_version", "SELECT")
         assert _direct_schema_grants(conn, "auth_owner", "public") == set()
 
+        # ctrl_0004 откатан: DELETE agent_admins у auth_owner снят (таблицы уже нет).
+        # Проверяем после повторного upgrade в конце теста.
+
     _upgrade(scratch_control)
     with psycopg.connect(scratch_control) as conn:
         assert _version(conn) == _HEAD
@@ -395,3 +405,9 @@ def test_downgrade_restores_previous_state(scratch_control: str) -> None:
             ]
             == 1
         )
+        # ctrl_0004: DELETE agent_admins у auth_owner и запрет PUBLIC на trigger-функцию.
+        assert _privilege(conn, "auth_owner", "agent_admins", "DELETE")
+        public_execute = conn.execute(
+            "SELECT has_function_privilege('public', 'forbid_admin_audit_mutation()', 'EXECUTE')"
+        ).fetchone()[0]
+        assert public_execute is False

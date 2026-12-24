@@ -1114,17 +1114,30 @@ def test_admin_ui_switches_forbidden_and_admin_views() -> None:
 
 
 def test_admin_script_transport_literals() -> None:
-    """JS-транспорт whoami: только запрос/статус, подстановки — JS-литералы."""
+    """JS-транспорт админки: пути/события — JS-литералы, CSRF-заголовок, без DOM."""
     script = frontend._admin_script()
     assert f"fetch({json.dumps(frontend.API_ADMIN_WHOAMI_PATH)}" in script
     assert f"emitEvent({json.dumps(frontend.EVENT_ADMIN_WHOAMI)}" in script
+    assert json.dumps(frontend.API_ADMIN_USERS_PATH) in script
+    assert json.dumps(frontend.API_ADMIN_ROLES_PATH) in script
+    assert json.dumps(frontend.EVENT_ADMIN_RESULT) in script
+    assert '"X-Admin-CSRF"' in script and '"1"' in script
+    assert "adminDeactivateUser" in script and "adminLoadData" in script
     assert "window.location.assign('/login')" in script
     assert f"response.status === {frontend.HTTP_UNAUTHORIZED}" in script
     for placeholder in (
         "__EVENT__",
+        "__RESULT_EVENT__",
         "__WHOAMI_PATH__",
+        "__USERS_PATH__",
+        "__ROLES_PATH__",
+        "__API_USERS_PREFIX__",
+        "__AUTH_USERS_PREFIX__",
+        "__CSRF_HEADER__",
+        "__CSRF_VALUE__",
         "__UNAUTHORIZED__",
         "__NETWORK_ERROR_STATUS__",
+        "__HTTP_OK__",
     ):
         assert placeholder not in script
 
@@ -1169,3 +1182,60 @@ def test_admin_whoami_event_switches_page_via_real_client(api) -> None:
         assert page.status.text == frontend.ADMIN_UNAVAILABLE_MESSAGE
         assert page.status.visible is True
         assert page.sections.visible is False
+
+
+def test_admin_result_event_renders_users_as_text_only(api) -> None:
+    """S11026: список пользователей и ошибки рендерятся текстом (XSS-граница)."""
+    client, _, _ = api
+    _login(client)
+    before = set(Client.instances)
+    response = client.get("/admin")
+    assert response.status_code == 200
+    page_client = next(c for cid, c in Client.instances.items() if cid not in before)
+    layout = page_client.layout
+    listeners = [
+        listener
+        for listener in layout._event_listeners.values()  # noqa: SLF001 — шов диспетчеризации NiceGUI
+        if listener.type == frontend.EVENT_ADMIN_RESULT
+    ]
+    assert listeners, "admin_result должен быть зарегистрирован на клиенте страницы"
+    page = frontend._ADMIN_UI[page_client.id]
+    malicious = "<img src=x onerror=alert(1)>"
+
+    def send(payload: dict[str, object]) -> None:
+        page_client.handle_event(
+            {
+                "id": layout.id,
+                "listener_id": listeners[0].id,
+                "args": [json.dumps(payload, ensure_ascii=False)],
+            }
+        )
+
+    send(
+        {
+            "kind": "users",
+            "status": frontend.ADMIN_HTTP_OK,
+            "data": {"users": [{"user_id": malicious, "is_active": True}]},
+        }
+    )
+    elements = _layout_elements(page_client)
+    texts = [text for el in elements if isinstance(text := getattr(el, "text", None), str)]
+    assert malicious in texts
+    assert page.users == [{"user_id": malicious, "is_active": True}]
+    assert not any(getattr(el, "tag", None) == "img" for el in elements)
+
+    send(
+        {
+            "kind": "deactivate",
+            "status": 409,
+            "data": {
+                "code": "last_admin",
+                "message": "нельзя деактивировать последнего администратора",
+            },
+        }
+    )
+    assert page.message.text == "нельзя деактивировать последнего администратора"
+    assert page.message.visible is True
+
+    send({"kind": "deactivate", "status": frontend.ADMIN_NETWORK_ERROR_STATUS, "data": None})
+    assert page.message.text == frontend.ADMIN_UNAVAILABLE_MESSAGE
