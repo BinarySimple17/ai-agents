@@ -1,6 +1,6 @@
 # S11025 — Админ-контур: фундамент, ADR-015, миграция и доступ
 
-Этап: целевая линия, батч админ-контура S11025–S11031 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-foundation` (от неё) | Владелец: агент | Зависимости: S11024 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: целевая линия, батч админ-контура S11025–S11031 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-foundation` (от неё) | Владелец: агент | Зависимости: S11024 | Оценка: 1.5 | Статус: ◐ в работе
 Фичи: feat-105 — Админ-контур: пользователи, права, каталог и связи; их dependencies уже в passing
 Роль по фиче: продолжает feat-105 — промежуточная, фича остаётся active
 
@@ -27,10 +27,10 @@
 
 ## Предусловия
 
-- [ ] S11024 закрыта и смержена в `milestone/target-arch`: `test -f solution/sessions/archive/S11024_session.md` → exit 0; база `d67ca9f`
-- [ ] Интеграционная ветка `feat-105-admin-panel` содержит план и файлы сессий S11025–S11031; создана рабочая ветка `feat-105-admin-foundation` от неё
-- [ ] `git branch --show-current` → `feat-105-admin-foundation`
-- [ ] `feat-105` в `feature_list.json`: `state: not_started`; активировать в `active` при старте (WIP=1)
+- [x] S11024 закрыта и смержена в `milestone/target-arch`: `test -f solution/sessions/archive/S11024_session.md` → exit 0; база `d67ca9f`
+- [x] Интеграционная ветка `feat-105-admin-panel` содержит план и файлы сессий S11025–S11031; создана рабочая ветка `feat-105-admin-foundation` от неё
+- [x] `git branch --show-current` → `feat-105-admin-foundation`
+- [x] `feat-105` в `feature_list.json`: `state: not_started`; активировать в `active` при старте (WIP=1)
 - [ ] `make check` зелёный (baseline); инфра для миграций/интеграционных тестов поднимается (`make infra-up && make infra-migrate`)
 - [ ] Сессия СТАРТУЕТ: статус шапки → «◐ в работе», ARCH-GATE ✅ до кода (план + ruling по упрощению refresh в ADR-015)
 
@@ -142,7 +142,7 @@ git log --oneline -3; git branch --show-current   # закрытая сесси�
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: ✅ canon-check 2026-12-24 по плану `docs/plans/2026-12-24-agent-admin-panel.md` (verdict violations: 2 blocker + 8 warning — findings закрыты в плане, 4 решения владельца внесены 2026-12-24; ruling упрощения refresh — единый full `refresh_schema` + авто-постановка после мутаций вместо `knowledge_stale`/`refresh_knowledge` — фиксируется в ADR-015 тем же коммитом, что миграция; скоуп S11025 — фундамент админ-контура, канон-границы не нарушаются)
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)
