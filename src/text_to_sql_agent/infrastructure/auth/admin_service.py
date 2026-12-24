@@ -62,13 +62,18 @@ class AuthAdminService:
         try:
             with psycopg.connect(self._dsn, connect_timeout=CONNECT_TIMEOUT_S) as conn:
                 rows = conn.execute(
-                    f"SELECT user_id, is_active FROM {_USERS_TABLE} ORDER BY user_id"
+                    "SELECT u.user_id, u.is_active, "
+                    "EXISTS (SELECT 1 FROM agent_admins a WHERE a.user_id = u.user_id) "
+                    f"FROM {_USERS_TABLE} u ORDER BY u.user_id"
                 ).fetchall()
         except psycopg.Error as exc:
             raise AdminUnavailableError(
                 f"список пользователей недоступен: {shorten_error_message(str(exc))}"
             ) from exc
-        return [AdminUser(user_id=str(row[0]), is_active=bool(row[1])) for row in rows]
+        return [
+            AdminUser(user_id=str(row[0]), is_active=bool(row[1]), is_admin=bool(row[2]))
+            for row in rows
+        ]
 
     def create_user(self, *, actor_user_id: str, user_id: str, password: str) -> AdminUser:
         _validate_user_id(user_id)
@@ -97,7 +102,7 @@ class AuthAdminService:
             raise AdminUnavailableError(
                 f"создание пользователя недоступно: {shorten_error_message(str(exc))}"
             ) from exc
-        return AdminUser(user_id=user_id, is_active=True)
+        return AdminUser(user_id=user_id, is_active=True, is_admin=False)
 
     def set_password(self, *, actor_user_id: str, user_id: str, password: str) -> None:
         _validate_user_id(user_id)
@@ -159,7 +164,7 @@ class AuthAdminService:
                             before={"is_active": old_active, "is_admin": is_admin},
                             after={"is_active": True, "is_admin": is_admin},
                         )
-                        return AdminUser(user_id=user_id, is_active=True)
+                        return AdminUser(user_id=user_id, is_active=True, is_admin=is_admin)
 
                     # Деактивация: сериализуем проверку «последний админ».
                     conn.execute(
@@ -200,7 +205,9 @@ class AuthAdminService:
                         before={"is_active": old_active, "is_admin": was_admin},
                         after={"is_active": False, "is_admin": False},
                     )
-                    return AdminUser(user_id=user_id, is_active=False)
+                    # На деактивации строка agent_admins удалена (если была),
+                    # поэтому пользователь гарантированно не администратор.
+                    return AdminUser(user_id=user_id, is_active=False, is_admin=False)
         except psycopg.Error as exc:
             raise AdminUnavailableError(
                 f"изменение активности недоступно: {shorten_error_message(str(exc))}"

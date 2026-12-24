@@ -354,6 +354,24 @@ def test_auth_owner_live_boundaries(scratch_control: str) -> None:
 
 def test_downgrade_restores_previous_state(scratch_control: str) -> None:
     """downgrade до ctrl_0002 снимает объекты/триггер/CHECK и возвращает baseline-грант."""
+    # Сначала откатываем только ctrl_0004: проверяем его обратимые эффекты на месте.
+    _downgrade(scratch_control, "ctrl_0003_admin_contour")
+    with psycopg.connect(scratch_control) as conn:
+        assert _version(conn) == "ctrl_0003_admin_contour"
+        assert not _privilege(conn, "auth_owner", "agent_admins", "DELETE")
+        public_execute = conn.execute(
+            "SELECT has_function_privilege('public', 'forbid_admin_audit_mutation()', 'EXECUTE')"
+        ).fetchone()[0]
+        assert public_execute is True
+    _upgrade(scratch_control)
+    with psycopg.connect(scratch_control) as conn:
+        assert _version(conn) == _HEAD
+        assert _privilege(conn, "auth_owner", "agent_admins", "DELETE")
+        public_execute = conn.execute(
+            "SELECT has_function_privilege('public', 'forbid_admin_audit_mutation()', 'EXECUTE')"
+        ).fetchone()[0]
+        assert public_execute is False
+
     _downgrade(scratch_control, _PREV)
     with psycopg.connect(scratch_control) as conn:
         assert _version(conn) == _PREV
@@ -392,9 +410,6 @@ def test_downgrade_restores_previous_state(scratch_control: str) -> None:
         # settings_version в baseline был только у agent_planner — новый SELECT снят.
         assert not _privilege(conn, "registry_writer", "settings_version", "SELECT")
         assert _direct_schema_grants(conn, "auth_owner", "public") == set()
-
-        # ctrl_0004 откатан: DELETE agent_admins у auth_owner снят (таблицы уже нет).
-        # Проверяем после повторного upgrade в конце теста.
 
     _upgrade(scratch_control)
     with psycopg.connect(scratch_control) as conn:

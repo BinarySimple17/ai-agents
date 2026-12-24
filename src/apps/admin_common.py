@@ -198,14 +198,15 @@ def record_admin_mutation(
     action: str,
     object_type: str,
     object_id: str | None = None,
+    role: str | None = None,
 ) -> None:
     """Событие `admin.mutation` (SoT — append-only аудит; тут только метаданные)."""
-    runtime.record_event(
-        ADMIN_MUTATION_EVENT,
-        {
-            "actor_user_id": actor_user_id,
-            "action": action,
-            "object_type": object_type,
-            "object_id": object_id,
-        },
-    )
+    fields = {
+        "actor_user_id": actor_user_id,
+        "action": action,
+        "object_type": object_type,
+        "object_id": object_id,
+    }
+    if role is not None:
+        fields["role"] = role
+    runtime.record_event(ADMIN_MUTATION_EVENT, fields)

@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -65,7 +64,10 @@ class _FakeAdminService:
 
     def list_users(self) -> list[AdminUser]:
         self._check_down()
-        return [AdminUser(user_id, active) for user_id, active in sorted(self.users.items())]
+        return [
+            AdminUser(user_id, active, user_id in self.admins)
+            for user_id, active in sorted(self.users.items())
+        ]
 
     def create_user(self, *, actor_user_id: str, user_id: str, password: str) -> AdminUser:
         self._check_down()
@@ -73,7 +75,7 @@ class _FakeAdminService:
             raise AdminConflictError("пользователь уже существует")
         self.users[user_id] = True
         self.calls.append(("create", user_id, password))
-        return AdminUser(user_id, True)
+        return AdminUser(user_id, True, False)
 
     def set_password(self, *, actor_user_id: str, user_id: str, password: str) -> None:
         self._check_down()
@@ -91,7 +93,7 @@ class _FakeAdminService:
             self.admins.discard(user_id)
         self.users[user_id] = active
         self.calls.append(("active", user_id, active))
-        return AdminUser(user_id, active)
+        return AdminUser(user_id, active, user_id in self.admins)
 
 
 @dataclass
@@ -176,8 +178,8 @@ def test_auth_admin_list_has_no_hashes() -> None:
     assert response.status_code == 200
     assert response.json() == {
         "users": [
-            {"user_id": "u_admin", "is_active": True},
-            {"user_id": "u_analyst", "is_active": True},
+            {"user_id": "u_admin", "is_active": True, "is_admin": True},
+            {"user_id": "u_analyst", "is_active": True, "is_admin": False},
         ]
     }
     assert "password" not in response.text and "hash" not in response.text
@@ -229,7 +231,7 @@ def test_auth_admin_create_list_password_and_duplicate() -> None:
             json={"password": "another-secret"},
         )
     assert created.status_code == 201
-    assert created.json() == {"user_id": "u_new", "is_active": True}
+    assert created.json() == {"user_id": "u_new", "is_active": True, "is_admin": False}
     assert secret not in created.text
     assert duplicate.status_code == 409
     assert reset.status_code == 200
@@ -278,7 +280,7 @@ def test_auth_admin_deactivate_removes_admin_when_another_remains() -> None:
             json={"active": False},
         )
     assert response.status_code == 200
-    assert response.json() == {"user_id": "u_analyst", "is_active": False}
+    assert response.json() == {"user_id": "u_analyst", "is_active": False, "is_admin": False}
     assert "u_analyst" not in runtime.admin_service.admins
 
 
@@ -296,7 +298,7 @@ def test_auth_admin_unavailable_503_safe_event() -> None:
     assert any(event == "admin.unavailable" for event, _ in runtime.events)
 
 
-def test_auth_admin_validation_business_error_422(tmp_path: Path) -> None:
+def test_auth_admin_validation_business_error_422() -> None:
     runtime = _runtime()
     runtime.admin_service.create_user = lambda **_: (_ for _ in ()).throw(  # type: ignore[method-assign]
         AdminValidationError("некорректный идентификатор пользователя")
@@ -312,7 +314,6 @@ def test_auth_admin_validation_business_error_422(tmp_path: Path) -> None:
         "code": "validation_error",
         "message": "некорректный идентификатор пользователя",
     }
-    assert tmp_path.exists()
 
 
 @pytest.mark.parametrize("path", ["/auth/admin/users/u_x/active", "/auth/admin/users/u_x/password"])

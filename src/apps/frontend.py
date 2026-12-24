@@ -42,6 +42,7 @@ from nicegui import app as nicegui_app
 from nicegui import ui
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from apps.admin_common import ADMIN_CSRF_HEADER, ADMIN_CSRF_VALUE
 from apps.frontend_view import (
     FAILED_OUTCOMES,
     STAGE_DONE,
@@ -122,6 +123,7 @@ ADMIN_ASSIGN_ROLE_BUTTON = "Назначить роль"
 ADMIN_UNASSIGN_ROLE_BUTTON = "Снять роль"
 ADMIN_DEACTIVATE_BUTTON = "Деактивировать"
 ADMIN_ACTIVATE_BUTTON = "Активировать"
+ADMIN_LAST_ADMIN_BLOCKED_MESSAGE = "Нельзя деактивировать последнего администратора"
 ADMIN_ROLE_SELECT_LABEL = "Роль"
 ADMIN_ERROR_MAX_CHARS = 300
 ADMIN_SECTIONS = (
@@ -207,11 +209,11 @@ async function adminLoadUserRoles(userId) {
 async function adminLoadUsers() {
   const result = await adminFetch('GET', __USERS_PATH__, null);
   await adminEmitResult('users', result, null);
+  return result;
 }
 async function adminLoadData() {
   await adminLoadRoles();
-  const usersResult = await adminFetch('GET', __USERS_PATH__, null);
-  await adminEmitResult('users', usersResult, null);
+  const usersResult = await adminLoadUsers();
   if (usersResult.status === __HTTP_OK__ && usersResult.data
       && Array.isArray(usersResult.data.users)) {
     for (const user of usersResult.data.users) {
@@ -357,8 +359,8 @@ def _admin_script() -> str:
         "__ROLES_PATH__": json.dumps(API_ADMIN_ROLES_PATH),
         "__API_USERS_PREFIX__": json.dumps(API_ADMIN_API_USERS_PREFIX),
         "__AUTH_USERS_PREFIX__": json.dumps(API_ADMIN_AUTH_USERS_PREFIX),
-        "__CSRF_HEADER__": json.dumps("X-Admin-CSRF"),
-        "__CSRF_VALUE__": json.dumps("1"),
+        "__CSRF_HEADER__": json.dumps(ADMIN_CSRF_HEADER),
+        "__CSRF_VALUE__": json.dumps(ADMIN_CSRF_VALUE),
         "__UNAUTHORIZED__": str(HTTP_UNAUTHORIZED),
         "__NETWORK_ERROR_STATUS__": str(ADMIN_NETWORK_ERROR_STATUS),
         "__HTTP_OK__": str(ADMIN_HTTP_OK),
@@ -2078,7 +2080,7 @@ class _AdminUi:
     create_password: Any = None
     users: list[dict[str, Any]] = field(default_factory=list)
     roles: list[str] = field(default_factory=list)
-    user_roles: dict[str, list[str]] = field(default_factory=dict)
+    user_roles: dict[str, list[str] | None] = field(default_factory=dict)
 
     def show_forbidden(self) -> None:
         self.status.set_text(ADMIN_FORBIDDEN_MESSAGE)
@@ -2115,10 +2117,10 @@ class _AdminUi:
             ):
                 self.users = _normalize_admin_users(data["users"])
                 self.user_roles = {
-                    user["user_id"]: self.user_roles.get(user["user_id"], []) for user in self.users
+                    user["user_id"]: self.user_roles.get(user["user_id"]) for user in self.users
                 }
                 self._rebuild_users()
-                self.set_message("")
+                self._clear_loading_message()
             else:
                 self.set_message(_admin_error_message(data, ADMIN_USERS_LOAD_ERROR_MESSAGE, status))
             return None
@@ -2132,7 +2134,7 @@ class _AdminUi:
                     {str(role) for role in data["roles"] if isinstance(role, str) and role}
                 )
                 self._rebuild_users()
-                self.set_message("")
+                self._clear_loading_message()
             else:
                 self.set_message(_admin_error_message(data, ADMIN_ROLES_LOAD_ERROR_MESSAGE, status))
             return None
@@ -2166,7 +2168,14 @@ class _AdminUi:
                 self.set_message(ADMIN_OPERATION_OK_MESSAGE)
             return "adminLoadData()"
         self.set_message(_admin_error_message(data, ADMIN_OPERATION_ERROR_MESSAGE, status))
-        return None
+        return "adminLoadData()"
+
+    def _clear_loading_message(self) -> None:
+        if (
+            self.message is not None
+            and getattr(self.message, "text", None) == ADMIN_LOADING_MESSAGE
+        ):
+            self.set_message("")
 
     def _clear_password_inputs(self) -> None:
         if self.create_password is not None and hasattr(self.create_password, "set_value"):
@@ -2202,6 +2211,17 @@ class _AdminUi:
         _admin_run_js("adminUnassignRole", user_id, role)
 
     def _deactivate_user(self, user_id: str) -> None:
+        target = next((user for user in self.users if user["user_id"] == user_id), None)
+        if (
+            target is not None
+            and target.get("is_admin")
+            and target.get("is_active")
+            and sum(1 for user in self.users if user.get("is_admin") and user.get("is_active")) <= 1
+        ):
+            # Фаза 1 (снятие ролей) не должна выполняться для последнего админа:
+            # шаг 2 вернёт 409 last_admin, а роли уже были бы удалены.
+            self.set_message(ADMIN_LAST_ADMIN_BLOCKED_MESSAGE)
+            return
         _admin_run_js("adminDeactivateUser", user_id)
 
     def _activate_user(self, user_id: str) -> None:
@@ -2270,7 +2290,7 @@ class _AdminUi:
 
 
 def _normalize_admin_users(raw_users: list[Any]) -> list[dict[str, Any]]:
-    """Не доверять форме JSON: оставить только user_id/is_active."""
+    """Не доверять форме JSON: оставить только user_id/is_active/is_admin."""
     normalized: list[dict[str, Any]] = []
     for raw in raw_users:
         if not isinstance(raw, dict):
@@ -2278,7 +2298,13 @@ def _normalize_admin_users(raw_users: list[Any]) -> list[dict[str, Any]]:
         user_id = raw.get("user_id")
         if not isinstance(user_id, str) or not user_id.strip():
             continue
-        normalized.append({"user_id": user_id, "is_active": bool(raw.get("is_active"))})
+        normalized.append(
+            {
+                "user_id": user_id,
+                "is_active": bool(raw.get("is_active")),
+                "is_admin": bool(raw.get("is_admin")),
+            }
+        )
     return normalized
 
 

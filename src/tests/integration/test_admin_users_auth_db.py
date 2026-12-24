@@ -182,7 +182,7 @@ def test_auth_admin_users_crud_and_audit(scratch_control: str) -> None:
                 json={"user_id": "u_new", "password": secret},
             )
         assert created.status_code == 201
-        assert created.json() == {"user_id": "u_new", "is_active": True}
+        assert created.json() == {"user_id": "u_new", "is_active": True, "is_admin": False}
         assert secret not in created.text and "hash" not in created.text
         assert "admin.mutation" in events
 
@@ -213,8 +213,11 @@ def test_auth_admin_users_crud_and_audit(scratch_control: str) -> None:
 
         listed = client.get("/auth/admin/users", headers=_auth())
         assert listed.status_code == 200
-        users = {row["user_id"]: row["is_active"] for row in listed.json()["users"]}
-        assert users["u_new"] is True and users["u_admin"] is True
+        listed_rows = {row["user_id"]: row for row in listed.json()["users"]}
+        assert listed_rows["u_new"]["is_active"] is True
+        assert listed_rows["u_admin"]["is_active"] is True
+        assert listed_rows["u_admin"]["is_admin"] is True
+        assert listed_rows["u_new"]["is_admin"] is False
         assert "hash" not in listed.text and "password" not in listed.text
 
         deactivated = client.post(
@@ -223,14 +226,18 @@ def test_auth_admin_users_crud_and_audit(scratch_control: str) -> None:
             json={"active": False},
         )
         assert deactivated.status_code == 200
-        assert deactivated.json() == {"user_id": "u_new", "is_active": False}
+        assert deactivated.json() == {
+            "user_id": "u_new",
+            "is_active": False,
+            "is_admin": False,
+        }
         activated = client.post(
             "/auth/admin/users/u_new/active",
             headers={**_auth(), **_CSRF},
             json={"active": True},
         )
         assert activated.status_code == 200
-        assert activated.json() == {"user_id": "u_new", "is_active": True}
+        assert activated.json() == {"user_id": "u_new", "is_active": True, "is_admin": False}
 
         # Отсутствующие/невалидные: 404/422.
         assert (

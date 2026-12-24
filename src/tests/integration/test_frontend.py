@@ -28,6 +28,7 @@ from nicegui import app as nicegui_app
 from pydantic import SecretStr
 
 from apps import frontend
+from apps.admin_common import ADMIN_CSRF_HEADER, ADMIN_CSRF_VALUE
 from apps.frontend_view import (
     ESCALATION_LABEL,
     FAILED_OUTCOMES,
@@ -1085,12 +1086,16 @@ class _FakeElement:
     def __init__(self) -> None:
         self.text: str | None = None
         self.visible: bool | None = None
+        self.value: str | None = None
 
     def set_text(self, value: str) -> None:
         self.text = value
 
     def set_visibility(self, value: bool) -> None:
         self.visible = value
+
+    def set_value(self, value: str) -> None:
+        self.value = value
 
 
 def test_admin_ui_switches_forbidden_and_admin_views() -> None:
@@ -1121,10 +1126,17 @@ def test_admin_script_transport_literals() -> None:
     assert json.dumps(frontend.API_ADMIN_USERS_PATH) in script
     assert json.dumps(frontend.API_ADMIN_ROLES_PATH) in script
     assert json.dumps(frontend.EVENT_ADMIN_RESULT) in script
-    assert '"X-Admin-CSRF"' in script and '"1"' in script
+    assert json.dumps(ADMIN_CSRF_HEADER) in script
+    assert json.dumps(ADMIN_CSRF_VALUE) in script
     assert "adminDeactivateUser" in script and "adminLoadData" in script
     assert "window.location.assign('/login')" in script
     assert f"response.status === {frontend.HTTP_UNAUTHORIZED}" in script
+    deactivate_fn = script[script.index("async function adminDeactivateUser") :]
+    deactivate_fn = deactivate_fn[: deactivate_fn.index("\n}") + 2]
+    fail_pos = deactivate_fn.index("cleared.status < 200")
+    active_pos = deactivate_fn.index("activePath")
+    assert deactivate_fn.index("DELETE") < fail_pos < active_pos
+    assert "return;" in deactivate_fn[fail_pos:active_pos]
     for placeholder in (
         "__EVENT__",
         "__RESULT_EVENT__",
@@ -1221,7 +1233,7 @@ def test_admin_result_event_renders_users_as_text_only(api) -> None:
     elements = _layout_elements(page_client)
     texts = [text for el in elements if isinstance(text := getattr(el, "text", None), str)]
     assert malicious in texts
-    assert page.users == [{"user_id": malicious, "is_active": True}]
+    assert page.users == [{"user_id": malicious, "is_active": True, "is_admin": False}]
     assert not any(getattr(el, "tag", None) == "img" for el in elements)
 
     send(
@@ -1239,3 +1251,120 @@ def test_admin_result_event_renders_users_as_text_only(api) -> None:
 
     send({"kind": "deactivate", "status": frontend.ADMIN_NETWORK_ERROR_STATUS, "data": None})
     assert page.message.text == frontend.ADMIN_UNAVAILABLE_MESSAGE
+
+
+def test_admin_ui_blocks_last_admin_before_clearing_roles(monkeypatch) -> None:
+    """S11026 review: последнего админа нельзя деактивировать до снятия ролей."""
+    calls: list[tuple[str, tuple[object, ...]]] = []
+    monkeypatch.setattr(frontend, "_admin_run_js", lambda fn, *args: calls.append((fn, args)))
+    page = frontend._AdminUi(
+        status=_FakeElement(),
+        sections=_FakeElement(),
+        message=_FakeElement(),
+    )
+    page.handle_result(
+        {
+            "kind": "users",
+            "status": frontend.ADMIN_HTTP_OK,
+            "data": {
+                "users": [
+                    {"user_id": "u_admin", "is_active": True, "is_admin": True},
+                    {"user_id": "u_analyst", "is_active": True, "is_admin": False},
+                ]
+            },
+        }
+    )
+    page._deactivate_user("u_admin")
+    assert calls == []
+    assert page.message.text == frontend.ADMIN_LAST_ADMIN_BLOCKED_MESSAGE
+
+    page._deactivate_user("u_analyst")
+    assert calls == [("adminDeactivateUser", ("u_analyst",))]
+    calls.clear()
+
+    page.handle_result(
+        {
+            "kind": "users",
+            "status": frontend.ADMIN_HTTP_OK,
+            "data": {
+                "users": [
+                    {"user_id": "u_admin", "is_active": True, "is_admin": True},
+                    {"user_id": "u_admin2", "is_active": True, "is_admin": True},
+                    {"user_id": "u_analyst", "is_active": True, "is_admin": False},
+                ]
+            },
+        }
+    )
+    page._deactivate_user("u_admin")
+    assert calls == [("adminDeactivateUser", ("u_admin",))]
+
+
+def test_admin_ui_handle_result_roles_and_mutations() -> None:
+    """S11026 review: успешные мутации/роли, сохранение None и перезагрузка."""
+    message = _FakeElement()
+    password = _FakeElement()
+    password.value = "secret"
+    page = frontend._AdminUi(
+        status=_FakeElement(),
+        sections=_FakeElement(),
+        message=message,
+        create_password=password,
+    )
+    assert (
+        page.handle_result(
+            {"kind": "roles", "status": frontend.ADMIN_HTTP_OK, "data": {"roles": ["b", "a"]}}
+        )
+        is None
+    )
+    assert page.roles == ["a", "b"]
+    page.handle_result(
+        {
+            "kind": "users",
+            "status": frontend.ADMIN_HTTP_OK,
+            "data": {
+                "users": [
+                    {"user_id": "u_1", "is_active": True, "is_admin": True},
+                    {"user_id": "u_2", "is_active": True, "is_admin": False},
+                ]
+            },
+        }
+    )
+    assert page.user_roles == {"u_1": None, "u_2": None}
+    page.handle_result(
+        {
+            "kind": "user_roles",
+            "status": frontend.ADMIN_HTTP_OK,
+            "user_id": "u_1",
+            "data": {"roles": ["analyst"]},
+        }
+    )
+    assert page.user_roles == {"u_1": ["analyst"], "u_2": None}
+
+    for kind, expected in (
+        ("create_user", frontend.ADMIN_USER_CREATED_MESSAGE),
+        ("reset_password", frontend.ADMIN_PASSWORD_RESET_MESSAGE),
+        ("deactivate", frontend.ADMIN_DEACTIVATED_MESSAGE),
+        ("activate", frontend.ADMIN_ACTIVATED_MESSAGE),
+        ("assign_role", frontend.ADMIN_OPERATION_OK_MESSAGE),
+        ("unassign_role", frontend.ADMIN_OPERATION_OK_MESSAGE),
+    ):
+        page.handle_result(
+            {"kind": kind, "status": frontend.ADMIN_HTTP_OK, "data": {"user_id": "u_1"}}
+        )
+        assert page.message.text == expected, kind
+        assert page.handle_result({"kind": kind, "status": 500, "data": None}) == (
+            "adminLoadData()"
+        )
+
+    page.handle_result(
+        {"kind": "create_user", "status": frontend.ADMIN_HTTP_OK, "data": {"user_id": "u_1"}}
+    )
+    assert password.value == ""
+    assert page.handle_result(
+        {
+            "kind": "deactivate",
+            "status": 409,
+            "data": {"code": "last_admin", "message": "нельзя деактивировать админа"},
+        }
+    ) == ("adminLoadData()")
+    assert message.text == "нельзя деактивировать админа"

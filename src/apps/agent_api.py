@@ -98,11 +98,6 @@ EMPTY_INPUT_MESSAGE = "тело запроса не соответствует �
 INPUT_TOO_LONG_MESSAGE = "текст запроса превышает допустимую длину — сократите формулировку"
 RATE_LIMITED_MESSAGE = "слишком много запросов — повторите позже"
 
-# Коды/тексты админ-контура (S11025/ADR-015): реэкспорт из admin_common для
-# существующего контракта импорта тестов/вызовов.
-ADMIN_NOT_FOUND_CODE = "not_found"
-ADMIN_NOT_FOUND_MESSAGE = "роль не назначена пользователю"
-
 # SSE: имена событий и служебные кадры (контракт yaml, `x-sse-events`)
 EVENT_STATUS = "status"
 EVENT_STEP = "step"
@@ -235,13 +230,13 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
     @app.get("/admin/roles")
     async def admin_list_roles(request: Request) -> Any:
         active = _runtime(request)
-        _user_id, denied = await require_admin(request, active)
+        actor, denied = await require_admin(request, active)
         if denied is not None:
             return denied
         try:
             roles = await run_in_threadpool(active.admin_list_roles)
         except AdminUnavailableError:
-            return admin_unavailable_response(active, user_id=_user_id, path=request.url.path)
+            return admin_unavailable_response(active, user_id=actor, path=request.url.path)
         return {"roles": roles}
 
     @app.get("/admin/users/{user_id}/roles")
@@ -297,6 +292,7 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
             action="user_role.assign",
             object_type="user_role",
             object_id=user_id,
+            role=payload.role,
         )
         return {"user_id": user_id, "roles": roles}
 
@@ -367,6 +363,7 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
             action="user_role.unassign",
             object_type="user_role",
             object_id=user_id,
+            role=role,
         )
         return {"user_id": user_id, "roles": roles}
 

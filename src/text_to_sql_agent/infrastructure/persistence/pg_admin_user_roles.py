@@ -90,17 +90,14 @@ class PgAdminUserRoles:
                     ).fetchone()
                     if known is None:
                         raise AdminValidationError("роль отсутствует в agent_permissions")
-                    exists = conn.execute(
-                        "SELECT 1 FROM agent_user_roles WHERE user_id = %s AND role = %s",
-                        (user_id, role),
-                    ).fetchone()
-                    if exists is not None:
-                        raise AdminConflictError("роль уже назначена пользователю")
-                    conn.execute(
+                    inserted = conn.execute(
                         "INSERT INTO agent_user_roles (user_id, role, granted_by, granted_at) "
-                        "VALUES (%s, %s, %s, now())",
+                        "VALUES (%s, %s, %s, now()) "
+                        "ON CONFLICT (user_id, role) DO NOTHING RETURNING role",
                         (user_id, role, actor_user_id),
-                    )
+                    ).fetchone()
+                    if inserted is None:
+                        raise AdminConflictError("роль уже назначена пользователю")
                     remaining = _roles(conn, user_id)
                     append_audit(
                         conn,

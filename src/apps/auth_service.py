@@ -35,11 +35,7 @@ from text_to_sql_agent.application.ports.admin import (
     ADMIN_PASSWORD_MAX_CHARS,
     ADMIN_USER_ID_MAX_CHARS,
     AdminActionError,
-    AdminConflictError,
-    AdminLastAdminError,
-    AdminNotFoundError,
     AdminUnavailableError,
-    AdminValidationError,
 )
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
 from text_to_sql_agent.composition.auth_runtime import (
@@ -55,11 +51,10 @@ RATE_LIMITED_MESSAGE = "слишком много попыток входа — 
 INVALID_REQUEST_MESSAGE = "запрос не соответствует контракту входа"
 
 # Верхние границы полей формы (I-3 ревью): недоверенный логин не должен
-# становиться ключом бакета/запросом без ограничения длины. 320 — максимум
-# email по RFC 5321; 1024 — запас для парольных фраз (argon2 от длины не зависит
-# линейно, но многомегабайтные поля не принимаем).
-MAX_USERNAME_CHARS = 320
-MAX_PASSWORD_CHARS = 1024
+# становиться ключом бакета/запросом без ограничения длины. Значения — из
+# админ-порта (единый источник с `/auth/admin/users*`, S11026).
+MAX_USERNAME_CHARS = ADMIN_USER_ID_MAX_CHARS
+MAX_PASSWORD_CHARS = ADMIN_PASSWORD_MAX_CHARS
 
 _LOGIN_PATH = "/auth/login"
 _JWKS_PATH = "/auth/jwks.json"
@@ -67,11 +62,6 @@ _LIVEZ_PATH = "/auth/livez"
 _HTTP_SEE_OTHER = 303
 _HTTP_TOO_MANY_REQUESTS = 429
 _ADMIN_USERS_PATH = "/auth/admin/users"
-
-# Тексты админ-отказов (фиксированные, без деталей инфраструктуры/существования).
-ADMIN_USER_NOT_FOUND_MESSAGE = "пользователь не найден"
-ADMIN_USER_EXISTS_MESSAGE = "пользователь уже существует"
-ADMIN_LAST_ADMIN_MESSAGE = "нельзя деактивировать последнего администратора"
 
 
 class CreateUserRequest(BaseModel):
@@ -101,26 +91,6 @@ class SetActiveRequest(BaseModel):
 
 def _admin_error(exc: AdminActionError) -> JSONResponse:
     """Безопасный 4xx для бизнес-отказов админ-методов `auth`."""
-    if isinstance(exc, AdminLastAdminError):
-        return JSONResponse(
-            status_code=409,
-            content={"code": "last_admin", "message": ADMIN_LAST_ADMIN_MESSAGE},
-        )
-    if isinstance(exc, AdminNotFoundError):
-        return JSONResponse(
-            status_code=404,
-            content={"code": "not_found", "message": ADMIN_USER_NOT_FOUND_MESSAGE},
-        )
-    if isinstance(exc, AdminConflictError):
-        return JSONResponse(
-            status_code=409,
-            content={"code": "conflict", "message": ADMIN_USER_EXISTS_MESSAGE},
-        )
-    if isinstance(exc, AdminValidationError):
-        response = business_error_response(exc)
-        if response is None:
-            raise exc
-        return response
     response = business_error_response(exc)
     if response is None:
         raise exc
@@ -128,7 +98,7 @@ def _admin_error(exc: AdminActionError) -> JSONResponse:
 
 
 def _user_payload(user: Any) -> dict[str, Any]:
-    return {"user_id": user.user_id, "is_active": user.is_active}
+    return {"user_id": user.user_id, "is_active": user.is_active, "is_admin": user.is_admin}
 
 
 def create_app(runtime: AuthRuntime) -> FastAPI:

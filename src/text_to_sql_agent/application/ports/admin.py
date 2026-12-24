@@ -66,6 +66,7 @@ class AdminUser:
 
     user_id: str
     is_active: bool
+    is_admin: bool = False
 
 
 @dataclass(frozen=True, slots=True)

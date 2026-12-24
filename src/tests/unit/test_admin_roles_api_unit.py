@@ -221,6 +221,7 @@ def test_assign_unassign_single_and_all() -> None:
     mutations = [payload for event, payload in runtime.events if event == "admin.mutation"]
     assert len(mutations) == 3
     assert {item["action"] for item in mutations} == {"user_role.assign", "user_role.unassign"}
+    assert any(item.get("role") == "logistics_viewer" for item in mutations)
 
 
 def test_roles_unavailable_503_safe_event() -> None:
