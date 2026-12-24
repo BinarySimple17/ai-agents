@@ -13,6 +13,8 @@ from __future__ import annotations
 import psycopg
 
 from text_to_sql_agent.application.ports.admin import (
+    ADMIN_ACTION_USER_ROLE_ASSIGN,
+    ADMIN_ACTION_USER_ROLE_UNASSIGN,
     ADMIN_ROLE_MAX_CHARS,
     ADMIN_USER_ID_MAX_CHARS,
     AdminConflictError,
@@ -24,8 +26,6 @@ from text_to_sql_agent.application.ports.sql_executor import CONNECT_TIMEOUT_S
 from text_to_sql_agent.infrastructure.memory.errors import shorten_error_message
 from text_to_sql_agent.infrastructure.persistence.pg_admin_audit_log import append_audit
 
-_ACTION_ASSIGN = "user_role.assign"
-_ACTION_UNASSIGN = "user_role.unassign"
 _OBJECT_TYPE = "user_role"
 
 
@@ -102,7 +102,7 @@ class PgAdminUserRoles:
                     append_audit(
                         conn,
                         actor_user_id=actor_user_id,
-                        action=_ACTION_ASSIGN,
+                        action=ADMIN_ACTION_USER_ROLE_ASSIGN,
                         object_type=_OBJECT_TYPE,
                         object_id=user_id,
                         before={"role": role, "assigned": False},
@@ -134,7 +134,7 @@ class PgAdminUserRoles:
                     append_audit(
                         conn,
                         actor_user_id=actor_user_id,
-                        action=_ACTION_UNASSIGN,
+                        action=ADMIN_ACTION_USER_ROLE_UNASSIGN,
                         object_type=_OBJECT_TYPE,
                         object_id=user_id,
                         before={"role": role, "assigned": True},
@@ -158,7 +158,7 @@ class PgAdminUserRoles:
                     append_audit(
                         conn,
                         actor_user_id=actor_user_id,
-                        action=_ACTION_UNASSIGN,
+                        action=ADMIN_ACTION_USER_ROLE_UNASSIGN,
                         object_type=_OBJECT_TYPE,
                         object_id=user_id,
                         before={"roles": before},

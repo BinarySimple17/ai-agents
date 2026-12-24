@@ -19,11 +19,23 @@ from text_to_sql_agent.application.ports.admin import (
     AdminUnavailableError,
     AdminUserRoles,
     AuditEntry,
+    PermissionEntry,
+)
+from text_to_sql_agent.application.services.admin_permissions_service import (
+    AdminPermissionsService,
 )
 from text_to_sql_agent.config.settings import Settings, load_settings
+from text_to_sql_agent.infrastructure.persistence.permission_columns import (
+    _normalize_columns,
+    serialize_columns,
+)
 from text_to_sql_agent.infrastructure.persistence.pg_admin_audit_log import PgAdminAuditLog
 from text_to_sql_agent.infrastructure.persistence.pg_admin_directory import PgAdminDirectory
+from text_to_sql_agent.infrastructure.persistence.pg_admin_permissions import PgAdminPermissions
 from text_to_sql_agent.infrastructure.persistence.pg_admin_user_roles import PgAdminUserRoles
+from text_to_sql_agent.infrastructure.persistence.pg_schema_snapshot_store import (
+    PgSchemaSnapshotStore,
+)
 
 
 @dataclass(slots=True)
@@ -34,6 +46,7 @@ class AdminRuntime:
     directory: AdminDirectory
     audit: AdminAuditLog
     user_roles: AdminUserRoles | None = None
+    permissions: AdminPermissionsService | None = None
 
     @classmethod
     def build(cls, settings: Settings | None = None) -> AdminRuntime:
@@ -44,11 +57,18 @@ class AdminRuntime:
                 "(пароль роли — только из .env, S00 правило 4)"
             )
         dsn = settings.registry_writer_dsn
+        permissions = AdminPermissionsService(
+            permissions=PgAdminPermissions(dsn),
+            snapshots=PgSchemaSnapshotStore(read_dsn=settings.agent_planner_dsn),
+            normalize_columns=_normalize_columns,
+            serialize_columns=serialize_columns,
+        )
         return cls(
             settings=settings,
             directory=PgAdminDirectory(dsn),
             audit=PgAdminAuditLog(dsn),
             user_roles=PgAdminUserRoles(dsn),
+            permissions=permissions,
         )
 
     # --- шов для apps (без импорта infrastructure) ---
@@ -104,4 +124,42 @@ class AdminRuntime:
     def unassign_all_roles(self, *, actor_user_id: str, user_id: str) -> list[str]:
         return self._require_user_roles().unassign_all_roles(
             actor_user_id=actor_user_id, user_id=user_id
+        )
+
+    # --- матрица прав (S11027) ---
+
+    def _require_permissions(self) -> AdminPermissionsService:
+        if self.permissions is None:
+            raise AdminUnavailableError("сервис матрицы прав админ-контура не собран")
+        return self.permissions
+
+    def list_permissions(self, role: str | None = None) -> list[PermissionEntry]:
+        return self._require_permissions().list_permissions(role)
+
+    def upsert_permission(
+        self,
+        *,
+        actor_user_id: str,
+        role: str,
+        table_name: str,
+        columns: str,
+    ) -> PermissionEntry:
+        return self._require_permissions().upsert_permission(
+            actor_user_id=actor_user_id,
+            role=role,
+            table_name=table_name,
+            columns=columns,
+        )
+
+    def delete_permission(
+        self,
+        *,
+        actor_user_id: str,
+        role: str,
+        table_name: str,
+    ) -> PermissionEntry:
+        return self._require_permissions().delete_permission(
+            actor_user_id=actor_user_id,
+            role=role,
+            table_name=table_name,
         )
