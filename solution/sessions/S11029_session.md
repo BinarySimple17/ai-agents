@@ -1,107 +1,96 @@
-# S11029 — Админ-контур: E2E, канон, ревью и закрытие feat-105
+# S11029 — Админ-контур: реестр связей — API и жизненный цикл
 
-Этап: целевая линия, батч админ-контура S11025–S11029 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-e2e` (от неё) | Владелец: агент | Зависимости: S11028 | Оценка: 1.0 | Статус: [ ] не начата
+Этап: целевая линия, батч админ-контура S11025–S11031 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-relationships` (от неё) | Владелец: агент | Зависимости: S11028 | Оценка: 1.5 | Статус: [ ] не начата
 Фичи: feat-105 — Админ-контур: пользователи, права, каталог и связи; их dependencies уже в passing
-Роль по фиче: закрывает feat-105 — финальная сессия, через make verify-feature
+Роль по фиче: продолжает feat-105 — промежуточная, фича остаётся active
 
 ## ⚠️ Прочитай перед началом
 
-Исполнитель: ИИ-агент. План — [docs/plans/2026-12-24-agent-admin-panel.md](../../docs/plans/2026-12-24-agent-admin-panel.md). S11025–S11028 уже реализовали и приняли: ADR-015 + синхрон ER/security/prd/c4-l1/observability, миграцию `ctrl_0003_admin_contour`, admin-доступ/аудит/каркас, пользователей/роли/права, каталог/схему/refresh-job, реестр связей/заявки; каждая сессия закрыта и смержена в `feat-105-admin-panel`.
+Исполнитель: ИИ-агент. План — [docs/plans/2026-12-24-agent-admin-panel.md](../../docs/plans/2026-12-24-agent-admin-panel.md). S11025–S11028 уже дали: ADR-015, control-миграцию (включая CHECK `status <> 'active' OR join_operator = '='` и гранты `registry_writer` без DELETE на реестре/заявках), `/admin` каркас + Envoy, CSRF, пользователей/роли/права, каталог/схему и единую refresh-задачу (с авто-постановкой после мутаций каталога).
 
-Скоуп S11029 — приёмка батча и закрытие фичи:
-1. **E2E через Envoy (`/admin`)**: вход `u_admin` из тестового/локального env; пользователи (создать/деактивировать+снять роли/сбросить пароль), матрица прав (изменение → следующий запрос агента), каталог/метаданные (добавить/удалить с защитой), статус свежести + запуск refresh-job (статус/шаги; при отсутствии эмбеддера — честный `failed` без `done`), реестр связей (draft→active→deprecated/replaced_by, CHECK), заявки (dismiss), аудит `agent_admin_audit_log`; non-admin 401/403; чужой Origin/без CSRF → 403; секреты не в логах/`.env.example`.
-2. **Автоматизированный e2e/сценарный тест** (если возможно — в `src/tests/e2e/` или скрипт с фикстурами/фейковым эмбеддером) + живой smoke через `make infra-gateway-up`, результаты — в отчёт (артефакты вне git `.harness/`).
-3. **Факты канона:** обновить `docs/ARCHITECTURE.md`, `docs/diagrams/c4-l2-container.md` (admin frontend/API, `agent_admins`/аудит/jobs, расширенная роль `registry_writer`), `docs/diagrams/sequence-web-entry.md` (admin-флоу), `docs/RISKS.md` (риск компрометации админ-контура/инсайдер-админ и митигации), `docs/DECISIONS.md` (D-085/факты — если что-то осталось), `docs/quality-document.md`; закрыть/актуализировать бэклог: BL-054 — закрыть (админка прав реализована), BL-029 — зафиксировать частичное закрытие (nullable `granted_by/at` + CSV-кодек), остаток (шумовой корпус/`columns→text[]`/ER) оставить; BL-026 — остаётся открытым (MVP-гейт/CHECK внедрены, полный CI — остаток); обновить `solution/backlog/README.md`/`progress.md`/`solution/sessions.md`.
-4. **Ревью, verify, закрытие:** `code-reviewer` по диапазону S11029 (и при необходимости полному diff батча от `d67ca9f`), исправить Critical/Important (регресс-тест на каждый Critical); `make verify-feature F=feat-105` (evidence в `feature_list.json`); `make close-session S=S11029 MSG=<файл>`; merge `feat-105-admin-e2e` → `feat-105-admin-panel`, затем **gate батча** и merge `feat-105-admin-panel` → `milestone/target-arch` локально (без push/PR; push/PR в `dev`/`main` — по команде владельца).
+Скоуп S11029 — реестр связей (backend/API/жизненный цикл; экран и заявки — S11030):
+1. **Сервис/порт `AdminRelationships` (`agent-api`):** чтение всех строк `agent_relationships` (не только active-вьюха); CRUD и жизненный цикл `draft → active → deprecated` + `replaced_by`; запись только через `registry_writer` (без DELETE); аудит всех мутаций в той же транзакции.
+2. **API (`/admin`, CSRF на мутациях):** `GET /admin/relationships` (все статусы; фильтры по статусу/таблице/домену), `POST /admin/relationships` (создать `draft`, валидный `edge_id`), `PUT /admin/relationships/{edge_id}` (правка черновика; правка активного — новая версия по правилам), `POST /admin/relationships/{edge_id}/activate`, `POST /admin/relationships/{edge_id}/deprecate`.
+3. **Правила/валидация (DOMAIN/application service, unit-тестируемо):** таблицы ∈ `agent_data_sources` и снимке; колонки ∈ снимке; `join_operator='='` (контракт v1 + CHECK); `join_type ∈ {inner,left}`; `cardinality ∈ {1:1,1:n,n:1,n:m}`; `fanout_guard=true` только для `1:n`/`n:1`; `weight > 0`; непустые `meaning`, `domain`, `owner`; `edge_id` формат `[a-z0-9_]+` и уникальность; `mandatory_predicates`/`temporal`/`intent_tags` — по контракту ADR-006.
+4. **Жизненный цикл/транзакции:** активация только из `draft` после валидации; `reviewed_at=now()`, `ci_report={"deferred":"BL-026"}`; правка активного = INSERT новой версии (`version+1`, `draft`) + UPDATE старой (`deprecated`, `replaced_by=<new>`) в одной транзакции; deprecate — `status='deprecated'` (+ `replaced_by` при наличии замены); повторные переходы — предсказуемые 400/409; DELETE не используется.
+5. **Авто-refresh:** после успешной активации/деактивации/замены — поставить refresh-job, если активного нет (сервис S11028; вернуть job/статус), HTTP-ответ не ждёт завершения job; `GraphSyncRunner.ensure_synced` остаётся страховкой.
+6. **Тесты:** unit (валидации, граничные кейсы, переходы), интеграция (реальная control-БД: lifecycle, транзакционная замена, active-вьюха только active, CHECK, `settings_version('relationships')`, `registry_writer` без DELETE, аудит, авто-refresh, конфликт `edge_id` 409/400).
 
-Сознательно НЕ делается: доработки вне MVP (настройки агента в UI, глоссарий/few-shot, дашборды наблюдаемости, полный CI-гейт рёбер, `data_owner`); правка `hw-*`/`.docs/`; push/PR в `dev`/`main`; переписывание исторических записей закрытых сессий/ADR.
+Сознательно НЕ делается: UI «Бизнес-связи» и очередь заявок `agent_edge_proposals` (S11030), E2E/закрытие feat-105 (S11031); полный CI-пайплайн рёбер/BL-026 (`ci_report` — только `deferred`); DELETE рёбер; серверный promote заявок; настройки/глоссарий/дашборды; бизнес-БД/миграции.
 
 ### Правила для исполнителя
 
-1. Рабочая ветка `feat-105-admin-e2e` от обновлённой `feat-105-admin-panel`; после закрытия — merge в `feat-105-admin-panel`, затем (после gate) merge интеграционной ветки в `milestone/target-arch` локально; push/PR не выполнять без явной команды владельца.
-2. Не закрывать `feat-105` вручную: только `make verify-feature F=feat-105` после зелёного `make check`; до этого фича остаётся `active` (`WIP=1`).
-3. Доки — в том же коммите/сессии, что код и факты (no stale docs): `ARCHITECTURE`, c4-l2, sequence, RISKS, DECISIONS, quality, backlog, `progress.md`, `feature_list.json`, `solution/sessions.md`. Исторические записи не переписывать; новые решения — D-записью.
-4. Секреты: креды `u_admin`/любые тестовые пароли не в git/`.env.example`/логах/отчёте; DSN/пароли не печатать; e2e — тестовый env/fixture; живые LLM-вызовы только если настроены, без ключей в логах.
-5. E2E не должен маскировать провал job/шага: если эмбеддер недоступен, refresh-job обязан быть `failed` с понятным шагом; `readyz` жив; non-admin/CSRF-отказы проверяются явно.
-6. Перед `make close-session` весь код закоммичен; дерево чистое вне allowlist; отчёт «Отчёт по сессии» заполнен; обе строки гейтов (ARCH-GATE/REVIEW-GATE) заполнены по факту.
+1. Рабочая ветка `feat-105-admin-relationships` от обновлённой `feat-105-admin-panel`; после закрытия — merge обратно в интеграционную ветку локально (без push/PR); `milestone/target-arch`/`dev`/`main` не трогать.
+2. `feat-105` остаётся `active`; не закрывать; на закрытии — allowlist `bash scripts/clean-state-check.sh . feat-105`.
+3. Границы: запись реестра — только `registry_writer` (без DELETE); `agent_relationships_active` — существующая вьюха, не менять её семантику; планировщик/граф не трогать, кроме переиспользования портов/валидаторов; аудит в той же транзакции.
+4. Сделки атомарны: правка активного = новая версия + deprecated старой в одной транзакции; при любой ошибке — rollback без частичной записи; `edge_id`-конфликт — 409 безопасным текстом.
+5. Валидация fail-closed: неизвестная таблица/колонка/недопустимый `join_operator`/cardinality — 400 без частичной записи; не сохранять deprecated-строку с `replaced_by` на несуществующую.
+6. Доки/контракт: события `admin.relationship.*` в `observability.md` тем же коммитом; затронутые части контракта API — тем же коммитом; `hw-*`/`.docs/` не трогать.
 
 ## Предусловия
 
 - [ ] S11028 закрыта: `test -f solution/sessions/archive/S11028_session.md` → exit 0; изменения в `feat-105-admin-panel`
-- [ ] Рабочая ветка `feat-105-admin-e2e` от кончика `feat-105-admin-panel`; `git branch --show-current` → она
-- [ ] `feat-105` в `state=active` (`WIP=1`); `make check` зелёный; инфра и gateway доступны (`make infra-up && make infra-migrate && make auth-keys && make infra-gateway-up`)
-- [ ] Сессия СТАРТУЕТ: шапка → «◐ в работе», ARCH-GATE ✅ до кода (план + ADR-015; факты батча)
+- [ ] Рабочая ветка `feat-105-admin-relationships` от кончика `feat-105-admin-panel`; `git branch --show-current` → она
+- [ ] `feat-105` в `state=active`; `make check` зелёный; инфра поднята, миграции на `ctrl_0003_admin_contour`, снимок/каталог доступны
+- [ ] Сессия СТАРТУЕТ: шапка → «◐ в работе», ARCH-GATE ✅ до кода (план + ADR-015; ruling по MVP-гейту рёбер)
 
 ## Задачи
 
-### Task 1: E2E-сценарий админ-контура через Envoy
+### Task 1: Доменные правила валидации рёбер
 
-- Подготовить тестовое окружение (тестовые логины/пароли, `AUTH_PROVIDER=jwt` за Envoy, `u_admin` в `agent_admins` из миграции, пароль пользователя — только в тестовом/локальном `.env`); поднять `make infra-up && make infra-migrate && (make auth-keys при необходимости) && make infra-gateway-up`.
-- Прогнать/автоматизировать сценарий через дверь Envoy (`http://127.0.0.1:${GATEWAY_PORT}`):
-  1) вход `u_admin` (auth → cookie `auth_token`) → `/admin` и `/api/admin/whoami` 200;
-  2) не-админ (например `u_analyst`) → 403 на `/api/admin/whoami` и `/auth/admin/users`; без cookie → 401; мутация с чужим Origin/без `X-Admin-CSRF` → 403;
-  3) создать пользователя, назначить роль/право на таблицу/колонку, проверить `settings_version` и что следующий запрос агента видит изменение; деактивация снимает роли; сброс пароля не светит хэш; аудит записан;
-  4) каталог: изменить метаданные, добавить/удалить таблицу (запрет при ссылках), проверить `schema/status` (снимок vs живой fingerprint);
-  5) refresh: запустить job, опросить статус/шаги (при недоступном эмбеддере — честный `failed`), повторный запуск во время running → 409;
-  6) связи: создать draft, активировать, проверить active-вьюху/`settings_version`, заменить/депрекейтить через `replaced_by`, dismiss заявки; `DELETE` не используется;
-  7) аудит `agent_admin_audit_log` содержит все мутации, non-admin-попытки не раскрывают детали.
-- Результаты (лог/артефакты — `.harness/admin-e2e/` вне git) — в отчёт; при отсутствии живого эмбеддера явно зафиксировать, какие шаги проверены фейками/автотестами.
+- Выделить чистые правила валидации (domain/application service): поля ребра, `edge_id` формат/уникальность, таблицы/колонки по снимку/каталогу, `join_type`, `join_operator='='`, `cardinality`/`fanout_guard`, `weight>0`, `meaning/domain/owner`, `mandatory_predicates`/`temporal`/`intent_tags`; отдельные ошибки 400 (валидация) / 409 (конфликт/дубль).
+- Переходы: активация только из `draft` после валидации (`reviewed_at=now()`, `ci_report={"deferred":"BL-026"}`); правка активного — новая версия `version+1` (`draft`) + `deprecated`/`replaced_by` старой; deprecate; повторные переходы — 400/409; DELETE запрещён.
+- Unit-тесты валидаций/переходов (без IO) + граничные кейсы (`1:1`/`n:m` + `fanout_guard=true` → отказ; несуществующая колонка/таблица; `join_operator='<>'`; пустой `meaning`; `replaced_by` на несуществующий edge).
+
+**✅ Самопроверка:**
+
+```bash
+uv run pytest -q src/tests/unit/ -k "relationship or edge_validation or admin"   # passed
+```
+
+### Task 2: Адаптер и API реестра
+
+- Порт `AdminRelationships` + PG-адаптер (`registry_writer`): list (все статусы, фильтры), get, insert, update, транзакционная замена активного (новая версия + deprecated старой + `replaced_by` в одной транзакции); ошибки БД — безопасный текст; нет DELETE.
+- `agent-api` (`/admin`, CSRF на мутациях): `GET /admin/relationships`, `POST /admin/relationships`, `PUT /admin/relationships/{edge_id}`, `POST /admin/relationships/{edge_id}/activate`, `POST /admin/relationships/{edge_id}/deprecate`; возвраты/статусы — понятные, без утечки деталей инфраструктуры.
+- Аудит `admin.relationship.*` в той же транзакции (before/after); после успешной активации/деактивации/замены — поставить refresh-job если активного нет (сервис S11028; вернуть job/статус), не блокируя HTTP-ответ.
+- Интеграционные тесты на реальной control-БД: lifecycle, транзакционная замена (старая `deprecated` + `replaced_by`, active-вьюха показывает только новую active), триггер `settings_version('relationships')` растёт, `registry_writer` не может DELETE, аудит, авто-refresh, конфликт `edge_id` 409, rollback при сбое.
+
+**✅ Самопроверка:**
+
+```bash
+uv run pytest -q src/tests/unit/ -k "admin or relationship"   # passed
+uv run pytest -q src/tests/integration/ -k "relationship or admin"   # passed (с инфрой)
+```
+
+### Task 3: Ревью, отчёт и закрытие сессии
+
+`progress.md` (4 секции), `docs/quality-document.md` (S11029), отчёт; `code-reviewer` после зелёного `make check`; `make close-session S=S11029 MSG=<файл>`; merge `feat-105-admin-relationships` → `feat-105-admin-panel` локально (без push). `feat-105` остаётся `active`; allowlist `feat-105`.
 
 **✅ Самопроверка:**
 
 ```bash
 make check   # EXIT=0
-# живой smoke (пример): curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:${GATEWAY_PORT}/admin   # 200/redirect на login
-uv run pytest -q src/tests/e2e/   # passed (или явный skip без инфры с причиной)
-```
-
-### Task 2: Факты канона, бэклог и журналы
-
-- `docs/ARCHITECTURE.md` (as-is контур: admin UI/API/auth, таблицы/роль/гранты), `docs/diagrams/c4-l2-container.md`, `docs/diagrams/sequence-web-entry.md`, `docs/RISKS.md` (новый риск/митигации админ-контура), `docs/DECISIONS.md` (D-085 и/или финальные факты), `docs/quality-document.md` (A–D по S11029), `progress.md` (4 секции D-043), `solution/sessions.md` (статус/нарратив батча).
-- Бэклог: BL-054 — закрыть (админка прав реализована; ссылки/архив по правилам `make archive`), BL-029 — обновить частичное закрытие (nullable `granted_by/at`, CSV существующим кодеком; остаток остаётся), BL-026 — оставить открытым с отметкой (MVP-гейт + CHECK внедрены, полный CI/fan-out — остаток); обновить `solution/backlog/README.md`.
-- Проверить, что нет stale-утверждений «управление только SQL/вне агента» по админке в трекаемых `docs/` (кроме истории ADR/закрытых сессий); `hw-*`/`.docs/` не тронуты.
-
-**✅ Самопроверка:**
-
-```bash
-git status --short   # только ожидаемые файлы
-git grep -n "platform_admin\|agent_admin_audit_log\|feat-105" -- docs/ARCHITECTURE.md docs/diagrams/c4-l2-container.md docs/diagrams/sequence-web-entry.md docs/RISKS.md | wc -l   # > 0
-```
-
-### Task 3: Ревью, verify-feature, закрытие и merge
-
-- `make check` зелёный → `code-reviewer` по диапазону S11029 (и при необходимости полному diff батча `d67ca9f..HEAD`); Critical/Important исправить (каждый Critical — регресс-тест); вердикт + `BASE7..HEAD7` — в REVIEW-GATE; Minor → backlog.
-- `make verify-feature F=feat-105` (фича в `active`; evidence/state `passing` в `feature_list.json`); затем заполнить отчёт, оформить MSG-файл и `make close-session S=S11029 MSG=<файл>`; проверить `git status` чистый.
-- Gate батча: все S11025–S11029 закрыты (`solution/sessions/archive/`), `make check` на интеграционной ветке зелёный; merge `feat-105-admin-e2e` → `feat-105-admin-panel` (локально), затем merge `feat-105-admin-panel` → `milestone/target-arch` (локально; без push/PR); после merge — `make check` на `milestone/target-arch` зелёный и чистый `git status`. Push/PR — только по отдельной команде владельца.
-
-**✅ Самопроверка:**
-
-```bash
-make check   # EXIT=0
-bash scripts/clean-state-check.sh . feat-105   # после verify-feature фича passing — clean (без allowlist)
-test -f solution/sessions/archive/S11029_session.md && echo "S11029 archived"
-git branch --contains HEAD | grep -E "milestone/target-arch|feat-105-admin-panel"   # интеграция смержена локально
-git status --short   # пусто
+bash scripts/clean-state-check.sh . feat-105   # clean
+git log --oneline -3; git branch --show-current
 ```
 
 ## Критерии приёмки
 
-- [ ] E2E через Envoy подтверждает весь MVP-сценарий (пользователи/права/каталог/свежесть/refresh/связи/заявки/аудит); non-admin 401/403; чужой Origin/без CSRF → 403; секреты не утекли
-- [ ] Факты канона (`ARCHITECTURE`, c4-l2, sequence, RISKS, DECISIONS, quality, progress, sessions) синхронизированы; `hw-*`/`.docs/` не тронуты; stale-доков нет
-- [ ] BL-054 закрыт/архивирован; BL-029 обновлён (частичное закрытие, остаток явно); BL-026 остаётся открытым с отметкой; `solution/backlog/README.md` синхронизирован
-- [ ] `code-reviewer` пройден (Critical/Important закрыты, Critical — с регресс-тестами); REVIEW-GATE и ARCH-GATE заполнены по факту
-- [ ] `make verify-feature F=feat-105` → `passing` + evidence; `make close-session S=S11029`; `feat-105-admin-e2e` → `feat-105-admin-panel` → `milestone/target-arch` смержены локально; `make check` зелёный; рабочее дерево чистое; push/PR не выполнялся
-- [ ] `feat-105` `passing`; WIP=1 свободен для следующей фичи
+- [ ] `GET/POST/PUT /admin/relationships`, `activate`/`deprecate` работают; валидация по снимку/каталогу; конфликты 400/409; `DELETE` не используется
+- [ ] Жизненный цикл: `draft → active → deprecated` + `replaced_by`; правка активного — новая версия + deprecated старой в одной транзакции; `reviewed_at`, `ci_report={"deferred":"BL-026"}`; active-вьюха видит только active; CHECK `join_operator='='`
+- [ ] `settings_version('relationships')` растёт; после активации/деактивации/замены ставится refresh-job (если свободен); `registry_writer` без DELETE; аудит в той же транзакции
+- [ ] События `admin.relationship.*` в `observability.md` тем же коммитом
+- [ ] `make check` зелёный; `code-reviewer` пройден; отчёт заполнен; `make close-session S=S11029`; merge в `feat-105-admin-panel`; `feat-105` `active`
 
 ## Ловушки
 
-1. **Закрыть фичу раньше verify-feature / вручную:** только `make verify-feature F=feat-105`; до него `state=active`; `make close-session` требует отчёт/гейты/фичу; пропуск verify → BLOCKED.
-2. **Merge раньше gate:** в `milestone/target-arch` мержить только после закрытия всех сессий, зелёного `make check` и verify-feature; не пушить и не создавать PR без команды владельца.
-3. **E2E «всё ок» при недоступном эмбеддере:** не превращать `failed` job в `done`; честно фиксировать, что проверено фейками/автотестами, а что — живым прогоном; `readyz` не должен падать из-за job.
-4. **Секреты в артефактах E2E:** логи/скрины/отчёт без паролей/cookie/JWT/DSN; артефакты — вне git (`.harness/`).
-5. **Stale-доки/бэклог:** закрыть BL-054, актуализировать BL-029/BL-026; обновить реестр; не оставлять «управление только SQL» в живых доках; `hw-*`/`.docs/` не трогать.
-6. **История:** закрытые сессии/ADR не переписывать; новые факты — D-записью/новыми разделами.
-7. **`feat-105` allowlist:** на S11025–S11028 закрытие — `bash scripts/clean-state-check.sh . feat-105`; в S11029 после `verify-feature` allowlist уже не нужен (фича `passing`).
+1. **DELETE вместо устаревания:** канон запрещает DELETE реестра; правка активного — только новая версия + `deprecated`/`replaced_by` в одной транзакции; тест «DELETE запрещён» остаётся.
+2. **Неполная замена:** если INSERT новой версии/UPDATE старой не атомарны, возможны две active-строки или `replaced_by` на черновик — проверить транзакцией и тестом (rollback при сбое).
+3. **`fanout_guard`/`cardinality`:** `fanout_guard=true` допустим только для `1:n`/`n:1` (иначе валидатор/планировщик упадут позже); проверять на вводе.
+4. **`mandatory_predicates`:** сервис должен сохранять JSON-контракт (объект по edge_id/предикаты), не превращать в строку; валидировать структуру.
+5. **Знания после изменения рёбер:** без `index-knowledge` relationship-доки устареют; авто-постановка full refresh (S11028) — обязательна (не только `ensure_synced` графа).
+6. **Регистр/формат `edge_id`:** не ломать существующие ID (`e_customers_orders` и т.п.), проверять уникальность/паттерн; не переиспользовать `edge_id` deprecated-строки.
+7. **Многосессионная фича:** не закрывать `feat-105`; allowlist; ветки — из `feat-105-admin-panel`, merge обратно локально.
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 

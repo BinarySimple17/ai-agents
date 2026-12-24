@@ -17,15 +17,16 @@
 - **Рабочая линия:** `milestone/target-arch`; **интеграционная ветка батча** —
   `feat-105-admin-panel` (от `milestone/target-arch`, `d67ca9f`); **рабочие ветки
   сессий** режутся от неё и мержатся обратно в неё после закрытия сессии:
-  S11025 → `feat-105-admin-foundation`, S11026 → `feat-105-admin-users-rights`,
-  S11027 → `feat-105-admin-catalog`, S11028 → `feat-105-admin-relationships`,
-  S11029 → `feat-105-admin-e2e`. После gate батча `feat-105-admin-panel` мержится в
+  S11025 → `feat-105-admin-foundation`, S11026 → `feat-105-admin-users`,
+  S11027 → `feat-105-admin-permissions`, S11028 → `feat-105-admin-catalog`,
+  S11029 → `feat-105-admin-relationships`, S11030 → `feat-105-admin-relations-ui`,
+  S11031 → `feat-105-admin-e2e`. После gate батча `feat-105-admin-panel` мержится в
   `milestone/target-arch` локально (без push/PR; push/PR в `dev`/`main` — по команде
   владельца).
 - **Фича:** `feat-105` «Админ-контур: пользователи, права, каталог и связи»
   (заведена в `feature_list.json`, state `not_started`; активируется на старте S11025;
   закрывает финальная сессия батча через `make verify-feature F=feat-105`).
-- **Сессии батча:** `S11025`–`S11029` (5 сессий, последовательно; оценки — рабочие).
+- **Сессии батча:** `S11025`–`S11031` (7 сессий, последовательно; оценки — рабочие; после проверки на оверхед S11026 и S11028 разбиты на две сессии каждая).
 
 ## Зафиксированные решения владельца (2026-12-24)
 
@@ -84,11 +85,12 @@
 
 1. S11025 работает в `feat-105-admin-foundation` (от `feat-105-admin-panel`); после
    закрытия сессии рабочая ветка мержится в `feat-105-admin-panel` локально.
-2. Следующая сессия режет рабочую ветку от обновлённого кончика `feat-105-admin-panel`
-   (S11026 → `feat-105-admin-users-rights`, S11027 → `feat-105-admin-catalog`,
-   S11028 → `feat-105-admin-relationships`, S11029 → `feat-105-admin-e2e`), после
-   закрытия — merge в `feat-105-admin-panel`.
-3. После S11029 и gate батча `feat-105-admin-panel` мержится в `milestone/target-arch`
+2. Каждая следующая сессия режет рабочую ветку от обновлённого кончика
+   `feat-105-admin-panel` (S11026 → `feat-105-admin-users`, S11027 →
+   `feat-105-admin-permissions`, S11028 → `feat-105-admin-catalog`, S11029 →
+   `feat-105-admin-relationships`, S11030 → `feat-105-admin-relations-ui`, S11031 →
+   `feat-105-admin-e2e`), после закрытия — merge в `feat-105-admin-panel`.
+3. После S11031 и gate батча `feat-105-admin-panel` мержится в `milestone/target-arch`
    локально; push/PR в `dev`/`main` — по отдельной команде владельца.
 4. `milestone/v5`/`milestone/mvp` не затрагиваются; прямой push/PR в `dev`/`main`
    запрещён (branch hygiene). Push рабочих/интеграционной веток — по команде владельца;
@@ -346,15 +348,17 @@
 
 | Сессия | Тема | Зависит от | Оценка | Результат / самопроверка |
 |---|---|---|---|---|
-| S11025 | Фундамент админ-контура: ADR-015, миграция, гранты, доступ, аудит, каркас API/UI | S11024 (закрыта); ветка `feat-105-admin-panel` от `milestone/target-arch` | 1.5 | **Тем же коммитом с миграцией:** ADR-015 (роль platform_admin, `agent_admins`, канал записи `registry_writer` с расширенными грантами, аудит, отступления от ADR-006/012/014, суперсессии) + `er-data-model.md` + `security.md` §2/§5 + `prd.md` §2 (актёр) + `c4-l1-context.md` + `observability.md` (события). Control-миграция (`agent_admins`, `agent_admin_audit_log`, `agent_refresh_jobs`, `granted_by/at`, CHECK `join_operator`, гранты `registry_writer`/`auth_owner`), `registry_writer_dsn`, `AdminDirectory`/`AdminAuditLog` + PG-адаптеры, `whoami`/аудит, `/admin` каркас, Envoy-маршруты; грантовые/миграционные тесты, 401/403/200; `make check` |
-| S11026 | Пользователи через `auth` и матрица прав | S11025 | 2.0 | Админ-методы `auth` (создать/деактивировать+снять роли/сбросить пароль/список) с JWT+`agent_admins`, CSRF и аудитом; `agent-api` — роли, права, привязка ролей пользователям (`granted_by/at`); UI «Пользователи» и «Роли и права»; валидация таблиц/колонок по снимку/каталогу через существующий CSV-кодек; `settings_version` и следующий запрос; тесты (unit/integration/e2e) |
-| S11027 | Каталог, схема, свежесть и refresh-задача | S11026 | 1.5 | Каталог: список таблиц из снимка, CRUD метаданных (`ds_id`/`protocol`/aliases), добавление/удаление с защитой ссылок; статус свежести (снимок vs живой fingerprint) и статус последнего refresh-job; `agent_refresh_jobs` + фоновый запуск единого `refresh_schema` (изолированный контейнер, общий лок синка, один job, рестарт); UI «Каталог и схема» с кнопкой/статусом; тесты с фейковыми шагами + реальный ingest |
-| S11028 | Бизнес-связи и очередь заявок | S11027 | 2.0 | CRUD `agent_relationships` (список всех статусов), валидация, `draft/active/deprecated` + `replaced_by` (новая версия + UPDATE старой в одной транзакции), `reviewed_at`/`ci_report` (`deferred: BL-026`); `agent_edge_proposals` — список и dismiss (UPDATE status), «создать по заявке» — предзаполнение формы; авто-постановка refresh после активации/деактивации; UI «Бизнес-связи»; аудит всех мутаций; тесты жизненного цикла/валидаций/active-вьюхи/триггеров/CHECK |
-| S11029 | E2E, канон, ревью и закрытие `feat-105` | S11028 | 1.0 | E2E через Envoy (`/admin`): вход `u_admin` из тестового env, пользователь/права/каталог/связи/refresh/аудит; non-admin 403 и чужой Origin 403; проверка «права — со следующего запроса», «связи — после sync/refresh»; финальные факты-синки (`ARCHITECTURE.md`, `c4-l2`, `sequence-web-entry.md`, `RISKS.md`, `DECISIONS.md`, закрытие/обновление BL-054/BL-029/BL-026, `feature_list.json`, `solution/sessions.md`, `progress.md`); `code-reviewer`; `make verify-feature F=feat-105`; merge ветки в `milestone/target-arch` |
+| S11025 | Фундамент админ-контура: ADR-015, миграция, гранты, доступ, аудит, каркас API/UI | S11024 (закрыта); рабочая ветка `feat-105-admin-foundation` от `feat-105-admin-panel` | 1.5 | **Тем же коммитом с миграцией:** ADR-015 (роль platform_admin, `agent_admins`, канал записи `registry_writer` с расширенными грантами, аудит, отступления от ADR-006/012/014, суперсессии) + `er-data-model.md` + `security.md` §2/§5 + `prd.md` §2 (актёр) + `c4-l1-context.md` + `observability.md` (события). Control-миграция (`agent_admins`, `agent_admin_audit_log`, `agent_refresh_jobs`, `granted_by/at`, CHECK `join_operator`, гранты `registry_writer`/`auth_owner`), `registry_writer_dsn`, `AdminDirectory`/`AdminAuditLog` + PG-адаптеры, `whoami`/аудит, `/admin` каркас, Envoy-маршруты; грантовые/миграционные тесты, 401/403/200; `make check` |
+| S11026 | Пользователи через `auth` и привязка ролей | S11025 | 1.5 | Админ-методы `auth` (создать/деактивировать/сбросить пароль/список) с JWT+`agent_admins`, CSRF и аудитом; `agent-api` — `GET /admin/roles` и привязка бизнес-ролей пользователям (`granted_by/at`); UI «Пользователи» (создание, роли, деактивация со снятием ролей, сброс пароля); тесты (unit/integration/e2e) |
+| S11027 | Роли и матрица прав | S11026 | 1.0 | `GET/PUT/DELETE /admin/permissions`; валидация таблиц/колонок по каталогу/снимку через существующий CSV-кодек; `updated_by`/аудит в той же транзакции; UI «Роли и права»; `settings_version('permissions')` и следующий запрос; тесты |
+| S11028 | Каталог, схема, свежесть и refresh-задача | S11027 | 1.5 | Каталог: список таблиц из снимка, CRUD метаданных (`ds_id`/`protocol`/aliases), добавление/удаление с защитой ссылок; статус свежести (снимок vs живой fingerprint) и статус последнего refresh-job; `agent_refresh_jobs` + фоновый запуск единого `refresh_schema` (изолированный контейнер, общий лок синка, один job, рестарт); UI «Каталог и схема» с кнопкой/статусом; тесты с фейковыми шагами + реальный ingest |
+| S11029 | Реестр связей: API и жизненный цикл | S11028 | 1.5 | Доменные правила валидации, порт `AdminRelationships` + PG-адаптер, `GET/POST/PUT /admin/relationships`, `activate`/`deprecate`; `draft/active/deprecated` + `replaced_by` (новая версия + UPDATE старой в одной транзакции, без DELETE), `reviewed_at`/`ci_report` (`deferred: BL-026`), CHECK `join_operator='='`; авто-постановка refresh; аудит; тесты |
+| S11030 | Экран бизнес-связей и очередь заявок | S11029 | 1.0 | `GET /admin/proposals`, `POST /admin/proposals/{id}/dismiss` (UPDATE status, без DELETE); UI «Бизнес-связи» (список/фильтры, форма черновика/новой версии, активация/деактивация, статус авто-refresh); UI заявок (dismiss, «создать по заявке» — предзаполнение формы); тесты |
+| S11031 | E2E, канон, ревью и закрытие `feat-105` | S11030 | 1.0 | E2E через Envoy (`/admin`): вход `u_admin` из тестового env, пользователь/права/каталог/связи/refresh/аудит; non-admin 403 и чужой Origin 403; проверка «права — со следующего запроса», «связи — после sync/refresh»; финальные факты-синки (`ARCHITECTURE.md`, `c4-l2`, `sequence-web-entry.md`, `RISKS.md`, `DECISIONS.md`, закрытие/обновление BL-054/BL-029/BL-026, `feature_list.json`, `solution/sessions.md`, `progress.md`); `code-reviewer`; `make verify-feature F=feat-105`; merge ветки в `milestone/target-arch` |
 
 **Правило синхронизации канона:** ADR-015, ER, security, prd §2, c4-l1 и
 observability-события обновляются **в S11025 тем же коммитом, что миграция/код**
-(blocker canon-check закрыт); в S11029 — только факты/отчёты/оставшиеся доки.
+(blocker canon-check закрыт); в S11031 — только факты/отчёты/оставшиеся доки.
 
 **Gate батча:** все сессии закрыты; `make check` зелёный; E2E через Envoy
 подтверждает все сценарии MVP; non-admin не имеет доступа к админ-API/страницам;
@@ -400,7 +404,7 @@ release PR — отдельно по команде владельца.
 ## Canon-check архитектора (2026-12-24)
 
 **Verdict:** `violations` — 2 blocker (синхронизация ER/ADR/security отложена на
-S11029 вопреки «docs в том же коммите»; `admin_writer` получает DELETE в реестре и
+на финальную сессию вопреки «docs в том же коммите»; `admin_writer` получает DELETE в реестре и
 дублирует `registry_writer`), 8 warning. Все findings внесены в план; 4 пункта
 подтверждены владельцем 2026-12-24 (см. «Решения владельца по findings canon-check»).
 
@@ -408,7 +412,7 @@ S11029 вопреки «docs в том же коммите»; `admin_writer` п�
 
 - **B1 — docs в том же коммите, что миграция.** ADR-015, ER, `security.md` §2/§5,
   `prd.md` §2, `c4-l1-context.md`, `observability.md` переносятся в S11025 (тем же
-  коммитом с миграцией); в S11029 — только факты/отчёты. Исправлено в сессии
+  коммитом с миграцией); в S11031 — только факты/отчёты. Исправлено в сессии
   S11025/правиле синхронизации.
 - **B2 — DELETE в реестре и дубль роли.** `admin_writer` не вводится; гранты
   расширяются существующей `registry_writer`; DELETE убран у
@@ -463,5 +467,5 @@ runbook `agent_admins` — в `AGENT-OPERATIONS.md`.
 задача в agent-api — допустима при W3; 7) каталог/знания — недостаточно кнопки,
 нужен `knowledge_stale` + `refresh_knowledge` (упрощено: авто-refresh); 8)
 Envoy/CSRF — allow-list не ломается (точечный `/auth/admin`), CSRF обязателен;
-9) ADR-015 нужен до первого код-коммита; 10) разбивка S11025–S11029 корректна,
+9) ADR-015 нужен до первого код-коммита; 10) исходная разбивка S11025–S11029 корректна (после проверки на оверхед S11026 и S11028 разбиты на S11026–S11031, зависимости сохранены),
 ADR/ER/security перенесены в S11025.

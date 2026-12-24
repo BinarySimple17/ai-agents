@@ -1,88 +1,57 @@
-# S11027 — Админ-контур: каталог, схема и refresh-задача
+# S11027 — Админ-контур: роли и матрица прав
 
-Этап: целевая линия, батч админ-контура S11025–S11029 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-catalog` (от неё) | Владелец: агент | Зависимости: S11026 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: целевая линия, батч админ-контура S11025–S11031 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-permissions` (от неё) | Владелец: агент | Зависимости: S11026 | Оценка: 1.0 | Статус: [ ] не начата
 Фичи: feat-105 — Админ-контур: пользователи, права, каталог и связи; их dependencies уже в passing
 Роль по фиче: продолжает feat-105 — промежуточная, фича остаётся active
 
 ## ⚠️ Прочитай перед началом
 
-Исполнитель: ИИ-агент. План — [docs/plans/2026-12-24-agent-admin-panel.md](../../docs/plans/2026-12-24-agent-admin-panel.md); учитывай «Проверку на оверхед» (единый full refresh вместо `knowledge_stale`/`refresh_knowledge`). S11025–S11026 уже дали: ADR-015, control-миграцию (`agent_admins`, `agent_admin_audit_log`, `agent_refresh_jobs`, `granted_by/at`, CHECK `join_operator`, гранты `registry_writer`), `AdminDirectory`/`AdminAuditLog`, `/admin` каркас + Envoy-маршруты, управление пользователями/ролями/правами, CSRF, UI «Пользователи»/«Роли и права».
+Исполнитель: ИИ-агент. План — [docs/plans/2026-12-24-agent-admin-panel.md](../../docs/plans/2026-12-24-agent-admin-panel.md). S11025–S11026 уже дали: ADR-015, control-миграцию (`agent_permissions`/`agent_user_roles` с `granted_by/at`, аудит, расширенные гранты `registry_writer`), `/admin` каркас + Envoy, CSRF-чек, админ-методы `auth`, управление пользователями и привязкой ролей, read-only `GET /admin/roles`.
 
-Скоуп S11027 — каталог, схема и обновление:
-1. **Каталог/схема (`agent-api`):** `GET /admin/catalog` (таблицы снимка + метаданные `agent_data_sources` + колонки/типы/комментарии), `PUT /admin/catalog/{table}` (display_name/description/aliases), `POST /admin/catalog` (таблица из снимка; `ds_id`/`protocol` + метаданные; дефолт бизнес-источника), `DELETE /admin/catalog/{table}` (409, если на таблицу ссылаются `agent_permissions` или `agent_relationships`), `GET /admin/schema/status` (`revision_hash` снимка vs живой fingerprint под `agent_ro` + статус последнего refresh-job; ошибки недоступности — безопасный статус/текст).
-2. **Refresh-job:** `agent_refresh_jobs` уже в БД; единый full job `ingest → index-knowledge → sync-graph`; `POST /admin/refresh` (202/409 с активным job), `GET /admin/refresh/jobs`, `GET /admin/refresh/jobs/{job_id}`; автоматическая постановка после изменений каталога (и с S11028 — активации/деактивации рёбер) при отсутствии активного job.
-3. **Переиспользуемые composition-функции:** `ingest` уже `composition/schema_ingest.py`; выделить `index-knowledge` и `sync-graph` из `apps/index_knowledge.py`/`apps/sync_graph.py` в composition без изменения поведения CLI.
-4. **Worker в `agent-api`:** фоновый поток; один running-job (partial unique index); изолированный одноразовый `build_container(knowledge_writer=True)` со своим LLM/₽-аккумулятором; общий лок синка графа (в процессе + cross-process advisory lock — минимальный вариант, покрыть тестом); шаги/ошибки в `steps`/`error` сокращённым безопасным текстом; `/readyz` не зависит от job; при рестарте `running` → `failed` (interrupted).
-5. **UI «Каталог и схема»:** список таблиц/колонок, форма метаданных, добавить/удалить, бейдж свежести (снимок vs живой fingerprint), кнопка «Обновить» и статус/шаги job с опросом.
-6. Тесты: unit/интеграция (каталог, защита ссылок, статус свежести, job с фейковыми шагами + реальный ingest, один running, рестарт, авто-постановка), UI-тесты.
+Скоуп S11027 — матрица прав `agent_permissions`:
+1. **Сервис/порт `AdminPermissions` (`agent-api`):** чтение/запись `agent_permissions` (роль → таблица → колонки) под `registry_writer`; аудит в той же транзакции; `updated_by` = actor, `updated_at = now()`.
+2. **API (`/admin`, CSRF для мутаций):** `GET /admin/permissions` (все или фильтр `role`), `PUT /admin/permissions` (`role`, `table_name`, `columns`), `DELETE /admin/permissions/{role}/{table_name}`.
+3. **Валидация и кодек:** `table_name` ∈ `agent_data_sources` и снимок; `columns` — `*` или список существующих колонок снимка; нормализация/сериализация CSV — только существующий кодек `_normalize_columns` (без новых парсеров; при необходимости вынести в общий helper без изменения семантики); fail-closed 4xx без частичной записи.
+4. **UI `/admin`:** раздел «Роли и права» — список ролей (`GET /api/admin/roles`), матрица роль×таблица×колонки (добавить/изменить/удалить право), валидационные сообщения.
+5. **Тесты:** unit/интеграция (валидация, CSV, `updated_by`, аудит, `settings_version('permissions')` растёт, изменение прав видно следующему запросу агента — NFR-5, DELETE права поднимает счётчик), UI-тесты.
 
-Сознательно НЕ делается: связи/заявки (S11028), E2E/закрытие feat-105 (S11029); прямой SQL/DDL по business-БД; второй вид job/`knowledge_stale`/`source_versions`; изменение снимка в обход ingest; настройки/глоссарий/дашборды.
+Сознательно НЕ делается: каталог/схема/refresh-job (S11028), связи/заявки (S11029–S11030), E2E/закрытие feat-105 (S11031); управление пользователями/ролями пользователя — уже в S11026; превью эффективных прав — вне MVP; настройки/глоссарий/дашборды; DDL/SQL над business-БД; новая роль/схема/парсер CSV.
 
 ### Правила для исполнителя
 
-1. Рабочая ветка `feat-105-admin-catalog` от обновлённой `feat-105-admin-panel`; после закрытия — merge обратно в интеграционную ветку локально (без push/PR); `milestone/target-arch`/`dev`/`main` не трогать.
+1. Рабочая ветка `feat-105-admin-permissions` от обновлённой `feat-105-admin-panel`; после закрытия — merge обратно в интеграционную ветку локально (без push/PR); `milestone/target-arch`/`dev`/`main` не трогать.
 2. `feat-105` остаётся `active`; не закрывать; на закрытии — allowlist `bash scripts/clean-state-check.sh . feat-105`.
-3. Границы: каталог/снимок читаются существующими `PgSchemaSnapshotStore`/`PgCatalogRevision` (не дублировать SQL/порты); запись каталога — под `registry_writer` с аудитом в той же транзакции; `apps` не импортирует infrastructure/config; бизнес-БД только read-only через `agent_ro`/снимок.
-4. Refresh: только один running-job (partial unique index); `ingest` не дублировать — `claims`-composition-функция уже есть; `index-knowledge` требует реального эмбеддера только в живом/E2E прогоне, тесты — фейковые шаги; секреты/DSN не печатать в шагах/ошибках.
-5. Ошибка шага — честный `failed` с сохранёнными предыдущими шагами (ingest мог обновиться); повторный запуск идемпотентен; `/readyz` не должен падать из-за job.
-6. Доки/контракт: обновить `observability.md` (события `refresh.job.*`, `admin.catalog.*` — тем же коммитом), при необходимости OpenAPI/краткое описание API; `hw-*`/`.docs/` не трогать.
+3. Границы: запись `agent_permissions` — только `registry_writer`; `apps` не импортирует infrastructure/config; аудит и изменение — в одной транзакции; права по-прежнему читаются агентом через существующие адаптеры/триггеры, не менять семантику.
+4. Валидация fail-closed: неизвестная таблица/колонка → безопасная ошибка 4xx без записи; роль/имя таблицы — ограниченная длина/формат; не допускать `table_name` вне каталога/снимка.
+5. Доки/контракт: события `admin.permission.*` в `observability.md` тем же коммитом; затронутые части контракта API — тем же коммитом; `hw-*`/`.docs/` не трогать.
 
 ## Предусловия
 
 - [ ] S11026 закрыта: `test -f solution/sessions/archive/S11026_session.md` → exit 0; изменения в `feat-105-admin-panel`
-- [ ] Рабочая ветка `feat-105-admin-catalog` от кончика `feat-105-admin-panel`; `git branch --show-current` → она
-- [ ] `feat-105` в `state=active`; `make check` зелёный; инфра поднята и миграции на `ctrl_0003_admin_contour`; снимок схемы доступен (`make ingest-schema` или существующий)
-- [ ] Сессия СТАРТУЕТ: шапка → «◐ в работе», ARCH-GATE ✅ до кода (план + ADR-015; ruling по единому full refresh)
+- [ ] Рабочая ветка `feat-105-admin-permissions` от кончика `feat-105-admin-panel`; `git branch --show-current` → она
+- [ ] `feat-105` в `state=active`; `make check` зелёный; инфра поднята, миграции на `ctrl_0003_admin_contour`, снимок схемы доступен
+- [ ] Сессия СТАРТУЕТ: шапка → «◐ в работе», ARCH-GATE ✅ до кода (план + ADR-015; delta при отступлении)
 
 ## Задачи
 
-### Task 1: Composition-функции шагов refresh
+### Task 1: Сервис и API матрицы прав
 
-- Вынести из `apps/index_knowledge.py` и `apps/sync_graph.py` переиспользуемые composition-функции (например, `composition/refresh_steps.py`: `run_ingest(settings)`, `run_index_knowledge()`, `run_sync_graph()`), CLI-приложения оставить тонкими обёртками с тем же поведением/выводом.
-- Проверить, что `make index-knowledge`/`make sync-graph` ведут себя как прежде (регрессионные/существующие unit-тесты зелёные); выделение не ломает границы слоёв (`lint-imports`).
-- Лок синка графа: минимальный механизм, сериализующий `sync()` с `ensure_synced()` (в процессе `agent-api` + cross-process, например advisory lock на control-DSN) — не менять семантику `graph_version`/`ensure_synced`.
-
-**✅ Самопроверка:**
-
-```bash
-uv run lint-imports   # 10/10
-uv run pytest -q src/tests/unit/ src/tests/integration/ -k "graph or knowledge or refresh or ingest"   # passed (с инфрой)
-```
-
-### Task 2: Каталог и статус свежести (`agent-api`)
-
-- Сервис/порт `AdminCatalog` (чтение снимка через существующий `PgSchemaSnapshotStore` под `agent_planner`; чтение/запись `agent_data_sources` под `registry_writer`; аудит `admin.catalog.*` в той же транзакции):
-  - `GET /admin/catalog` — список таблиц снимка с колонками/типами/комментариями + метаданные каталога (display_name, description, aliases, ds_id, protocol); таблицы каталога вне снимка/снимка вне каталога — различимы в ответе;
-  - `PUT /admin/catalog/{table}` — обновление display_name/description/aliases (валидация длины/формата; только существующая таблица);
-  - `POST /admin/catalog` — добавить таблицу из снимка с метаданными; дефолты `ds_id`/`protocol` бизнес-источника (`pg`/`sql`, по контракту `agent_data_sources`); 409/400 при дубле/таблице вне снимка;
-  - `DELETE /admin/catalog/{table}` — 409, если таблица упоминается в `agent_permissions` или `agent_relationships` (любой статус); иначе удаление + аудит;
-  - `GET /admin/schema/status` — `revision_hash` снимка, живой fingerprint (`PgCatalogRevision` под `agent_ro`, при ошибке — безопасный статус/сообщение), таблиц/колонок, taken_at, последний refresh-job.
-- CSRF/Origin-чек — общий helper S11026; аудит всех мутаций; fail-closed валидация.
+- Порт `AdminPermissions` + PG-адаптер (`registry_writer`): list (all/role), upsert (`role`, `table_name`, `columns`, `updated_by`, `updated_at`), delete (`role`, `table_name`); ошибки БД — безопасный текст.
+- Валидация: таблица ∈ `agent_data_sources` и снимок; `columns='*'` допустим; именованные колонки ∈ колонки снимка (нормализация/сравнение как в существующем кодеке); непустые/ограниченные `role`/`table_name`; 400/404/409 безопасными JSON.
+- Аудит `admin.permission.upsert/delete` (before/after) в той же транзакции.
+- `agent-api` (`/admin`, CSRF): `GET /admin/permissions` (фильтр `role`), `PUT /admin/permissions`, `DELETE /admin/permissions/{role}/{table_name}`; `GET /admin/roles` (из S11026) при необходимости расширить сводкой (без тяжёлых запросов).
+- Тесты: unit/интеграция (валидация таблиц/колонок, `*`/список, CSV через существующий кодек, `updated_by` = actor, аудит, `settings_version('permissions')` растёт и при DELETE, изменение прав видно следующему запросу — существующие тесты NFR-5 не сломаны, CSRF).
 
 **✅ Самопроверка:**
 
 ```bash
-uv run pytest -q src/tests/unit/ -k "catalog or schema_status or admin"   # passed
-uv run pytest -q src/tests/integration/ -k "catalog or schema or admin"   # passed (с инфрой)
+uv run pytest -q src/tests/unit/ -k "permission or admin"   # passed
+uv run pytest -q src/tests/integration/ -k "permission or admin"   # passed (с инфрой)
 ```
 
-### Task 3: Фоновая refresh-задача и worker
+### Task 2: UI «Роли и права»
 
-- Порт `RefreshJobStore` + PG-адаптер (создать `running` с проверкой уникальности/перехватом конфликта; обновлять `steps`/`status`/`error`/`finished_at`; читать список/один/последний; при старте приложения помечать `running` → `failed` с `error='interrupted'`).
-- `composition/admin_runtime.py`/сервис: `POST /admin/refresh` — если активный running есть → 409 с его `job_id`; иначе создать job и запустить фон в потоке `agent-api` (одиночный worker по ADR-012); шаги: `ingest_schema_snapshot` → `index_knowledge` → `sync_graph`; изолированный одноразовый `build_container(knowledge_writer=True)` для index/sync (свой LLM/₽-аккумулятор), безопасные сообщения ошибок; `GET /admin/refresh/jobs` и `GET /admin/refresh/jobs/{job_id}` (шаги/статус/ошибка); `/readyz` не зависит от job.
-- Авто-постановка: после успешной мутации каталога (`PUT/POST/DELETE /admin/catalog*`) — поставить full refresh, если активного job нет (если есть — вернуть/показать его); не блокировать HTTP-ответ ожиданием job.
-- Тесты: job с фейковыми шагами (успех/ошибка шага/рестарт-пометка/один running/409/авто-постановка) + реальный ingest-шаг на БД; потокобезопасность; `readyz`.
-
-**✅ Самопроверка:**
-
-```bash
-uv run pytest -q src/tests/unit/ -k "refresh_job or admin_refresh"   # passed
-uv run pytest -q src/tests/integration/ -k "refresh or catalog"   # passed (с инфрой)
-```
-
-### Task 4: UI «Каталог и схема»
-
-- NiceGUI-раздел `/admin`: таблица таблиц снимка с колонками/типами/комментариями и метаданными каталога; формы редактирования/добавления/удаления; бейдж свежести снимка (актуально/устарело/нет снимка/недоступно) и статус последнего refresh-job; кнопка «Обновить схему» (POST `/api/admin/refresh`), опрос статуса до завершения, отображение шагов/ошибки; после сохранения каталога — показ/опрос запущенного refresh; только текстовые компоненты (без `ui.html`/`innerHTML`).
+- NiceGUI-раздел `/admin`: список ролей, таблица/матрица «роль → таблица → колонки» (добавить/изменить/удалить право), выбор таблицы из каталога/снимка, поле колонок с подсказкой формата (`*` или список), отображение ошибок валидации безопасным текстом; только текстовые NiceGUI-компоненты (без `ui.html`/`innerHTML`).
 
 **✅ Самопроверка:**
 
@@ -90,9 +59,9 @@ uv run pytest -q src/tests/integration/ -k "refresh or catalog"   # passed (с �
 uv run pytest -q src/tests/integration/test_frontend.py src/tests/unit/test_frontend_unit.py   # passed/нет регрессий
 ```
 
-### Task 5: Ревью, отчёт и закрытие сессии
+### Task 3: Ревью, отчёт и закрытие сессии
 
-`progress.md` (4 секции), `docs/quality-document.md` (S11027), отчёт; `code-reviewer` после зелёного `make check`; `make close-session S=S11027 MSG=<файл>`; merge `feat-105-admin-catalog` → `feat-105-admin-panel` локально (без push). `feat-105` остаётся `active`; allowlist `feat-105`.
+`progress.md` (4 секции), `docs/quality-document.md` (S11027), отчёт; `code-reviewer` после зелёного `make check`; `make close-session S=S11027 MSG=<файл>`; merge `feat-105-admin-permissions` → `feat-105-admin-panel` локально (без push). `feat-105` остаётся `active`; allowlist `feat-105`.
 
 **✅ Самопроверка:**
 
@@ -104,21 +73,20 @@ git log --oneline -3; git branch --show-current
 
 ## Критерии приёмки
 
-- [ ] `GET/PUT/POST/DELETE /admin/catalog*` и `GET /admin/schema/status` работают; валидация по снимку; удаление при ссылках → 409; аудит всех мутаций в той же транзакции
-- [ ] Единый full refresh-job (`ingest → index-knowledge → sync-graph`): `POST /admin/refresh` (202/409), чтение статуса/шагов, один running (partial unique index), рестарт → `failed`, `/readyz` независим, изолированный контейнер, лок синка графа
-- [ ] Авто-постановка refresh после мутаций каталога (без блокировки HTTP); composition-функции выделены, CLI `make index-knowledge`/`make sync-graph` без регрессий
-- [ ] UI «Каталог и схема» с бейджем свежести и кнопкой/статусом refresh; XSS-тесты зелёные
+- [ ] `GET/PUT/DELETE /admin/permissions` работают; валидация таблиц/колонок по каталогу/снимку; CSV через существующий кодек `_normalize_columns`; `updated_by`/`updated_at`; аудит в той же транзакции; fail-closed 4xx
+- [ ] `settings_version('permissions')` растёт при PUT и DELETE; изменение прав действует со следующего запроса агента; существующие тесты прав/NFR-5 зелёные
+- [ ] UI раздела «Роли и права» (матрица, редактирование/удаление, ошибки); XSS-тесты зелёные
+- [ ] События `admin.permission.*` в `observability.md` тем же коммитом
 - [ ] `make check` зелёный; `code-reviewer` пройден; отчёт заполнен; `make close-session S=S11027`; merge в `feat-105-admin-panel`; `feat-105` `active`
 
 ## Ловушки
 
-1. **Два источника снимка:** не читать business-БД напрямую для каталога — только снимок/`PgCatalogRevision`; не изменять снимок иначе как ingest-ом.
-2. **Параллельный sync:** `ensure_synced()` на запросе агента и refresh-job в одном процессе — обязательна сериализация sync; без неё Neo4j wipe/tx гонка; покрыть тестом.
-3. **Изоляция контейнера:** не переиспользовать LLM/₽-аккумулятор/контейнер `/ask` для index-knowledge; собирать одноразовый `knowledge_writer`-контейнер и закрывать драйверы.
-4. **Ошибка шага:** не помечать job `done` при падении index-knowledge (эмбеддер может быть недоступен); сохранить выполненные шаги и `failed`; повторный запуск идемпотентен.
-5. **Ссылки при удалении каталога:** проверять и `agent_permissions`, и `agent_relationships` (все статусы, не только active).
-6. **`readyz`:** проверка живости не должна зависеть от фонового job/эмбеддера; иначе healthcheck контейнера упадёт во время refresh.
-7. **Многосессионная фича:** не закрывать `feat-105`; allowlist; ветки — из `feat-105-admin-panel`, merge обратно локально.
+1. **Второй CSV-парсер:** только существующий кодек `_normalize_columns`; не вводить новую семантику разбора (BL-014/BL-029).
+2. **Валидация по снимку, а не по business-БД:** колонки брать из `agent_schema_snapshot` (через существующий store), таблицу — из `agent_data_sources`; не ходить в business-БД напрямую.
+3. **DELETE и счётчик:** удаление строки прав обязано поднимать `settings_version('permissions')` (триггер уже есть) — проверить тестом.
+4. **Частичная запись:** при ошибке валидации/БД не оставлять изменение без аудита; транзакция на изменение+аудит.
+5. **UI:** не использовать `ui.html`/Markdown/HTML из данных; только текстовые поля NiceGUI.
+6. **Многосессионная фича:** не закрывать `feat-105`; allowlist; ветки — из `feat-105-admin-panel`, merge обратно локально.
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 

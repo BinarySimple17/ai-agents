@@ -1,12 +1,12 @@
 # S11025 — Админ-контур: фундамент, ADR-015, миграция и доступ
 
-Этап: целевая линия, батч админ-контура S11025–S11029 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-foundation` (от неё) | Владелец: агент | Зависимости: S11024 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: целевая линия, батч админ-контура S11025–S11031 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-foundation` (от неё) | Владелец: агент | Зависимости: S11024 | Оценка: 1.5 | Статус: [ ] не начата
 Фичи: feat-105 — Админ-контур: пользователи, права, каталог и связи; их dependencies уже в passing
 Роль по фиче: продолжает feat-105 — промежуточная, фича остаётся active
 
 ## ⚠️ Прочитай перед началом
 
-Исполнитель: ИИ-агент. Полный план батча — [docs/plans/2026-12-24-agent-admin-panel.md](../../docs/plans/2026-12-24-agent-admin-panel.md): прочитай его полностью (решения владельца, canon-check, «Проверка на оверхед», сессии S11025–S11029). База интеграционной ветки — `milestone/target-arch` (`d67ca9f`); `feat-105` заведена в `feature_list.json` в state `not_started` и в S11025 переводится в `active` (WIP=1; других active-фич нет).
+Исполнитель: ИИ-агент. Полный план батча — [docs/plans/2026-12-24-agent-admin-panel.md](../../docs/plans/2026-12-24-agent-admin-panel.md): прочитай его полностью (решения владельца, canon-check, «Проверка на оверхед», сессии S11025–S11031). База интеграционной ветки — `milestone/target-arch` (`d67ca9f`); `feat-105` заведена в `feature_list.json` в state `not_started` и в S11025 переводится в `active` (WIP=1; других active-фич нет).
 
 Скоуп S11025 — только фундамент админ-контура:
 1. **ADR-015 + синхрон канона тем же коммитом, что миграция/код:** `docs/adr/ADR-015-admin-contour.md` (Accepted), индекс ADR, ER, security §2/§5, prd §2/FR-7, c4-l1, observability, DECISIONS (D-085).
@@ -14,11 +14,11 @@
 3. **Access/audit-каркас:** `Settings.registry_writer_dsn`, порты `AdminDirectory`/`AdminAuditLog` + PG-адаптеры, `composition/admin_runtime.py`, `GET /admin/whoami` и `GET /admin/audit` в `agent-api` (401/403/200).
 4. **UI/Envoy-каркас:** страница `/admin` в `frontend` (заглушки разделов, проверка входа/админа), маршруты Envoy `/admin`, `/api/admin` (`prefix_rewrite: /admin`), `/auth/admin` с `jwt_authn` requires; обновление allow-list тестов.
 
-Сознательно НЕ делается в S11025: операции с пользователями и правами (S11026), каталог/схема/refresh-job (S11027), связи/заявки (S11028), E2E/закрытие feat-105 (S11029); настройки агента/глоссарий/дашборды — вне MVP; бизнес-БД/миграции не трогаются; `milestone/v5`/`milestone/mvp` не трогаются.
+Сознательно НЕ делается в S11025: пользователи через auth и привязка ролей (S11026), роли/матрица прав (S11027), каталог/схема/refresh-job (S11028), реестр связей (S11029), экран связей/заявки (S11030), E2E/закрытие feat-105 (S11031); настройки агента/глоссарий/дашборды — вне MVP; бизнес-БД/миграции не трогаются; `milestone/v5`/`milestone/mvp` не трогаются.
 
 ### Правила для исполнителя
 
-1. Работать на рабочей ветке `feat-105-admin-foundation` от интеграционной `feat-105-admin-panel`; после закрытия сессии смержить рабочую ветку в `feat-105-admin-panel` локально (без push/PR); в `milestone/target-arch`/`dev`/`main` не мержить и не пушить — финальный merge батча делает S11029 по команде владельца.
+1. Работать на рабочей ветке `feat-105-admin-foundation` от интеграционной `feat-105-admin-panel`; после закрытия сессии смержить рабочую ветку в `feat-105-admin-panel` локально (без push/PR); в `milestone/target-arch`/`dev`/`main` не мержить и не пушить — финальный merge батча делает S11031 по команде владельца.
 2. На старте перевести `feat-105` в `state: active` (`status: active`, evidence не подменять); на закрытии оставить `active` и allowlist `bash scripts/clean-state-check.sh . feat-105`; не закрывать фичу в S11025.
 3. **Canon-check:** план проверен архитектором 2026-12-24 (verdict `violations` → findings и 4 решения владельца внесены в план). До кода в ARCH-GATE зафиксировать ✅ со ссылкой на план и **явно закрыть ruling** по упрощению после проверки на оверхед (единый full refresh + авто-постановка вместо `knowledge_stale`/`refresh_knowledge`) в ADR-015; при сомнении — короткий delta canon-check архитектору.
 4. **Доки — тем же коммитом, что миграция/код:** ADR-015, `docs/adr/README.md`, `docs/diagrams/er-data-model.md` (новые таблицы/колонки/гранты), `docs/security.md` §2/§5 (роль/гранты, admin contour, CSRF, residual JWT, запрет админ-кредов в `.env.example`), `docs/prd.md` §2 и FR-7 (актёр `platform_admin`, MVP-гейт рёбер), `docs/diagrams/c4-l1-context.md` (актёр), `docs/observability.md` (события `admin.*`/`refresh.job.*`, 403 `identity_rejected`), `DECISIONS.md` D-085. Исторические записи не переписывать; `hw-*`/`.docs/` не трогать.
@@ -28,7 +28,7 @@
 ## Предусловия
 
 - [ ] S11024 закрыта и смержена в `milestone/target-arch`: `test -f solution/sessions/archive/S11024_session.md` → exit 0; база `d67ca9f`
-- [ ] Интеграционная ветка `feat-105-admin-panel` содержит план и файлы сессий S11025–S11029; создана рабочая ветка `feat-105-admin-foundation` от неё
+- [ ] Интеграционная ветка `feat-105-admin-panel` содержит план и файлы сессий S11025–S11031; создана рабочая ветка `feat-105-admin-foundation` от неё
 - [ ] `git branch --show-current` → `feat-105-admin-foundation`
 - [ ] `feat-105` в `feature_list.json`: `state: not_started`; активировать в `active` при старте (WIP=1)
 - [ ] `make check` зелёный (baseline); инфра для миграций/интеграционных тестов поднимается (`make infra-up && make infra-migrate`)
@@ -131,7 +131,7 @@ git log --oneline -3; git branch --show-current   # закрытая сесси�
 
 ## Ловушки
 
-1. **Доки не тем коммитом:** ADR-015/ER/security обязаны уехать в том же коммите, что миграция (blocker canon-check); в S11029 — только факты/отчёты.
+1. **Доки не тем коммитом:** ADR-015/ER/security обязаны уехать в том же коммите, что миграция (blocker canon-check); в S11031 — только факты/отчёты.
 2. **Дубль роли/DELETE:** не вводить `admin_writer` и не давать `registry_writer` DELETE на `agent_relationships`/`agent_edge_proposals`/`agent_admin_audit_log` — тест «DELETE запрещён» должен остаться/расшириться.
 3. **`auth_owner` USAGE:** без `USAGE ON SCHEMA public` гранты на `agent_admins`/аудит не сработают; не выдавать лишнего сверх двух грантов.
 4. **Секреты:** не добавлять `u_admin:...` в `.env.example`/`AGENT_DEV_TOKENS` в git; E2E/локально — через тестовый/локальный env.

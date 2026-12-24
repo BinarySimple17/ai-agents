@@ -1,73 +1,88 @@
-# S11028 — Админ-контур: бизнес-связи и очередь заявок
+# S11028 — Админ-контур: каталог, схема и refresh-задача
 
-Этап: целевая линия, батч админ-контура S11025–S11029 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-relationships` (от неё) | Владелец: агент | Зависимости: S11027 | Оценка: 2.0 | Статус: [ ] не начата
+Этап: целевая линия, батч админ-контура S11025–S11031 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-catalog` (от неё) | Владелец: агент | Зависимости: S11027 | Оценка: 1.5 | Статус: [ ] не начата
 Фичи: feat-105 — Админ-контур: пользователи, права, каталог и связи; их dependencies уже в passing
 Роль по фиче: продолжает feat-105 — промежуточная, фича остаётся active
 
 ## ⚠️ Прочитай перед началом
 
-Исполнитель: ИИ-агент. План — [docs/plans/2026-12-24-agent-admin-panel.md](../../docs/plans/2026-12-24-agent-admin-panel.md). S11025–S11027 уже дали: ADR-015, control-миграцию (включая CHECK `status <> 'active' OR join_operator = '='` и гранты `registry_writer` без DELETE на реестре/заявках), `AdminDirectory`/`AdminAuditLog`, `/admin` каркас + Envoy, CSRF, пользователей/роли/права, каталог/схему и единую refresh-задачу (с авто-постановкой после мутаций каталога).
+Исполнитель: ИИ-агент. План — [docs/plans/2026-12-24-agent-admin-panel.md](../../docs/plans/2026-12-24-agent-admin-panel.md); учитывай «Проверку на оверхед» (единый full refresh вместо `knowledge_stale`/`refresh_knowledge`). S11025–S11027 уже дали: ADR-015, control-миграцию (`agent_admins`, `agent_admin_audit_log`, `agent_refresh_jobs`, `granted_by/at`, CHECK `join_operator`, гранты `registry_writer`), `AdminDirectory`/`AdminAuditLog`, `/admin` каркас + Envoy-маршруты, CSRF, пользователей через auth, привязку ролей, матрицу прав, UI «Пользователи»/«Роли и права».
 
-Скоуп S11028 — реестр бизнес-связей и заявки:
-1. **Сервис/порт `AdminRelationships` (`agent-api`):** чтение всех строк `agent_relationships` (не только active-вьюха) и `agent_edge_proposals`; CRUD и жизненный цикл `draft → active → deprecated` + `replaced_by`; валидация по снимку/каталогу; аудит всех мутаций; запись только через `registry_writer` (без DELETE).
-2. **API:** `GET/POST /admin/relationships`, `PUT /admin/relationships/{edge_id}`, `POST /admin/relationships/{edge_id}/activate`, `POST /admin/relationships/{edge_id}/deprecate`; `GET /admin/proposals`, `POST /admin/proposals/{id}/dismiss`. «Создать связь по заявке» — предзаполнение формы черновика в UI (без серверного promote).
-3. **Правила жизненного цикла/валидации:** таблицы ∈ `agent_data_sources` и снимке; колонки ∈ снимке; `join_operator='='` (контракт v1 + CHECK); `join_type ∈ {inner,left}`; `cardinality ∈ {1:1,1:n,n:1,n:m}` (согласовано с `fanout_guard`: true только для `1:n`/`n:1`, иначе 400); `weight > 0`; непустые `meaning`, `domain`, `owner`; `edge_id` уникален, формат `[a-z0-9_]+`; `mandatory_predicates`/`temporal`/`intent_tags` — по контракту ADR-006; правка активного ребра — INSERT новой версии (`version+1`, `status='draft'`) + UPDATE старой (`status='deprecated'`, `replaced_by=<new>`) в одной транзакции; активация — только после валидации, заполнять `reviewed_at=now()`, `ci_report` честно (`{"deferred":"BL-026"}`); вывод из эксплуатации — `status='deprecated'`, `replaced_by` при наличии замены; DELETE запрещён.
-4. **Авто-refresh:** после успешной активации/деактивации (и правки активного через новую версию) — поставить refresh-job, если активного нет (как S11027); `GraphSyncRunner.ensure_synced` остаётся страховкой; знания/граф догоняют без ручной рутины; статус job виден в UI.
-5. **UI «Бизнес-связи»:** список с фильтром по статусу/таблице/домену, форма создания/редактирования черновика, активация/деактивация, просмотр очереди заявок (dismiss + «создать по заявке» → форма с предзаполнением).
-6. Тесты: unit/интеграция (валидации, транзакционная замена, active-вьюха видит только active, CHECK `join_operator`, триггер `settings_version('relationships')`, аудит, 409/400, авто-refresh), UI-тесты.
+Скоуп S11028 — каталог, схема и обновление:
+1. **Каталог/схема (`agent-api`):** `GET /admin/catalog` (таблицы снимка + метаданные `agent_data_sources` + колонки/типы/комментарии), `PUT /admin/catalog/{table}` (display_name/description/aliases), `POST /admin/catalog` (таблица из снимка; `ds_id`/`protocol` + метаданные; дефолт бизнес-источника), `DELETE /admin/catalog/{table}` (409, если на таблицу ссылаются `agent_permissions` или `agent_relationships`), `GET /admin/schema/status` (`revision_hash` снимка vs живой fingerprint под `agent_ro` + статус последнего refresh-job; ошибки недоступности — безопасный статус/текст).
+2. **Refresh-job:** `agent_refresh_jobs` уже в БД; единый full job `ingest → index-knowledge → sync-graph`; `POST /admin/refresh` (202/409 с активным job), `GET /admin/refresh/jobs`, `GET /admin/refresh/jobs/{job_id}`; автоматическая постановка после изменений каталога (и с S11029 — активации/деактивации рёбер) при отсутствии активного job.
+3. **Переиспользуемые composition-функции:** `ingest` уже `composition/schema_ingest.py`; выделить `index-knowledge` и `sync-graph` из `apps/index_knowledge.py`/`apps/sync_graph.py` в composition без изменения поведения CLI.
+4. **Worker в `agent-api`:** фоновый поток; один running-job (partial unique index); изолированный одноразовый `build_container(knowledge_writer=True)` со своим LLM/₽-аккумулятором; общий лок синка графа (в процессе + cross-process advisory lock — минимальный вариант, покрыть тестом); шаги/ошибки в `steps`/`error` сокращённым безопасным текстом; `/readyz` не зависит от job; при рестарте `running` → `failed` (interrupted).
+5. **UI «Каталог и схема»:** список таблиц/колонок, форма метаданных, добавить/удалить, бейдж свежести (снимок vs живой fingerprint), кнопка «Обновить» и статус/шаги job с опросом.
+6. Тесты: unit/интеграция (каталог, защита ссылок, статус свежести, job с фейковыми шагами + реальный ingest, один running, рестарт, авто-постановка), UI-тесты.
 
-Сознательно НЕ делается: E2E/закрытие feat-105 (S11029); полный CI-пайплайн рёбер/BL-026 (`ci_report` — только `deferred`); DELETE рёбер/заявок; серверный promote заявок; настройки/глоссарий/дашборды; изменение бизнес-БД/миграций (кроме отмеченного в S11025).
+Сознательно НЕ делается: связи (S11029), экран связей/заявки (S11030), E2E/закрытие feat-105 (S11031); прямой SQL/DDL по business-БД; второй вид job/`knowledge_stale`/`source_versions`; изменение снимка в обход ingest; настройки/глоссарий/дашборды.
 
 ### Правила для исполнителя
 
-1. Рабочая ветка `feat-105-admin-relationships` от обновлённой `feat-105-admin-panel`; после закрытия — merge обратно в интеграционную ветку локально (без push/PR); `milestone/target-arch`/`dev`/`main` не трогать.
+1. Рабочая ветка `feat-105-admin-catalog` от обновлённой `feat-105-admin-panel`; после закрытия — merge обратно в интеграционную ветку локально (без push/PR); `milestone/target-arch`/`dev`/`main` не трогать.
 2. `feat-105` остаётся `active`; не закрывать; на закрытии — allowlist `bash scripts/clean-state-check.sh . feat-105`.
-3. Границы: запись реестра — только `registry_writer` (без DELETE); `agent_relationships_active` — существующая вьюха, не менять её семантику; планировщик/граф не трогать, кроме переиспользования портов/валидаторов; аудит в той же транзакции.
-4. Сделки атомарны: правка активного = новая версия + deprecated старой в одной транзакции; при любой ошибке — rollback без частичной записи; конcurrency/уникальность `edge_id` — 409 безопасным текстом.
-5. Доки/контракт: обновить `observability.md` (события `admin.relationship.*`, `admin.proposal.*` — тем же коммитом), `docs/api`/краткое описание API при необходимости; ADR-015/ER/security в S11025 уже синхронизированы — только факты при отклонениях; `hw-*`/`.docs/` не трогать.
+3. Границы: каталог/снимок читаются существующими `PgSchemaSnapshotStore`/`PgCatalogRevision` (не дублировать SQL/порты); запись каталога — под `registry_writer` с аудитом в той же транзакции; `apps` не импортирует infrastructure/config; бизнес-БД только read-only через `agent_ro`/снимок.
+4. Refresh: только один running-job (partial unique index); `ingest` не дублировать — `claims`-composition-функция уже есть; `index-knowledge` требует реального эмбеддера только в живом/E2E прогоне, тесты — фейковые шаги; секреты/DSN не печатать в шагах/ошибках.
+5. Ошибка шага — честный `failed` с сохранёнными предыдущими шагами (ingest мог обновиться); повторный запуск идемпотентен; `/readyz` не должен падать из-за job.
+6. Доки/контракт: обновить `observability.md` (события `refresh.job.*`, `admin.catalog.*` — тем же коммитом), при необходимости OpenAPI/краткое описание API; `hw-*`/`.docs/` не трогать.
 
 ## Предусловия
 
 - [ ] S11027 закрыта: `test -f solution/sessions/archive/S11027_session.md` → exit 0; изменения в `feat-105-admin-panel`
-- [ ] Рабочая ветка `feat-105-admin-relationships` от кончика `feat-105-admin-panel`; `git branch --show-current` → она
-- [ ] `feat-105` в `state=active`; `make check` зелёный; инфра поднята, миграции на `ctrl_0003_admin_contour`, снимок и каталог доступны
-- [ ] Сессия СТАРТУЕТ: шапка → «◐ в работе», ARCH-GATE ✅ до кода (план + ADR-015; ruling по MVP-гейту рёбер)
+- [ ] Рабочая ветка `feat-105-admin-catalog` от кончика `feat-105-admin-panel`; `git branch --show-current` → она
+- [ ] `feat-105` в `state=active`; `make check` зелёный; инфра поднята и миграции на `ctrl_0003_admin_contour`; снимок схемы доступен (`make ingest-schema` или существующий)
+- [ ] Сессия СТАРТУЕТ: шапка → «◐ в работе», ARCH-GATE ✅ до кода (план + ADR-015; ruling по единому full refresh)
 
 ## Задачи
 
-### Task 1: Домен/сервис валидации рёбер и заявок
+### Task 1: Composition-функции шагов refresh
 
-- Выделить чистые правила валидации (domain/application service): поля ребра, `edge_id` формат/уникальность, таблицы/колонки по снимку и каталогу, `join_type`, `join_operator='='`, `cardinality`/`fanout_guard`, `weight>0`, `meaning/domain/owner`, `mandatory_predicates`/`temporal`/`intent_tags`; отдельные ошибки 400 (валидация) / 409 (конфликт/дубль).
-- Резолв active-статуса: активация только из `draft` после валидации; правка активного — создание новой версии (`version+1`, `draft`) + `deprecated`/`replaced_by` старой в одной транзакции; повторная активация/деактивация — предсказуемые 409/400; `reviewed_at=now()`, `ci_report={"deferred":"BL-026"}`.
-- Unit-тесты валидаций и переходов (без IO) + граничные кейсы (`1:1`/`n:m` + `fanout_guard=true` → отказ; несуществующая колонка/таблица; `join_operator='<>'`; пустой `meaning`).
-
-**✅ Самопроверка:**
-
-```bash
-uv run pytest -q src/tests/unit/ -k "relationship or edge_validation or admin"   # passed
-```
-
-### Task 2: Адаптер и API реестра/заявок
-
-- Порт `AdminRelationships` + PG-адаптер (`registry_writer`): list (все статусы, фильтры), get, insert, update, транзакционная замена активного, list/update proposals; ошибки БД — безопасный текст; нет DELETE.
-- `agent-api` (`/admin`, CSRF на мутациях):
-  - `GET /admin/relationships`, `POST /admin/relationships` (создать `draft`, генерировать/принять валидный `edge_id`), `PUT /admin/relationships/{edge_id}` (правка черновика; правка активного → новая версия/замена по правилам), `POST /admin/relationships/{edge_id}/activate`, `POST /admin/relationships/{edge_id}/deprecate`;
-  - `GET /admin/proposals` (open, сортировка по hits/created_at), `POST /admin/proposals/{id}/dismiss` (UPDATE `status`; DELETE не используется);
-  - аудит `admin.relationship.*`/`admin.proposal.*` в той же транзакции (before/after);
-  - после успешной активации/деактивации/замены — поставить refresh-job если активного нет (сервис S11027; вернуть job/статус), HTTP-ответ не ждёт завершения job.
-- Интеграционные тесты на реальной control-БД: lifecycle, транзакционная замена (старая deprecated + ссылка `replaced_by`, active-вьюха показывает только новую active), триггер `settings_version('relationships')` растёт, `registry_writer` не может DELETE, аудит, авто-refresh, конфликт `edge_id` 409.
+- Вынести из `apps/index_knowledge.py` и `apps/sync_graph.py` переиспользуемые composition-функции (например, `composition/refresh_steps.py`: `run_ingest(settings)`, `run_index_knowledge()`, `run_sync_graph()`), CLI-приложения оставить тонкими обёртками с тем же поведением/выводом.
+- Проверить, что `make index-knowledge`/`make sync-graph` ведут себя как прежде (регрессионные/существующие unit-тесты зелёные); выделение не ломает границы слоёв (`lint-imports`).
+- Лок синка графа: минимальный механизм, сериализующий `sync()` с `ensure_synced()` (в процессе `agent-api` + cross-process, например advisory lock на control-DSN) — не менять семантику `graph_version`/`ensure_synced`.
 
 **✅ Самопроверка:**
 
 ```bash
-uv run pytest -q src/tests/unit/ -k "admin or relationship"   # passed
-uv run pytest -q src/tests/integration/ -k "relationship or admin"   # passed (с инфрой)
+uv run lint-imports   # 10/10
+uv run pytest -q src/tests/unit/ src/tests/integration/ -k "graph or knowledge or refresh or ingest"   # passed (с инфрой)
 ```
 
-### Task 3: UI «Бизнес-связи»
+### Task 2: Каталог и статус свежести (`agent-api`)
 
-- NiceGUI-раздел `/admin`: список рёбер (статус, таблицы, cardinality, вес, домен), фильтры; форма черновика/новой версии (все поля контракта, валидационные сообщения), кнопки активировать/вывести, показ `deferred: BL-026`/`reviewed_at`; секция заявок (open, hits) с «отклонить» и «создать связь по заявке» (предзаполнение формы без серверного promote); показ статуса авто-refresh и ссылка на раздел «Каталог и схема».
-- Только текстовые NiceGUI-компоненты (без `ui.html`/`innerHTML`).
+- Сервис/порт `AdminCatalog` (чтение снимка через существующий `PgSchemaSnapshotStore` под `agent_planner`; чтение/запись `agent_data_sources` под `registry_writer`; аудит `admin.catalog.*` в той же транзакции):
+  - `GET /admin/catalog` — список таблиц снимка с колонками/типами/комментариями + метаданные каталога (display_name, description, aliases, ds_id, protocol); таблицы каталога вне снимка/снимка вне каталога — различимы в ответе;
+  - `PUT /admin/catalog/{table}` — обновление display_name/description/aliases (валидация длины/формата; только существующая таблица);
+  - `POST /admin/catalog` — добавить таблицу из снимка с метаданными; дефолты `ds_id`/`protocol` бизнес-источника (`pg`/`sql`, по контракту `agent_data_sources`); 409/400 при дубле/таблице вне снимка;
+  - `DELETE /admin/catalog/{table}` — 409, если таблица упоминается в `agent_permissions` или `agent_relationships` (любой статус); иначе удаление + аудит;
+  - `GET /admin/schema/status` — `revision_hash` снимка, живой fingerprint (`PgCatalogRevision` под `agent_ro`, при ошибке — безопасный статус/сообщение), таблиц/колонок, taken_at, последний refresh-job.
+- CSRF/Origin-чек — общий helper S11026; аудит всех мутаций; fail-closed валидация.
+
+**✅ Самопроверка:**
+
+```bash
+uv run pytest -q src/tests/unit/ -k "catalog or schema_status or admin"   # passed
+uv run pytest -q src/tests/integration/ -k "catalog or schema or admin"   # passed (с инфрой)
+```
+
+### Task 3: Фоновая refresh-задача и worker
+
+- Порт `RefreshJobStore` + PG-адаптер (создать `running` с проверкой уникальности/перехватом конфликта; обновлять `steps`/`status`/`error`/`finished_at`; читать список/один/последний; при старте приложения помечать `running` → `failed` с `error='interrupted'`).
+- `composition/admin_runtime.py`/сервис: `POST /admin/refresh` — если активный running есть → 409 с его `job_id`; иначе создать job и запустить фон в потоке `agent-api` (одиночный worker по ADR-012); шаги: `ingest_schema_snapshot` → `index_knowledge` → `sync_graph`; изолированный одноразовый `build_container(knowledge_writer=True)` для index/sync (свой LLM/₽-аккумулятор), безопасные сообщения ошибок; `GET /admin/refresh/jobs` и `GET /admin/refresh/jobs/{job_id}` (шаги/статус/ошибка); `/readyz` не зависит от job.
+- Авто-постановка: после успешной мутации каталога (`PUT/POST/DELETE /admin/catalog*`) — поставить full refresh, если активного job нет (если есть — вернуть/показать его); не блокировать HTTP-ответ ожиданием job.
+- Тесты: job с фейковыми шагами (успех/ошибка шага/рестарт-пометка/один running/409/авто-постановка) + реальный ingest-шаг на БД; потокобезопасность; `readyz`.
+
+**✅ Самопроверка:**
+
+```bash
+uv run pytest -q src/tests/unit/ -k "refresh_job or admin_refresh"   # passed
+uv run pytest -q src/tests/integration/ -k "refresh or catalog"   # passed (с инфрой)
+```
+
+### Task 4: UI «Каталог и схема»
+
+- NiceGUI-раздел `/admin`: таблица таблиц снимка с колонками/типами/комментариями и метаданными каталога; формы редактирования/добавления/удаления; бейдж свежести снимка (актуально/устарело/нет снимка/недоступно) и статус последнего refresh-job; кнопка «Обновить схему» (POST `/api/admin/refresh`), опрос статуса до завершения, отображение шагов/ошибки; после сохранения каталога — показ/опрос запущенного refresh; только текстовые компоненты (без `ui.html`/`innerHTML`).
 
 **✅ Самопроверка:**
 
@@ -75,9 +90,9 @@ uv run pytest -q src/tests/integration/ -k "relationship or admin"   # passed (�
 uv run pytest -q src/tests/integration/test_frontend.py src/tests/unit/test_frontend_unit.py   # passed/нет регрессий
 ```
 
-### Task 4: Ревью, отчёт и закрытие сессии
+### Task 5: Ревью, отчёт и закрытие сессии
 
-`progress.md` (4 секции), `docs/quality-document.md` (S11028), отчёт; `code-reviewer` после зелёного `make check`; `make close-session S=S11028 MSG=<файл>`; merge `feat-105-admin-relationships` → `feat-105-admin-panel` локально (без push). `feat-105` остаётся `active`; allowlist `feat-105`.
+`progress.md` (4 секции), `docs/quality-document.md` (S11028), отчёт; `code-reviewer` после зелёного `make check`; `make close-session S=S11028 MSG=<файл>`; merge `feat-105-admin-catalog` → `feat-105-admin-panel` локально (без push). `feat-105` остаётся `active`; allowlist `feat-105`.
 
 **✅ Самопроверка:**
 
@@ -89,20 +104,20 @@ git log --oneline -3; git branch --show-current
 
 ## Критерии приёмки
 
-- [ ] `GET/POST/PUT /admin/relationships`, `activate`/`deprecate`, `GET /admin/proposals`, `dismiss` работают; валидация по снимку/каталогу; конфликты 400/409; `DELETE` не используется
-- [ ] Жизненный цикл: `draft → active → deprecated` + `replaced_by`; правка активного — новая версия + deprecated старой в одной транзакции; `reviewed_at`, `ci_report={"deferred":"BL-026"}`; active-вьюха видит только active; CHECK `join_operator='='`
-- [ ] `settings_version('relationships')` растёт; после активации/деактивации/замены ставится refresh-job (если свободен); `registry_writer` без DELETE; аудит в той же транзакции
-- [ ] UI «Бизнес-связи» + заявки (dismiss, предзаполнение формы); XSS-тесты зелёные
+- [ ] `GET/PUT/POST/DELETE /admin/catalog*` и `GET /admin/schema/status` работают; валидация по снимку; удаление при ссылках → 409; аудит всех мутаций в той же транзакции
+- [ ] Единый full refresh-job (`ingest → index-knowledge → sync-graph`): `POST /admin/refresh` (202/409), чтение статуса/шагов, один running (partial unique index), рестарт → `failed`, `/readyz` независим, изолированный контейнер, лок синка графа
+- [ ] Авто-постановка refresh после мутаций каталога (без блокировки HTTP); composition-функции выделены, CLI `make index-knowledge`/`make sync-graph` без регрессий
+- [ ] UI «Каталог и схема» с бейджем свежести и кнопкой/статусом refresh; XSS-тесты зелёные
 - [ ] `make check` зелёный; `code-reviewer` пройден; отчёт заполнен; `make close-session S=S11028`; merge в `feat-105-admin-panel`; `feat-105` `active`
 
 ## Ловушки
 
-1. **DELETE вместо устаревания:** канон запрещает DELETE реестра/заявок; правка активного — только новая версия + `deprecated`/`replaced_by` в одной транзакции; тест «DELETE запрещён» остаётся.
-2. **Неполная замена:** если INSERT новой версии/UPDATE старой не атомарны, возможны две active-строки или `replaced_by` на черновик — проверить транзакцией и тестом (rollback при сбое).
-3. **`fanout_guard`/`cardinality`:** `fanout_guard=true` допустим только для `1:n`/`n:1` (иначе валидатор/планировщик упадут позже); проверять на вводе.
-4. **`mandatory_predicates`:** форма/сервис должны сохранять JSON-контракт (объект по edge_id/предикаты), не превращать в строку; валидировать структуру.
-5. **Знания после изменения рёбер:** без `index-knowledge` relationship-доки устареют; авто-постановка full refresh из S11027 — обязательна (не только `ensure_synced` графа).
-6. **Регистр/формат `edge_id`:** не ломать существующие ID (`e_customers_orders` и т.п.), проверять уникальность и паттерн; не переиспользовать `edge_id` deprecated-строки.
+1. **Два источника снимка:** не читать business-БД напрямую для каталога — только снимок/`PgCatalogRevision`; не изменять снимок иначе как ingest-ом.
+2. **Параллельный sync:** `ensure_synced()` на запросе агента и refresh-job в одном процессе — обязательна сериализация sync; без неё Neo4j wipe/tx гонка; покрыть тестом.
+3. **Изоляция контейнера:** не переиспользовать LLM/₽-аккумулятор/контейнер `/ask` для index-knowledge; собирать одноразовый `knowledge_writer`-контейнер и закрывать драйверы.
+4. **Ошибка шага:** не помечать job `done` при падении index-knowledge (эмбеддер может быть недоступен); сохранить выполненные шаги и `failed`; повторный запуск идемпотентен.
+5. **Ссылки при удалении каталога:** проверять и `agent_permissions`, и `agent_relationships` (все статусы, не только active).
+6. **`readyz`:** проверка живости не должна зависеть от фонового job/эмбеддера; иначе healthcheck контейнера упадёт во время refresh.
 7. **Многосессионная фича:** не закрывать `feat-105`; allowlist; ветки — из `feat-105-admin-panel`, merge обратно локально.
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)

@@ -1,0 +1,118 @@
+# S11031 — Админ-контур: E2E, канон, ревью и закрытие feat-105
+
+Этап: целевая линия, батч админ-контура S11025–S11031 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-e2e` (от неё) | Владелец: агент | Зависимости: S11030 | Оценка: 1.0 | Статус: [ ] не начата
+Фичи: feat-105 — Админ-контур: пользователи, права, каталог и связи; их dependencies уже в passing
+Роль по фиче: закрывает feat-105 — финальная сессия, через make verify-feature
+
+## ⚠️ Прочитай перед началом
+
+Исполнитель: ИИ-агент. План — [docs/plans/2026-12-24-agent-admin-panel.md](../../docs/plans/2026-12-24-agent-admin-panel.md). S11025–S11030 уже реализовали и приняли: ADR-015 + синхрон ER/security/prd/c4-l1/observability, миграцию `ctrl_0003_admin_contour`, admin-доступ/аудит/каркас, пользователей/роли/права, каталог/схему/refresh-job, backend реестра связей, экран связей и очередь заявок; каждая сессия закрыта и смержена в `feat-105-admin-panel`.
+
+Скоуп S11031 — приёмка батча и закрытие фичи:
+1. **E2E через Envoy (`/admin`)**: вход `u_admin` из тестового/локального env; пользователи (создать/деактивировать+снять роли/сбросить пароль), матрица прав (изменение → следующий запрос агента), каталог/метаданные (добавить/удалить с защитой), статус свежести + запуск refresh-job (статус/шаги; при отсутствии эмбеддера — честный `failed` без `done`), реестр связей (draft→active→deprecated/replaced_by, CHECK), заявки (dismiss), аудит `agent_admin_audit_log`; non-admin 401/403; чужой Origin/без CSRF → 403; секреты не в логах/`.env.example`.
+2. **Автоматизированный e2e/сценарный тест** (если возможно — в `src/tests/e2e/` или скрипт с фикстурами/фейковым эмбеддером) + живой smoke через `make infra-gateway-up`, результаты — в отчёт (артефакты вне git `.harness/`).
+3. **Факты канона:** обновить `docs/ARCHITECTURE.md`, `docs/diagrams/c4-l2-container.md` (admin frontend/API, `agent_admins`/аудит/jobs, расширенная роль `registry_writer`), `docs/diagrams/sequence-web-entry.md` (admin-флоу), `docs/RISKS.md` (риск компрометации админ-контура/инсайдер-админ и митигации), `docs/DECISIONS.md` (D-085/факты — если что-то осталось), `docs/quality-document.md`; закрыть/актуализировать бэклог: BL-054 — закрыть (админка прав реализована), BL-029 — зафиксировать частичное закрытие (nullable `granted_by/at` + CSV-кодек), остаток (шумовой корпус/`columns→text[]`/ER) оставить; BL-026 — остаётся открытым (MVP-гейт/CHECK внедрены, полный CI — остаток); обновить `solution/backlog/README.md`/`progress.md`/`solution/sessions.md`.
+4. **Ревью, verify, закрытие:** `code-reviewer` по диапазону S11031 (и при необходимости полному diff батча от `d67ca9f`), исправить Critical/Important (регресс-тест на каждый Critical); `make verify-feature F=feat-105` (evidence в `feature_list.json`); `make close-session S=S11031 MSG=<файл>`; merge `feat-105-admin-e2e` → `feat-105-admin-panel`, затем **gate батча** и merge `feat-105-admin-panel` → `milestone/target-arch` локально (без push/PR; push/PR в `dev`/`main` — по команде владельца).
+
+Сознательно НЕ делается: доработки вне MVP (настройки агента в UI, глоссарий/few-shot, дашборды наблюдаемости, полный CI-гейт рёбер, `data_owner`); правка `hw-*`/`.docs/`; push/PR в `dev`/`main`; переписывание исторических записей закрытых сессий/ADR.
+
+### Правила для исполнителя
+
+1. Рабочая ветка `feat-105-admin-e2e` от обновлённой `feat-105-admin-panel`; после закрытия — merge в `feat-105-admin-panel`, затем (после gate) merge интеграционной ветки в `milestone/target-arch` локально; push/PR не выполнять без явной команды владельца.
+2. Не закрывать `feat-105` вручную: только `make verify-feature F=feat-105` после зелёного `make check`; до этого фича остаётся `active` (`WIP=1`).
+3. Доки — в том же коммите/сессии, что код и факты (no stale docs): `ARCHITECTURE`, c4-l2, sequence, RISKS, DECISIONS, quality, backlog, `progress.md`, `feature_list.json`, `solution/sessions.md`. Исторические записи не переписывать; новые решения — D-записью.
+4. Секреты: креды `u_admin`/любые тестовые пароли не в git/`.env.example`/логах/отчёте; DSN/пароли не печатать; e2e — тестовый env/fixture; живые LLM-вызовы только если настроены, без ключей в логах.
+5. E2E не должен маскировать провал job/шага: если эмбеддер недоступен, refresh-job обязан быть `failed` с понятным шагом; `readyz` жив; non-admin/CSRF-отказы проверяются явно.
+6. Перед `make close-session` весь код закоммичен; дерево чистое вне allowlist; отчёт «Отчёт по сессии» заполнен; обе строки гейтов (ARCH-GATE/REVIEW-GATE) заполнены по факту.
+
+## Предусловия
+
+- [ ] S11030 закрыта: `test -f solution/sessions/archive/S11030_session.md` → exit 0; изменения в `feat-105-admin-panel`
+- [ ] Рабочая ветка `feat-105-admin-e2e` от кончика `feat-105-admin-panel`; `git branch --show-current` → она
+- [ ] `feat-105` в `state=active` (`WIP=1`); `make check` зелёный; инфра и gateway доступны (`make infra-up && make infra-migrate && make auth-keys && make infra-gateway-up`)
+- [ ] Сессия СТАРТУЕТ: шапка → «◐ в работе», ARCH-GATE ✅ до кода (план + ADR-015; факты батча)
+
+## Задачи
+
+### Task 1: E2E-сценарий админ-контура через Envoy
+
+- Подготовить тестовое окружение (тестовые логины/пароли, `AUTH_PROVIDER=jwt` за Envoy, `u_admin` в `agent_admins` из миграции, пароль пользователя — только в тестовом/локальном `.env`); поднять `make infra-up && make infra-migrate && (make auth-keys при необходимости) && make infra-gateway-up`.
+- Прогнать/автоматизировать сценарий через дверь Envoy (`http://127.0.0.1:${GATEWAY_PORT}`):
+  1) вход `u_admin` (auth → cookie `auth_token`) → `/admin` и `/api/admin/whoami` 200;
+  2) не-админ (например `u_analyst`) → 403 на `/api/admin/whoami` и `/auth/admin/users`; без cookie → 401; мутация с чужим Origin/без `X-Admin-CSRF` → 403;
+  3) создать пользователя, назначить роль/право на таблицу/колонку, проверить `settings_version` и что следующий запрос агента видит изменение; деактивация снимает роли; сброс пароля не светит хэш; аудит записан;
+  4) каталог: изменить метаданные, добавить/удалить таблицу (запрет при ссылках), проверить `schema/status` (снимок vs живой fingerprint);
+  5) refresh: запустить job, опросить статус/шаги (при недоступном эмбеддере — честный `failed`), повторный запуск во время running → 409;
+  6) связи: создать draft, активировать, проверить active-вьюху/`settings_version`, заменить/депрекейтить через `replaced_by`, dismiss заявки; `DELETE` не используется;
+  7) аудит `agent_admin_audit_log` содержит все мутации, non-admin-попытки не раскрывают детали.
+- Результаты (лог/артефакты — `.harness/admin-e2e/` вне git) — в отчёт; при отсутствии живого эмбеддера явно зафиксировать, какие шаги проверены фейками/автотестами.
+
+**✅ Самопроверка:**
+
+```bash
+make check   # EXIT=0
+# живой smoke (пример): curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:${GATEWAY_PORT}/admin   # 200/redirect на login
+uv run pytest -q src/tests/e2e/   # passed (или явный skip без инфры с причиной)
+```
+
+### Task 2: Факты канона, бэклог и журналы
+
+- `docs/ARCHITECTURE.md` (as-is контур: admin UI/API/auth, таблицы/роль/гранты), `docs/diagrams/c4-l2-container.md`, `docs/diagrams/sequence-web-entry.md`, `docs/RISKS.md` (новый риск/митигации админ-контура), `docs/DECISIONS.md` (D-085 и/или финальные факты), `docs/quality-document.md` (A–D по S11031), `progress.md` (4 секции D-043), `solution/sessions.md` (статус/нарратив батча).
+- Бэклог: BL-054 — закрыть (админка прав реализована; ссылки/архив по правилам `make archive`), BL-029 — обновить частичное закрытие (nullable `granted_by/at`, CSV существующим кодеком; остаток остаётся), BL-026 — оставить открытым с отметкой (MVP-гейт + CHECK внедрены, полный CI/fan-out — остаток); обновить `solution/backlog/README.md`.
+- Проверить, что нет stale-утверждений «управление только SQL/вне агента» по админке в трекаемых `docs/` (кроме истории ADR/закрытых сессий); `hw-*`/`.docs/` не тронуты.
+
+**✅ Самопроверка:**
+
+```bash
+git status --short   # только ожидаемые файлы
+git grep -n "platform_admin\|agent_admin_audit_log\|feat-105" -- docs/ARCHITECTURE.md docs/diagrams/c4-l2-container.md docs/diagrams/sequence-web-entry.md docs/RISKS.md | wc -l   # > 0
+```
+
+### Task 3: Ревью, verify-feature, закрытие и merge
+
+- `make check` зелёный → `code-reviewer` по диапазону S11031 (и при необходимости полному diff батча `d67ca9f..HEAD`); Critical/Important исправить (каждый Critical — регресс-тест); вердикт + `BASE7..HEAD7` — в REVIEW-GATE; Minor → backlog.
+- `make verify-feature F=feat-105` (фича в `active`; evidence/state `passing` в `feature_list.json`); затем заполнить отчёт, оформить MSG-файл и `make close-session S=S11031 MSG=<файл>`; проверить `git status` чистый.
+- Gate батча: все S11025–S11030 закрыты (`solution/sessions/archive/`), `make check` на интеграционной ветке зелёный; merge `feat-105-admin-e2e` → `feat-105-admin-panel` (локально), затем merge `feat-105-admin-panel` → `milestone/target-arch` (локально; без push/PR); после merge — `make check` на `milestone/target-arch` зелёный и чистый `git status`. Push/PR — только по отдельной команде владельца.
+
+**✅ Самопроверка:**
+
+```bash
+make check   # EXIT=0
+bash scripts/clean-state-check.sh . feat-105   # после verify-feature фича passing — clean (без allowlist)
+test -f solution/sessions/archive/S11031_session.md && echo "S11031 archived"
+git branch --contains HEAD | grep -E "milestone/target-arch|feat-105-admin-panel"   # интеграция смержена локально
+git status --short   # пусто
+```
+
+## Критерии приёмки
+
+- [ ] E2E через Envoy подтверждает весь MVP-сценарий (пользователи/права/каталог/свежесть/refresh/связи/заявки/аудит); non-admin 401/403; чужой Origin/без CSRF → 403; секреты не утекли
+- [ ] Факты канона (`ARCHITECTURE`, c4-l2, sequence, RISKS, DECISIONS, quality, progress, sessions) синхронизированы; `hw-*`/`.docs/` не тронуты; stale-доков нет
+- [ ] BL-054 закрыт/архивирован; BL-029 обновлён (частичное закрытие, остаток явно); BL-026 остаётся открытым с отметкой; `solution/backlog/README.md` синхронизирован
+- [ ] `code-reviewer` пройден (Critical/Important закрыты, Critical — с регресс-тестами); REVIEW-GATE и ARCH-GATE заполнены по факту
+- [ ] `make verify-feature F=feat-105` → `passing` + evidence; `make close-session S=S11031`; `feat-105-admin-e2e` → `feat-105-admin-panel` → `milestone/target-arch` смержены локально; `make check` зелёный; рабочее дерево чистое; push/PR не выполнялся
+- [ ] `feat-105` `passing`; WIP=1 свободен для следующей фичи
+
+## Ловушки
+
+1. **Закрыть фичу раньше verify-feature / вручную:** только `make verify-feature F=feat-105`; до него `state=active`; `make close-session` требует отчёт/гейты/фичу; пропуск verify → BLOCKED.
+2. **Merge раньше gate:** в `milestone/target-arch` мержить только после закрытия всех сессий, зелёного `make check` и verify-feature; не пушить и не создавать PR без команды владельца.
+3. **E2E «всё ок» при недоступном эмбеддере:** не превращать `failed` job в `done`; честно фиксировать, что проверено фейками/автотестами, а что — живым прогоном; `readyz` не должен падать из-за job.
+4. **Секреты в артефактах E2E:** логи/скрины/отчёт без паролей/cookie/JWT/DSN; артефакты — вне git (`.harness/`).
+5. **Stale-доки/бэклог:** закрыть BL-054, актуализировать BL-029/BL-026; обновить реестр; не оставлять «управление только SQL» в живых доках; `hw-*`/`.docs/` не трогать.
+6. **История:** закрытые сессии/ADR не переписывать; новые факты — D-записью/новыми разделами.
+7. **`feat-105` allowlist:** на S11025–S11030 закрытие — `bash scripts/clean-state-check.sh . feat-105`; в S11031 после `verify-feature` allowlist уже не нужен (фича `passing`).
+
+## Гейты субагентов (заполняется по факту, до закрытия сессии)
+
+- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+
+## Отчёт по сессии (заполняется по факту)
+
+- Сделано:
+  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+- Отклонения от плана:
+  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+- Перенесено в другие сессии:
+  - [ID сессии — что перенесено и почему; если в беклог — BL-99NNN-файл в solution/backlog/ (см. backlog/README.md)]
