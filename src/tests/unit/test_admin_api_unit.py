@@ -273,7 +273,7 @@ def test_audit_non_admin_403(tmp_path: Path) -> None:
     with _client(runtime) as client:
         response = client.get("/admin/audit", headers=_auth(_USER_TOKEN))
     assert response.status_code == 403
-    assert runtime.admin is not None  # санity: админ-контур собран
+    assert runtime.admin is not None  # админ-контур собран
     assert isinstance(response.json(), dict)
 
 

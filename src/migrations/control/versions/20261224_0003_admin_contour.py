@@ -138,6 +138,7 @@ REVOKE SELECT, INSERT, UPDATE, DELETE ON agent_permissions, agent_user_roles, ag
     FROM registry_writer;
 REVOKE SELECT ON agent_relationships FROM registry_writer;
 REVOKE SELECT ON agent_edge_proposals FROM registry_writer;
+REVOKE SELECT ON settings_version FROM registry_writer;
 -- Возврат baseline-гранта ctrl_0001 (INSERT, UPDATE ON agent_edge_proposals).
 GRANT INSERT ON agent_edge_proposals TO registry_writer;
 

@@ -1119,5 +1119,53 @@ def test_admin_script_transport_literals() -> None:
     assert f"fetch({json.dumps(frontend.API_ADMIN_WHOAMI_PATH)}" in script
     assert f"emitEvent({json.dumps(frontend.EVENT_ADMIN_WHOAMI)}" in script
     assert "window.location.assign('/login')" in script
-    for placeholder in ("__EVENT__", "__WHOAMI_PATH__"):
+    assert f"response.status === {frontend.HTTP_UNAUTHORIZED}" in script
+    for placeholder in (
+        "__EVENT__",
+        "__WHOAMI_PATH__",
+        "__UNAUTHORIZED__",
+        "__NETWORK_ERROR_STATUS__",
+    ):
         assert placeholder not in script
+
+
+def test_admin_whoami_event_switches_page_via_real_client(api) -> None:
+    """Ревью I3: событие admin_whoami доходит до `_on_admin_whoami` через NiceGUI."""
+    client, _, _ = api
+    _login(client)
+    before = set(Client.instances)
+    response = client.get("/admin")
+    assert response.status_code == 200
+    page_client = next(c for cid, c in Client.instances.items() if cid not in before)
+    layout = page_client.layout
+    listeners = [
+        listener
+        for listener in layout._event_listeners.values()  # noqa: SLF001 — шов диспетчеризации NiceGUI
+        if listener.type == frontend.EVENT_ADMIN_WHOAMI
+    ]
+    assert listeners, "admin_whoami должен быть зарегистрирован на клиенте страницы"
+    page = frontend._ADMIN_UI[page_client.id]
+
+    def send(status: int) -> None:
+        page_client.handle_event(
+            {
+                "id": layout.id,
+                "listener_id": listeners[0].id,
+                "args": [json.dumps({"status": status})],
+            }
+        )
+
+    send(frontend.ADMIN_HTTP_FORBIDDEN)
+    assert page.status.text == frontend.ADMIN_FORBIDDEN_MESSAGE
+    assert page.status.visible is True
+    assert page.sections.visible is False
+
+    send(frontend.ADMIN_HTTP_OK)
+    assert page.status.visible is False
+    assert page.sections.visible is True
+
+    for status in (503, frontend.ADMIN_NETWORK_ERROR_STATUS):
+        send(status)
+        assert page.status.text == frontend.ADMIN_UNAVAILABLE_MESSAGE
+        assert page.status.visible is True
+        assert page.sections.visible is False

@@ -382,6 +382,8 @@ def test_downgrade_restores_previous_state(scratch_control: str) -> None:
         assert not _privilege(conn, "registry_writer", "agent_relationships", "SELECT")
         assert not _privilege(conn, "registry_writer", "agent_permissions", "SELECT")
         assert not _privilege(conn, "auth_owner", "agent_permissions", "SELECT")
+        # settings_version в baseline был только у agent_planner — новый SELECT снят.
+        assert not _privilege(conn, "registry_writer", "settings_version", "SELECT")
         assert _direct_schema_grants(conn, "auth_owner", "public") == set()
 
     _upgrade(scratch_control)

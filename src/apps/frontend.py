@@ -1,7 +1,8 @@
-"""Сервис frontend: страница входа и страница агента (S52/feat-029; BL-047 этап 2).
+"""Сервис frontend: страница входа, страница агента и каркас админки (S52/feat-029; BL-047 этап 2).
 
-Презентационный слой (ADR-012 v1.4): FastAPI + NiceGUI, один процесс/один worker.
-Страницы — NiceGUI (`@ui.page`), сборка — `composition.frontend_runtime.FrontendRuntime`
+Презентационный слой (ADR-012 v1.5): FastAPI + NiceGUI, один процесс/один worker.
+Страницы — NiceGUI (`@ui.page`: `/login`, `/`, `/admin` — каркас админ-контура
+ADR-015), сборка — `composition.frontend_runtime.FrontendRuntime`
 (граница apps → composition); `infrastructure` приложение не импортирует.
 
 С S58 (feat-033) `/` — живая консоль прогона: слева дерево этапов FSM (состояния,
@@ -99,6 +100,12 @@ ADMIN_SECTIONS = (
 )
 # Задержка перед fetch whoami: странице нужно успеть дорисоваться до клиента.
 ADMIN_WHOAMI_DELAY_S = 0.1
+# Коды whoami-транспорта: 401 обрабатывает JS-редиректом, 200/403 — Python-экран,
+# 0 — сетевой сбой fetch (в браузере код 0, не HTTP-статус).
+HTTP_UNAUTHORIZED = 401
+ADMIN_HTTP_OK = 200
+ADMIN_HTTP_FORBIDDEN = 403
+ADMIN_NETWORK_ERROR_STATUS = 0
 
 _ADMIN_SCRIPT_TEMPLATE = """
 async function checkAdmin() {
@@ -106,10 +113,10 @@ async function checkAdmin() {
   try {
     response = await fetch(__WHOAMI_PATH__, {credentials: 'same-origin'});
   } catch (error) {
-    emitEvent(__EVENT__, {status: 0});
+    emitEvent(__EVENT__, {status: __NETWORK_ERROR_STATUS__});
     return;
   }
-  if (response.status === 401) {
+  if (response.status === __UNAUTHORIZED__) {
     window.location.assign('/login');
     return;
   }
@@ -202,6 +209,8 @@ def _admin_script() -> str:
     for placeholder, value in {
         "__EVENT__": json.dumps(EVENT_ADMIN_WHOAMI),
         "__WHOAMI_PATH__": json.dumps(API_ADMIN_WHOAMI_PATH),
+        "__UNAUTHORIZED__": str(HTTP_UNAUTHORIZED),
+        "__NETWORK_ERROR_STATUS__": str(ADMIN_NETWORK_ERROR_STATUS),
     }.items():
         script = script.replace(placeholder, value)
     return script
@@ -1970,10 +1979,10 @@ def _on_admin_whoami(event: Any) -> None:
     args = getattr(event, "args", None)
     if isinstance(args, list) and args:
         args = args[0]
-    status = args.get("status") if isinstance(args, dict) else 0
-    if status == 200:
+    status = args.get("status") if isinstance(args, dict) else ADMIN_NETWORK_ERROR_STATUS
+    if status == ADMIN_HTTP_OK:
         page.show_admin()
-    elif status == 403:
+    elif status == ADMIN_HTTP_FORBIDDEN:
         page.show_forbidden()
     else:
         page.show_unavailable()

@@ -182,7 +182,12 @@
    (действует не дольше `auth_token_ttl_s` — 8 ч по умолчанию) уже не имел ролей
    и данных; права без ролей — пустые со следующего запроса через
    `settings_version`; данные без ролей недоступны (deny-by-default). Правило
-   фиксируется в `security.md` §2.
+   фиксируется в `security.md` §2. **Деактивация администратора:** `JwtAuthProvider`
+   стателесс (проверяет подпись/срок, не `auth_users`), а гард админ-контура
+   проверяет только `agent_admins` — поэтому деактивация администратора обязана
+   **удалять строку `agent_admins`** (иначе остаточный JWT сохранял бы админ-доступ
+   до `auth_token_ttl_s`); правило реализуется и покрывается регрессионным тестом
+   в S11026 (удаление строки при деактивации/снятии админ-прав).
 
 7. **Refresh-задача — единый full `refresh_schema` + авто-постановка (ruling
    по упрощению после проверки на оверхед).**
@@ -251,7 +256,9 @@
     `agent_analytics` сохраняют границы; `apps` не импортирует `infrastructure`/
     `config`. Валидация запросов админки fail-closed: неизвестная таблица/колонка/
     роль/ребро → безопасная 4xx без частичной записи. Наблюдаемость: события
-    `admin.*` (включая `admin.access_denied` — 403/`identity_rejected`) и
+    `admin.*` (403 не-админу — существующее `identity_rejected` с
+    `reason=admin_required`; `admin.unavailable` — 503; зарезервированы
+    `admin.mutation` и `admin.access_denied` под мутации/CSRF-отказ) и
     `refresh.job.*` — в `observability.md`.
 
 **Границы MVP:** вне скоупа — настройки агента в БД (`agent_settings`),
@@ -324,7 +331,7 @@ delta canon-check 2026-12-24 — findings W1–W3/N1–N3 закрыты:
 `rerun_requested`+транзакционная постановка refresh, `agent_edge_proposals` без
 INSERT у `registry_writer` (REVOKE baseline-гранта), триггер append-only аудита,
 событие `identity_rejected` на 403, порядок деактивации «роли → `is_active=false`»;
-суперсессии: ADR-014 v1.7, ADR-012 v1.4, ADR-006 v1.18) ·
+суперсессии: ADR-014 v1.7, ADR-012 v1.5, ADR-006 v1.18) ·
 Связанные ADR: ADR-005, ADR-006, ADR-011, ADR-012, ADR-013, ADR-014 ·
 Канон: prd.md §2/FR-7, security.md §2/§5, er-data-model.md, c4-l1-context.md,
 observability.md, план 2026-12-24-agent-admin-panel.md

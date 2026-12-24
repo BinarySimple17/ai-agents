@@ -1,7 +1,8 @@
 """HTTP-вход `agent-api` v1 (S50/feat-027; BL-047 этап 1, ADR-012).
 
 Первый долгоживущий процесс: `POST /ask` (SSE-прогон FSM), `POST /ask/{thread_id}/resume`,
-`GET /livez`, `GET /readyz` (PG + Valkey), `GET /metrics` (OTel Prometheus).
+`GET /livez`, `GET /readyz` (PG + Valkey), `GET /metrics` (OTel Prometheus);
+админ-роутер `/admin/whoami`, `/admin/audit` (S11025/ADR-015; за Envoy — `/api/admin/*`).
 Контракт — `docs/api/agent-api-v1.openapi.yaml` (источник истины; живая схема
 FastAPI не публикуется, чтобы не держать вторую копию).
 
