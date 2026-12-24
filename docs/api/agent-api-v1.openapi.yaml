@@ -81,7 +81,7 @@ info:
     событий SSE или полей `result` — обратно совместимо (клиенты обязаны
     игнорировать неизвестные поля).
 
-    ## Админ-контур (v1.7.0, S11025–S11027/ADR-015)
+    ## Админ-контур (v1.8.0, S11025–S11028/ADR-015)
 
     Админ-роутер живёт в том же процессе `agent-api` (`/admin/*`); наружу через
     Envoy — `/api/admin/*` (`prefix_rewrite: /admin`, `requires: auth_service`).
@@ -105,7 +105,19 @@ info:
     `admin_unavailable`. Событие `admin.mutation` с action
     `permission.upsert`/`permission.delete`, `object_type=permission`,
     `object_id=<role>:<table_name>` и полями `role`/`table_name` (колонок в
-    событии нет).
+    событии нет). Каталог и схема `/admin/catalog*`, `/admin/schema/status`
+    (S11028): `AdminCatalogService` (`registry_writer` для `agent_data_sources`
+    и аудита, снимок через `agent_planner`, живой fingerprint через `agent_ro`),
+    каждая мутация каталога в одной транзакции с аудитом
+    `catalog.update`/`catalog.add`/`catalog.delete` и постановкой refresh
+    (`INSERT` running-job или `rerun_requested=true`); удаление при ссылках в
+    `agent_permissions`/`agent_relationships` — 409. Refresh-job
+    `/admin/refresh*`: единый full `ingest → index-knowledge → sync-graph`,
+    один running (частичный уникальный индекс), ручной запуск 202 или 409 с
+    `job_id`, `refresh.job.started/finished/failed` — через резидентный tracer;
+    фоновый поток в `agent-api`, `/readyz` от job не зависит; рестарт
+    `running → failed (interrupted)`; `live_error`/`error`/`steps.detail` —
+    сокращённый безопасный текст без DSN/секретов.
 servers:
   - url: http://127.0.0.1:{api_port}
     description: |
@@ -793,8 +805,11 @@ paths:
         частичный уникальный индекс) и запускает фоновый воркер в процессе
         `agent-api`; фоновый поток — daemon, `POST` не ждёт завершения цепочки.
         Активный running-job есть — 409 `conflict` с его `job_id` (ручной запуск
-        без rerun; ADR-015 §4 п.7). Аудит `refresh.start`, событие
-        `admin.mutation`. Через дверь — `POST /api/admin/refresh`.
+        без rerun; ADR-015 §4 п.7). Провал старта фонового потока после INSERT
+        помечает job `failed` (событие `refresh.job.failed`) и возвращает 503
+        `admin_unavailable` — job не остаётся `running` без обработчика. Аудит
+        `refresh.start`, событие `admin.mutation`. Через дверь —
+        `POST /api/admin/refresh`.
       parameters:
         - $ref: "#/components/parameters/AdminCsrfHeader"
       responses:

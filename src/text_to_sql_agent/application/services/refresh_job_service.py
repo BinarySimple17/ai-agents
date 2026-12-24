@@ -92,12 +92,18 @@ class RefreshJobService:
         return self._store.get_job(job_id)
 
     def fail_started(self, job_id: int) -> None:
-        """Старт потока после INSERT не удался — job `failed` (нет «зомби» running)."""
+        """Старт потока после INSERT не удался — job `failed` (нет «зомби» running).
+
+        Событие `refresh.job.failed` эмитится всегда; если пометка в store не
+        удалась (control-БД недоступна) — ошибка поднимается вызывающему, а не
+        теряется молча.
+        """
         message = "не удалось запустить обработчик обновления"
+        finish_error: AdminUnavailableError | None = None
         try:
             self._store.finish(job_id, status=REFRESH_JOB_STATUS_FAILED, error=message)
-        except AdminUnavailableError:
-            return
+        except AdminUnavailableError as exc:
+            finish_error = exc
         self._record_event(
             EVENT_REFRESH_JOB_FAILED,
             {
@@ -109,6 +115,8 @@ class RefreshJobService:
                 "error": message,
             },
         )
+        if finish_error is not None:
+            raise finish_error
 
     def mark_interrupted(self) -> int:
         """Рестарт процесса `agent-api`: `running` → `failed` (interrupted)."""
@@ -117,10 +125,13 @@ class RefreshJobService:
     # --- воркер ---
 
     def process_job(self, job_id: int) -> None:
-        """Пройти job и (при `rerun_requested`) следующие прогоны в этом потоке."""
-        if not self._worker_lock.acquire(blocking=False):
-            return
-        try:
+        """Пройти job и (при `rerun_requested`) следующие прогоны в этом потоке.
+
+        Лок воркера — блокирующий: поток, стартовавший для нового job, пока идёт
+        текущая цепочка, дожидается освобождения и обрабатывает его (иначе job
+        остался бы `running` без обработчика — гонка finish/запуск потока).
+        """
+        with self._worker_lock:
             current: int | None = job_id
             while current is not None:
                 try:
@@ -139,11 +150,10 @@ class RefreshJobService:
                             "duration_ms": 0,
                             "steps": [],
                             "failed_step": None,
+                            "error": text,
                         },
                     )
                     return
-        finally:
-            self._worker_lock.release()
 
     def _process_one(self, job_id: int) -> int | None:
         try:
@@ -178,7 +188,9 @@ class RefreshJobService:
                     "detail": error_text,
                 }
                 self._store.update_steps(job_id, steps)
-                self._store.finish(job_id, status=REFRESH_JOB_STATUS_FAILED, error=error_text)
+                next_job_id = self._store.complete_job(
+                    job_id, status=REFRESH_JOB_STATUS_FAILED, error=error_text
+                )
                 self._record_event(
                     EVENT_REFRESH_JOB_FAILED,
                     {
@@ -189,14 +201,14 @@ class RefreshJobService:
                         "failed_step": spec.name,
                     },
                 )
-                return self._claim_rerun(job_id)
+                return next_job_id
             step_done: dict[str, Any] = {"name": spec.name, "status": "done"}
             trimmed = _trim_detail(detail)
             if trimmed is not None:
                 step_done["detail"] = trimmed
             steps[index] = step_done
             self._store.update_steps(job_id, steps)
-        self._store.finish(job_id, status=REFRESH_JOB_STATUS_DONE, error=None)
+        next_job_id = self._store.complete_job(job_id, status=REFRESH_JOB_STATUS_DONE, error=None)
         self._record_event(
             EVENT_REFRESH_JOB_FINISHED,
             {
@@ -206,13 +218,7 @@ class RefreshJobService:
                 "steps": _steps_summary(steps),
             },
         )
-        return self._claim_rerun(job_id)
-
-    def _claim_rerun(self, job_id: int) -> int | None:
-        try:
-            return self._store.claim_rerun(job_id)
-        except AdminUnavailableError:
-            return None
+        return next_job_id
 
     def _record_event(self, event: str, payload: dict[str, Any]) -> None:
         if self._event_callback is not None:

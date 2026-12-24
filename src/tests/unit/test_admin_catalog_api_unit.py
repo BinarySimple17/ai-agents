@@ -90,6 +90,7 @@ class _FakeRuntime:
     events: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     admins: set[str] = field(default_factory=lambda: {_ADMIN})
     calls: list[tuple[str, Any]] = field(default_factory=list)
+    failed_jobs: list[int] = field(default_factory=list)
     down: bool = False
     catalog_tables: list[CatalogTable] = field(
         default_factory=lambda: [
@@ -219,6 +220,9 @@ class _FakeRuntime:
             raise AdminNotFoundError("задача обновления не найдена")
         return _job(job_id)
 
+    def admin_fail_refresh_start(self, job_id: int) -> None:
+        self.failed_jobs.append(job_id)
+
 
 def _client(runtime: _FakeRuntime) -> TestClient:
     return TestClient(create_app(runtime=runtime))
@@ -231,9 +235,12 @@ def _auth(token: str = _ADMIN_TOKEN) -> dict[str, str]:
 @pytest.fixture()
 def launched(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, int]]:
     calls: list[tuple[Any, int]] = []
-    monkeypatch.setattr(
-        agent_api, "_start_refresh_thread", lambda runtime, job_id: calls.append((runtime, job_id))
-    )
+
+    def _record(runtime, job_id):
+        calls.append((runtime, job_id))
+        return True
+
+    monkeypatch.setattr(agent_api, "_start_refresh_thread", _record)
     return calls
 
 
@@ -547,3 +554,29 @@ def test_routes_without_admin_runtime_methods_still_401() -> None:
     with TestClient(create_app(runtime=_Bare())) as client:  # type: ignore[arg-type]
         assert client.get("/admin/catalog").status_code == 401
         assert client.get("/admin/refresh/jobs").status_code == 401
+
+
+def test_refresh_start_launch_failure_returns_503_and_records_unavailable(monkeypatch) -> None:
+    runtime = _FakeRuntime()
+    monkeypatch.setattr(agent_api, "_start_refresh_thread", lambda runtime, job_id: False)
+    with _client(runtime) as client:
+        response = client.post("/admin/refresh", headers={**_auth(), **_CSRF})
+    assert response.status_code == 503
+    assert response.json()["code"] == "admin_unavailable"
+    assert runtime.events[-1][0] == "admin.unavailable"
+    assert runtime.calls[-1] == ("start", _ADMIN)
+
+
+def test_start_refresh_thread_failure_marks_job_failed(monkeypatch) -> None:
+    runtime = _FakeRuntime()
+
+    class _BadThread:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def start(self) -> None:
+            raise RuntimeError("cannot start thread")
+
+    monkeypatch.setattr(agent_api.threading, "Thread", _BadThread)
+    assert agent_api._start_refresh_thread(runtime, 7) is False
+    assert runtime.failed_jobs == [7]

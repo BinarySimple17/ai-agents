@@ -41,7 +41,6 @@ from text_to_sql_agent.application.services.refresh_job_service import (
     RefreshJobService,
 )
 from text_to_sql_agent.composition.refresh_steps import build_refresh_steps
-from text_to_sql_agent.composition.trace_finalizer_runner import RunFinalizer
 from text_to_sql_agent.config.settings import Settings, load_settings
 from text_to_sql_agent.infrastructure.persistence.permission_columns import (
     _normalize_columns,
@@ -78,7 +77,6 @@ class AdminRuntime:
         settings: Settings | None = None,
         *,
         tracer_sinks: Sequence[Tracer] = (),
-        run_finalizers: Sequence[RunFinalizer] = (),
         record_event: EventRecorder | None = None,
     ) -> AdminRuntime:
         settings = settings or load_settings()
@@ -106,7 +104,6 @@ class AdminRuntime:
             steps=build_refresh_steps(
                 settings,
                 tracer_sinks=tracer_sinks,
-                run_finalizers=run_finalizers,
             ),
             record_event=record_event,
         )

@@ -276,11 +276,12 @@ def _jobs(conn: psycopg.Connection) -> list[tuple[object, ...]]:
 @pytest.fixture()
 def launches(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, int]]:
     recorded: list[tuple[object, int]] = []
-    monkeypatch.setattr(
-        agent_api,
-        "_start_refresh_thread",
-        lambda runtime, job_id: recorded.append((runtime, job_id)),
-    )
+
+    def _record(runtime, job_id):
+        recorded.append((runtime, job_id))
+        return True
+
+    monkeypatch.setattr(agent_api, "_start_refresh_thread", _record)
     return recorded
 
 
@@ -668,6 +669,41 @@ def test_single_running_conflict_at_store_level(scratch_control: str) -> None:
     with pytest.raises(RefreshActiveError) as excinfo:
         store.create_running(started_by="u_other")
     assert excinfo.value.job_id == first.job_id
+
+
+def test_complete_job_atomic_rerun_with_real_store(scratch_control: str) -> None:
+    """Атомарный complete_job: finish + rerun_requested → следующий running одной tx."""
+    settings = _scratch_settings(scratch_control)
+    store = PgRefreshJobs(settings.registry_writer_dsn)
+    first = store.create_running(started_by=_ADMIN)
+    with psycopg.connect(scratch_control) as conn:
+        conn.execute(
+            "UPDATE agent_refresh_jobs SET rerun_requested = true WHERE job_id = %s",
+            (first.job_id,),
+        )
+
+    next_job_id = store.complete_job(first.job_id, status="done")
+
+    assert next_job_id is not None and next_job_id != first.job_id
+    old = store.get_job(first.job_id)
+    assert old.status == "done"
+    assert old.rerun_requested is False
+    new = store.get_job(next_job_id)
+    assert new.status == "running"
+    assert new.started_by == _ADMIN
+    with psycopg.connect(scratch_control) as conn:
+        running = conn.execute(
+            "SELECT count(*) FROM agent_refresh_jobs WHERE status = 'running'"
+        ).fetchone()[0]
+        assert running == 1
+
+    # Без rerun_requested следующий job не создаётся, running-строк нет.
+    assert store.complete_job(next_job_id, status="failed", error="boom") is None
+    with psycopg.connect(scratch_control) as conn:
+        running = conn.execute(
+            "SELECT count(*) FROM agent_refresh_jobs WHERE status = 'running'"
+        ).fetchone()[0]
+        assert running == 0
 
 
 # --- реальный ingest-шаг на scratch-БД ---

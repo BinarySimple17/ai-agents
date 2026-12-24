@@ -38,7 +38,7 @@
   запуск → `admin.mutation` с action `refresh.start`. Новые события — только
   зарезервированные `refresh.job.started`/`refresh.job.finished`/`refresh.job.failed`
   (эмитятся через `AppRuntime.record_event`).
-- **warning (OpenAPI):** 9 новых путей `/admin/catalog*`, `/admin/schema/status`,
+- **warning (OpenAPI):** 6 новых path items / 9 операций `/admin/catalog*`, `/admin/schema/status`,
   `/admin/refresh*` добавляются в `docs/api/agent-api-v1.openapi.yaml` тем же коммитом,
   что эндпоинты (контракт — источник истины).
 - **warning (оркестрация):** оркестратор шагов/статусов/rerun — сервис в
@@ -155,7 +155,7 @@ git log --oneline -3; git branch --show-current
 
 - [ ] `GET/PUT/POST/DELETE /admin/catalog*` и `GET /admin/schema/status` работают; валидация по снимку; удаление при ссылках → 409; аудит всех мутаций в той же транзакции
 - [ ] Единый full refresh-job (`ingest → index-knowledge → sync-graph`): `POST /admin/refresh` (202/409), чтение статуса/шагов, один running (partial unique index), рестарт → `failed`, `/readyz` независим, изолированный контейнер, лок синка графа
-- [ ] Авто-постановка refresh после мутаций каталога в той же транзакции (без блокировки HTTP; при активном job — `rerun_requested` → второй прогон); composition-функции выделены, CLI `make index-knowledge`/`make sync-graph` без регрессий; 9 новых путей в OpenAPI, события в `observability.md`
+- [ ] Авто-постановка refresh после мутаций каталога в той же транзакции (без блокировки HTTP; при активном job — `rerun_requested` → второй прогон); composition-функции выделены, CLI `make index-knowledge`/`make sync-graph` без регрессий; 6 новых path items / 9 операций в OpenAPI, события в `observability.md`
 - [ ] UI «Каталог и схема» с бейджем свежести и кнопкой/статусом refresh; XSS-тесты зелёные
 - [ ] `make check` зелёный; `code-reviewer` пройден; отчёт заполнен; `make close-session S=S11028`; merge в `feat-105-admin-panel`; `feat-105` `active`
 
@@ -171,7 +171,7 @@ git log --oneline -3; git branch --show-current
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: ✅ violations (1 blocker + 5 warnings внесены в план до кода: in-tx постановка/`rerun_requested`, advisory lock синка графа, `admin.mutation` actions вместо `admin.catalog.*`, OpenAPI 9 путей, сервис-оркестратор + старт потока в apps, `refresh.job.*` через `AppRuntime.record_event`; новых ADR/миграций не нужно) — architect canon-check 2026-12-24, план `solution/sessions/S11028_session.md`
+- ARCH-GATE: ✅ violations (1 blocker + 5 warnings внесены в план до кода: in-tx постановка/`rerun_requested`, advisory lock синка графа, `admin.mutation` actions вместо `admin.catalog.*`, OpenAPI 9 операций, сервис-оркестратор + старт потока в apps, `refresh.job.*` через `AppRuntime.record_event`; новых ADR/миграций не нужно) — architect canon-check 2026-12-24, план `solution/sessions/S11028_session.md`
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)

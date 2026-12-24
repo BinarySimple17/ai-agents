@@ -298,11 +298,20 @@ class RefreshJobStore(Protocol):
 
     def update_steps(self, job_id: int, steps: list[dict[str, Any]]) -> None: ...
 
-    def finish(self, job_id: int, *, status: str, error: str | None = None) -> None: ...
+    def finish(self, job_id: int, *, status: str, error: str | None = None) -> None:
+        """Завершить running-job без постановки следующего (fail-start пути)."""
+        ...
+
+    def complete_job(self, job_id: int, *, status: str, error: str | None = None) -> int | None:
+        """Атомарно завершить job и поставить следующий прогон при `rerun_requested`.
+
+        Одна транзакция: UPDATE running → конечный статус; если у job стоял
+        `rerun_requested` — сброс флага и (при отсутствии другого running-job)
+        INSERT нового `running`-job. Возвращает id нового job или `None`.
+        """
+        ...
 
     def mark_interrupted(self) -> int: ...
-
-    def claim_rerun(self, job_id: int) -> int | None: ...
 
 
 @runtime_checkable

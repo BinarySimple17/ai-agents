@@ -186,6 +186,8 @@ ADMIN_REFRESH_STATUS_NAMES = {
     "pending": "ожидает",
 }
 ADMIN_REFRESH_POLL_MS = 1500
+# Сколько последних refresh-job показываем в карточках UI (остальные — в API).
+ADMIN_REFRESH_JOBS_SHOWN = 5
 ADMIN_ERROR_MAX_CHARS = 300
 ADMIN_SECTIONS = (
     ADMIN_USERS_SECTION,
@@ -2708,7 +2710,7 @@ class _AdminUi:
             if not self.refresh_jobs:
                 ui.label(ADMIN_NO_REFRESH_JOBS_MESSAGE).classes("text-grey")
                 return
-            for job in self.refresh_jobs[:5]:
+            for job in self.refresh_jobs[:ADMIN_REFRESH_JOBS_SHOWN]:
                 status_name = ADMIN_REFRESH_STATUS_NAMES.get(job["status"], job["status"])
                 with ui.card().classes("w-full admin-refresh-job"):
                     ui.label(

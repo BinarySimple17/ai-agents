@@ -273,10 +273,11 @@ def _snapshot_columns(entry: dict[str, Any] | None) -> tuple[CatalogColumn, ...]
             continue
         nullable_raw = raw.get("nullable")
         description_raw = raw.get("description")
+        type_raw = raw.get("type")
         columns.append(
             CatalogColumn(
                 name=name.strip(),
-                data_type=str(raw.get("type", "") or ""),
+                data_type=type_raw if isinstance(type_raw, str) else "",
                 nullable=nullable_raw if isinstance(nullable_raw, bool) else None,
                 description=(
                     str(description_raw)

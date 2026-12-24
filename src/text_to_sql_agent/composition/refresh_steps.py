@@ -8,9 +8,9 @@
 Каждый шаг — отдельная функция с собственным одноразовым контейнером, где
 нужен (`index_knowledge` — `knowledge_writer=True`, свой LLM/₽-аккумулятор;
 `sync_graph` — только чтение реестра и запись Neo4j). Контейнер закрывается в
-`finally` (драйверы/httpx-пул не текут); `tracer_sinks`/`run_finalizers`
-пробрасываются из composition-runtime, чтобы события и стоимость эмбеддингов
-job попадали в общую телеметрию.
+`finally` (драйверы/httpx-пул не текут); `tracer_sinks` резидентного рантайма
+пробрасываются, чтобы события/стоимость эмбеддингов job попадали в общую
+телеметрию (FSM-прогона у шагов нет — finalizer-цепочка не подключается).
 """
 
 from __future__ import annotations
@@ -30,7 +30,6 @@ from text_to_sql_agent.application.services.refresh_job_service import RefreshSt
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.composition.knowledge_docs import build_documents
 from text_to_sql_agent.composition.schema_ingest import IngestReport, ingest_schema_snapshot
-from text_to_sql_agent.composition.trace_finalizer_runner import RunFinalizer
 from text_to_sql_agent.config.settings import Settings
 
 # Батч эмбеддинга: LM Studio принимает списки, но большой батч на одну просьбу
@@ -56,14 +55,12 @@ def run_index_knowledge(
     settings: Settings | None = None,
     *,
     tracer_sinks: Sequence[Tracer] = (),
-    run_finalizers: Sequence[RunFinalizer] = (),
 ) -> IndexKnowledgeReport:
     """Шаг `index_knowledge`: документы → эмбеддинги → replace-запись pgvector."""
     container = build_container(
         settings,
         knowledge_writer=True,
         tracer_sinks=tracer_sinks,
-        run_finalizers=run_finalizers,
     )
     try:
         docs = build_documents(container)
@@ -86,13 +83,11 @@ def run_sync_graph(
     settings: Settings | None = None,
     *,
     tracer_sinks: Sequence[Tracer] = (),
-    run_finalizers: Sequence[RunFinalizer] = (),
 ) -> SyncReport:
     """Шаг `sync_graph`: активные рёбра реестра → снапшот Neo4j под локом."""
     container = build_container(
         settings,
         tracer_sinks=tracer_sinks,
-        run_finalizers=run_finalizers,
     )
     try:
         return container.graph_store.sync()
@@ -104,7 +99,6 @@ def build_refresh_steps(
     settings: Settings | None = None,
     *,
     tracer_sinks: Sequence[Tracer] = (),
-    run_finalizers: Sequence[RunFinalizer] = (),
 ) -> tuple[RefreshStepSpec, ...]:
     """Шаги refresh-job для `RefreshJobService` (порядок — канон `make refresh-schema`)."""
 
@@ -116,13 +110,11 @@ def build_refresh_steps(
         )
 
     def _index() -> str:
-        report = run_index_knowledge(
-            settings, tracer_sinks=tracer_sinks, run_finalizers=run_finalizers
-        )
+        report = run_index_knowledge(settings, tracer_sinks=tracer_sinks)
         return f"документов: {report.written}"
 
     def _sync() -> str:
-        report = run_sync_graph(settings, tracer_sinks=tracer_sinks, run_finalizers=run_finalizers)
+        report = run_sync_graph(settings, tracer_sinks=tracer_sinks)
         return (
             f"вершин: {report.nodes}, рёбер: {report.edges}, graph_version: {report.graph_version}"
         )

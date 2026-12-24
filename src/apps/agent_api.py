@@ -49,6 +49,7 @@ from apps.admin_common import (
     admin_unavailable_response,
     business_error_response,
     csrf_rejection,
+    error_response,
     record_admin_mutation,
     require_admin,
     verified_user_from_request,
@@ -700,7 +701,16 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
             object_type=ADMIN_OBJECT_TYPE_REFRESH_JOB,
             object_id=str(job.job_id),
         )
-        _start_refresh_thread(active, job.job_id)
+        if not _start_refresh_thread(active, job.job_id):
+            active.record_event(
+                ADMIN_UNAVAILABLE_EVENT,
+                {
+                    "user_id": actor,
+                    "path": request.url.path,
+                    "error_class": AdminUnavailableError.__name__,
+                },
+            )
+            return error_response(503, ADMIN_UNAVAILABLE_CODE, ADMIN_UNAVAILABLE_MESSAGE)
         return JSONResponse(status_code=202, content=_job_payload(job))
 
     @app.get("/admin/refresh/jobs")
@@ -942,8 +952,8 @@ def _launch_refresh_if_created(runtime: Any, result: CatalogMutationResult) -> N
         _start_refresh_thread(runtime, result.refresh_job_id)
 
 
-def _start_refresh_thread(runtime: Any, job_id: int) -> None:
-    """Фоновый воркер refresh-job в процессе `agent-api` (один процесс, ADR-012)."""
+def _start_refresh_thread(runtime: Any, job_id: int) -> bool:
+    """Фоновый воркер refresh-job в `agent-api`; False — старт не удался (job failed)."""
 
     def worker() -> None:
         try:
@@ -964,6 +974,8 @@ def _start_refresh_thread(runtime: Any, job_id: int) -> None:
             runtime.admin_fail_refresh_start(job_id)
         except Exception:
             _LOGGER.exception("agent-api: не удалось пометить refresh-job %s failed", job_id)
+        return False
+    return True
 
 
 def _guard_rejection(

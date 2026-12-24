@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -16,6 +18,7 @@ import pytest
 from text_to_sql_agent.application.ports.admin import (
     REFRESH_STEPS_INITIAL,
     AdminNotFoundError,
+    AdminUnavailableError,
     RefreshActiveError,
     RefreshJob,
 )
@@ -77,6 +80,23 @@ class _FakeStore:
         self.jobs[job_id] = replace(self.jobs[job_id], status=status, error=error, finished_at=_NOW)
         self.calls.append(("finish", (job_id, status, error)))
 
+    def complete_job(self, job_id: int, *, status: str, error: str | None = None) -> int | None:
+        if status not in ("done", "failed"):
+            raise ValueError(f"недопустимый статус: {status}")
+        job = self.jobs[job_id]
+        if job.status != "running":
+            raise AdminNotFoundError("running-задача обновления не найдена")
+        self.jobs[job_id] = replace(job, status=status, error=error, finished_at=_NOW)
+        self.calls.append(("complete", (job_id, status, error)))
+        if not job.rerun_requested:
+            return None
+        self.jobs[job_id] = replace(self.jobs[job_id], rerun_requested=False)
+        if any(other.status == "running" for other in self.jobs.values()):
+            return None
+        new_job = self._new_running(job.started_by)
+        self.calls.append(("rerun", (job_id, new_job.job_id)))
+        return new_job.job_id
+
     def mark_interrupted(self) -> int:
         count = 0
         for job_id, job in list(self.jobs.items()):
@@ -90,15 +110,6 @@ class _FakeStore:
                 count += 1
         return count
 
-    def claim_rerun(self, job_id: int) -> int | None:
-        job = self.jobs[job_id]
-        if not job.rerun_requested:
-            return None
-        self.jobs[job_id] = replace(job, rerun_requested=False)
-        new_job = self._new_running(job.started_by)
-        self.calls.append(("rerun", (job_id, new_job.job_id)))
-        return new_job.job_id
-
 
 def _service(
     store: _FakeStore, steps: list[RefreshStepSpec], events: list[tuple[str, dict]] | None = None
@@ -108,7 +119,7 @@ def _service(
         store=store,
         steps=steps,
         record_event=lambda event, payload: sink.append((event, dict(payload))),
-        clock=iter([10.0, 10.5, 20.0, 20.25]).__next__,
+        clock=iter([10.0, 10.5, 20.0, 20.25, 30.0, 30.5, 40.0, 40.25]).__next__,
     )
 
 
@@ -284,4 +295,95 @@ def test_process_job_ignores_non_running_missing_and_store_failure() -> None:
     service2.process_job(job2.job_id)
     assert store2.get_job(job2.job_id).status == "failed"
     assert events2[-1][0] == "refresh.job.failed"
+    assert events2[-1][1]["error"] == "db down postgresql://***@h/db"
     assert "p@h" not in str(store2.get_job(job2.job_id).error)
+
+
+def test_complete_job_with_existing_running_resets_flag_and_keeps_running() -> None:
+    """Защитный рубеж: если другой running уже есть — флаг сбрасывается, дубль не создаётся."""
+    store = _FakeStore()
+    service = _service(store, [RefreshStepSpec("x", lambda: "ok")])
+    first = service.start_manual(actor_user_id="u_admin")
+    store.jobs[first.job_id] = replace(store.jobs[first.job_id], rerun_requested=True)
+    other = store._new_running("u_other")
+
+    assert store.complete_job(first.job_id, status="done") is None
+
+    assert store.jobs[first.job_id].status == "done"
+    assert store.jobs[first.job_id].rerun_requested is False
+    assert [job_id for job_id, job in store.jobs.items() if job.status == "running"] == [
+        other.job_id
+    ]
+
+
+def test_process_job_complete_failure_is_visible_and_marks_failed() -> None:
+    store = _FakeStore()
+    events: list[tuple[str, dict]] = []
+    service = _service(store, [RefreshStepSpec("x", lambda: "ok")], events)
+    job = service.start_manual(actor_user_id="u_admin")
+
+    def _broken_complete(job_id: int, *, status: str, error: str | None = None) -> int | None:
+        raise RuntimeError("db down postgresql://u:p@h/db")
+
+    store.complete_job = _broken_complete  # type: ignore[method-assign]
+    service.process_job(job.job_id)
+
+    failed = store.get_job(job.job_id)
+    assert failed.status == "failed"
+    assert failed.error == "db down postgresql://***@h/db"
+    assert events[-1][0] == "refresh.job.failed"
+    assert events[-1][1]["error"] == "db down postgresql://***@h/db"
+
+
+def test_fail_started_store_failure_still_emits_event_and_raises() -> None:
+    store = _FakeStore()
+    events: list[tuple[str, dict]] = []
+    service = _service(store, [RefreshStepSpec("x", lambda: "ok")], events)
+    job = service.start_manual(actor_user_id="u_admin")
+
+    def _broken_finish(job_id: int, *, status: str, error: str | None = None) -> None:
+        raise AdminUnavailableError("db down")
+
+    store.finish = _broken_finish  # type: ignore[method-assign]
+    with pytest.raises(AdminUnavailableError):
+        service.fail_started(job.job_id)
+    assert events[-1][0] == "refresh.job.failed"
+    assert events[-1][1]["job_id"] == job.job_id
+
+
+def test_worker_blocking_lock_prevents_orphan_running_job() -> None:
+    """Регрессия ревью Critical: job, созданный в окне завершения A, не остаётся running.
+
+    Поток B стартует, пока поток A ещё держит лок воркера (хук сразу после
+    атомарного complete A); блокирующий лок заставляет B дождаться и
+    обработать job — на неблокирующем acquire вернулся бы сразу и B завис.
+    """
+    store = _FakeStore()
+    events: list[tuple[str, dict]] = []
+    service = _service(store, [RefreshStepSpec("x", lambda: "ok")], events)
+    first = service.start_manual(actor_user_id="u_admin")
+    finished = threading.Event()
+    created: dict[str, int] = {}
+    original_complete = store.complete_job
+
+    def _hooked_complete(job_id: int, *, status: str, error: str | None = None) -> int | None:
+        result = original_complete(job_id, status=status, error=error)
+        if job_id == first.job_id:
+            new_job = store._new_running("u_other")
+            created["job"] = new_job.job_id
+
+            def _worker_b() -> None:
+                service.process_job(new_job.job_id)
+                finished.set()
+
+            threading.Thread(target=_worker_b, daemon=True).start()
+            time.sleep(0.05)  # дать потоку B дойти до ожидания лока
+        return result
+
+    store.complete_job = _hooked_complete  # type: ignore[method-assign]
+    service.process_job(first.job_id)
+
+    assert finished.wait(timeout=2.0), "поток B должен дождаться лока и обработать job"
+    assert store.jobs[first.job_id].status == "done"
+    assert store.jobs[created["job"]].status == "done"
+    assert all(job.status != "running" for job in store.jobs.values())

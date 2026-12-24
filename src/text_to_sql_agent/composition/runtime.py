@@ -192,7 +192,6 @@ class AppRuntime:
             admin=AdminRuntime.build(
                 settings,
                 tracer_sinks=observability.tracer_sinks,
-                run_finalizers=[telemetry],
                 record_event=_record_admin_event,
             ),
         )

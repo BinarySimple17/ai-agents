@@ -94,8 +94,9 @@ def test_run_sync_graph_closes_container_even_on_error(monkeypatch) -> None:
 
     monkeypatch.setattr(refresh_steps, "build_container", _build_container)
 
-    assert refresh_steps.run_sync_graph(run_finalizers=("fin",)) == expected
-    assert seen["run_finalizers"] == ("fin",)
+    assert refresh_steps.run_sync_graph(tracer_sinks=("sink",)) == expected
+    assert seen["tracer_sinks"] == ("sink",)
+    assert "run_finalizers" not in seen
     assert closed == ["closed"]
 
 

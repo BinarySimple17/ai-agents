@@ -52,6 +52,11 @@ _FINISH_SQL = (
     "UPDATE agent_refresh_jobs SET status = %s, error = %s, finished_at = now() "
     "WHERE job_id = %s AND status = 'running' RETURNING job_id"
 )
+_COMPLETE_SQL = (
+    "UPDATE agent_refresh_jobs SET status = %s, error = %s, finished_at = now() "
+    "WHERE job_id = %s AND status = 'running' "
+    "RETURNING started_by, rerun_requested"
+)
 _INTERRUPT_SQL = (
     "UPDATE agent_refresh_jobs SET status = 'failed', error = %s, finished_at = now() "
     "WHERE status = 'running' RETURNING job_id"
@@ -209,24 +214,37 @@ class PgRefreshJobs:
             ) from exc
         return len(rows)
 
-    def claim_rerun(self, job_id: int) -> int | None:
-        """`rerun_requested` → сброс флага + новый running-job одной транзакцией."""
+    def complete_job(self, job_id: int, *, status: str, error: str | None = None) -> int | None:
+        """Завершить job и поставить следующий при `rerun_requested` одной транзакцией.
+
+        Под `pg_advisory_xact_lock` (сериализация с постановкой в транзакции
+        мутации): UPDATE running → конечный статус; если стоял `rerun_requested`
+        — сброс флага и, когда другого running-job нет, INSERT нового `running`.
+        Окна «job завершён, но rerun ещё не поставлен» нет — мутация не теряет
+        намерение и не создаёт дубль.
+        """
+        if status not in (REFRESH_JOB_STATUS_DONE, REFRESH_JOB_STATUS_FAILED):
+            raise ValueError(f"недопустимый конечный статус refresh-job: {status}")
         try:
             with psycopg.connect(self._dsn, connect_timeout=CONNECT_TIMEOUT_S) as conn:
                 with conn.transaction():
                     conn.execute("SELECT pg_advisory_xact_lock(%s)", (REFRESH_ENQUEUE_LOCK_KEY,))
-                    row = conn.execute(
-                        "SELECT started_by, rerun_requested FROM agent_refresh_jobs "
-                        "WHERE job_id = %s FOR UPDATE",
-                        (job_id,),
-                    ).fetchone()
-                    if row is None or not bool(row[1]):
-                        return None
+                    row = conn.execute(_COMPLETE_SQL, (status, error, job_id)).fetchone()
+                    if row is None:
+                        raise AdminNotFoundError("running-задача обновления не найдена")
                     started_by = str(row[0])
+                    rerun_requested = bool(row[1])
+                    if not rerun_requested:
+                        return None
                     conn.execute(
                         "UPDATE agent_refresh_jobs SET rerun_requested = false WHERE job_id = %s",
                         (job_id,),
                     )
+                    active = conn.execute(
+                        "SELECT job_id FROM agent_refresh_jobs WHERE status = 'running' LIMIT 1"
+                    ).fetchone()
+                    if active is not None:
+                        return None
                     created = conn.execute(
                         "INSERT INTO agent_refresh_jobs (status, steps, started_by) "
                         "VALUES ('running', %s::jsonb, %s) RETURNING job_id",
@@ -235,7 +253,7 @@ class PgRefreshJobs:
                     return int(created[0])
         except psycopg.Error as exc:
             raise AdminUnavailableError(
-                f"постановка повторного refresh-job недоступна: {shorten_error_message(str(exc))}"
+                f"завершение/повтор refresh-job недоступно: {shorten_error_message(str(exc))}"
             ) from exc
 
 
