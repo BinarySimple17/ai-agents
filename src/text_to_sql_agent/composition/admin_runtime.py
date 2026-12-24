@@ -40,7 +40,7 @@ from text_to_sql_agent.infrastructure.persistence.pg_schema_snapshot_store impor
 
 @dataclass(slots=True)
 class AdminRuntime:
-    """Собранный админ-контур: членство, аудит, бизнес-роли пользователей."""
+    """Собранный админ-контур: членство, аудит, роли и матрица прав."""
 
     settings: Settings
     directory: AdminDirectory

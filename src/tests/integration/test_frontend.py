@@ -1332,6 +1332,13 @@ def test_admin_permissions_ui_renders_text_and_handlers(api, monkeypatch) -> Non
 
     send(
         {
+            "kind": "roles",
+            "status": frontend.ADMIN_HTTP_OK,
+            "data": {"roles": ["analyst", "hr_viewer"]},
+        }
+    )
+    send(
+        {
             "kind": "permissions",
             "status": frontend.ADMIN_HTTP_OK,
             "data": {
@@ -1387,7 +1394,7 @@ def test_admin_permissions_ui_renders_text_and_handlers(api, monkeypatch) -> Non
         page.handle_result(
             {"kind": "permission_save", "status": frontend.ADMIN_HTTP_OK, "data": {}}
         )
-        == "adminLoadPermissions()"
+        == "adminLoadRoles(); adminLoadPermissions()"
     )
     assert message.text == frontend.ADMIN_PERMISSION_SAVED_MESSAGE
     assert (
@@ -1398,7 +1405,7 @@ def test_admin_permissions_ui_renders_text_and_handlers(api, monkeypatch) -> Non
                 "data": {"code": "validation_error", "message": "ошибка права"},
             }
         )
-        == "adminLoadPermissions()"
+        == "adminLoadRoles(); adminLoadPermissions()"
     )
     assert message.text == "ошибка права"
 

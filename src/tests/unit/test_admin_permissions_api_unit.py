@@ -256,13 +256,19 @@ def test_put_validation_422_and_unavailable_503() -> None:
             headers={**_auth(), **_CSRF},
             json={"role": "analyst", "table_name": "orders", "columns": "*"},
         )
+        down_get = client.get("/admin/permissions", headers=_auth())
     assert down.status_code == 503
+    assert down_get.status_code == 503
+    assert down_get.json() == {
+        "code": "admin_unavailable",
+        "message": "админ-контур временно недоступен",
+    }
     assert down.json() == {
         "code": "admin_unavailable",
         "message": "админ-контур временно недоступен",
     }
     assert "secret-dsn" not in down.text
-    assert any(event == "admin.unavailable" for event, _ in runtime.events)
+    assert len([e for e, _ in runtime.events if e == "admin.unavailable"]) >= 2
 
 
 def test_delete_permission_ok_not_found_and_event() -> None:

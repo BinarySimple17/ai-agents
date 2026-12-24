@@ -2226,7 +2226,7 @@ class _AdminUi:
                 self.set_permissions_message(
                     _admin_error_message(data, ADMIN_OPERATION_ERROR_MESSAGE, status)
                 )
-            return "adminLoadPermissions()"
+            return "adminLoadRoles(); adminLoadPermissions()"
 
         # Мутации (create_user/reset_password/set_active/activate/assign/unassign/deactivate).
         if isinstance(status, int) and 200 <= status < 300:
@@ -2310,6 +2310,8 @@ class _AdminUi:
         _admin_run_js("adminSetActive", user_id, True)
 
     def _update_permissions_roles_label(self) -> None:
+        if self.permission_role is not None and hasattr(self.permission_role, "set_options"):
+            self.permission_role.set_options(list(self.roles))
         if self.permissions_roles_label is None:
             return
         text = (
@@ -2554,7 +2556,7 @@ def _build_admin_ui() -> None:
                         permissions_roles_label = ui.label().classes("text-grey")
                         ui.label(ADMIN_PERMISSION_HINT).classes("text-grey")
                         with ui.row().classes("items-end"):
-                            permission_role = ui.input(ADMIN_PERMISSION_ROLE_LABEL)
+                            permission_role = ui.select([], label=ADMIN_PERMISSION_ROLE_LABEL)
                             permission_table = ui.input(ADMIN_PERMISSION_TABLE_LABEL)
                             permission_columns = ui.input(ADMIN_PERMISSION_COLUMNS_LABEL)
                             ui.button(
