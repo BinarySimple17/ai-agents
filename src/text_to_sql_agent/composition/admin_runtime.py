@@ -1,14 +1,19 @@
-"""Сборка админ-контура (S11025, ADR-015).
+"""Сборка админ-контура (S11025–S11028, ADR-015).
 
 Composition — единственное место сборки: `apps` видит только этот объект и не
 импортирует `infrastructure`/`config` напрямую (import-linter). Адаптеры ходят в
 control-плоскость под `registry_writer` (единая роль записи, гранты `ctrl_0003`).
 
 Fail-fast: пустой `REGISTRY_WRITER_PASSWORD` → отказ сборки (S00 правило 4).
+S11028: каталог (`AdminCatalogService`: снимок `agent_planner`, живой
+fingerprint `agent_ro`, метаданные `registry_writer`) и фоновый refresh-job
+(`RefreshJobService` с шагами `composition.refresh_steps`; события — через
+инъецированный `record_event` резидентного рантайма).
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,20 +24,35 @@ from text_to_sql_agent.application.ports.admin import (
     AdminUnavailableError,
     AdminUserRoles,
     AuditEntry,
+    CatalogMutationResult,
+    CatalogView,
     PermissionEntry,
+    RefreshJob,
+    RefreshJobStore,
+    SchemaStatus,
 )
+from text_to_sql_agent.application.ports.tracer import Tracer
+from text_to_sql_agent.application.services.admin_catalog_service import AdminCatalogService
 from text_to_sql_agent.application.services.admin_permissions_service import (
     AdminPermissionsService,
 )
+from text_to_sql_agent.application.services.refresh_job_service import (
+    EventRecorder,
+    RefreshJobService,
+)
+from text_to_sql_agent.composition.refresh_steps import build_refresh_steps
 from text_to_sql_agent.config.settings import Settings, load_settings
 from text_to_sql_agent.infrastructure.persistence.permission_columns import (
     _normalize_columns,
     serialize_columns,
 )
 from text_to_sql_agent.infrastructure.persistence.pg_admin_audit_log import PgAdminAuditLog
+from text_to_sql_agent.infrastructure.persistence.pg_admin_catalog import PgAdminCatalog
 from text_to_sql_agent.infrastructure.persistence.pg_admin_directory import PgAdminDirectory
 from text_to_sql_agent.infrastructure.persistence.pg_admin_permissions import PgAdminPermissions
 from text_to_sql_agent.infrastructure.persistence.pg_admin_user_roles import PgAdminUserRoles
+from text_to_sql_agent.infrastructure.persistence.pg_catalog_revision import PgCatalogRevision
+from text_to_sql_agent.infrastructure.persistence.pg_refresh_jobs import PgRefreshJobs
 from text_to_sql_agent.infrastructure.persistence.pg_schema_snapshot_store import (
     PgSchemaSnapshotStore,
 )
@@ -40,16 +60,25 @@ from text_to_sql_agent.infrastructure.persistence.pg_schema_snapshot_store impor
 
 @dataclass(slots=True)
 class AdminRuntime:
-    """Собранный админ-контур: членство, аудит, роли и матрица прав."""
+    """Собранный админ-контур: членство, аудит, роли, права, каталог и refresh-job."""
 
     settings: Settings
     directory: AdminDirectory
     audit: AdminAuditLog
     user_roles: AdminUserRoles | None = None
     permissions: AdminPermissionsService | None = None
+    catalog: AdminCatalogService | None = None
+    refresh: RefreshJobService | None = None
+    refresh_jobs: RefreshJobStore | None = None
 
     @classmethod
-    def build(cls, settings: Settings | None = None) -> AdminRuntime:
+    def build(
+        cls,
+        settings: Settings | None = None,
+        *,
+        tracer_sinks: Sequence[Tracer] = (),
+        record_event: EventRecorder | None = None,
+    ) -> AdminRuntime:
         settings = settings or load_settings()
         if not settings.registry_writer_password.get_secret_value().strip():
             raise ValueError(
@@ -63,12 +92,30 @@ class AdminRuntime:
             normalize_columns=_normalize_columns,
             serialize_columns=serialize_columns,
         )
+        refresh_jobs = PgRefreshJobs(dsn)
+        catalog = AdminCatalogService(
+            catalog=PgAdminCatalog(dsn),
+            snapshots=PgSchemaSnapshotStore(read_dsn=settings.agent_planner_dsn),
+            revision=PgCatalogRevision(settings.agent_ro_dsn.get_secret_value()),
+            refresh_jobs=refresh_jobs,
+        )
+        refresh = RefreshJobService(
+            store=refresh_jobs,
+            steps=build_refresh_steps(
+                settings,
+                tracer_sinks=tracer_sinks,
+            ),
+            record_event=record_event,
+        )
         return cls(
             settings=settings,
             directory=PgAdminDirectory(dsn),
             audit=PgAdminAuditLog(dsn),
             user_roles=PgAdminUserRoles(dsn),
             permissions=permissions,
+            catalog=catalog,
+            refresh=refresh,
+            refresh_jobs=refresh_jobs,
         )
 
     # --- шов для apps (без импорта infrastructure) ---
@@ -163,3 +210,84 @@ class AdminRuntime:
             role=role,
             table_name=table_name,
         )
+
+    # --- каталог и статус свежести (S11028) ---
+
+    def _require_catalog(self) -> AdminCatalogService:
+        if self.catalog is None:
+            raise AdminUnavailableError("сервис каталога админ-контура не собран")
+        return self.catalog
+
+    def list_catalog(self) -> CatalogView:
+        return self._require_catalog().list_catalog()
+
+    def schema_status(self) -> SchemaStatus:
+        return self._require_catalog().schema_status()
+
+    def update_catalog_table(
+        self,
+        *,
+        actor_user_id: str,
+        table_name: str,
+        display_name: str | None,
+        description: str | None,
+        aliases: list[str] | tuple[str, ...] | None,
+    ) -> CatalogMutationResult:
+        return self._require_catalog().update_metadata(
+            actor_user_id=actor_user_id,
+            table_name=table_name,
+            display_name=display_name,
+            description=description,
+            aliases=aliases,
+        )
+
+    def add_catalog_table(
+        self,
+        *,
+        actor_user_id: str,
+        table_name: str,
+        ds_id: str | None = None,
+        protocol: str | None = None,
+        display_name: str | None = None,
+        description: str | None = None,
+        aliases: list[str] | tuple[str, ...] | None = None,
+    ) -> CatalogMutationResult:
+        return self._require_catalog().add_table(
+            actor_user_id=actor_user_id,
+            table_name=table_name,
+            ds_id=ds_id,
+            protocol=protocol,
+            display_name=display_name,
+            description=description,
+            aliases=aliases,
+        )
+
+    def delete_catalog_table(self, *, actor_user_id: str, table_name: str) -> CatalogMutationResult:
+        return self._require_catalog().delete_table(
+            actor_user_id=actor_user_id, table_name=table_name
+        )
+
+    # --- refresh-job (S11028) ---
+
+    def _require_refresh(self) -> RefreshJobService:
+        if self.refresh is None:
+            raise AdminUnavailableError("сервис refresh-job админ-контура не собран")
+        return self.refresh
+
+    def list_refresh_jobs(self, limit: int) -> list[RefreshJob]:
+        return self._require_refresh().list_jobs(limit)
+
+    def get_refresh_job(self, job_id: int) -> RefreshJob:
+        return self._require_refresh().get_job(job_id)
+
+    def start_refresh(self, *, actor_user_id: str) -> RefreshJob:
+        return self._require_refresh().start_manual(actor_user_id=actor_user_id)
+
+    def process_refresh_job(self, job_id: int) -> None:
+        self._require_refresh().process_job(job_id)
+
+    def fail_refresh_start(self, job_id: int) -> None:
+        self._require_refresh().fail_started(job_id)
+
+    def mark_refresh_interrupted(self) -> int:
+        return self._require_refresh().mark_interrupted()

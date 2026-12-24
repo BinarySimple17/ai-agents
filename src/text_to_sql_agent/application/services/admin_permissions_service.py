@@ -11,13 +11,10 @@ CSV-кодек инъектируется composition-ом (тело `_normalize
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 
 from text_to_sql_agent.application.ports.admin import (
     ADMIN_PERMISSION_COLUMNS_MAX_CHARS,
-    ADMIN_ROLE_MAX_CHARS,
-    ADMIN_TABLE_NAME_MAX_CHARS,
     AdminPermissions,
     AdminUnavailableError,
     AdminValidationError,
@@ -29,35 +26,13 @@ from text_to_sql_agent.application.ports.schema_snapshot import (
     SnapshotDocumentError,
     parse_snapshot_tables,
 )
+from text_to_sql_agent.application.services.admin_safety import validate_role as _validate_role
+from text_to_sql_agent.application.services.admin_safety import (
+    validate_table_name as _validate_table_name,
+)
 
 NormalizeColumns = Callable[[str, str], tuple[str, ...]]
 SerializeColumns = Callable[[tuple[str, ...]], str]
-
-# Bare-идентификаторы без `/`, пробелов и `:` (role/table_name; path-параметр DELETE).
-_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
-
-
-def _validate_role(role: str) -> str:
-    if (
-        not isinstance(role, str)
-        or not role
-        or len(role) > ADMIN_ROLE_MAX_CHARS
-        or not _IDENTIFIER_RE.fullmatch(role)
-    ):
-        raise AdminValidationError("некорректная роль")
-    return role
-
-
-def _validate_table_name(table_name: str) -> str:
-    if (
-        not isinstance(table_name, str)
-        or not table_name
-        or len(table_name) > ADMIN_TABLE_NAME_MAX_CHARS
-        or not _IDENTIFIER_RE.fullmatch(table_name)
-    ):
-        raise AdminValidationError("некорректное имя таблицы")
-    # PK (role, schema_name, table_name) регистрозависим — канон хранит lowercase.
-    return table_name.lower()
 
 
 def _validate_columns_input(columns: str) -> str:

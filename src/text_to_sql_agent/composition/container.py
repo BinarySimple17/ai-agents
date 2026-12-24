@@ -174,8 +174,9 @@ def build_container(
 
     `console_trace=True` — этапы работы агента дублируются в stderr (ConsoleTracer,
     BL-004/D-022); JSONL-персистентность включена всегда. `knowledge_writer=True` —
-    только офлайн-индексатор (make index-knowledge): runtime-контур не держит
-    сервисный DSN записи в память знаний (ruling W1, ревью S06 Important-2).
+    только офлайн-индексатор (make index-knowledge) и refresh-job админ-контура
+    (S11028, одноразовый контейнер шага index-knowledge): runtime-контур /ask не
+    держит сервисный DSN записи в память знаний (ruling W1, ревью S06 Important-2).
     `checkpointer` — сессии interrupt-механики (S08/feat-008, ruling R2 ARCH-GATE):
     None → ValkeyCheckpointer (TTL из Settings); тот же экземпляр получает
     целевой граф (R2 S11006) — `session_owner`/`resume` работают поверх него.

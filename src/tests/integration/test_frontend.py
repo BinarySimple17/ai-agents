@@ -1479,3 +1479,344 @@ def test_admin_ui_handle_result_roles_and_mutations() -> None:
         }
     ) == ("adminLoadData()")
     assert message.text == "нельзя деактивировать админа"
+
+
+# --- /admin: каталог, схема и refresh-job (S11028) ---
+
+
+def test_admin_catalog_script_transport_literals() -> None:
+    script = frontend._admin_script()
+    for literal in (
+        frontend.API_ADMIN_CATALOG_PATH,
+        frontend.API_ADMIN_SCHEMA_STATUS_PATH,
+        frontend.API_ADMIN_REFRESH_PATH,
+        frontend.API_ADMIN_REFRESH_JOBS_PATH,
+    ):
+        assert json.dumps(literal) in script
+    for function in (
+        "adminLoadCatalog",
+        "adminLoadSchemaStatus",
+        "adminLoadRefreshJobs",
+        "adminSaveCatalog",
+        "adminAddCatalog",
+        "adminDeleteCatalog",
+        "adminStartRefresh",
+        "adminPollRefresh",
+    ):
+        assert f"function {function}" in script
+    assert "setTimeout(function()" in script
+    assert str(frontend.ADMIN_REFRESH_POLL_MS) in script
+    for placeholder in (
+        "__CATALOG_PATH__",
+        "__SCHEMA_STATUS_PATH__",
+        "__REFRESH_PATH__",
+        "__REFRESH_JOBS_PATH__",
+        "__POLL_MS__",
+    ):
+        assert placeholder not in script
+
+
+def test_admin_catalog_ui_renders_text_and_handlers(api, monkeypatch) -> None:
+    """S11028: каталог/схема рендерятся текстом (XSS-граница); формы/кнопки."""
+    client, _, _ = api
+    _login(client)
+    before = set(Client.instances)
+    response = client.get("/admin")
+    assert response.status_code == 200
+    page_client = next(c for cid, c in Client.instances.items() if cid not in before)
+    layout = page_client.layout
+    listeners = [
+        listener
+        for listener in layout._event_listeners.values()  # noqa: SLF001 — шов диспетчеризации NiceGUI
+        if listener.type == frontend.EVENT_ADMIN_RESULT
+    ]
+    assert listeners, "admin_result должен быть зарегистрирован на клиенте страницы"
+    page = frontend._ADMIN_UI[page_client.id]
+    malicious = "<img src=x onerror=alert(1)>"
+
+    def send(payload: dict[str, object]) -> None:
+        page_client.handle_event(
+            {
+                "id": layout.id,
+                "listener_id": listeners[0].id,
+                "args": [json.dumps(payload, ensure_ascii=False)],
+            }
+        )
+
+    send(
+        {
+            "kind": "catalog",
+            "status": frontend.ADMIN_HTTP_OK,
+            "data": {
+                "tables": [
+                    {
+                        "table_name": malicious,
+                        "in_snapshot": True,
+                        "in_catalog": True,
+                        "snapshot_description": malicious,
+                        "columns": [
+                            {
+                                "name": malicious,
+                                "data_type": "integer",
+                                "nullable": False,
+                                "description": malicious,
+                            }
+                        ],
+                        "metadata": {
+                            "table_name": malicious,
+                            "ds_id": "pg",
+                            "protocol": "sql",
+                            "display_name": malicious,
+                            "description": malicious,
+                            "aliases": [malicious],
+                        },
+                    },
+                    {
+                        "table_name": "invoices",
+                        "in_snapshot": True,
+                        "in_catalog": False,
+                        "snapshot_description": None,
+                        "columns": [],
+                        "metadata": None,
+                    },
+                ],
+                "snapshot_present": True,
+                "revision_hash": "rev-1",
+                "taken_at": "2026-12-24T12:00:00+00:00",
+            },
+        }
+    )
+    send(
+        {
+            "kind": "schema_status",
+            "status": frontend.ADMIN_HTTP_OK,
+            "data": {
+                "status": "stale",
+                "fresh": False,
+                "snapshot_revision_hash": "rev-1",
+                "live_revision_hash": "rev-2",
+                "tables_count": 2,
+                "columns_count": 3,
+                "taken_at": "2026-12-24T12:00:00+00:00",
+                "live_error": None,
+                "last_job": {
+                    "job_id": 7,
+                    "status": "running",
+                    "steps": [
+                        {"name": "ingest_schema_snapshot", "status": "done", "detail": "таблиц: 7"},
+                        {"name": "index_knowledge", "status": "running", "detail": None},
+                    ],
+                    "error": None,
+                    "started_by": "u_admin",
+                    "started_at": "2026-12-24T12:00:00+00:00",
+                    "finished_at": None,
+                    "rerun_requested": True,
+                },
+            },
+        }
+    )
+    elements = _layout_elements(page_client)
+    texts = [text for el in elements if isinstance(text := getattr(el, "text", None), str)]
+    assert any(malicious in text for text in texts)
+    assert not any(getattr(el, "tag", None) == "img" for el in elements)
+    assert len(page.catalog_tables) == 2
+    assert page.catalog_tables[1] == {
+        "table_name": "invoices",
+        "in_snapshot": True,
+        "in_catalog": False,
+        "snapshot_description": None,
+        "columns": [],
+        "metadata": None,
+    }
+    assert page.catalog_badge.text == (
+        f"{frontend.ADMIN_SCHEMA_STATUS_PREFIX}{frontend.ADMIN_SCHEMA_STALE_TEXT}"
+    )
+    assert page.catalog_badge.visible is True
+    assert "таблиц: 2" in page.schema_details.text
+
+    calls: list[tuple[str, tuple[object, ...]]] = []
+    monkeypatch.setattr(frontend, "_admin_run_js", lambda fn, *args: calls.append((fn, args)))
+    page.catalog_table.value = ""
+    page._save_catalog()
+    assert calls == []
+    assert page.catalog_message.text == frontend.ADMIN_CATALOG_FIELDS_REQUIRED_MESSAGE
+
+    page.catalog_table.value = "orders"
+    page.catalog_display_name.value = " Заказы "
+    page.catalog_description.value = " Описание "
+    page.catalog_aliases.value = "заказ, покупка, ,"
+    page._save_catalog()
+    assert calls[-1] == (
+        "adminSaveCatalog",
+        ("orders", "Заказы", "Описание", ["заказ", "покупка"]),
+    )
+    page._add_catalog()
+    assert calls[-1] == (
+        "adminAddCatalog",
+        ("orders", "Заказы", "Описание", ["заказ", "покупка"]),
+    )
+    page._delete_catalog("orders")
+    assert calls[-1] == ("adminDeleteCatalog", ("orders",))
+    page._start_refresh()
+    assert calls[-1] == ("adminStartRefresh", ())
+
+    page._fill_catalog_form(page.catalog_tables[0])
+    assert page.catalog_table.value == malicious
+    assert page.catalog_display_name.value == malicious
+    assert page.catalog_aliases.value == malicious
+
+    page._pick_catalog_add("invoices")
+    assert page.catalog_table.value == "invoices"
+    assert page.catalog_message.text == frontend.ADMIN_CATALOG_ADD_HINT
+
+
+def test_admin_catalog_ui_commands_and_polling() -> None:
+    page = frontend._AdminUi(
+        status=_FakeElement(),
+        sections=_FakeElement(),
+        message=_FakeElement(),
+        permissions_message=_FakeElement(),
+        catalog_message=_FakeElement(),
+        catalog_badge=_FakeElement(),
+        schema_details=_FakeElement(),
+        refresh_message=_FakeElement(),
+    )
+
+    running_job = {
+        "job_id": 2,
+        "status": "running",
+        "steps": [{"name": "ingest_schema_snapshot", "status": "pending"}],
+        "error": None,
+        "started_by": "u_admin",
+        "started_at": None,
+        "finished_at": None,
+        "rerun_requested": False,
+    }
+    command = page.handle_result(
+        {"kind": "refresh_jobs", "status": 200, "data": {"jobs": [running_job]}}
+    )
+    assert command == "adminPollRefresh()"
+    assert page.refresh_jobs == [
+        {
+            "job_id": 2,
+            "status": "running",
+            "steps": [{"name": "ingest_schema_snapshot", "status": "pending", "detail": None}],
+            "error": None,
+            "started_by": "u_admin",
+            "started_at": None,
+            "finished_at": None,
+            "rerun_requested": False,
+        }
+    ]
+
+    done_job = {**running_job, "job_id": 3, "status": "done"}
+    assert (
+        page.handle_result({"kind": "refresh_jobs", "status": 200, "data": {"jobs": [done_job]}})
+        is None
+    )
+
+    for kind in ("catalog_save", "catalog_add", "catalog_delete"):
+        command = page.handle_result({"kind": kind, "status": 200, "data": {"refresh_job_id": 4}})
+        assert "adminLoadCatalog()" in command
+        assert "adminLoadSchemaStatus()" in command
+        assert "adminLoadRefreshJobs()" in command
+    assert page.catalog_message.text == frontend.ADMIN_CATALOG_DELETED_MESSAGE
+
+    command = page.handle_result({"kind": "refresh_start", "status": 202, "data": {"job_id": 5}})
+    assert "adminPollRefresh()" in command
+    assert page.refresh_message.text == frontend.ADMIN_CATALOG_REFRESH_STARTED_MESSAGE
+
+    command = page.handle_result(
+        {
+            "kind": "refresh_start",
+            "status": 409,
+            "data": {"code": "conflict", "message": "обновление уже выполняется", "job_id": 5},
+        }
+    )
+    assert "adminLoadRefreshJobs()" in command
+    assert "adminPollRefresh()" in command
+    assert page.refresh_message.text == "обновление уже выполняется"
+
+    command = page.handle_result({"kind": "refresh_start", "status": 500, "data": None})
+    assert command == "adminLoadRefreshJobs()"
+    assert page.refresh_message.text == frontend.ADMIN_OPERATION_ERROR_MESSAGE
+
+    page.handle_result({"kind": "catalog", "status": 503, "data": None})
+    assert page.catalog_message.text == frontend.ADMIN_CATALOG_LOAD_ERROR_MESSAGE
+    page.handle_result({"kind": "schema_status", "status": 503, "data": None})
+    assert page.catalog_message.text == frontend.ADMIN_SCHEMA_LOAD_ERROR_MESSAGE
+    page.handle_result({"kind": "refresh_jobs", "status": 503, "data": None})
+    assert page.refresh_message.text == frontend.ADMIN_REFRESH_LOAD_ERROR_MESSAGE
+
+
+def test_admin_catalog_ui_schema_status_badges_and_normalization() -> None:
+    page = frontend._AdminUi(
+        status=_FakeElement(),
+        sections=_FakeElement(),
+        catalog_badge=_FakeElement(),
+        schema_details=_FakeElement(),
+    )
+    for raw_status, text in (
+        ("fresh", frontend.ADMIN_SCHEMA_FRESH_TEXT),
+        ("stale", frontend.ADMIN_SCHEMA_STALE_TEXT),
+        ("missing", frontend.ADMIN_SCHEMA_MISSING_TEXT),
+        ("unavailable", frontend.ADMIN_SCHEMA_UNAVAILABLE_TEXT),
+        ("unknown", frontend.ADMIN_SCHEMA_UNAVAILABLE_TEXT),
+    ):
+        page.handle_result(
+            {
+                "kind": "schema_status",
+                "status": 200,
+                "data": {
+                    "status": raw_status,
+                    "fresh": None,
+                    "tables_count": "bad",
+                    "columns_count": -1,
+                    "live_error": 123,
+                },
+            }
+        )
+        assert page.catalog_badge.text == f"{frontend.ADMIN_SCHEMA_STATUS_PREFIX}{text}"
+        assert page.schema_status["tables_count"] == 0
+        assert page.schema_status["columns_count"] == 0
+        assert page.schema_status["live_error"] is None
+
+    page.handle_result(
+        {
+            "kind": "catalog",
+            "status": 200,
+            "data": {
+                "tables": [
+                    "not-a-dict",
+                    {"table_name": 123},
+                    {
+                        "table_name": "orders",
+                        "in_snapshot": True,
+                        "columns": [
+                            "bad-column",
+                            {"name": 1},
+                            {"name": "id", "data_type": 5, "nullable": "yes", "description": 7},
+                        ],
+                        "metadata": {"table_name": "orders", "ds_id": "", "protocol": "sql"},
+                    },
+                ]
+            },
+        }
+    )
+    assert page.catalog_tables == [
+        {
+            "table_name": "orders",
+            "in_snapshot": True,
+            "in_catalog": False,
+            "snapshot_description": None,
+            "columns": [
+                {
+                    "name": "id",
+                    "data_type": "",
+                    "nullable": None,
+                    "description": None,
+                }
+            ],
+            "metadata": None,
+        }
+    ]

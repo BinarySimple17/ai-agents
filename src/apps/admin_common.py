@@ -30,6 +30,7 @@ from text_to_sql_agent.application.ports.admin import (
     AdminNotFoundError,
     AdminUnavailableError,
     AdminValidationError,
+    RefreshActiveError,
 )
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
 
@@ -186,6 +187,15 @@ def business_error_response(exc: Exception) -> JSONResponse | None:
         return error_response(422, ADMIN_VALIDATION_CODE, str(exc))
     if isinstance(exc, AdminNotFoundError):
         return error_response(404, ADMIN_NOT_FOUND_CODE, str(exc))
+    if isinstance(exc, RefreshActiveError):
+        return JSONResponse(
+            status_code=409,
+            content={
+                "code": ADMIN_CONFLICT_CODE,
+                "message": str(exc),
+                "job_id": exc.job_id,
+            },
+        )
     if isinstance(exc, AdminConflictError):
         return error_response(409, ADMIN_CONFLICT_CODE, str(exc))
     return None

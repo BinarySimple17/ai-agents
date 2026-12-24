@@ -40,6 +40,35 @@ ADMIN_ACTION_USER_ROLE_UNASSIGN = "user_role.unassign"
 ADMIN_ACTION_PERMISSION_UPSERT = "permission.upsert"
 ADMIN_ACTION_PERMISSION_DELETE = "permission.delete"
 ADMIN_OBJECT_TYPE_PERMISSION = "permission"
+ADMIN_ACTION_CATALOG_UPDATE = "catalog.update"
+ADMIN_ACTION_CATALOG_ADD = "catalog.add"
+ADMIN_ACTION_CATALOG_DELETE = "catalog.delete"
+ADMIN_ACTION_REFRESH_START = "refresh.start"
+ADMIN_OBJECT_TYPE_CATALOG = "catalog"
+ADMIN_OBJECT_TYPE_REFRESH_JOB = "refresh_job"
+
+# Валидация метаданных каталога (S11028): длины ограничены, чтобы админ-API
+# не мог раздуть JSONB/UI одним полем; алиасы — список коротких строк.
+ADMIN_CATALOG_NAME_MAX_CHARS = 256
+ADMIN_CATALOG_DESCRIPTION_MAX_CHARS = 2048
+ADMIN_CATALOG_ALIAS_MAX_CHARS = 128
+ADMIN_CATALOG_ALIASES_MAX_COUNT = 64
+
+# Refresh-job (S11028, ADR-015 §4 п.7): единая цепочка шагов и её имена —
+# SoT для стартового JSONB steps, сервиса-оркестратора и UI.
+REFRESH_JOB_STATUS_RUNNING = "running"
+REFRESH_JOB_STATUS_DONE = "done"
+REFRESH_JOB_STATUS_FAILED = "failed"
+REFRESH_JOB_ERROR_INTERRUPTED = "interrupted"
+REFRESH_STEP_INGEST = "ingest_schema_snapshot"
+REFRESH_STEP_INDEX = "index_knowledge"
+REFRESH_STEP_SYNC = "sync_graph"
+REFRESH_STEP_NAMES = (REFRESH_STEP_INGEST, REFRESH_STEP_INDEX, REFRESH_STEP_SYNC)
+REFRESH_STEPS_INITIAL = tuple({"name": name, "status": "pending"} for name in REFRESH_STEP_NAMES)
+ADMIN_REFRESH_JOBS_LIMIT_DEFAULT = 20
+ADMIN_REFRESH_JOBS_LIMIT_MAX = 100
+# Максимальная длина безопасного текста ошибки шага/опроса в БД/API/UI.
+ADMIN_REFRESH_ERROR_MAX_CHARS = 300
 # Ключ pg_advisory_xact_lock для сериализации проверки «последний админ»
 # при деактивации администратора (ASCII 'ADMI' = 0x41444D49; константа, не
 # литерал в SQL — правка ключа должна быть осознанной).
@@ -68,6 +97,14 @@ class AdminConflictError(AdminActionError):
 
 class AdminLastAdminError(AdminConflictError):
     """Нельзя деактивировать последнего активного администратора (409 last_admin)."""
+
+
+class RefreshActiveError(AdminConflictError):
+    """Ручной refresh при активном running-job (409 с `job_id` активного, ADR-015)."""
+
+    def __init__(self, job_id: int) -> None:
+        super().__init__("обновление схемы уже выполняется")
+        self.job_id = job_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +200,153 @@ class AdminPermissions(Protocol):
         role: str,
         table_name: str,
     ) -> PermissionEntry: ...
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogMetadata:
+    """Метаданные каталога `agent_data_sources` (S11028; без секретов)."""
+
+    table_name: str
+    ds_id: str
+    protocol: str
+    display_name: str | None
+    description: str | None
+    aliases: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogColumn:
+    """Колонка таблицы из снимка схемы (S11028)."""
+
+    name: str
+    data_type: str
+    nullable: bool | None
+    description: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogTable:
+    """Строка экрана каталога: таблица снимка и/или каталога (различимы флагами)."""
+
+    table_name: str
+    in_snapshot: bool
+    in_catalog: bool
+    snapshot_description: str | None
+    columns: tuple[CatalogColumn, ...]
+    metadata: CatalogMetadata | None
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogView:
+    """Ответ `GET /admin/catalog`: union таблиц снимка и каталога + состояние снимка."""
+
+    tables: list[CatalogTable]
+    snapshot_present: bool
+    revision_hash: str | None
+    taken_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogMutationResult:
+    """Результат мутации каталога: метаданные + постановка refresh в той же транзакции."""
+
+    metadata: CatalogMetadata
+    refresh_job_id: int | None = None
+    rerun_requested: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class SchemaStatus:
+    """Статус свежести снимка схемы vs живой fingerprint (S11028)."""
+
+    status: str  # fresh | stale | missing | unavailable
+    fresh: bool | None
+    snapshot_revision_hash: str | None
+    live_revision_hash: str | None
+    tables_count: int
+    columns_count: int
+    taken_at: datetime | None
+    live_error: str | None
+    last_job: RefreshJob | None
+
+
+@dataclass(frozen=True, slots=True)
+class RefreshJob:
+    """Фоновая refresh-задача (`agent_refresh_jobs`, S11028)."""
+
+    job_id: int
+    status: str
+    steps: list[dict[str, Any]]
+    error: str | None
+    started_by: str
+    started_at: datetime | None
+    finished_at: datetime | None
+    rerun_requested: bool
+
+
+@runtime_checkable
+class RefreshJobStore(Protocol):
+    """Порт хранилища refresh-job (`agent_refresh_jobs`, `registry_writer`)."""
+
+    def create_running(self, *, started_by: str) -> RefreshJob: ...
+
+    def get_job(self, job_id: int) -> RefreshJob: ...
+
+    def list_jobs(self, limit: int = ADMIN_REFRESH_JOBS_LIMIT_DEFAULT) -> list[RefreshJob]: ...
+
+    def latest_job(self) -> RefreshJob | None: ...
+
+    def update_steps(self, job_id: int, steps: list[dict[str, Any]]) -> None: ...
+
+    def finish(self, job_id: int, *, status: str, error: str | None = None) -> None:
+        """Завершить running-job без постановки следующего (fail-start пути)."""
+        ...
+
+    def complete_job(self, job_id: int, *, status: str, error: str | None = None) -> int | None:
+        """Атомарно завершить job и поставить следующий прогон при `rerun_requested`.
+
+        Одна транзакция: UPDATE running → конечный статус; если у job стоял
+        `rerun_requested` — сброс флага и (при отсутствии другого running-job)
+        INSERT нового `running`-job. Возвращает id нового job или `None`.
+        """
+        ...
+
+    def mark_interrupted(self) -> int: ...
+
+
+@runtime_checkable
+class AdminCatalog(Protocol):
+    """Каталог `agent_data_sources` (`registry_writer`, S11028).
+
+    Мутации выполняются в одной транзакции с аудитом и постановкой refresh
+    (INSERT running или `rerun_requested=true`) — ADR-015 §4 п.7.
+    """
+
+    def list_metadata(self) -> list[CatalogMetadata]: ...
+
+    def update_metadata(
+        self,
+        *,
+        actor_user_id: str,
+        table_name: str,
+        display_name: str | None,
+        description: str | None,
+        aliases: tuple[str, ...],
+    ) -> CatalogMutationResult: ...
+
+    def add_table(
+        self,
+        *,
+        actor_user_id: str,
+        table_name: str,
+        ds_id: str,
+        protocol: str,
+        display_name: str | None,
+        description: str | None,
+        aliases: tuple[str, ...],
+    ) -> CatalogMutationResult: ...
+
+    def delete_table(self, *, actor_user_id: str, table_name: str) -> CatalogMutationResult: ...
 
 
 @runtime_checkable
