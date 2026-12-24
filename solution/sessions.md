@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S11026 — 2026-12-24: feat-105: фича active, продолжение зафиксировано в progress.md
+- Последняя ✅: S11027 — 2026-12-24: feat-105: фича active, продолжение зафиксировано в progress.md
 
 ## Владельцы треков
 
@@ -141,7 +141,7 @@
 | S11024 | [sessions/archive/S11024_session.md](sessions/archive/S11024_session.md) | BL-115: StepEvent.tables/join_edges по решению | агент | S11023 | — (сессия без фичи, states не меняются) | 0.5 | P3 | ✅ 2026-12-22 |
 | S11025 | [sessions/archive/S11025_session.md](sessions/archive/S11025_session.md) | Админ-контур: фундамент, ADR-015, миграция и доступ | агент | S11024 | feat-105 — продолжает | 1.5 | P1 | ✅ 2026-12-24 |
 | S11026 | [sessions/archive/S11026_session.md](sessions/archive/S11026_session.md) | Админ-контур: пользователи через auth и привязка ролей | агент | S11025 | feat-105 — продолжает | 1.5 | P1 | ✅ 2026-12-24 |
-| S11027 | [sessions/S11027_session.md](sessions/S11027_session.md) | Админ-контур: роли и матрица прав | агент | S11026 | feat-105 — продолжает | 1.0 | P1 | ◐ |
+| S11027 | [sessions/archive/S11027_session.md](sessions/archive/S11027_session.md) | Админ-контур: роли и матрица прав | агент | S11026 | feat-105 — продолжает | 1.0 | P1 | ✅ 2026-12-24 |
 | S11028 | [sessions/S11028_session.md](sessions/S11028_session.md) | Админ-контур: каталог, схема и refresh-задача | агент | S11027 | feat-105 — продолжает | 1.5 | P1 | ⬜ |
 | S11029 | [sessions/S11029_session.md](sessions/S11029_session.md) | Админ-контур: реестр связей — API и жизненный цикл | агент | S11028 | feat-105 — продолжает | 1.5 | P1 | ⬜ |
 | S11030 | [sessions/S11030_session.md](sessions/S11030_session.md) | Админ-контур: экран бизнес-связей и очередь заявок | агент | S11029 | feat-105 — продолжает | 1.0 | P1 | ⬜ |

@@ -1,6 +1,6 @@
 # S11027 — Админ-контур: роли и матрица прав
 
-Этап: целевая линия, батч админ-контура S11025–S11031 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-permissions` (от неё) | Владелец: агент | Зависимости: S11026 | Оценка: 1.0 | Статус: ◐ в работе
+Этап: целевая линия, батч админ-контура S11025–S11031 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-permissions` (от неё) | Владелец: агент | Зависимости: S11026 | Оценка: 1.0 | Статус: ✅ 2026-12-24
 Фичи: feat-105 — Админ-контур: пользователи, права, каталог и связи; их dependencies уже в passing
 Роль по фиче: продолжает feat-105 — промежуточная, фича остаётся active
 
@@ -74,11 +74,11 @@ git log --oneline -3; git branch --show-current
 
 ## Критерии приёмки
 
-- [ ] `GET/PUT/DELETE /admin/permissions` работают; валидация таблиц/колонок по каталогу/снимку (422/404/503, `schema_name='public'`, lowercase); CSV через существующий кодек `_normalize_columns` (round-trip); `updated_by`/`updated_at`; аудит в той же транзакции; fail-closed без частичной записи
-- [ ] `settings_version('permissions')` растёт при PUT и DELETE; изменение прав действует со следующего запроса агента; существующие тесты прав/NFR-5 зелёные
-- [ ] UI раздела «Роли и права» (матрица, редактирование/удаление, ошибки); XSS-тесты зелёные
-- [ ] События: `admin.mutation` с action `permission.upsert`/`permission.delete` (константы в ports/admin), `observability.md` v1.29, OpenAPI 1.7.0, `security.md` — тем же коммитом
-- [ ] `make check` зелёный; `code-reviewer` пройден; отчёт заполнен; `make close-session S=S11027`; merge в `feat-105-admin-panel`; `feat-105` `active`
+- [x] `GET/PUT/DELETE /admin/permissions` работают; валидация таблиц/колонок по каталогу/снимку (422/404/503, `schema_name='public'`, lowercase); CSV через существующий кодек `_normalize_columns` (round-trip); `updated_by`/`updated_at`; аудит в той же транзакции; fail-closed без частичной записи
+- [x] `settings_version('permissions')` растёт при PUT и DELETE; изменение прав действует со следующего запроса агента; существующие тесты прав/NFR-5 зелёные
+- [x] UI раздела «Роли и права» (матрица, редактирование/удаление, ошибки); XSS-тесты зелёные
+- [x] События: `admin.mutation` с action `permission.upsert`/`permission.delete` (константы в ports/admin), `observability.md` v1.29, OpenAPI 1.7.0, `security.md` — тем же коммитом
+- [x] `make check` зелёный; `code-reviewer` пройден; отчёт заполнен; `make close-session S=S11027`; merge в `feat-105-admin-panel`; `feat-105` `active`
 
 ## Ловушки
 
@@ -94,13 +94,20 @@ git log --oneline -3; git branch --show-current
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ canon-check 2026-12-24 по `solution/sessions/S11027_session.md` + плану `docs/plans/2026-12-24-agent-admin-panel.md` (ADR-015 §4 п.3/4/6/10, ADR-005, security §2, ER, `PgPermissionStore`/снимок, фикстуры тестов): verdict needs-decision — 0 blocker, 5 warning/rulings закрыты до кода: (1) событий `admin.permission.*` нет — одно `admin.mutation` с action `permission.upsert`/`permission.delete`, `object_type="permission"`, `object_id="<role>:<table_name>"`, payload `role`/`table_name`; литералы action — константы в `application/ports/admin.py` (заодно убрать дубли в `pg_admin_user_roles`/`agent_api`); (2) валидация — `application/services` `AdminPermissionsService` с двумя портами (`AdminPermissions` под `registry_writer`, `SchemaSnapshotStore` под `agent_planner`) через `PgSchemaSnapshotStore(agent_planner_dsn)`, каталог `agent_data_sources` читает адаптер; адаптер с двумя DSN отклонён; снимок отсутствует/бит/недоступен → 503 `admin_unavailable` + `admin.unavailable`; (3) `_normalize_columns` вынести без изменения тела/семантики в `infrastructure/persistence/permission_columns.py` с реэкспортом в `pg_permission_store.py`, одна сериализация (`"*"` / `",".join`), round-trip-тест, `tool.py` не трогать; (4) `table_name`/колонки lowercase до валидации/записи, `schema_name='public'`, role/table_name — bare-идентификаторы без `/`/пробелов/`:`; коды 422/404/503/403, 400/409 нет; DELETE не валидируется по каталогу/снимку (висящие ссылки `agent_user_roles` безопасны); (5) новая миграция не нужна (гранты `ctrl_0003`, снимок — `agent_planner` `ctrl_0002`, триггер `permissions` покрывает DELETE); (6) UI — текстовые поля table/columns + список ролей, выбор таблицы из каталога отложен до S11028; (7) доки: OpenAPI 1.7.0, observability v1.29, security.md (`/admin/permissions*`), DECISIONS D-087; ADR-015 v1.2/ER не требуются (схема не меняется).
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ code-reviewer 2026-12-24 — Ready to merge? **Yes** (0 Critical / 0 Important / 2 Minor → BL-120); диапазон `07aa28f..95324cb` (исходное ревью `07aa28f..ea17b03`: 0C/1I/6M → fix-волна `95324cb`; re-review `ea17b03..95324cb`: 0C/0I/2M)
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - **Task 1 (порт/адаптер/сервис + API):** `application/ports/admin.py` — `AdminPermissions`, `PermissionEntry`, константы `ADMIN_ACTION_PERMISSION_UPSERT/DELETE`, `ADMIN_OBJECT_TYPE_PERMISSION`, `ADMIN_TABLE_NAME_MAX_CHARS=128`, `ADMIN_PERMISSION_COLUMNS_MAX_CHARS=4096`; `infrastructure/persistence/pg_admin_permissions.py` (`PgAdminPermissions`, `registry_writer`, list all/role, `catalog_tables()`, upsert `SELECT … FOR UPDATE` → `INSERT … ON CONFLICT DO UPDATE … RETURNING` → `append_audit` в той же транзакции, delete с 404 и before/after); `infrastructure/persistence/permission_columns.py` (вынесен `_normalize_columns` без изменения тела/семантики + `serialize_columns`, реэкспорт в `pg_permission_store.py`); `application/services/admin_permissions_service.py` (валидация bare-идентификаторов, lowercase table/колонок, каталог `agent_data_sources` + снимок через `SchemaSnapshotStore`, 422/404/503, DELETE без каталога/снимка); `composition/admin_runtime.py`/`runtime.py` — сборка с инъекцией кодека; `agent_api.py` — `GET/PUT/DELETE /admin/permissions*` с CSRF/`require_admin`/событиями `admin.mutation` (`permission.upsert`/`permission.delete`, без колонок) и `admin.unavailable`; `admin_common.record_admin_mutation` — поля `role`/`table_name`; `pg_admin_user_roles.py` переведён на константы действий.
+  - **Task 2 (UI):** `frontend.py` — раздел «Роли и права»: `ui.select` роли из списка ролей, текстовые поля table/columns с подсказкой, карточки прав (роль → таблица, колонки, updated_by/at), редактирование/удаление, safe text-only NiceGUI (XSS-тест), JS `adminLoadPermissions`/`adminSavePermission`/`adminDeletePermission` с CSRF; после save/delete — `adminLoadRoles(); adminLoadPermissions()`; `ui.select` получает опции через `_update_permissions_roles_label`.
+  - **Доки/тесты:** OpenAPI v1.7.0 (`/admin/permissions*`, схемы), `observability.md` v1.29, `security.md` v2.27, `DECISIONS.md` D-087; новые `test_permission_columns.py`, `test_admin_permissions_service.py`, `test_admin_permissions_api_unit.py`, `test_admin_permissions_db.py` (3: NFR-5 через `ResolveAccessService`, аудит/событие, `settings_version('permissions')`, missing/corrupt snapshot 503, public-only/формат), расширены `test_frontend.py` (UI прав/XSS/обработчики).
+  - **Ревью/Verification:** `07aa28f..ea17b03` — 0C/1I/6M → fix-волна `95324cb`; re-review `ea17b03..95324cb` — Ready to merge? **Yes** (0C/0I/2M → BL-120, BL-119); `make check` EXIT=0 — **1690 passed / 4 skipped / 1 warning** (ruff check/format, `lint-imports` 10/10, guard self-test 89 assertions, ritual self-test 38/38; инфра поднята — DB-тесты исполнялись); миграции на `ctrl_0004_admin_user_grant`, новая миграция не потребовалась.
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - Кодек инъектируется в `AdminPermissionsService` из `composition/admin_runtime.py` (`normalize_columns`/`serialize_columns`), а не импортируется сервисом из `infrastructure` — граница слоёв `import-linter` (application не импортирует infrastructure); зафиксировано в D-087/коде.
+  - Роль в форме права — `ui.select` из списка ролей (требование Task 2), список перезагружается после save/delete; выбор таблицы из каталога не добавлялся — по плану S11028.
+  - Живой E2E через Envoy не выполнялся: проверка HTTP-маршрутов — TestClient + scratch control-БД, UI — NiceGUI-клиент; целевой E2E — S11031 (по плану батча).
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-99NNN-файл в solution/backlog/ (см. backlog/README.md)]
+  - S11028 — выбор таблицы из каталога для формы права (`GET /api/admin/catalog`), каталог/refresh-job.
+  - BL-119 (дубль `_validate_role` в сервисе прав и PG-адаптере ролей), BL-120 (ассерта options `permission_role`; `_rebuild_users()` при reload ролей сбрасывает выбор в селектах пользователей) — Minor ревью S11027.
+  - BL-118 (Minor S11026) и BL-117 (ADR-013 §4.2/D-085) остаются открыты; повторная активация деактивированного администратора не восстанавливает `agent_admins` — вне скоупа S11027.
