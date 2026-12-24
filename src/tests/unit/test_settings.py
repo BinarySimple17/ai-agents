@@ -193,6 +193,20 @@ def test_agent_planner_dsn_swaps_credentials(clean_env):
     assert "service-pw" not in dsn
 
 
+def test_registry_writer_dsn_swaps_credentials(clean_env):
+    # S11025/ADR-015: админ-контур — учётка registry_writer (единая роль записи
+    # control-плоскости); пароль URL-экранируется, сервисный в DSN не попадает.
+    _set_required(
+        clean_env,
+        POSTGRES_DSN="postgresql://postgres:service-pw@dbhost:5433/agentdb",
+        AGENT_TRACE_DSN="postgresql://agent_trace:agent_trace@dbhost:5433/agentdb",
+        REGISTRY_WRITER_PASSWORD="reg@writer:pw",
+    )
+    dsn = load_settings().registry_writer_dsn
+    assert dsn == "postgresql://registry_writer:reg%40writer%3Apw@dbhost:5433/agentdb"
+    assert "service-pw" not in dsn
+
+
 def test_non_positive_timeout_rejected(clean_env):
     _set_required(clean_env, LLM_REQUEST_TIMEOUT_S="0")
     with pytest.raises(ValidationError):

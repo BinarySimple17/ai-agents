@@ -35,6 +35,7 @@ def test_valid_split_map_accepted() -> None:
         AGENT_ANALYTICS_PASSWORD="analytics-pw",
     )
     assert _endpoint(settings.auth_owner_dsn) == ("127.0.0.1", 5432, "agent")
+    assert _endpoint(settings.registry_writer_dsn) == ("127.0.0.1", 5432, "agent")
     assert _endpoint(settings.agent_analytics_dsn) == ("127.0.0.1", 5432, "agent")
 
 

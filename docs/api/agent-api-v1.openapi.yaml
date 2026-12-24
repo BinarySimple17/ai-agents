@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Text-to-SQL Agent API
-  version: 1.4.1
+  version: 1.5.0
   summary: Синхронный HTTP-вход агента (этап V5) — SSE-прогон FSM и служебные маршруты
   description: |
     Контракт `agent-api` v1 (feat-027, S50; BL-047 этап 1, D-045/ADR-012).
@@ -73,6 +73,19 @@ info:
     новый major и, при необходимости, префикс `/v2`. Расширение набора
     событий SSE или полей `result` — обратно совместимо (клиенты обязаны
     игнорировать неизвестные поля).
+
+    ## Админ-контур (v1.5.0, S11025/ADR-015)
+
+    Админ-роутер живёт в том же процессе `agent-api` (`/admin/*`); наружу через
+    Envoy — `/api/admin/*` (`prefix_rewrite: /admin`, `requires: auth_service`).
+    Идентичность — тот же cookie `auth_token` / Bearer (`AuthProvider.verify`),
+    затем проверка членства в `agent_admins` (не бизнес-роль). Ответы не-админу —
+    401 (identity) / 403 (не админ, без деталей); 403 пишется событием
+    `identity_rejected` (`reason=admin_required`). Mutations администратора
+    (S11026+) требуют same-origin `Origin` + заголовок `X-Admin-CSRF: 1`;
+    `GET`-эндпоинты идемпотентны. Модули `AdminDirectory`/`AdminAuditLog`
+    работают через `composition/admin_runtime.py` (control-БД, роль
+    `registry_writer`).
 servers:
   - url: http://127.0.0.1:{api_port}
     description: |
@@ -89,6 +102,8 @@ tags:
     description: Прогон бизнес-вопроса
   - name: ops
     description: Служебные маршруты процесса
+  - name: admin
+    description: Админ-контур (ADR-015; за дверью — `/api/admin/*`)
 paths:
   /ask:
     post:
@@ -281,6 +296,61 @@ paths:
                 # HELP agent_api_info Agent API process information
                 # TYPE agent_api_info gauge
                 agent_api_info{version="0.1.0"} 1
+  /admin/whoami:
+    get:
+      tags: [admin]
+      operationId: adminWhoami
+      summary: Кто я в админ-контуре (членство в agent_admins)
+      description: |
+        Проверяет verified identity (cookie `auth_token` или Bearer) и членство
+        в `agent_admins`. Доступно только администратору; не-админ — 403 без
+        деталей (событие `identity_rejected`, `reason=admin_required`).
+        Недоступность control-БД — 503 fail-closed (`admin.unavailable`).
+        Через дверь путь — `GET /api/admin/whoami`.
+      responses:
+        "200":
+          description: Администратор платформы
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminWhoami"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/audit:
+    get:
+      tags: [admin]
+      operationId: adminAudit
+      summary: Последние записи журнала действий администраторов
+      description: |
+        Только администратор (как `/admin/whoami`). Читает append-only
+        `agent_admin_audit_log` (последние записи по `created_at DESC`, новые
+        первыми). Секреты, пароли, хэши и DSN в записи не попадают.
+        Через дверь путь — `GET /api/admin/audit`.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+          description: Сколько последних записей вернуть (1…200, default 50)
+      responses:
+        "200":
+          description: Журнал действий
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminAuditResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
 components:
   securitySchemes:
     bearerAuth:
@@ -379,6 +449,30 @@ components:
           example:
             code: rate_limited
             message: слишком много запросов — повторите позже
+    Forbidden:
+      description: |
+        Authenticated identity не является администратором (`agent_admins`) либо
+        запрос отклонён CSRF/Origin-чеком (мутации, S11026+). Без деталей
+        существования объекта; событие `identity_rejected` (`reason=admin_required`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: forbidden
+            message: доступ запрещён
+    AdminUnavailable:
+      description: |
+        Control-БД недоступна для проверки членства/чтения аудита — fail-closed
+        (права не подтверждены). Событие `admin.unavailable`; сырой текст БД
+        наружу не идёт.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: admin_unavailable
+            message: админ-контур временно недоступен
   schemas:
     AskRequest:
       type: object
@@ -699,6 +793,59 @@ components:
           type: string
         message:
           type: string
+    AdminWhoami:
+      type: object
+      additionalProperties: false
+      required: [user_id, is_admin]
+      properties:
+        user_id:
+          type: string
+          description: Verified identity (из cookie/JWT)
+        is_admin:
+          const: true
+          description: Членство в agent_admins подтверждено
+      example:
+        user_id: u_admin
+        is_admin: true
+    AdminAuditEntry:
+      type: object
+      additionalProperties: false
+      required: [log_id, actor_user_id, action, object_type, object_id, before, after, created_at]
+      properties:
+        log_id:
+          type: integer
+        actor_user_id:
+          type: string
+        action:
+          type: string
+          description: Имя действия (e.g. `user.deactivate`, `permission.update`)
+        object_type:
+          type: string
+          description: Тип объекта (user, role, permission, catalog, relationship, refresh_job)
+        object_id:
+          type: [string, "null"]
+        before:
+          description: Состояние до (JSON; без секретов/паролей/DSN)
+          oneOf:
+            - type: object
+            - type: "null"
+        after:
+          description: Состояние после (JSON; без секретов/паролей/DSN)
+          oneOf:
+            - type: object
+            - type: "null"
+        created_at:
+          type: string
+          format: date-time
+    AdminAuditResponse:
+      type: object
+      additionalProperties: false
+      required: [entries]
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminAuditEntry"
     Liveness:
       type: object
       additionalProperties: false

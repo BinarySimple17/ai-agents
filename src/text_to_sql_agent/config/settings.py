@@ -494,6 +494,20 @@ class Settings(BaseSettings):
         return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
     @property
+    def registry_writer_dsn(self) -> str:
+        """DSN админ-контура: учётка POSTGRES_DSN → registry_writer/REGISTRY_WRITER_PASSWORD.
+
+        Единая роль записи control-плоскости (ADR-015 §4 п.4): гранты расширены
+        в ctrl_0003 (без новой роли admin_writer); пустой пароль — fail-fast при
+        сборке админ-контура (`composition/admin_runtime.py`). Возвращает str с
+        паролем — не логировать/repr-ить (правило секретов модуля).
+        """
+        parts = urlsplit(self.postgres_dsn.get_secret_value())
+        password = quote(self.registry_writer_password.get_secret_value(), safe="")
+        netloc = f"registry_writer:{password}@{parts.netloc.rpartition('@')[2]}"
+        return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
+    @property
     def dev_token_map(self) -> dict[str, str]:
         """``AGENT_DEV_TOKENS`` "user_id:token,…" → {user_id: token} (fail-fast на мусоре).
 

@@ -1052,3 +1052,120 @@ def test_page_state_survives_reconnect_and_clears_on_delete(api) -> None:
     for handler in list(page_client.delete_handlers):
         page_client.safe_invoke(handler)
     assert page_client.id not in frontend._PAGE_UI
+
+
+# --- /admin: каркас админ-контура (S11025) ---
+
+
+def test_admin_requires_login_redirect(api) -> None:
+    client, *_ = api
+    response = client.get("/admin", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+
+
+def test_admin_page_renders_skeleton_for_identified_user(api) -> None:
+    """Идентифицированный пользователь получает каркас; доступ решает API-whoami."""
+    client, _, _ = api
+    _login(client)
+    before = set(Client.instances)
+    response = client.get("/admin")
+    assert response.status_code == 200
+    page_client = next(c for cid, c in Client.instances.items() if cid not in before)
+    elements = _layout_elements(page_client)
+    texts = [text for el in elements if (text := getattr(el, "text", None))]
+    assert frontend.ADMIN_TITLE in texts
+    assert frontend.ADMIN_CHECKING_MESSAGE in texts
+    for section in frontend.ADMIN_SECTIONS:
+        assert section in texts, f"раздел-заглушка «{section}» не отрисован"
+    assert page_client.id in frontend._ADMIN_UI
+
+
+class _FakeElement:
+    def __init__(self) -> None:
+        self.text: str | None = None
+        self.visible: bool | None = None
+
+    def set_text(self, value: str) -> None:
+        self.text = value
+
+    def set_visibility(self, value: bool) -> None:
+        self.visible = value
+
+
+def test_admin_ui_switches_forbidden_and_admin_views() -> None:
+    status = _FakeElement()
+    sections = _FakeElement()
+    page = frontend._AdminUi(status=status, sections=sections)
+
+    page.show_forbidden()
+    assert status.text == frontend.ADMIN_FORBIDDEN_MESSAGE
+    assert status.visible is True
+    assert sections.visible is False
+
+    page.show_unavailable()
+    assert status.text == frontend.ADMIN_UNAVAILABLE_MESSAGE
+    assert status.visible is True
+    assert sections.visible is False
+
+    page.show_admin()
+    assert status.visible is False
+    assert sections.visible is True
+
+
+def test_admin_script_transport_literals() -> None:
+    """JS-транспорт whoami: только запрос/статус, подстановки — JS-литералы."""
+    script = frontend._admin_script()
+    assert f"fetch({json.dumps(frontend.API_ADMIN_WHOAMI_PATH)}" in script
+    assert f"emitEvent({json.dumps(frontend.EVENT_ADMIN_WHOAMI)}" in script
+    assert "window.location.assign('/login')" in script
+    assert f"response.status === {frontend.HTTP_UNAUTHORIZED}" in script
+    for placeholder in (
+        "__EVENT__",
+        "__WHOAMI_PATH__",
+        "__UNAUTHORIZED__",
+        "__NETWORK_ERROR_STATUS__",
+    ):
+        assert placeholder not in script
+
+
+def test_admin_whoami_event_switches_page_via_real_client(api) -> None:
+    """Ревью I3: событие admin_whoami доходит до `_on_admin_whoami` через NiceGUI."""
+    client, _, _ = api
+    _login(client)
+    before = set(Client.instances)
+    response = client.get("/admin")
+    assert response.status_code == 200
+    page_client = next(c for cid, c in Client.instances.items() if cid not in before)
+    layout = page_client.layout
+    listeners = [
+        listener
+        for listener in layout._event_listeners.values()  # noqa: SLF001 — шов диспетчеризации NiceGUI
+        if listener.type == frontend.EVENT_ADMIN_WHOAMI
+    ]
+    assert listeners, "admin_whoami должен быть зарегистрирован на клиенте страницы"
+    page = frontend._ADMIN_UI[page_client.id]
+
+    def send(status: int) -> None:
+        page_client.handle_event(
+            {
+                "id": layout.id,
+                "listener_id": listeners[0].id,
+                "args": [json.dumps({"status": status})],
+            }
+        )
+
+    send(frontend.ADMIN_HTTP_FORBIDDEN)
+    assert page.status.text == frontend.ADMIN_FORBIDDEN_MESSAGE
+    assert page.status.visible is True
+    assert page.sections.visible is False
+
+    send(frontend.ADMIN_HTTP_OK)
+    assert page.status.visible is False
+    assert page.sections.visible is True
+
+    for status in (503, frontend.ADMIN_NETWORK_ERROR_STATUS):
+        send(status)
+        assert page.status.text == frontend.ADMIN_UNAVAILABLE_MESSAGE
+        assert page.status.visible is True
+        assert page.sections.visible is False

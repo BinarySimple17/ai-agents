@@ -87,8 +87,15 @@ static_resources:
                               timeout: 5s
                             cache_duration: 300s
                       # Default-deny (R2): у маршрута к agent-api обязателен requires.
+                      # S11025/ADR-015: админ-маршруты (/api/admin, /auth/admin) —
+                      # под тем же cookie-JWT; /admin — страница frontend, проверяет
+                      # identity и доступ сама (доступ к данным — только через API).
                       rules:
                         - match: { path_separated_prefix: "/api/ask" }
+                          requires: { provider_name: auth_service }
+                        - match: { path_separated_prefix: "/api/admin" }
+                          requires: { provider_name: auth_service }
+                        - match: { path_separated_prefix: "/auth/admin" }
                           requires: { provider_name: auth_service }
                   - name: envoy.filters.http.router
                     typed_config:
@@ -134,7 +141,7 @@ static_resources:
                         - match: { prefix: "/_nicegui/" }
                           route: { cluster: frontend }
 
-                        # --- agent-api: только SSE /ask и /ask/{id}/resume ---
+                        # --- агент-API: только SSE /ask и /ask/{id}/resume ---
                         # path_separated_prefix, не prefix "/api/": иначе /api/metrics,
                         # /api/livez, /api/readyz после prefix_rewrite дошли бы до
                         # внутренних endpoint'ов (обход 404-списка R6).
@@ -144,6 +151,18 @@ static_resources:
                             prefix_rewrite: "/ask"
                             # Дефолт 15 s оборвал бы прогон (route_components.proto 1.39.6).
                             timeout: 120s
+
+                        # --- админ-контур (S11025/ADR-015): /admin + /api/admin + /auth/admin ---
+                        # /api/admin/* → agent-api /admin/* (prefix_rewrite);
+                        # /auth/admin/* → auth (без rewrite, путь уже /auth/admin/...).
+                        - match: { path: "/admin" }
+                          route: { cluster: frontend }
+                        - match: { path_separated_prefix: "/api/admin" }
+                          route:
+                            cluster: agent_api
+                            prefix_rewrite: "/admin"
+                        - match: { path_separated_prefix: "/auth/admin" }
+                          route: { cluster: auth }
 
                         # --- не публикуется через дверь: 404 (R6) ---
                         - match: { path: "/metrics" }

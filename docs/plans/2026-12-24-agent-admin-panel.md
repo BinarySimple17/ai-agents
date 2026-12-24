@@ -319,8 +319,10 @@
     `GET /api/admin/proposals`, `POST /api/admin/proposals/{id}/dismiss`
     («создать связь по заявке» — предзаполнение формы в UI).
   - изменения каталога и активация/деактивация рёбер автоматически ставят
-    refresh-job (если активного нет; иначе UI показывает идущий и предлагает
-    дождаться) — знания и граф догоняют без ручной рутины.
+    refresh-job **в той же транзакции**, что и мутацию: если активного job нет —
+    INSERT нового `running`-job; если активный есть — `rerun_requested=true` на нём
+    (после завершения ставится следующий прогон; без lost update — W1 delta
+    canon-check 2026-12-24) — знания и граф догоняют без ручной рутины.
 - Валидация:
   - права: `table_name` ∈ `agent_data_sources` и ∈ снимок; колонки ∈ снимок
     (для `*` — существующая семантика; именованные — строго из снимка); роль —
@@ -369,9 +371,10 @@ release PR — отдельно по команде владельца.
 ## Критерии приёмки фичи `feat-105`
 
 - Миграция control-плоскости создаёт `agent_admins`, `agent_admin_audit_log`,
-  `agent_refresh_jobs`, nullable `granted_by/at` у `agent_user_roles`, CHECK
-  `join_operator` и триггер `catalog`; `registry_writer` расширен минимальными
-  грантами (без DELETE на реестре/заявках); `auth_owner` получает только USAGE
+  `agent_refresh_jobs` (`rerun_requested`), nullable `granted_by/at` у
+  `agent_user_roles`, CHECK `join_operator` и append-only триггер аудита;
+  `registry_writer` расширен минимальными грантами (без DELETE на
+  реестре/заявках/аудите, `agent_edge_proposals` без INSERT); `auth_owner` получает только USAGE
   public + `SELECT` на `agent_admins` + `INSERT` на `agent_admin_audit_log`;
   business-миграции/бизнес-БД не меняются; ADR-015+ER+security+prd/c4-l1 — тем же
   коммитом.
@@ -435,8 +438,12 @@ release PR — отдельно по команде владельца.
   `status <> 'active' OR join_operator = '='` в S11025; `reviewed_at`/`ci_report`
   заполняются честно (`deferred: BL-026`); FR-7 и ADR-006 §4.2 — тем же коммитом.
 - **W5 — деактивация:** `is_active=false` + снятие всех бизнес-ролей с аудитом;
-  остаточный JWT ≤ TTL фиксируется в security; права без ролей — пустые с
-  следующего запроса.
+  для администратора (`agent_admins`) деактивация в той же операции (транзакция +
+  аудит) удаляет его строку `agent_admins` — новая control-миграция S11026 даёт
+  `auth_owner` точечный `DELETE ON agent_admins` (обновить грант-тест; прочие
+  гранты не расширяются), регрессия — старый валидный JWT деактивированного
+  админа получает 403; остаточный JWT ≤ TTL фиксируется в security; права без
+  ролей — пустые с следующего запроса.
 - **W6 — CSRF:** общий чек (Origin + обязательный заголовок) для всех cookie-мутаций
   `/api/admin/*` и `/auth/admin/*`; тест чужого Origin → 403; правило в security §2.
 - **W7 — креды в `.env.example`:** не публикуем пароль/токен админа (пусто +

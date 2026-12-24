@@ -1,7 +1,8 @@
 """HTTP-вход `agent-api` v1 (S50/feat-027; BL-047 этап 1, ADR-012).
 
 Первый долгоживущий процесс: `POST /ask` (SSE-прогон FSM), `POST /ask/{thread_id}/resume`,
-`GET /livez`, `GET /readyz` (PG + Valkey), `GET /metrics` (OTel Prometheus).
+`GET /livez`, `GET /readyz` (PG + Valkey), `GET /metrics` (OTel Prometheus);
+админ-роутер `/admin/whoami`, `/admin/audit` (S11025/ADR-015; за Envoy — `/api/admin/*`).
 Контракт — `docs/api/agent-api-v1.openapi.yaml` (источник истины; живая схема
 FastAPI не публикуется, чтобы не держать вторую копию).
 
@@ -31,7 +32,7 @@ from typing import Any
 from uuid import uuid4
 
 import uvicorn
-from fastapi import FastAPI, Path, Request
+from fastapi import FastAPI, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -49,7 +50,14 @@ from text_to_sql_agent.composition.answer_contract import (
     build_fail_contract,
 )
 from text_to_sql_agent.composition.run_events import build_step_event
-from text_to_sql_agent.composition.runtime import AppRuntime, AuthenticationError
+from text_to_sql_agent.composition.runtime import (
+    ADMIN_AUDIT_LIMIT_DEFAULT,
+    ADMIN_AUDIT_LIMIT_MAX,
+    AdminUnavailableError,
+    AppRuntime,
+    AuditEntry,
+    AuthenticationError,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -58,6 +66,18 @@ _LOGGER = logging.getLogger(__name__)
 EMPTY_INPUT_MESSAGE = "тело запроса не соответствует контракту"
 INPUT_TOO_LONG_MESSAGE = "текст запроса превышает допустимую длину — сократите формулировку"
 RATE_LIMITED_MESSAGE = "слишком много запросов — повторите позже"
+
+# Админ-контур (S11025/ADR-015): тексты отказов — фиксированные, без деталей
+# существования объекта/прав и без сырого текста БД (security §3).
+ADMIN_FORBIDDEN_CODE = "forbidden"
+ADMIN_FORBIDDEN_MESSAGE = "доступ запрещён"
+ADMIN_UNAVAILABLE_CODE = "admin_unavailable"
+ADMIN_UNAVAILABLE_MESSAGE = "админ-контур временно недоступен"
+# События админ-контура (observability.md, S11025): 403 не-админу пишется
+# существующим событием identity_rejected с reason=admin_required.
+ADMIN_ACCESS_DENIED_EVENT = "identity_rejected"
+ADMIN_ACCESS_DENIED_REASON = "admin_required"
+ADMIN_UNAVAILABLE_EVENT = "admin.unavailable"
 
 # SSE: имена событий и служебные кадры (контракт yaml, `x-sse-events`)
 EVENT_STATUS = "status"
@@ -152,6 +172,33 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
     @app.get("/metrics")
     async def metrics(request: Request) -> PlainTextResponse:
         return PlainTextResponse(_runtime(request).metrics_text(), media_type=_METRICS_MEDIA_TYPE)
+
+    @app.get("/admin/whoami")
+    async def admin_whoami(request: Request) -> Any:
+        active = _runtime(request)
+        user_id, denied = await _require_admin(active, request)
+        if denied is not None:
+            return denied
+        return {"user_id": user_id, "is_admin": True}
+
+    @app.get("/admin/audit")
+    async def admin_audit(
+        request: Request,
+        limit: int = Query(
+            default=ADMIN_AUDIT_LIMIT_DEFAULT,
+            ge=1,
+            le=ADMIN_AUDIT_LIMIT_MAX,
+        ),
+    ) -> Any:
+        active = _runtime(request)
+        user_id, denied = await _require_admin(active, request)
+        if denied is not None:
+            return denied
+        try:
+            entries = await run_in_threadpool(active.admin_audit_recent, limit)
+        except AdminUnavailableError:
+            return _admin_unavailable(active, user_id=user_id, path=request.url.path)
+        return {"entries": [_audit_entry_payload(entry) for entry in entries]}
 
     @app.post("/ask")
     async def ask(payload: AskRequest, request: Request) -> Any:
@@ -256,6 +303,54 @@ def _busy_response(runtime: AppRuntime) -> JSONResponse:
         },
         headers={"Retry-After": str(retry_after)},
     )
+
+
+async def _require_admin(runtime: AppRuntime, request: Request) -> tuple[str, JSONResponse | None]:
+    """Админ-гард: verified identity → членство в `agent_admins` (fail-closed).
+
+    401 — нет/невалидна identity (`AuthenticationError` → общий обработчик);
+    403 — не администратор (событие `identity_rejected`, `reason=admin_required`);
+    503 — control-БД недоступна (событие `admin.unavailable`), без деталей.
+    """
+    user_id = _verified_user(runtime, request)
+    try:
+        is_admin = await run_in_threadpool(runtime.admin_is_admin, user_id)
+    except AdminUnavailableError:
+        return user_id, _admin_unavailable(runtime, user_id=user_id, path=request.url.path)
+    if not is_admin:
+        runtime.record_event(
+            ADMIN_ACCESS_DENIED_EVENT,
+            {
+                "reason": ADMIN_ACCESS_DENIED_REASON,
+                "user_id": user_id,
+                "path": request.url.path,
+            },
+        )
+        return user_id, _error_response(403, ADMIN_FORBIDDEN_CODE, ADMIN_FORBIDDEN_MESSAGE)
+    return user_id, None
+
+
+def _admin_unavailable(runtime: AppRuntime, *, user_id: str, path: str) -> JSONResponse:
+    runtime.record_event(
+        ADMIN_UNAVAILABLE_EVENT,
+        {"user_id": user_id, "path": path, "error_class": AdminUnavailableError.__name__},
+    )
+    return _error_response(503, ADMIN_UNAVAILABLE_CODE, ADMIN_UNAVAILABLE_MESSAGE)
+
+
+def _audit_entry_payload(entry: AuditEntry) -> dict[str, Any]:
+    """Запись аудита → JSON-контракт (`created_at` — ISO-8601; JSONB как есть)."""
+    created = entry.created_at
+    return {
+        "log_id": entry.log_id,
+        "actor_user_id": entry.actor_user_id,
+        "action": entry.action,
+        "object_type": entry.object_type,
+        "object_id": entry.object_id,
+        "before": entry.before,
+        "after": entry.after,
+        "created_at": created.isoformat() if created is not None else None,
+    }
 
 
 def _guard_rejection(
