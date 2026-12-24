@@ -1,6 +1,6 @@
 # S11026 — Админ-контур: пользователи через auth и привязка ролей
 
-Этап: целевая линия, батч админ-контура S11025–S11031 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-users` (от неё) | Владелец: агент | Зависимости: S11025 | Оценка: 1.5 | Статус: [ ] не начата
+Этап: целевая линия, батч админ-контура S11025–S11031 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-users` (от неё) | Владелец: агент | Зависимости: S11025 | Оценка: 1.5 | Статус: ◐ в работе
 Фичи: feat-105 — Админ-контур: пользователи, права, каталог и связи; их dependencies уже в passing
 Роль по фиче: продолжает feat-105 — промежуточная, фича остаётся active
 
@@ -9,11 +9,11 @@
 Исполнитель: ИИ-агент. План — [docs/plans/2026-12-24-agent-admin-panel.md](../../docs/plans/2026-12-24-agent-admin-panel.md) (решения владельца, canon-check, «Проверка на оверхед»). S11025 уже дала: ADR-015, control-миграцию (`agent_admins`, `agent_admin_audit_log`, `agent_refresh_jobs`, `granted_by/at`, CHECK `join_operator`, расширенные гранты `registry_writer`/`auth_owner`), `Settings.registry_writer_dsn`, `AdminDirectory`/`AdminAuditLog`, `/admin/whoami`/`/admin/audit`, каркас `/admin` и маршруты Envoy `/admin`, `/api/admin`, `/auth/admin`.
 
 Скоуп S11026 — пользователи и привязка ролей (матрица прав — S11027):
-1. **Админ-методы `auth`** (`/auth/admin/users*`) — список, создание, смена пароля, деактивация/активация; argon2id только в `auth`, хэши не возвращаются; проверка JWT (`JwtAuthProvider`, публичный ключ Settings) + членство в `agent_admins` (`auth_owner` читает `agent_admins`); аудит в `agent_admin_audit_log` той же транзакцией (`auth_owner` INSERT). **Деактивация администратора** удаляет его строку `agent_admins` в той же операции (транзакция + аудит) — иначе стателесс-JWT сохраняет админ-доступ до `auth_token_ttl_s`; для этого новая control-миграция S11026 выдаёт `auth_owner` точечный `DELETE` на `agent_admins` (остальные гранты не расширяются; allow-list грант-теста обновить).
-2. **Общий CSRF/Origin-чек** для cookie-мутаций `/api/admin/*` и `/auth/admin/*` (same-origin `Origin` + обязательный заголовок `X-Admin-CSRF: 1`); правило — в `docs/security.md` §2 (если ещё не внесено в S11025, внести в том же коммите).
-3. **Привязка бизнес-ролей (`agent-api`):** `GET /admin/roles` (роли из `agent_permissions` ∪ `agent_user_roles`, read-only список для UI), `GET/POST/DELETE /admin/users/{user_id}/roles`; при назначении `granted_by` = actor, `granted_at = now()`; аудит `user_role.assign/unassign` (before/after); запись под `registry_writer`.
-4. **UI `/admin`:** раздел «Пользователи» — список из `/auth/admin/users`, форма создания, сброс пароля, деактивация (сначала снять все роли через `DELETE /api/admin/users/{id}/roles`, затем `active=false`; при сбое — показать ошибку и дать повторить) / активация, назначение/снятие ролей пользователю.
-5. Тесты: auth admin API authz/CSRF, хэши не возвращаются, аудит в той же транзакции, user-role bindings (`granted_by/at`, `settings_version('user_roles')`, аудит), интеграция с реальными split-БД, UI-route.
+1. **Админ-методы `auth`** (`/auth/admin/users*`) — список, создание, смена пароля, деактивация/активация; argon2id только в `auth`, хэши не возвращаются; проверка JWT (`JwtAuthProvider`, публичный ключ Settings) + членство в `agent_admins` (`auth_owner` читает `agent_admins`); аудит в `agent_admin_audit_log` той же транзакцией (`auth_owner` INSERT без `RETURNING` — SELECT на аудит не выдан). **Деактивация администратора** удаляет его строку `agent_admins` в той же операции (транзакция + аудит) — иначе стателесс-JWT сохраняет админ-доступ до `auth_token_ttl_s`; для этого новая control-миграция S11026 выдаёт `auth_owner` точечный `DELETE` на `agent_admins` (остальные гранты не расширяются; allow-list грант-теста обновить; downgrade отзывает). **Защита от блокировки админки (ruling canon-check S11026):** деактивация, которая оставила бы `agent_admins` без строк, отклоняется 409 `last_admin`; проверка и удаление — в одной транзакции под `pg_advisory_xact_lock`, самодеактивация допустима, только если остаётся другой администратор. В процессе `auth` — `PgAdminDirectory` под `auth_owner_dsn`; `JwtAuthProvider` требует `auth_jwt_public_key_path` (fail-fast сборки без публичного ключа); `registry_writer` в процесс `auth` не тянется.
+2. **Общий CSRF/Origin-чек** для cookie-мутаций `/api/admin/*` и `/auth/admin/*`: same-origin `Origin == {x-forwarded-proto}://{Host}` (Envoy не переписывает `Host`; `Origin: null` → 403), при отсутствии `Origin` — `Referer`, нормализованный до `scheme://host`; нет обоих или обязательного заголовка `X-Admin-CSRF: 1` → 403 (GET/HEAD не требуют). Отказ CSRF пишет событие `admin.access_denied` (403); каждая успешная мутация — `admin.mutation` (`action`, `object_type`, `object_id`); 403 не-админу — `identity_rejected` (`reason=admin_required`) и в `auth`, и в `agent-api`. Общий модуль — `src/apps/admin_common.py` (чистый CSRF-чек, общий админ-гард/ошибки); правило — в `docs/security.md` §2 и `observability.md` тем же коммитом.
+3. **Привязка бизнес-ролей (`agent-api`):** `GET /admin/roles` (роли из `agent_permissions` ∪ `agent_user_roles`, read-only список для UI), `GET /admin/users/{user_id}/roles`, `POST /admin/users/{user_id}/roles` (`role`), `DELETE /admin/users/{user_id}/roles/{role}` и `DELETE /admin/users/{user_id}/roles` (снять все роли одной транзакцией + аудит); при назначении `granted_by` = actor, `granted_at = now()`; аудит `user_role.assign` / `user_role.unassign` (before/after) в той же транзакции; запись под `registry_writer`. Новые порт `AdminUserRoles` и адаптер `PgAdminUserRoles` (`registry_writer_dsn`). Валидация: роль обязана существовать в `agent_permissions` (иначе 4xx без частичной записи; `agent_user_roles` без FK); существование `user_id` в `auth` `agent-api` не проверяет (не читает схему `auth` — осознанно).
+4. **UI `/admin`:** раздел «Пользователи» — список из `/auth/admin/users`, форма создания, сброс пароля, деактивация (сначала снять все роли через `DELETE /api/admin/users/{id}/roles`, затем `POST /auth/admin/users/{id}/active` `{active: false}`; при сбое — показать ошибку и дать повторить) / активация, назначение/снятие ролей пользователю (из `/api/admin/roles`). Мутации — только браузерным `fetch` (same-origin, `credentials: 'same-origin'`, `X-Admin-CSRF: 1`, JSON), а не серверным HTTP-клиентом.
+5. Тесты: auth admin API authz/CSRF (точный Origin/Referer/`null`/без заголовка), хэши не возвращаются, аудит в той же транзакции, `last_admin` 409, деактивация админа удаляет `agent_admins` и старый JWT → 403, грант `DELETE`/downgrade; user-role bindings (`granted_by/at`, `settings_version('user_roles')`, аудит, валидация роли по `agent_permissions`, collection DELETE), интеграция с реальными split-БД, UI-route.
 
 Сознательно НЕ делается: матрица прав `agent_permissions` и UI «Роли и права» (S11027), каталог/схема/refresh-job (S11028), связи/заявки (S11029–S11030), E2E/закрытие feat-105 (S11031); превью эффективных прав — вне MVP; настройки/глоссарий/дашборды; DDL/SQL над business-БД; новая роль/схема/парсер CSV; бизнес-миграции.
 
@@ -28,11 +28,11 @@
 
 ## Предусловия
 
-- [ ] S11025 закрыта: `test -f solution/sessions/archive/S11025_session.md` → exit 0; её изменения в `feat-105-admin-panel`
-- [ ] Рабочая ветка `feat-105-admin-users` создана от кончика `feat-105-admin-panel`; `git branch --show-current` → она
-- [ ] `feat-105` в `feature_list.json` в `state=active`; `make check` зелёный
-- [ ] Инфра поднята (`make infra-up && make infra-migrate`), миграции на `ctrl_0003_admin_contour`
-- [ ] Сессия СТАРТУЕТ: шапка → «◐ в работе», ARCH-GATE ✅ до кода (план + ADR-015; delta при отступлении)
+- [x] S11025 закрыта: `test -f solution/sessions/archive/S11025_session.md` → exit 0; её изменения в `feat-105-admin-panel`
+- [x] Рабочая ветка `feat-105-admin-users` создана от кончика `feat-105-admin-panel`; `git branch --show-current` → она
+- [x] `feat-105` в `feature_list.json` в `state=active`; `make check` зелёный
+- [x] Инфра поднята (`make infra-up && make infra-migrate`), миграции на `ctrl_0003_admin_contour`
+- [x] Сессия СТАРТУЕТ: шапка → «◐ в работе», ARCH-GATE ✅ до кода (план + ADR-015; delta при отступлении)
 
 ## Задачи
 
@@ -40,10 +40,13 @@
 
 - `infrastructure/auth/service.py` (или отдельный модуль рядом, без утечки хэшей): `list_users()` (user_id, is_active), `create_user(user_id, password)`, `set_password(user_id, password)`, `set_active(user_id, bool)`; argon2id существующий; лимиты длины полей — именованные константы; конфликт существующего пользователя/отсутствие — безопасные 4xx; хэши/пароли не возвращаются и не логируются.
 - **Деактивация администратора (Important ревью S11025):** та же транзакция с аудитом удаляет строку `agent_admins` для деактивируемого `user_id` (снятие админ-прав — тоже удаление строки); новая control-миграция `ctrl_0004` (или следующий номер) выдаёт `auth_owner` ровно `DELETE ON agent_admins` (остальные гранты без изменений; обновить грант-тесты/allow-list `test_admin_contour_schema.py`); регрессионный тест: деактивированный админ со старым валидным JWT получает 403 (`identity_rejected`, `reason=admin_required`).
-- `composition/auth_runtime.py`: проверка admin-JWT (публичный ключ из `Settings`, `JwtAuthProvider`) + членство в `agent_admins` (SELECT под `auth_owner`); передача actor в методы аудита.
-- `apps/auth_service.py`: `GET /auth/admin/users`, `POST /auth/admin/users`, `POST /auth/admin/users/{user_id}/password`, `POST /auth/admin/users/{user_id}/active`; 401/403/404/409 безопасными JSON; аудит в `agent_admin_audit_log` (action/object/before/after) в **той же транзакции**, что изменение пользователя (INSERT через `auth_owner`).
-- Общий CSRF/Origin-чек (модуль в `application/services/` или общий helper; используется `agent-api` и `auth`): same-origin `Origin` (или `Referer`) + обязательный заголовок `X-Admin-CSRF: 1`; на GET не требуется; прокинуть в админ-роутер `agent-api` для мутаций. Правило — в `docs/security.md` §2.
-- Тесты: unit с фейками + интеграция на реальной control-БД (создать/сбросить/деактивировать, повтор/ошибки, хэш не в ответе/аудите, аудит записан, чужой Origin/без заголовка → 403, не-админ → 403; деактивация админа удаляет `agent_admins` и старый JWT → 403).
+- **Защита последнего администратора:** перед удалением строки `agent_admins` — `pg_advisory_xact_lock` (именованная константа ключа), затем удалить и проверить, что в `agent_admins` осталась хотя бы одна строка; иначе rollback и 409 `{"code": "last_admin", "message": ...}` без записи аудита/частичных изменений; тест: деактивация единственного админа → 409, строка и `is_active` не изменены; при двух админах деактивация одного/себя проходит, пока остаётся другой.
+- **Аудит в той же транзакции:** общий helper `append_audit(conn, ...)` (INSERT без `RETURNING` — у `auth_owner` нет SELECT на аудит) используется атомарными методами адаптеров; `record()`/`record_audit` вне транзакции для мутаций не применяются (пометить в docstring как standalone/read-only сценарии).
+- **Сборка `auth`:** `JwtAuthProvider.from_public_key_file` с fail-fast при отсутствии `auth_jwt_public_key_path`; `PgAdminDirectory` под `auth_owner_dsn`; `registry_writer` в процесс `auth` не подключается.
+- `composition/auth_runtime.py`: проверка admin-JWT (`verify(token)`) + членство в `agent_admins` (`is_admin(user_id)`), передача actor в методы аудита; события `identity_rejected` (`reason=admin_required`), `admin.unavailable`, `admin.access_denied`, `admin.mutation`.
+- `apps/auth_service.py`: `GET /auth/admin/users`, `POST /auth/admin/users`, `POST /auth/admin/users/{user_id}/password`, `POST /auth/admin/users/{user_id}/active`; 401/403/404/409 безопасными JSON (включая `last_admin`); аудит в `agent_admin_audit_log` (action/object/before/after) в **той же транзакции**, что изменение пользователя (INSERT через `auth_owner`); хэши/пароли не возвращаются; лимиты длины полей — именованные константы (user_id, пароль); создание дубля — 409; несуществующий пользователь — 404; пароль не логируется/не аудируется.
+- Общий CSRF/Origin-чек: `src/apps/admin_common.py` — чистый `csrf_ok(...)` + извлечение `{x-forwarded-proto}://{Host}` / `Referer`; `Origin: null`/чужой/нет обоих/нет `X-Admin-CSRF: 1` → 403 `forbidden` + событие `admin.access_denied`; GET/HEAD не требуют; используется `auth_service.py` и мутациями `agent-api`. Точное правило — в `docs/security.md` §2, события — в `observability.md`.
+- Тесты: unit с фейками + интеграция на реальной control-БД (создать/сбросить/деактивировать, повтор/ошибки, хэш не в ответе/аудите, аудит записан, CSRF: чужой Origin/`Origin: null`/без заголовка/Referer fallback → 403, не-админ → 403; деактивация админа удаляет `agent_admins`, `last_admin` 409, старый JWT → 403).
 
 **✅ Самопроверка:**
 
@@ -54,13 +57,14 @@ uv run pytest -q src/tests/integration/ -k "auth"   # passed (с инфрой)
 
 ### Task 2: Привязка ролей и список ролей (`agent-api`)
 
-- Порты/сервисы (в рамках слоёв S11025): чтение/запись `agent_user_roles`, read-only `GET /admin/roles` (роли из `agent_permissions` ∪ `agent_user_roles`); аудит в той же транзакции; запись под `registry_writer`.
+- Порты/сервисы (в рамках слоёв S11025): новый порт `AdminUserRoles` + `PgAdminUserRoles` (`registry_writer_dsn`): чтение/запись `agent_user_roles` и `agent_permissions`, аудит в той же транзакции через `append_audit(conn, ...)`; запись под `registry_writer`.
 - `agent-api` (роутер `/admin`, CSRF для мутаций):
-  - `GET /admin/roles` — отсортированный список ролей (+ число пользователей/прав при желании; без тяжёлых запросов);
-  - `GET /admin/users/{user_id}/roles`, `POST /admin/users/{user_id}/roles` (`role`), `DELETE /admin/users/{user_id}/roles/{role}`; при вставке `granted_by` = actor, `granted_at = now()`; идемпотентность/дубль — безопасные 2xx/409 без частичной записи;
-  - валидация: non-empty роль/user_id ограниченной длины; 401/403/404/409.
-- Аудит: `user_role.assign/unassign` (кто, объект, before/after).
-- Тесты: unit/интеграция (реальная control-БД): назначение/снятие роли, `granted_by/at`, `settings_version('user_roles')` растёт, изменение ролей видно следующему запросу (существующие тесты NFR-5 не сломаны), аудит, CSRF.
+  - `GET /admin/roles` — отсортированный список ролей из `agent_permissions` ∪ `agent_user_roles` (read-only для UI; без тяжёлых запросов);
+  - `GET /admin/users/{user_id}/roles` — роли пользователя;
+  - `POST /admin/users/{user_id}/roles` (`role`) — назначить роль; роль обязана существовать в `agent_permissions` (иначе 4xx без частичной записи; `agent_user_roles` без FK); `granted_by` = actor, `granted_at = now()`; дубль — идемпотентный 2xx/409 без частичной записи;
+  - `DELETE /admin/users/{user_id}/roles/{role}` — снять одну роль; `DELETE /admin/users/{user_id}/roles` — снять все роли пользователя одной транзакцией + аудит (для шага деактивации из UI); существование `user_id` в `auth` не проверяется (осознанно — `agent-api` не читает схему `auth`);
+  - валидация: non-empty роль/user_id ограниченной длины; 401/403/404/409; CSRF-чек мутаций и события `admin.access_denied`/`admin.mutation`; аудит `user_role.assign`/`user_role.unassign` (включая `unassign_all` с before=все роли, after=[]).
+- Тесты: unit/интеграция (реальная control-БД): назначение/снятие роли (одной и всех), валидация роли по `agent_permissions`, `granted_by/at`, `settings_version('user_roles')` растёт, изменение ролей видно следующему запросу (существующие тесты NFR-5 не сломаны), аудит в той же транзакции, CSRF.
 
 **✅ Самопроверка:**
 
@@ -71,8 +75,8 @@ uv run pytest -q src/tests/integration/ -k "user_role or admin"   # passed (с �
 
 ### Task 3: UI «Пользователи» в `/admin`
 
-- NiceGUI-страница `/admin` (общая с S11025): раздел «Пользователи» — таблица из `/auth/admin/users`; формы создать, сбросить пароль, назначить/снять бизнес-роли (из `/api/admin/roles`), деактивировать (сначала снять все роли через `DELETE /api/admin/users/{id}/roles`, затем `active=false`; при сбое — показать ошибку и дать повторить) и активировать.
-- Только текстовые NiceGUI-компоненты (без `ui.html`/`innerHTML`); ошибки API показываются безопасным текстом; пароль/токен не в data-полях браузера.
+- NiceGUI-страница `/admin` (общая с S11025): раздел «Пользователи» — таблица из `/auth/admin/users`; формы создать, сбросить пароль, назначить/снять бизнес-роли (из `/api/admin/roles`), деактивировать (сначала снять все роли через `DELETE /api/admin/users/{id}/roles`, затем `POST /auth/admin/users/{id}/active` с `active=false`; при сбое — показать ошибку и дать повторить) и активировать. JS-транспорт (`fetch` same-origin с cookie и `X-Admin-CSRF: 1` для мутаций, JSON-ответы) отправляет результат в Python событиями; DOM/данные — только текстом NiceGUI.
+- Только текстовые NiceGUI-компоненты (без `ui.html`/`innerHTML`); ошибки API показываются безопасным текстом; пароль/токен не в data-полях браузера и не в логах; CSRF-заголовок обязателен во всех мутациях.
 
 **✅ Самопроверка:**
 
@@ -94,25 +98,25 @@ git log --oneline -3; git branch --show-current
 
 ## Критерии приёмки
 
-- [ ] `/auth/admin/users*` работают: создать/деактивировать/сбросить пароль/список; admin JWT + `agent_admins`; деактивация администратора удаляет строку `agent_admins` (новый точечный `DELETE`-грант `auth_owner`, старый JWT → 403); хэши/пароли не возвращаются; аудит в `agent_admin_audit_log` в той же транзакции; не-админ → 403, чужой Origin/без CSRF-заголовка → 403
-- [ ] `GET /admin/roles`, `GET/POST/DELETE /admin/users/{id}/roles` работают; `granted_by/at`; `settings_version('user_roles')` и следующий запрос; аудит в той же транзакции
-- [ ] UI раздела «Пользователи» (список, создать, сброс пароля, роли, деактивация со снятием ролей); безопасный рендер; XSS-тесты зелёные
-- [ ] Правило CSRF в `security.md` (тем же коммитом); события `admin.*` в `observability.md` при необходимости
+- [ ] `/auth/admin/users*` работают: создать/деактивировать/сбросить пароль/список; admin JWT + `agent_admins`; деактивация администратора удаляет строку `agent_admins` (новый точечный `DELETE`-грант `auth_owner`, старый JWT → 403); защита последнего админа (`last_admin` 409); хэши/пароли не возвращаются; аудит в `agent_admin_audit_log` в той же транзакции; не-админ → 403, чужой Origin/`Origin: null`/без CSRF-заголовка → 403, событие `admin.access_denied`; события `admin.mutation`/`identity_rejected`
+- [ ] `GET /admin/roles`, `GET/POST/DELETE /admin/users/{id}/roles` (+ collection DELETE) работают; роль валидируется по `agent_permissions`; `granted_by/at`; `settings_version('user_roles')` и следующий запрос; аудит в той же транзакции
+- [ ] UI раздела «Пользователи» (список, создать, сброс пароля, роли, деактивация со снятием ролей, активация); браузерные fetch с CSRF; безопасный рендер; XSS-тесты зелёные
+- [ ] Канон синхронизирован тем же коммитом: `auth_owner` `DELETE` в ER/security/ADR-015 (v1.1), `last_admin` и точное правило CSRF в `security.md` §2/ADR-015 §4 п.6, события `admin.*` в `observability.md`, контракт `agent-api` OpenAPI (новые `/admin/*`) и `docs/api` при необходимости
 - [ ] `make check` зелёный; `code-reviewer` пройден; отчёт заполнен; `make close-session S=S11026`; merge в `feat-105-admin-panel`; `feat-105` остаётся `active`
 
 ## Ловушки
 
 1. **Хэши/пароли в ответах/логах/аудите:** не логировать payload форм; аудит — только метаданные (action/объект/before/after без пароля/хэша); тест на отсутствие `password_hash` в ответах.
 2. **Прямой доступ к `auth.auth_users`:** `agent-api`/`registry_writer` не читают схему `auth`; всё пользовательское — через `/auth/admin/users*`; не выдавать гранты на `auth` агенту.
-3. **Деактивация:** `is_active=false` в `auth` + снятие всех бизнес-ролей (иначе валидный JWT сохранит права); для администратора — дополнительно удалить строку `agent_admins` в той же транзакции (иначе старый JWT сохранит админ-доступ до TTL; нужен точечный `DELETE`-грант `auth_owner` новой миграцией); порядок/повтор идемпотентны, ошибки показываются; residual JWT ≤ TTL зафиксирован в security.
-4. **CSRF:** не забыть `/auth/admin/*` (там сброс пароля) — один общий чек для обоих сервисов; `SameSite` cookie не заменяет чек; тест «чужой Origin → 403».
-5. **`settings_version`:** DELETE ролей тоже должен поднимать счётчик (триггеры уже есть); проверить, что удаление строки реально видно следующему запросу.
+3. **Деактивация:** `is_active=false` в `auth` + снятие всех бизнес-ролей (иначе валидный JWT сохранит права); для администратора — дополнительно удалить строку `agent_admins` в той же транзакции (иначе старый JWT сохранит админ-доступ до TTL; нужен точечный `DELETE`-грант `auth_owner` новой миграцией); **последнего администратора деактивировать нельзя** (409 `last_admin`, advisory xact lock в той же транзакции); порядок/повтор идемпотентны, ошибки показываются; residual JWT ≤ TTL зафиксирован в security.
+4. **CSRF:** не забыть `/auth/admin/*` (там сброс пароля) — один общий чек для обоих сервисов; `SameSite` cookie не заменяет чек; `Origin: null`/чужой Origin/без `X-Admin-CSRF: 1` → 403; тест «чужой Origin → 403»; на GET/HEAD чек не требуется; `Referer` нормализуется до `scheme://host`.
+5. **`settings_version`:** DELETE ролей тоже должен поднимать счётчик (триггеры уже есть); проверить, что удаление строки реально видно следующему запросу; роль проверять по `agent_permissions` до INSERT.
 6. **Многосессионная фича:** не закрывать `feat-105`; allowlist на закрытии; ветки — из `feat-105-admin-panel`, merge обратно локально.
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- ARCH-GATE: ✅ canon-check 2026-12-24 по `solution/sessions/S11026_session.md` + плану `docs/plans/2026-12-24-agent-admin-panel.md` (ADR-015 §4 п.3–6, ADR-012/013, security §2/§5, ER): verdict needs-decision — блокеров канона нет; findings закрыты до кода: F1 last_admin 409 (`pg_advisory_xact_lock`, та же транзакция, ADR-015/security/план), F2 collection `DELETE /admin/users/{id}/roles` в Task 2, F3 точное правило Origin/Referer/`Origin: null` + общий `apps/admin_common.py`, F4 синхрон `auth_owner` DELETE в ER/security/ADR-015/грант-тесте тем же коммитом, что `ctrl_0004`, F5 события `admin.access_denied`/`admin.mutation`/`identity_rejected` — в Task 1/2 и observability.md, F6 общий `append_audit(conn, ...)` внутри транзакции + порт `AdminUserRoles`/`PgAdminUserRoles`, F7 валидация роли по `agent_permissions` (существование user_id в auth не проверяется — осознанно), note: общий модуль CSRF/гарда в `apps/admin_common.py`, fail-fast публичного ключа в `auth`, `PgAdminDirectory` под `auth_owner_dsn`; скоуп S11026 канон-границы не нарушает
+- REVIEW-GATE: [✅ <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)
 

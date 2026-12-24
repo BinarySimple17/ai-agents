@@ -281,18 +281,29 @@
   «Журнал действий». Доступ к данным — только через API; чужие ответы/ошибки
   рендерятся текстовыми полями.
 - `agent-api` (админ-роутер `/admin/*`): проверка JWT (`AuthProvider`) → проверка
-  админа → общий CSRF-чек мутаций (same-origin Origin + обязательный заголовок,
-  например `X-Admin-CSRF: 1`; cookie `SameSite=Lax/Strict`) → сервис. Ответы
-  401/403 для не-админа без деталей.
+  админа → общий CSRF-чек мутаций (same-origin `Origin == {x-forwarded-proto}://{Host}`,
+  `Origin: null` → 403; при отсутствии Origin — `Referer`, нормализованный до
+  `scheme://host`; обязательный заголовок `X-Admin-CSRF: 1`; GET/HEAD не требуют;
+  cookie `SameSite=Lax/Strict`) → сервис. Ответы 401/403 для не-админа без деталей.
+  Общий модуль `apps/admin_common.py` (чистый CSRF-чек + общий админ-гард/ошибки).
+  Отказ CSRF — событие `admin.access_denied`; успешная мутация — `admin.mutation`;
+  403 не-админу — `identity_rejected` (`reason=admin_required`).
 - `auth` (админ-методы): `GET /auth/admin/users`, `POST /auth/admin/users`,
   `POST /auth/admin/users/{user_id}/password`,
   `POST /auth/admin/users/{user_id}/active`; проверка JWT тем же `JwtAuthProvider`
-  (публичный ключ из Settings) + членство в `agent_admins`. Для всех cookie-мутаций
-  `/auth/admin/*` — тот же CSRF-чек (Origin + заголовок), тест «чужой Origin → 403».
-  Деактивация: `is_active=false` **и** снятие всех бизнес-ролей пользователя
-  (`agent_user_roles`) с аудитом (идемпотентная двухшаговая компенсация;
-  остаточный JWT без ролей данных не даёт; остаточный срок JWT ≤ `auth_token_ttl_s`
-  фиксируется в `security.md`).
+  (публичный ключ из Settings; сборка fail-fast без `auth_jwt_public_key_path`) +
+  членство в `agent_admins` (`PgAdminDirectory` под `auth_owner_dsn`, `registry_writer`
+  в процесс `auth` не тянется). Для всех cookie-мутаций `/auth/admin/*` — тот же
+  CSRF-чек (Origin/Referer + заголовок), тест «чужой Origin → 403». **Последний
+  администратор:** деактивация, оставляющая `agent_admins` пустой, → 409 `last_admin`
+  (проверка и удаление под `pg_advisory_xact_lock` в той же транзакции; самодеактивация
+  допустима, только если остаётся другой админ). Деактивация: `is_active=false`
+  **и** снятие строки `agent_admins` (если админ) и всех бизнес-ролей пользователя
+  (`agent_user_roles`) с аудитом в той же транзакции (идемпотентная двухшаговая
+  компенсация; остаточный JWT без ролей данных не даёт; остаточный срок JWT ≤
+  `auth_token_ttl_s` фиксируется в `security.md`). Аудит пишется через общий
+  `append_audit(conn, ...)` внутри транзакции (INSERT без `RETURNING` — у
+  `auth_owner` нет SELECT на аудит).
 - Envoy (`infra/gateway/envoy.yaml`): новые маршруты `/admin` → `frontend`,
   `path_separated_prefix: /api/admin` → `agent_api` (`prefix_rewrite: /admin`),
   `path_separated_prefix: /auth/admin` → `auth`; для `/api/admin` и `/auth/admin` —
@@ -305,7 +316,11 @@
   - `GET /api/admin/whoami`, `GET /api/admin/audit`;
   - права: `GET /api/admin/roles`, `GET/PUT/DELETE /api/admin/permissions`,
     `GET/POST/DELETE /api/admin/users/{user_id}/roles` (назначение/снятие бизнес-ролей,
-    `granted_by`/`granted_at`); (превью эффективных прав — вне MVP);
+    `granted_by`/`granted_at`; `DELETE /api/admin/users/{user_id}/roles` снимает все
+    роли одной транзакцией — шаг деактивации; роль валидируется по `agent_permissions`,
+    существование `user_id` в `auth` `agent-api` не проверяет — осознанно); порт
+    `AdminUserRoles` + адаптер `PgAdminUserRoles` под `registry_writer_dsn`; (превью
+    эффективных прав — вне MVP);
   - каталог/схема: `GET /api/admin/catalog`, `PUT /api/admin/catalog/{table}`,
     `POST /api/admin/catalog` (таблица из снимка + `ds_id`/`protocol`/метаданные),
     `DELETE /api/admin/catalog/{table}`, `GET /api/admin/schema/status` (снимок vs
@@ -351,7 +366,7 @@
 | Сессия | Тема | Зависит от | Оценка | Результат / самопроверка |
 |---|---|---|---|---|
 | S11025 | Фундамент админ-контура: ADR-015, миграция, гранты, доступ, аудит, каркас API/UI | S11024 (закрыта); рабочая ветка `feat-105-admin-foundation` от `feat-105-admin-panel` | 1.5 | **Тем же коммитом с миграцией:** ADR-015 (роль platform_admin, `agent_admins`, канал записи `registry_writer` с расширенными грантами, аудит, отступления от ADR-006/012/014, суперсессии) + `er-data-model.md` + `security.md` §2/§5 + `prd.md` §2 (актёр) + `c4-l1-context.md` + `observability.md` (события). Control-миграция (`agent_admins`, `agent_admin_audit_log`, `agent_refresh_jobs`, `granted_by/at`, CHECK `join_operator`, гранты `registry_writer`/`auth_owner`), `registry_writer_dsn`, `AdminDirectory`/`AdminAuditLog` + PG-адаптеры, `whoami`/аудит, `/admin` каркас, Envoy-маршруты; грантовые/миграционные тесты, 401/403/200; `make check` |
-| S11026 | Пользователи через `auth` и привязка ролей | S11025 | 1.5 | Админ-методы `auth` (создать/деактивировать/сбросить пароль/список) с JWT+`agent_admins`, CSRF и аудитом; `agent-api` — `GET /admin/roles` и привязка бизнес-ролей пользователям (`granted_by/at`); UI «Пользователи» (создание, роли, деактивация со снятием ролей, сброс пароля); тесты (unit/integration/e2e) |
+| S11026 | Пользователи через `auth` и привязка ролей | S11025 | 1.5 | Админ-методы `auth` (создать/деактивировать/сбросить пароль/список) с JWT+`agent_admins`, CSRF и аудитом; деактивация админа удаляет `agent_admins` (грант `DELETE` `auth_owner` новой `ctrl_0004`) и запрещает деактивацию последнего админа (`last_admin` 409); `agent-api` — `GET /admin/roles` и привязка бизнес-ролей пользователям (`granted_by/at`, валидация роли по `agent_permissions`, collection DELETE); UI «Пользователи» (создание, роли, деактивация со снятием ролей, сброс пароля); тесты (unit/integration/e2e) |
 | S11027 | Роли и матрица прав | S11026 | 1.0 | `GET/PUT/DELETE /admin/permissions`; валидация таблиц/колонок по каталогу/снимку через существующий CSV-кодек; `updated_by`/аудит в той же транзакции; UI «Роли и права»; `settings_version('permissions')` и следующий запрос; тесты |
 | S11028 | Каталог, схема, свежесть и refresh-задача | S11027 | 1.5 | Каталог: список таблиц из снимка, CRUD метаданных (`ds_id`/`protocol`/aliases), добавление/удаление с защитой ссылок; статус свежести (снимок vs живой fingerprint) и статус последнего refresh-job; `agent_refresh_jobs` + фоновый запуск единого `refresh_schema` (изолированный контейнер, общий лок синка, один job, рестарт); UI «Каталог и схема» с кнопкой/статусом; тесты с фейковыми шагами + реальный ingest |
 | S11029 | Реестр связей: API и жизненный цикл | S11028 | 1.5 | Доменные правила валидации, порт `AdminRelationships` + PG-адаптер, `GET/POST/PUT /admin/relationships`, `activate`/`deprecate`; `draft/active/deprecated` + `replaced_by` (новая версия + UPDATE старой в одной транзакции, без DELETE), `reviewed_at`/`ci_report` (`deferred: BL-026`), CHECK `join_operator='='`; авто-постановка refresh; аудит; тесты |
@@ -374,8 +389,10 @@ release PR — отдельно по команде владельца.
   `agent_refresh_jobs` (`rerun_requested`), nullable `granted_by/at` у
   `agent_user_roles`, CHECK `join_operator` и append-only триггер аудита;
   `registry_writer` расширен минимальными грантами (без DELETE на
-  реестре/заявках/аудите, `agent_edge_proposals` без INSERT); `auth_owner` получает только USAGE
-  public + `SELECT` на `agent_admins` + `INSERT` на `agent_admin_audit_log`;
+  реестре/заявках/аудите, `agent_edge_proposals` без INSERT); `auth_owner` получает
+  только USAGE public + `SELECT` на `agent_admins` + `DELETE` на `agent_admins`
+  (точечный грант S11026 для удаления при деактивации админа) + `INSERT` на
+  `agent_admin_audit_log`;
   business-миграции/бизнес-БД не меняются; ADR-015+ER+security+prd/c4-l1 — тем же
   коммитом.
 - Не-админ получает 401/403 на `/admin/*`, `/api/admin/*`, `/auth/admin/*`; чужой
@@ -438,7 +455,8 @@ release PR — отдельно по команде владельца.
   `status <> 'active' OR join_operator = '='` в S11025; `reviewed_at`/`ci_report`
   заполняются честно (`deferred: BL-026`); FR-7 и ADR-006 §4.2 — тем же коммитом.
 - **W5 — деактивация:** `is_active=false` + снятие всех бизнес-ролей с аудитом;
-  для администратора (`agent_admins`) деактивация в той же операции (транзакция +
+  деактивация последнего администратора запрещена (409 `last_admin` под
+  `pg_advisory_xact_lock`); для администратора (`agent_admins`) деактивация в той же операции (транзакция +
   аудит) удаляет его строку `agent_admins` — новая control-миграция S11026 даёт
   `auth_owner` точечный `DELETE ON agent_admins` (обновить грант-тест; прочие
   гранты не расширяются), регрессия — старый валидный JWT деактивированного
