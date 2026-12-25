@@ -16,26 +16,16 @@ from text_to_sql_agent.application.ports.admin import (
     ADMIN_CATALOG_DESCRIPTION_MAX_CHARS,
     ADMIN_CATALOG_NAME_MAX_CHARS,
     ADMIN_REFRESH_ERROR_MAX_CHARS,
-    ADMIN_ROLE_MAX_CHARS,
     ADMIN_TABLE_NAME_MAX_CHARS,
     AdminValidationError,
+    validate_role,
 )
 
-# Bare-идентификаторы без `/`, пробелов и `:` (role/table_name; path-параметр DELETE).
+# Bare-идентификаторы без `/`, пробелов и `:` (table_name; path-параметр DELETE).
+# Роль валидируется общим `validate_role` из порта `admin.py` (BL-119).
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 # Креденты в DSN (`postgresql://user:pass@host`) — маскируются в безопасном тексте.
 _DSN_CREDENTIALS_RE = re.compile(r"(://)[^/@\s]+@")
-
-
-def validate_role(role: str) -> str:
-    if (
-        not isinstance(role, str)
-        or not role
-        or len(role) > ADMIN_ROLE_MAX_CHARS
-        or not _IDENTIFIER_RE.fullmatch(role)
-    ):
-        raise AdminValidationError("некорректная роль")
-    return role
 
 
 def validate_table_name(table_name: str) -> str:

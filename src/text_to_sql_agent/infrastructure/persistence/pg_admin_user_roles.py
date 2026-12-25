@@ -15,12 +15,12 @@ import psycopg
 from text_to_sql_agent.application.ports.admin import (
     ADMIN_ACTION_USER_ROLE_ASSIGN,
     ADMIN_ACTION_USER_ROLE_UNASSIGN,
-    ADMIN_ROLE_MAX_CHARS,
     ADMIN_USER_ID_MAX_CHARS,
     AdminConflictError,
     AdminNotFoundError,
     AdminUnavailableError,
     AdminValidationError,
+    validate_role,
 )
 from text_to_sql_agent.application.ports.sql_executor import CONNECT_TIMEOUT_S
 from text_to_sql_agent.infrastructure.memory.errors import shorten_error_message
@@ -36,9 +36,8 @@ def _validate_user_id(user_id: str) -> str:
 
 
 def _validate_role(role: str) -> str:
-    if not role or not role.strip() or len(role) > ADMIN_ROLE_MAX_CHARS:
-        raise AdminValidationError("некорректная роль")
-    return role
+    """Общий формат роли из порта (`validate_role`, S11032/BL-119)."""
+    return validate_role(role)
 
 
 def _roles(conn: psycopg.Connection, user_id: str) -> list[str]:
