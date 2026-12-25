@@ -11,27 +11,27 @@ refresh-job (честный `failed` при недоступном эмбедд�
 
 from __future__ import annotations
 
-import os
 import secrets
-import socket
-import subprocess
 import time
 import uuid
 from collections.abc import Iterator
-from pathlib import Path
 
 import httpx
 import psycopg
 import pytest
 
+from tests.gateway_helpers import (
+    COOKIE_NAME,
+    REPO_ROOT,
+    compose_output,
+    require_gateway_url,
+)
 from text_to_sql_agent.application.services.resolve_access_service import ResolveAccessService
 from text_to_sql_agent.config.settings import load_settings
 from text_to_sql_agent.domain.entities import RunContext
 from text_to_sql_agent.infrastructure.persistence.edge_proposal_store import PgEdgeProposalStore
 from text_to_sql_agent.infrastructure.persistence.pg_permission_store import PgPermissionStore
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-_COOKIE_NAME = os.getenv("AUTH_COOKIE_NAME", "auth_token")
 _TIMEOUT_S = 30.0
 _JOB_TIMEOUT_S = 180.0
 _POLL_S = 0.5
@@ -41,23 +41,9 @@ _CATALOG_PROTECTED_TABLE = "orders"
 _PROPOSAL_MISSING_ID = 2_000_000_000
 
 
-def _reachable(host: str, port: int) -> bool:
-    with socket.socket() as sock:
-        sock.settimeout(0.5)
-        try:
-            sock.connect((host, port))
-        except OSError:
-            return False
-    return True
-
-
 @pytest.fixture(scope="module")
 def gateway_url() -> str:
-    host = os.getenv("GATEWAY_HOST", "127.0.0.1")
-    port = int(os.getenv("GATEWAY_PORT", "8088"))
-    if not _reachable(host, port):
-        pytest.skip(f"дверь недоступна на {host}:{port} — make infra-gateway-up")
-    return f"http://{host}:{port}"
+    return require_gateway_url()
 
 
 @pytest.fixture(scope="module")
@@ -72,7 +58,7 @@ def credentials() -> dict[str, str]:
 def _login(client: httpx.Client, username: str, password: str) -> None:
     response = client.post("/auth/login", data={"username": username, "password": password})
     assert response.status_code == 303, response.text
-    assert client.cookies.get(_COOKIE_NAME)
+    assert client.cookies.get(COOKIE_NAME)
 
 
 @pytest.fixture(scope="module")
@@ -230,18 +216,6 @@ def _relationship_payload(meaning: str) -> dict[str, object]:
         "domain": "sales",
         "owner": "e2e",
     }
-
-
-def _docker_output(*args: str) -> str:
-    result = subprocess.run(
-        ["docker", "compose", *args],
-        cwd=_REPO_ROOT,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
-    return (result.stdout or "") + (result.stderr or "")
 
 
 def test_admin_access_control_and_csrf_through_gateway(
@@ -410,7 +384,7 @@ def test_admin_contour_e2e_through_gateway(
             "/auth/login", data={"username": new_user, "password": old_password}
         )
         assert failed_old.status_code == 303
-        assert fresh.cookies.get(_COOKIE_NAME) is None
+        assert fresh.cookies.get(COOKIE_NAME) is None
         _login(fresh, new_user, new_password)
         assert fresh.get("/api/admin/whoami").status_code == 403
 
@@ -651,7 +625,7 @@ def test_admin_contour_e2e_through_gateway(
         assert all(step["status"] == "done" for step in job["steps"])
     _wait_jobs_idle(admin_client)
     # readyz внутренний: наружу дверь его не публикует (404), но контейнер жив.
-    internal = _docker_output(
+    internal = compose_output(
         "exec",
         "-T",
         "agent-api",
@@ -680,7 +654,7 @@ def test_admin_contour_e2e_through_gateway(
             "/auth/login", data={"username": new_user, "password": new_password}
         )
         assert login_after.status_code == 303
-        assert fresh.cookies.get(_COOKIE_NAME) is None
+        assert fresh.cookies.get(COOKIE_NAME) is None
 
     # --- 8. Аудит и секреты -----------------------------------------------------
     expected_actions = {
@@ -718,14 +692,14 @@ def test_admin_contour_e2e_through_gateway(
     audit_text = audit_api.text
     all_audit_rows = _audit_rows(admin_dsn)
     audit_blob = " ".join(str(value) for row in all_audit_rows for value in row)
-    token = admin_client.cookies.get(_COOKIE_NAME) or ""
+    token = admin_client.cookies.get(COOKIE_NAME) or ""
+    assert token, "cookie-JWT должен присутствовать после входа администратора"
     for secret in (old_password, new_password, token, "postgresql://"):
         assert secret not in audit_text
         assert secret not in audit_blob
-    if token:
-        logs = _docker_output("logs", "--no-color", "--tail=500", "auth", "agent-api", "envoy")
-        for secret in (old_password, new_password, token, "postgresql://"):
-            assert secret not in logs
-    env_example = (_REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+    logs = compose_output("logs", "--no-color", "--tail=500", "auth", "agent-api", "envoy")
+    for secret in (old_password, new_password, token, "postgresql://"):
+        assert secret not in logs
+    env_example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
     assert new_password not in env_example
     assert "AUTH_DEMO_USERS=u_admin:" not in env_example

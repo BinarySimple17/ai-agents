@@ -1,6 +1,6 @@
 # BL-118 — S11026 review: остаточные Minor (UI-скрипт, тесты, канон)
 
-- **Статус:** открыт
+- **Статус:** закрыт (2026-12-25: все 5 пунктов — dead `set_active`, тесты цепочки/возврата, docstring, ADR-015 v1.2 §4 п.6)
 - **Дата:** 2026-12-24
 - **Сессия-источник:** S11026 (re-review fix-волны `992956c..d159b3c`, 5 Minor, verdict Ready to merge? Yes)
 - **Приоритет:** P3
@@ -29,7 +29,16 @@
    `is_admin` в `/auth/admin/users`, UI-гард до шага снятия ролей и остаточный
    риск гонки (есть в `docs/security.md` §2); синхронизировать канон.
 
-## Закрытие (заполняется при закрытии)
+## Закрытие
 
-Закрыть при следующей сессии, трогающей UI админки/ADR-015 (S11027/S11031),
-либо отказом с обоснованием.
+2026-12-25, S11032 (ветка `harness/admin-backlog-minors`, коммит `86ebaa9` + docs `36aecf9`):
+1. `adminSetActive(false)` роутит на `adminDeactivateUser`; мёртвый kind `set_active`
+   удалён, JS-тест проверяет ветку.
+2. Добавлен статический тест цепочки `adminLoadData → adminLoadUsers → adminLoadUserRoles`
+   (`test_admin_load_data_chain_script`, проверяет `return result` и вызов ролей).
+3. Успешные ветки `handle_result` в `test_admin_ui_handle_result_roles_and_mutations`
+   проверяют возврат `"adminLoadData()"`.
+4. Docstring `AdminActionError` и `_admin_error` фиксируют контракт фиксированных
+   безопасных текстов адаптеров (без пользовательского ввода/секретов).
+5. ADR-015 v1.2 §4 п.6 синхронизирован: `is_admin` в `/auth/admin/users`, UI-гард
+   последнего активного админа до снятия ролей, остаточный риск гонки.

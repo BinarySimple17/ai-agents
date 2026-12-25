@@ -940,6 +940,11 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
             proposals = await run_in_threadpool(active.admin_list_proposals, limit=limit)
         except AdminUnavailableError:
             return admin_unavailable_response(active, user_id=actor, path=request.url.path)
+        except AdminActionError as exc:
+            response = business_error_response(exc)
+            if response is None:
+                raise
+            return response
         return {"proposals": [_proposal_payload(item) for item in proposals]}
 
     @app.post("/admin/proposals/{proposal_id}/dismiss")
@@ -1327,9 +1332,20 @@ def _launch_refresh_if_created(
     runtime: Any,
     result: CatalogMutationResult | RelationshipMutationResult,
 ) -> None:
-    """Авто-постановка refresh в транзакции мутации уже создала job — стартовать поток."""
-    if result.refresh_job_id is not None:
-        _start_refresh_thread(runtime, result.refresh_job_id)
+    """Авто-постановка refresh в транзакции мутации уже создала job — стартовать поток.
+
+    При провале старта потока `_start_refresh_thread` уже пометил job `failed`
+    (и записал `refresh.job.failed`); здесь — WARNING с `job_id` (ruling R1,
+    S11032/BL-121: `admin.unavailable` остаётся только у 503, payload 200 не
+    меняется).
+    """
+    if result.refresh_job_id is not None and not _start_refresh_thread(
+        runtime, result.refresh_job_id
+    ):
+        _LOGGER.warning(
+            "agent-api: не удалось стартовать поток refresh-job %s после авто-мутации",
+            result.refresh_job_id,
+        )
 
 
 def _start_refresh_thread(runtime: Any, job_id: int) -> bool:

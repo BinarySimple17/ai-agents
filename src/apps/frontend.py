@@ -428,10 +428,14 @@ async function adminResetPassword(userId, password) {
   await adminEmitResult('reset_password', result, userId);
 }
 async function adminSetActive(userId, active) {
+  if (!active) {
+    await adminDeactivateUser(userId);
+    return;
+  }
   const path = __AUTH_USERS_PREFIX__
     + encodeURIComponent(userId) + '/active';
-  const result = await adminFetch('POST', path, {active: active});
-  await adminEmitResult(active ? 'activate' : 'set_active', result, userId);
+  const result = await adminFetch('POST', path, {active: true});
+  await adminEmitResult('activate', result, userId);
 }
 async function adminAssignRole(userId, role) {
   const path = __API_USERS_PREFIX__
@@ -2337,6 +2341,7 @@ class _AdminUi:
     users: list[dict[str, Any]] = field(default_factory=list)
     roles: list[str] = field(default_factory=list)
     user_roles: dict[str, list[str] | None] = field(default_factory=dict)
+    user_role_selects: list[Any] = field(default_factory=list)
     permissions_message: Any = None
     permissions_roles_label: Any = None
     permissions_box: Any = None
@@ -2476,7 +2481,7 @@ class _AdminUi:
                     {str(role) for role in data["roles"] if isinstance(role, str) and role}
                 )
                 self._update_permissions_roles_label()
-                self._rebuild_users()
+                self._refresh_user_role_selects()
                 self._clear_loading_message()
             else:
                 self.set_message(_admin_error_message(data, ADMIN_ROLES_LOAD_ERROR_MESSAGE, status))
@@ -2624,14 +2629,15 @@ class _AdminUi:
             "relationship_activate",
             "relationship_deprecate",
         }:
+            filters = self._relationship_filters()
             if isinstance(status, int) and 200 <= status < 300:
                 self._reset_relationship_form()
                 self.set_relationship_message(_relationship_success_message(kind, data))
-                return _relationship_reload_command(data)
+                return _relationship_reload_command(data, filters)
             self.set_relationship_message(
                 _admin_error_message(data, ADMIN_OPERATION_ERROR_MESSAGE, status)
             )
-            return "adminLoadRelationships()"
+            return _relationship_reload_call(filters)
         if kind == "proposal_dismiss":
             if isinstance(status, int) and 200 <= status < 300:
                 self.set_proposals_message(ADMIN_PROPOSALS_DISMISSED_MESSAGE)
@@ -2641,7 +2647,7 @@ class _AdminUi:
                 )
             return "adminLoadProposals()"
 
-        # Мутации (create_user/reset_password/set_active/activate/assign/unassign/deactivate).
+        # Мутации (create_user/reset_password/activate/assign/unassign/deactivate).
         if isinstance(status, int) and 200 <= status < 300:
             if kind == "create_user":
                 self.set_message(ADMIN_USER_CREATED_MESSAGE)
@@ -2733,6 +2739,18 @@ class _AdminUi:
             else f"{ADMIN_PERMISSIONS_ROLES_PREFIX}—"
         )
         self.permissions_roles_label.set_text(text)
+
+    def _refresh_user_role_selects(self) -> None:
+        """Обновить опции селектов ролей без пересборки карточек пользователей (BL-120)."""
+        if self.users and not self.user_role_selects:
+            if self.roles:
+                # Карточки были собраны без селектов (роли были пусты) — нужна пересборка.
+                self._rebuild_users()
+            return
+        for select in self.user_role_selects:
+            setter = getattr(select, "set_options", None)
+            if callable(setter):
+                setter(list(self.roles))
 
     def _save_permission(self) -> None:
         role = (
@@ -2982,10 +3000,15 @@ class _AdminUi:
             f"{ADMIN_RELATIONSHIPS_REFRESH_STATUS_SUFFIX}"
         )
 
+    def _relationship_filters(self) -> tuple[str | None, str | None, str | None]:
+        return (
+            _input_text(self.relationship_filter_status) or None,
+            _input_text(self.relationship_filter_table) or None,
+            _input_text(self.relationship_filter_domain) or None,
+        )
+
     def _apply_relationship_filters(self) -> None:
-        status = _input_text(self.relationship_filter_status) or None
-        table = _input_text(self.relationship_filter_table) or None
-        domain = _input_text(self.relationship_filter_domain) or None
+        status, table, domain = self._relationship_filters()
         _admin_run_js("adminLoadRelationships", status, table, domain)
 
     def _clear_relationship_filters(self) -> None:
@@ -3302,6 +3325,7 @@ class _AdminUi:
     def _rebuild_users(self) -> None:
         if self.users_box is None:
             return
+        self.user_role_selects = []
         self.users_box.clear()
         with self.users_box:
             if not self.users:
@@ -3333,6 +3357,7 @@ class _AdminUi:
                         if role_select is None:
                             ui.label(ADMIN_ROLES_UNKNOWN_TEXT).classes("text-grey")
                         else:
+                            self.user_role_selects.append(role_select)
                             ui.button(
                                 ADMIN_ASSIGN_ROLE_BUTTON,
                                 on_click=lambda u=user_id, s=role_select: self._assign_role(u, s),
@@ -3680,8 +3705,23 @@ def _relationship_success_message(kind: str, data: Any) -> str:
     return base
 
 
-def _relationship_reload_command(data: Any) -> str:
-    command = "adminLoadRelationships(); adminLoadSchemaStatus(); adminLoadRefreshJobs()"
+def _relationship_reload_call(
+    filters: tuple[str | None, str | None, str | None] = (None, None, None),
+) -> str:
+    """JS-вызов списка связей с текущими фильтрами (пустые — прежний вызов без args)."""
+    if any(value is not None for value in filters):
+        args = ", ".join(json.dumps(value, ensure_ascii=True) for value in filters)
+        return f"adminLoadRelationships({args})"
+    return "adminLoadRelationships()"
+
+
+def _relationship_reload_command(
+    data: Any,
+    filters: tuple[str | None, str | None, str | None] = (None, None, None),
+) -> str:
+    command = (
+        f"{_relationship_reload_call(filters)}; adminLoadSchemaStatus(); adminLoadRefreshJobs()"
+    )
     if isinstance(data, dict) and (
         data.get("refresh_job_id") is not None or data.get("rerun_requested") is True
     ):

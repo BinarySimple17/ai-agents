@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
@@ -30,6 +31,9 @@ ADMIN_AUDIT_LIMIT_MAX = 200
 ADMIN_USER_ID_MAX_CHARS = 320
 ADMIN_PASSWORD_MAX_CHARS = 1024
 ADMIN_ROLE_MAX_CHARS = 128
+# Bare-идентификатор роли (без `/`, пробелов и `:`): единый формат для
+# application-валидации и адаптеров (BL-119; S11032).
+ADMIN_ROLE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 ADMIN_TABLE_NAME_MAX_CHARS = 128
 ADMIN_PERMISSION_COLUMNS_MAX_CHARS = 4096
 
@@ -133,7 +137,11 @@ class AdminUnavailableError(Exception):
 
 
 class AdminActionError(Exception):
-    """Бизнес-отказ админ-действия (безопасный текст для 4xx)."""
+    """Бизнес-отказ админ-действия (безопасный фиксированный текст для 4xx).
+
+    Сообщения адаптеров — константные строки без пользовательского ввода,
+    секретов и DSN; HTTP-слой отдаёт их в `message` как есть (BL-118).
+    """
 
 
 class AdminValidationError(AdminActionError):
@@ -158,6 +166,18 @@ class RefreshActiveError(AdminConflictError):
     def __init__(self, job_id: int) -> None:
         super().__init__("обновление схемы уже выполняется")
         self.job_id = job_id
+
+
+def validate_role(role: str) -> str:
+    """Проверить роль как bare-идентификатор (общий контракт application/adapters)."""
+    if (
+        not isinstance(role, str)
+        or not role
+        or len(role) > ADMIN_ROLE_MAX_CHARS
+        or not ADMIN_ROLE_IDENTIFIER_RE.fullmatch(role)
+    ):
+        raise AdminValidationError("некорректная роль")
+    return role
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,7 +228,8 @@ class AdminUserRoles(Protocol):
     """Привязка бизнес-ролей пользователям (`agent_user_roles`, S11026).
 
     Запись и аудит — в одной транзакции на одном соединении; роль обязана
-    существовать в `agent_permissions` (таблица `agent_user_roles` без FK).
+    существовать в `agent_permissions` (таблица `agent_user_roles` без FK) и
+    проходить `validate_role` (bare-идентификатор — единый формат S11032/BL-119).
     Существование `user_id` в `auth` здесь не проверяется — `agent-api` не
     читает схему `auth` (граница ADR-015 §4 п.3).
     """

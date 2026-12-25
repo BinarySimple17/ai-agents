@@ -1134,6 +1134,11 @@ def test_admin_script_transport_literals() -> None:
     assert "adminSavePermission" in script and "adminDeletePermission" in script
     assert "window.location.assign('/login')" in script
     assert f"response.status === {frontend.HTTP_UNAUTHORIZED}" in script
+    set_active_fn = script[script.index("async function adminSetActive") :]
+    set_active_fn = set_active_fn[: set_active_fn.index("\n}") + 2]
+    assert "adminDeactivateUser(userId)" in set_active_fn
+    assert "set_active" not in set_active_fn
+    assert "adminEmitResult('activate'" in set_active_fn
     deactivate_fn = script[script.index("async function adminDeactivateUser") :]
     deactivate_fn = deactivate_fn[: deactivate_fn.index("\n}") + 2]
     fail_pos = deactivate_fn.index("cleared.status < 200")
@@ -1156,6 +1161,47 @@ def test_admin_script_transport_literals() -> None:
         "__HTTP_OK__",
     ):
         assert placeholder not in script
+
+
+def test_admin_load_data_chain_script() -> None:
+    """BL-118: adminLoadData опирается на return adminLoadUsers и грузит роли каждого."""
+    script = frontend._admin_script()
+    users_fn = script[script.index("async function adminLoadUsers") :]
+    users_fn = users_fn[: users_fn.index("\n}") + 2]
+    assert "return result;" in users_fn
+    data_fn = script[script.index("async function adminLoadData") :]
+    data_fn = data_fn[: data_fn.index("\n}") + 2]
+    assert "await adminLoadUsers()" in data_fn
+    assert "adminLoadUserRoles(user.user_id)" in data_fn
+
+
+def test_admin_roles_update_preserves_user_role_selection(monkeypatch) -> None:
+    """BL-120: загрузка ролей обновляет опции селектов без пересборки карточек."""
+
+    class _Select:
+        def __init__(self) -> None:
+            self.options: list[str] = []
+            self.value = "analyst"
+
+        def set_options(self, options: list[str]) -> None:
+            self.options = list(options)
+
+    page = frontend._AdminUi(status=_FakeElement(), sections=_FakeElement())
+    page.users = [{"user_id": "u_1", "is_active": True, "is_admin": False}]
+    select = _Select()
+    page.user_role_selects = [select]
+    rebuilds: list[bool] = []
+    monkeypatch.setattr(frontend._AdminUi, "_rebuild_users", lambda self: rebuilds.append(True))
+    page.handle_result(
+        {
+            "kind": "roles",
+            "status": frontend.ADMIN_HTTP_OK,
+            "data": {"roles": ["hr_viewer", "analyst"]},
+        }
+    )
+    assert select.options == ["analyst", "hr_viewer"]
+    assert select.value == "analyst"
+    assert rebuilds == []
 
 
 def test_admin_whoami_event_switches_page_via_real_client(api) -> None:
@@ -1337,6 +1383,7 @@ def test_admin_permissions_ui_renders_text_and_handlers(api, monkeypatch) -> Non
             "data": {"roles": ["analyst", "hr_viewer"]},
         }
     )
+    assert page.permission_role.options == ["analyst", "hr_viewer"]
     send(
         {
             "kind": "permissions",
@@ -1459,9 +1506,9 @@ def test_admin_ui_handle_result_roles_and_mutations() -> None:
         ("assign_role", frontend.ADMIN_OPERATION_OK_MESSAGE),
         ("unassign_role", frontend.ADMIN_OPERATION_OK_MESSAGE),
     ):
-        page.handle_result(
+        assert page.handle_result(
             {"kind": kind, "status": frontend.ADMIN_HTTP_OK, "data": {"user_id": "u_1"}}
-        )
+        ) == ("adminLoadData()"), kind
         assert page.message.text == expected, kind
         assert page.handle_result({"kind": kind, "status": 500, "data": None}) == (
             "adminLoadData()"
@@ -2183,6 +2230,25 @@ def test_admin_relationships_and_proposals_handle_result() -> None:
     )
     assert command.endswith("adminPollRefresh()")
     assert "задача 9" in (page.relationship_message.text or "")
+
+    # BL-123: reload после мутаций/ошибок сохраняет текущие фильтры.
+    page.relationship_filter_status = _FakeElement()
+    page.relationship_filter_status.value = "active"
+    page.relationship_filter_table = _FakeElement()
+    page.relationship_filter_table.value = "orders"
+    page.relationship_filter_domain = _FakeElement()
+    page.relationship_filter_domain.value = "sales"
+    command = page.handle_result(
+        {"kind": "relationship_update", "status": 200, "data": {"refresh_job_id": None}}
+    )
+    assert command == (
+        'adminLoadRelationships("active", "orders", "sales"); '
+        "adminLoadSchemaStatus(); adminLoadRefreshJobs()"
+    )
+    command = page.handle_result(
+        {"kind": "relationship_activate", "status": 409, "data": {"message": "нельзя"}}
+    )
+    assert command == 'adminLoadRelationships("active", "orders", "sales")'
 
     assert page.handle_result({"kind": "proposal_dismiss", "status": 200, "data": {}}) == (
         "adminLoadProposals()"

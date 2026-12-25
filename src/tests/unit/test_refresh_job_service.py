@@ -351,6 +351,62 @@ def test_fail_started_store_failure_still_emits_event_and_raises() -> None:
     assert events[-1][1]["job_id"] == job.job_id
 
 
+def test_fail_started_not_found_still_emits_event_and_raises() -> None:
+    """BL-121: job уже не running (AdminNotFoundError) — событие всё равно эмитится."""
+    store = _FakeStore()
+    events: list[tuple[str, dict]] = []
+    service = _service(store, [RefreshStepSpec("x", lambda: "ok")], events)
+    job = service.start_manual(actor_user_id="u_admin")
+    store.jobs[job.job_id] = replace(store.jobs[job.job_id], status="done")
+
+    with pytest.raises(AdminNotFoundError):
+        service.fail_started(job.job_id)
+    assert events[-1] == (
+        "refresh.job.failed",
+        {
+            "job_id": job.job_id,
+            "status": "failed",
+            "duration_ms": 0,
+            "steps": [],
+            "failed_step": None,
+            "error": "не удалось запустить обработчик обновления",
+        },
+    )
+
+
+def test_process_job_finish_failure_logs_safe_warning(monkeypatch) -> None:
+    """BL-121: сбой finish не глотается молча — WARNING с безопасным текстом без DSN."""
+    import logging
+
+    captured: list[tuple[str, tuple[object, ...]]] = []
+    monkeypatch.setattr(
+        logging.getLogger("text_to_sql_agent.application.services.refresh_job_service"),
+        "warning",
+        lambda message, *args: captured.append((message, args)),
+    )
+    store = _FakeStore()
+    events: list[tuple[str, dict]] = []
+    service = _service(store, [RefreshStepSpec("x", lambda: "ok")], events)
+    job = service.start_manual(actor_user_id="u_admin")
+
+    def _broken_update(job_id: int, steps: list[dict[str, object]]) -> None:
+        raise RuntimeError("step db down postgresql://u:p@h/db")
+
+    def _broken_finish(job_id: int, *, status: str, error: str | None = None) -> None:
+        raise RuntimeError("finish db down postgresql://u:p@h/db")
+
+    store.update_steps = _broken_update  # type: ignore[method-assign]
+    store.finish = _broken_finish  # type: ignore[method-assign]
+    service.process_job(job.job_id)
+
+    messages = "\n".join(message % args for message, args in captured)
+    assert "refresh-job" in messages
+    assert "finish db down postgresql://***@h/db" in messages
+    assert "p@h" not in messages.replace("***@h", "")
+    assert store.get_job(job.job_id).status == "running"
+    assert events[-1][0] == "refresh.job.failed"
+
+
 def test_worker_blocking_lock_prevents_orphan_running_job() -> None:
     """Регрессия ревью Critical: job, созданный в окне завершения A, не остаётся running.
 
