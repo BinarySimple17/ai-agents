@@ -1,6 +1,6 @@
 # S11029 — Админ-контур: реестр связей — API и жизненный цикл
 
-Этап: целевая линия, батч админ-контура S11025–S11031 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-relationships` (от неё) | Владелец: агент | Зависимости: S11028 | Оценка: 1.5 | Статус: ◐ в работе
+Этап: целевая линия, батч админ-контура S11025–S11031 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-relationships` (от неё) | Владелец: агент | Зависимости: S11028 | Оценка: 1.5 | Статус: ✅ 2026-12-25
 Фичи: feat-105 — Админ-контур: пользователи, права, каталог и связи; их dependencies уже в passing
 Роль по фиче: продолжает feat-105 — промежуточная, фича остаётся active
 
@@ -137,11 +137,11 @@ git log --oneline -3; git branch --show-current
 
 ## Критерии приёмки
 
-- [ ] `GET/POST/PUT /admin/relationships`, `activate`/`deprecate` работают; валидация по снимку/каталогу; конфликты 409, невалидные данные 422/503; `DELETE` не используется
-- [ ] Жизненный цикл: `draft → active → deprecated` + `replaced_by`; правка активного — новая версия + deprecated старой в одной транзакции; `reviewed_at`, `ci_report={"deferred":"BL-026"}`; active-вьюха видит только active; CHECK `join_operator='='`
-- [ ] `settings_version('relationships')` растёт; после активации/деактивации/замены ставится refresh-job в той же транзакции (новый или `rerun_requested=true`); `registry_writer` без DELETE; аудит в той же транзакции
-- [ ] Событие `admin.mutation` с actions `relationship.*` и OpenAPI v1.9.0/security v2.29/observability v1.31 в доках тем же коммитом
-- [ ] `make check` зелёный; `code-reviewer` пройден; отчёт заполнен; `make close-session S=S11029`; merge в `feat-105-admin-panel`; `feat-105` `active`
+- [x] `GET/POST/PUT /admin/relationships`, `activate`/`deprecate` работают; валидация по снимку/каталогу; конфликты 409, невалидные данные 422/503; `DELETE` не используется
+- [x] Жизненный цикл: `draft → active → deprecated` + `replaced_by`; правка активного — новая версия + deprecated старой в одной транзакции; `reviewed_at`, `ci_report={"deferred":"BL-026"}`; active-вьюха видит только active; CHECK `join_operator='='`
+- [x] `settings_version('relationships')` растёт; после активации/деактивации/замены ставится refresh-job в той же транзакции (новый или `rerun_requested=true`); `registry_writer` без DELETE; аудит в той же транзакции
+- [x] Событие `admin.mutation` с actions `relationship.*` и OpenAPI v1.9.0/security v2.29/observability v1.31 в доках тем же коммитом
+- [x] `make check` зелёный; `code-reviewer` пройден; отчёт заполнен; `make close-session S=S11029`; merge в `feat-105-admin-panel`; `feat-105` `active`
 
 ## Ловушки
 
@@ -156,13 +156,21 @@ git log --oneline -3; git branch --show-current
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ violations (0 blocker, 7 warning; findings внесены в план до кода: `admin.mutation` actions `relationship.*` вместо `admin.relationship.*`, 422/409/404/503, `enqueue_refresh_in_tx` обе ветки + `_launch_refresh_if_created`, типы/арность ключей/self-join, плоский `mandatory_predicates`, `FOR UPDATE`/UniqueViolation→409, OpenAPI v1.9.0 + security v2.29; rulings R1–R4 в плане; новых ADR/миграций/грантов не нужно) — architect canon-check 2026-12-25, план `solution/sessions/S11029_session.md`
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ Ready to merge? Yes (0 Critical / 0 Important / 0 Minor) — 30c3e83..b547b74 (fix-волна 4e6e586..b547b74)
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - **Task 1 — правила и сервис:** `application/services/admin_relationship_rules.py` (~363 стр.): `validate_edge_id`/фильтры, проверка таблиц по каталогу и снимку, колонок своей стороны, равной арности и типов ключевых пар, запрет self-join, `join_operator='='`, `join_type ∈ {inner,left}`, `cardinality`, `fanout_guard` только для `1:n`/`n:1`, `weight > 0`, тексты, плоский `mandatory_predicates`, `temporal`, `intent_tags`; `application/services/admin_relationships_service.py` (~192 стр.): жизненный цикл, revalidation при активации; константы — `application/ports/admin.py`, join-константы подняты в `application/ports/schema_graph_store.py` (R4). Тесты: `test_admin_relationship_rules.py` (13), `test_admin_relationships_service.py` (10).
+  - **Task 2 — порт, адаптер, API, события, авто-refresh:** `AdminRelationships` + `RelationshipFields`/`Relationship`/`RelationshipMutationResult` в `ports/admin.py`; `infrastructure/persistence/pg_admin_relationships.py` (~535 стр.): list/get/create/update/replace_active/activate/deprecate, `SELECT … FOR UPDATE`/`FOR SHARE`, транзакционная замена (`draft` новой версии `version+1` + `deprecated`/`replaced_by` старой + две записи аудита + `enqueue_refresh_in_tx`), строгий разбор JSONB (`_json_object_field`, только dict/null; повреждение → `AdminUnavailableError` 503), `UniqueViolation` → 409, `CheckViolation`/`ForeignKeyViolation` → 422; сборка в `composition/admin_runtime.py` и фасад `composition/runtime.py`; маршруты `/admin/relationships*` и pydantic-модели в `apps/agent_api.py`; `admin.mutation` с actions `relationship.*` и `new_edge_id` при replace (`apps/admin_common.py`); `_launch_refresh_if_created` обобщён на `RelationshipMutationResult`. Тесты: `test_admin_relationships_api_unit.py` (11 функций / 13 кейсов), `test_admin_relationships_db.py` (5 на scratch control DB: lifecycle/аудит/refresh/active-view/settings_version, ошибки/CSRF/гранты/discard/no DELETE/CHECK, rollback триггером, конфликт replace + revalidation после дрейфа снимка, повреждённые JSONB по каждому полю → 503).
+  - **Доки/артефакты:** `docs/api/agent-api-v1.openapi.yaml` v1.9.0 (4 path items / 5 операций, схемы, ответы 401/403/404/409/422/503); `docs/security.md` v2.29; `docs/observability.md` v1.31; `DECISIONS.md` D-089; `solution/backlog/BL-122-s11029-replace-switch-on-activation.md` + строка в `README.md`; заметка S11030 о `new_edge_id` и окне замены (R3/BL-122); `docs/quality-document.md` (S11029); `progress.md` (4 секции).
+  - **Коммиты:** `30c3e83` (старт S11029), `4e6e586` (реестр связей — API, жизненный цикл и тесты), `cb35cb3` (fix-волна ревью: строгий JSONB, константы, тесты), `b547b74` (изоляция регрессионного теста JSONB по полям).
+  - **Ревью:** первичное — 0 Critical / 1 Important / 5 Minor (Important: повреждённый JSONB давал 500 вместо 503 — закрыт в `cb35cb3`); повторное — 1 Important (регрессионный тест не сбрасывал базовую строку между полями — закрыт в `b547b74`); финальное — **Ready to merge? Yes**, 0/0/0, диапазон `30c3e83..b547b74`.
+  - **Верификация:** `make check` — EXIT=0, **1773 passed / 16 skipped / 1 warning** (ruff/format, `lint-imports`, guard, rituals; с поднятой инфрой).
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - По findings canon-check (W1–W7, R1–R4): события — только `admin.mutation` с actions `relationship.*` (`admin.relationship.*` не вводилось); коды — 422/409/404/503 (400 не вводится); авто-refresh — `enqueue_refresh_in_tx` в обеих ветках в транзакции мутации; `new_edge_id` задаёт клиент (R1); матрица переходов и ручной `replaced_by` по R2; окно исчезновения старого active при replace до активации новой версии — канон ADR-015 §4 п.8, зафиксировано BL-122 и предупреждением в S11030 (R3); валидаторы — в `application/services`, join-константы — в порту (R4). Новых миграций/грантов/ADR не потребовалось.
+  - По ревью: поля JSONB читаются строго как объект/null (список/скаляр — 503, не 500); добавлен регрессионный тест, сбрасывающий базовую строку перед каждым повреждённым полем; убран no-op `assert runtime is not None`.
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-99NNN-файл в solution/backlog/ (см. backlog/README.md)]
+  - **S11030** — экран «Бизнес-связи», очередь заявок `agent_edge_proposals`, предупреждение UI об окне замены (R3/BL-122), `new_edge_id` в форме замены.
+  - **S11031** — E2E и закрытие/верификация `feat-105`.
+  - **Беклог:** BL-122 (вопрос переключения replace на активацию новой версии); BL-026 (полный CI-пайплайн рёбер — пока `ci_report={"deferred":"BL-026"}`).
