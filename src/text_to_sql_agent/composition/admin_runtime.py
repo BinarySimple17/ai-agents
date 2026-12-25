@@ -29,12 +29,18 @@ from text_to_sql_agent.application.ports.admin import (
     PermissionEntry,
     RefreshJob,
     RefreshJobStore,
+    Relationship,
+    RelationshipFields,
+    RelationshipMutationResult,
     SchemaStatus,
 )
 from text_to_sql_agent.application.ports.tracer import Tracer
 from text_to_sql_agent.application.services.admin_catalog_service import AdminCatalogService
 from text_to_sql_agent.application.services.admin_permissions_service import (
     AdminPermissionsService,
+)
+from text_to_sql_agent.application.services.admin_relationships_service import (
+    AdminRelationshipsService,
 )
 from text_to_sql_agent.application.services.refresh_job_service import (
     EventRecorder,
@@ -50,6 +56,9 @@ from text_to_sql_agent.infrastructure.persistence.pg_admin_audit_log import PgAd
 from text_to_sql_agent.infrastructure.persistence.pg_admin_catalog import PgAdminCatalog
 from text_to_sql_agent.infrastructure.persistence.pg_admin_directory import PgAdminDirectory
 from text_to_sql_agent.infrastructure.persistence.pg_admin_permissions import PgAdminPermissions
+from text_to_sql_agent.infrastructure.persistence.pg_admin_relationships import (
+    PgAdminRelationships,
+)
 from text_to_sql_agent.infrastructure.persistence.pg_admin_user_roles import PgAdminUserRoles
 from text_to_sql_agent.infrastructure.persistence.pg_catalog_revision import PgCatalogRevision
 from text_to_sql_agent.infrastructure.persistence.pg_refresh_jobs import PgRefreshJobs
@@ -70,6 +79,7 @@ class AdminRuntime:
     catalog: AdminCatalogService | None = None
     refresh: RefreshJobService | None = None
     refresh_jobs: RefreshJobStore | None = None
+    relationships: AdminRelationshipsService | None = None
 
     @classmethod
     def build(
@@ -93,11 +103,18 @@ class AdminRuntime:
             serialize_columns=serialize_columns,
         )
         refresh_jobs = PgRefreshJobs(dsn)
+        catalog_adapter = PgAdminCatalog(dsn)
+        snapshots = PgSchemaSnapshotStore(read_dsn=settings.agent_planner_dsn)
         catalog = AdminCatalogService(
-            catalog=PgAdminCatalog(dsn),
-            snapshots=PgSchemaSnapshotStore(read_dsn=settings.agent_planner_dsn),
+            catalog=catalog_adapter,
+            snapshots=snapshots,
             revision=PgCatalogRevision(settings.agent_ro_dsn.get_secret_value()),
             refresh_jobs=refresh_jobs,
+        )
+        relationships = AdminRelationshipsService(
+            relationships=PgAdminRelationships(dsn),
+            catalog=catalog_adapter,
+            snapshots=PgSchemaSnapshotStore(read_dsn=settings.agent_planner_dsn),
         )
         refresh = RefreshJobService(
             store=refresh_jobs,
@@ -116,6 +133,7 @@ class AdminRuntime:
             catalog=catalog,
             refresh=refresh,
             refresh_jobs=refresh_jobs,
+            relationships=relationships,
         )
 
     # --- шов для apps (без импорта infrastructure) ---
@@ -265,6 +283,66 @@ class AdminRuntime:
     def delete_catalog_table(self, *, actor_user_id: str, table_name: str) -> CatalogMutationResult:
         return self._require_catalog().delete_table(
             actor_user_id=actor_user_id, table_name=table_name
+        )
+
+    # --- реестр связей (S11029) ---
+
+    def _require_relationships(self) -> AdminRelationshipsService:
+        if self.relationships is None:
+            raise AdminUnavailableError("сервис реестра связей админ-контура не собран")
+        return self.relationships
+
+    def list_relationships(
+        self,
+        *,
+        status: str | None = None,
+        table: str | None = None,
+        domain: str | None = None,
+    ) -> list[Relationship]:
+        return self._require_relationships().list_relationships(
+            status=status, table=table, domain=domain
+        )
+
+    def create_relationship(
+        self,
+        *,
+        actor_user_id: str,
+        edge_id: str,
+        fields: RelationshipFields,
+    ) -> RelationshipMutationResult:
+        return self._require_relationships().create_draft(
+            actor_user_id=actor_user_id, edge_id=edge_id, fields=fields
+        )
+
+    def update_relationship(
+        self,
+        *,
+        actor_user_id: str,
+        edge_id: str,
+        fields: RelationshipFields,
+        new_edge_id: str | None = None,
+    ) -> RelationshipMutationResult:
+        return self._require_relationships().update_relationship(
+            actor_user_id=actor_user_id,
+            edge_id=edge_id,
+            fields=fields,
+            new_edge_id=new_edge_id,
+        )
+
+    def activate_relationship(
+        self, *, actor_user_id: str, edge_id: str
+    ) -> RelationshipMutationResult:
+        return self._require_relationships().activate(actor_user_id=actor_user_id, edge_id=edge_id)
+
+    def deprecate_relationship(
+        self,
+        *,
+        actor_user_id: str,
+        edge_id: str,
+        replaced_by: str | None = None,
+    ) -> RelationshipMutationResult:
+        return self._require_relationships().deprecate(
+            actor_user_id=actor_user_id, edge_id=edge_id, replaced_by=replaced_by
         )
 
     # --- refresh-job (S11028) ---
