@@ -10,6 +10,7 @@ active-вьюха, `settings_version('relationships')`, аудит, авто-ref
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -26,6 +27,7 @@ from pydantic import SecretStr
 from apps import agent_api
 from apps.agent_api import create_app
 from tests.unit.fakes import RecordingTracer
+from text_to_sql_agent.application.ports.admin import AdminUnavailableError
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
 from text_to_sql_agent.application.ports.schema_snapshot import (
     BUSINESS_SOURCE_KEY,
@@ -603,6 +605,20 @@ def test_relationship_validation_errors_auth_grants_and_draft_discard(
             ).status_code
             == 409
         )
+        assert (
+            client.put(
+                "/admin/relationships/e_orders_items_v0",
+                headers={**_auth(), **_CSRF},
+                json=_payload(),
+            ).status_code
+            == 409
+        )
+        assert (
+            client.post(
+                "/admin/relationships/e_orders_items_v0/activate", headers={**_auth(), **_CSRF}
+            ).status_code
+            == 409
+        )
 
         draft = _create_draft(client, "e_discard_me")
         assert draft.status_code == 200
@@ -709,3 +725,81 @@ def test_replace_rolls_back_on_database_failure(scratch_control: str, launches: 
         assert _relationships_version(conn) == version_before
         assert "e_customers_orders" in _active_view(conn)
     assert launches == []
+
+
+def test_replace_conflict_and_activation_revalidation(
+    scratch_control: str, launches: list[int]
+) -> None:
+    runtime, _, _ = _runtime(scratch_control)
+    with TestClient(create_app(runtime=runtime)) as client:
+        conflict = client.put(
+            "/admin/relationships/e_customers_orders",
+            headers={**_auth(), **_CSRF},
+            json={"new_edge_id": "e_orders_items", **_payload()},
+        )
+        assert conflict.status_code == 409
+        assert conflict.json()["code"] == "conflict"
+        with psycopg.connect(scratch_control) as conn:
+            old = conn.execute(
+                "SELECT status, replaced_by, version FROM agent_relationships "
+                "WHERE edge_id = 'e_customers_orders'"
+            ).fetchone()
+            assert old == ("active", None, 1)
+            assert conn.execute("SELECT count(*) FROM agent_admin_audit_log").fetchone()[0] == 0
+            assert _job_rows(conn) == []
+
+        draft = _create_draft(client, "e_revalidate")
+        assert draft.status_code == 200
+        with psycopg.connect(scratch_control) as conn:
+            columns = conn.execute("SELECT columns FROM agent_schema_snapshot").fetchone()[0]
+            for table in columns["tables"]:
+                if table["table"] == "orders":
+                    table["columns"] = [
+                        column for column in table["columns"] if column["name"] != "status"
+                    ]
+            conn.execute(
+                "UPDATE agent_schema_snapshot SET columns = %s::jsonb",
+                (json.dumps(columns, ensure_ascii=False),),
+            )
+            audits_before = conn.execute("SELECT count(*) FROM agent_admin_audit_log").fetchone()[0]
+        revalidation = client.post(
+            "/admin/relationships/e_revalidate/activate", headers={**_auth(), **_CSRF}
+        )
+        assert revalidation.status_code == 422
+        assert revalidation.json()["code"] == "validation_error"
+        with psycopg.connect(scratch_control) as conn:
+            status = conn.execute(
+                "SELECT status FROM agent_relationships WHERE edge_id = 'e_revalidate'"
+            ).fetchone()[0]
+            assert status == "draft"
+            assert (
+                conn.execute("SELECT count(*) FROM agent_admin_audit_log").fetchone()[0]
+                == audits_before
+            )
+            assert _job_rows(conn) == []
+    assert launches == []
+
+
+def test_corrupted_jsonb_fields_return_safe_503(scratch_control: str) -> None:
+    runtime, _, _ = _runtime(scratch_control)
+    corruptions = [
+        ("mandatory_predicates", '["bad"]'),
+        ("temporal", '"bad"'),
+        ("ci_report", '["bad"]'),
+    ]
+    with TestClient(create_app(runtime=runtime)) as client:
+        for column, value in corruptions:
+            with psycopg.connect(scratch_control) as conn:
+                conn.execute(
+                    f"UPDATE agent_relationships SET {column} = %s::jsonb "  # noqa: S608 — whitelist
+                    "WHERE edge_id = 'e_customers_orders'",
+                    (value,),
+                )
+            listed = client.get("/admin/relationships", headers=_auth())
+            assert listed.status_code == 503, (column, listed.text)
+            assert listed.json()["code"] == "admin_unavailable"
+            with pytest.raises(AdminUnavailableError):
+                PgAdminRelationships(
+                    _scratch_settings(scratch_control).registry_writer_dsn
+                ).list_relationships()
+    assert runtime is not None

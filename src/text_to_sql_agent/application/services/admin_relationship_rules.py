@@ -23,6 +23,7 @@ from typing import Any
 
 from text_to_sql_agent.application.ports.admin import (
     ADMIN_EDGE_ID_MAX_CHARS,
+    ADMIN_RELATIONSHIP_COLUMN_MAX_CHARS,
     ADMIN_RELATIONSHIP_JSON_MAX_CHARS,
     ADMIN_RELATIONSHIP_KEY_COLUMNS_MAX_COUNT,
     ADMIN_RELATIONSHIP_NOTE_MAX_CHARS,
@@ -32,6 +33,7 @@ from text_to_sql_agent.application.ports.admin import (
     ADMIN_RELATIONSHIP_STATUSES,
     ADMIN_RELATIONSHIP_TAG_MAX_CHARS,
     ADMIN_RELATIONSHIP_TAGS_MAX_COUNT,
+    ADMIN_RELATIONSHIP_TEMPORAL_KEY_MAX_CHARS,
     ADMIN_RELATIONSHIP_TEXT_MAX_CHARS,
     ADMIN_RELATIONSHIP_WEIGHT_MAX,
     AdminUnavailableError,
@@ -218,7 +220,11 @@ def _normalize_columns(
         if not isinstance(item, str):
             raise AdminValidationError(f"некорректная колонка ключа ({side})")
         column = item.strip().lower()
-        if not column or len(column) > ADMIN_EDGE_ID_MAX_CHARS or not _COLUMN_RE.fullmatch(column):
+        if (
+            not column
+            or len(column) > ADMIN_RELATIONSHIP_COLUMN_MAX_CHARS
+            or not _COLUMN_RE.fullmatch(column)
+        ):
             raise AdminValidationError(f"некорректная колонка ключа ({side})")
         if column not in table_columns:
             raise AdminValidationError(f"колонка {column} отсутствует в снимке таблицы {table}")
@@ -341,7 +347,7 @@ def _validate_temporal(raw: Any) -> dict[str, Any] | None:
         if not isinstance(raw_key, str):
             raise AdminValidationError("некорректный ключ temporal")
         key = raw_key.strip()
-        if not key or len(key) > ADMIN_RELATIONSHIP_PREDICATE_KEY_MAX_CHARS:
+        if not key or len(key) > ADMIN_RELATIONSHIP_TEMPORAL_KEY_MAX_CHARS:
             raise AdminValidationError("некорректный ключ temporal")
         if key in result:
             raise AdminValidationError("дубль ключа temporal")

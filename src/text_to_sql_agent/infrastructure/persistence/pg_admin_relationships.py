@@ -56,12 +56,12 @@ _SELECT_SQL = f"SELECT {_COLUMNS} FROM agent_relationships"
 _GET_SQL = f"{_SELECT_SQL} WHERE edge_id = %s"
 _GET_FOR_UPDATE_SQL = f"{_GET_SQL} FOR UPDATE"
 _LIST_SQL = f"{_SELECT_SQL} WHERE TRUE"
-_INSERT_SQL = (
+_INSERT_ROW_SQL = (
     "INSERT INTO agent_relationships ("
     "edge_id, version, status, left_table, left_columns, right_table, right_columns, "
     "join_operator, join_type, cardinality, fanout_guard, mandatory_predicates, temporal, "
     "meaning, intent_tags, usage_notes, weight, domain, owner"
-    ") VALUES (%s, 1, 'draft', %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, "
+    ") VALUES (%s, %s, 'draft', %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, "
     "%s, %s, %s, %s, %s, %s) "
     "ON CONFLICT (edge_id) DO NOTHING "
     f"RETURNING {_COLUMNS}"
@@ -73,16 +73,6 @@ _UPDATE_DRAFT_SQL = (
     "mandatory_predicates = %s::jsonb, temporal = %s::jsonb, meaning = %s, "
     "intent_tags = %s, usage_notes = %s, weight = %s, domain = %s, owner = %s "
     "WHERE edge_id = %s AND status = 'draft' "
-    f"RETURNING {_COLUMNS}"
-)
-_INSERT_NEW_VERSION_SQL = (
-    "INSERT INTO agent_relationships ("
-    "edge_id, version, status, left_table, left_columns, right_table, right_columns, "
-    "join_operator, join_type, cardinality, fanout_guard, mandatory_predicates, temporal, "
-    "meaning, intent_tags, usage_notes, weight, domain, owner"
-    ") VALUES (%s, %s, 'draft', %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, "
-    "%s, %s, %s, %s, %s, %s) "
-    "ON CONFLICT (edge_id) DO NOTHING "
     f"RETURNING {_COLUMNS}"
 )
 _DEPRECATE_WITH_REPLACEMENT_SQL = (
@@ -101,20 +91,25 @@ _DEPRECATE_SQL = (
     "WHERE edge_id = %s AND status IN ('draft', 'active') "
     f"RETURNING {_COLUMNS}"
 )
+# FOR SHARE сериализует проверку цели с параллельным deprecate: цель не может
+# уйти из active между проверкой и UPDATE replaced_by в этой транзакции.
 _ACTIVE_TARGET_SQL = (
-    "SELECT 1 FROM agent_relationships WHERE edge_id = %s AND status = 'active' LIMIT 1"
+    "SELECT 1 FROM agent_relationships WHERE edge_id = %s AND status = 'active' LIMIT 1 FOR SHARE"
 )
 
 
-def _json_field(value: Any, *, field: str) -> Any:
-    if value is None or isinstance(value, (dict, list, str, int, float, bool)):
-        if isinstance(value, str):
-            try:
-                return json.loads(value)
-            except ValueError as exc:
-                raise AdminUnavailableError(f"реестр связей повреждён: поле {field}") from exc
-        return value
-    raise AdminUnavailableError(f"реестр связей повреждён: поле {field}")
+def _json_object_field(value: Any, *, field: str) -> dict[str, Any] | None:
+    """JSONB-поле ребра обязано быть объектом/null (иначе безопасный 503)."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError as exc:
+            raise AdminUnavailableError(f"реестр связей повреждён: поле {field}") from exc
+    if not isinstance(value, dict):
+        raise AdminUnavailableError(f"реестр связей повреждён: поле {field}")
+    return dict(value)
 
 
 def _relationship(row: tuple[Any, ...]) -> Relationship:
@@ -153,9 +148,9 @@ def _relationship(row: tuple[Any, ...]) -> Relationship:
         cardinality=str(cardinality),
         fanout_guard=bool(fanout_guard),
         mandatory_predicates=dict(
-            _json_field(mandatory_predicates, field="mandatory_predicates") or {}
+            _json_object_field(mandatory_predicates, field="mandatory_predicates") or {}
         ),
-        temporal=_json_field(temporal, field="temporal"),
+        temporal=_json_object_field(temporal, field="temporal"),
         meaning=str(meaning),
         intent_tags=tuple(str(tag) for tag in (intent_tags or ())),
         usage_notes=str(usage_notes) if usage_notes is not None else None,
@@ -170,9 +165,19 @@ def _relationship(row: tuple[Any, ...]) -> Relationship:
         replaced_by=str(replaced_by) if replaced_by is not None else None,
         fields=fields,
         reviewed_at=reviewed_at if isinstance(reviewed_at, datetime) else None,
-        ci_report=_json_field(ci_report, field="ci_report") if ci_report is not None else None,
+        ci_report=_json_object_field(ci_report, field="ci_report"),
         created_at=created_at if isinstance(created_at, datetime) else None,
     )
+
+
+def _safe_relationship(row: tuple[Any, ...]) -> Relationship:
+    """Конвертация строки реестра: битые поля — безопасный 503, не 500."""
+    try:
+        return _relationship(row)
+    except AdminUnavailableError:
+        raise
+    except (TypeError, ValueError) as exc:
+        raise AdminUnavailableError("реестр связей повреждён") from exc
 
 
 def _state(relationship: Relationship) -> dict[str, Any]:
@@ -262,7 +267,7 @@ class PgAdminRelationships:
             raise AdminUnavailableError(
                 f"реестр связей недоступен: {shorten_error_message(str(exc))}"
             ) from exc
-        return [_relationship(row) for row in rows]
+        return [_safe_relationship(row) for row in rows]
 
     def get_relationship(self, edge_id: str) -> Relationship:
         try:
@@ -274,7 +279,7 @@ class PgAdminRelationships:
             ) from exc
         if row is None:
             raise AdminNotFoundError("связь не найдена")
-        return _relationship(row)
+        return _safe_relationship(row)
 
     def create_draft(
         self,
@@ -287,12 +292,12 @@ class PgAdminRelationships:
             with psycopg.connect(self._dsn, connect_timeout=CONNECT_TIMEOUT_S) as conn:
                 with conn.transaction():
                     row = conn.execute(
-                        _INSERT_SQL,
-                        (edge_id, *_fields_params(fields)),
+                        _INSERT_ROW_SQL,
+                        (edge_id, 1, *_fields_params(fields)),
                     ).fetchone()
                     if row is None:
                         raise AdminConflictError("связь с таким edge_id уже существует")
-                    relationship = _relationship(row)
+                    relationship = _safe_relationship(row)
                     append_audit(
                         conn,
                         actor_user_id=actor_user_id,
@@ -325,7 +330,7 @@ class PgAdminRelationships:
                     row = conn.execute(_GET_FOR_UPDATE_SQL, (edge_id,)).fetchone()
                     if row is None:
                         raise AdminNotFoundError("связь не найдена")
-                    current = _relationship(row)
+                    current = _safe_relationship(row)
                     if current.status != ADMIN_RELATIONSHIP_STATUS_DRAFT:
                         raise AdminConflictError("править можно только черновик")
                     updated_row = conn.execute(
@@ -334,7 +339,7 @@ class PgAdminRelationships:
                     ).fetchone()
                     if updated_row is None:
                         raise AdminConflictError("не удалось обновить черновик ребра")
-                    updated = _relationship(updated_row)
+                    updated = _safe_relationship(updated_row)
                     append_audit(
                         conn,
                         actor_user_id=actor_user_id,
@@ -366,7 +371,7 @@ class PgAdminRelationships:
                     row = conn.execute(_GET_FOR_UPDATE_SQL, (edge_id,)).fetchone()
                     if row is None:
                         raise AdminNotFoundError("связь не найдена")
-                    current = _relationship(row)
+                    current = _safe_relationship(row)
                     if current.status != ADMIN_RELATIONSHIP_STATUS_ACTIVE:
                         raise AdminConflictError("заменить можно только активное ребро")
                     if new_edge_id == edge_id:
@@ -374,19 +379,19 @@ class PgAdminRelationships:
                             "new_edge_id должен отличаться от текущего edge_id"
                         )
                     new_row = conn.execute(
-                        _INSERT_NEW_VERSION_SQL,
+                        _INSERT_ROW_SQL,
                         (new_edge_id, current.version + 1, *_fields_params(fields)),
                     ).fetchone()
                     if new_row is None:
                         raise AdminConflictError("связь с таким edge_id уже существует")
-                    new_relationship = _relationship(new_row)
+                    new_relationship = _safe_relationship(new_row)
                     old_row = conn.execute(
                         _DEPRECATE_WITH_REPLACEMENT_SQL,
                         (new_edge_id, edge_id),
                     ).fetchone()
                     if old_row is None:
                         raise AdminConflictError("не удалось вывести старое ребро из эксплуатации")
-                    old_relationship = _relationship(old_row)
+                    old_relationship = _safe_relationship(old_row)
                     append_audit(
                         conn,
                         actor_user_id=actor_user_id,
@@ -430,7 +435,7 @@ class PgAdminRelationships:
                     row = conn.execute(_GET_FOR_UPDATE_SQL, (edge_id,)).fetchone()
                     if row is None:
                         raise AdminNotFoundError("связь не найдена")
-                    current = _relationship(row)
+                    current = _safe_relationship(row)
                     if current.status != ADMIN_RELATIONSHIP_STATUS_DRAFT:
                         raise AdminConflictError("активировать можно только черновик")
                     if current.replaced_by is not None:
@@ -448,7 +453,7 @@ class PgAdminRelationships:
                     ).fetchone()
                     if activated_row is None:
                         raise AdminConflictError("не удалось активировать черновик ребра")
-                    activated = _relationship(activated_row)
+                    activated = _safe_relationship(activated_row)
                     append_audit(
                         conn,
                         actor_user_id=actor_user_id,
@@ -484,7 +489,7 @@ class PgAdminRelationships:
                     row = conn.execute(_GET_FOR_UPDATE_SQL, (edge_id,)).fetchone()
                     if row is None:
                         raise AdminNotFoundError("связь не найдена")
-                    current = _relationship(row)
+                    current = _safe_relationship(row)
                     if current.status == ADMIN_RELATIONSHIP_STATUS_DEPRECATED:
                         raise AdminConflictError("ребро уже выведено из эксплуатации")
                     if replaced_by is not None:
@@ -503,7 +508,7 @@ class PgAdminRelationships:
                     ).fetchone()
                     if updated_row is None:
                         raise AdminConflictError("не удалось вывести ребро из эксплуатации")
-                    updated = _relationship(updated_row)
+                    updated = _safe_relationship(updated_row)
                     append_audit(
                         conn,
                         actor_user_id=actor_user_id,

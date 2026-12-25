@@ -1957,7 +1957,7 @@ components:
           maxItems: 32
           items: {type: string, minLength: 1, maxLength: 64}
         usage_notes: {type: [string, "null"], maxLength: 2048}
-        weight: {type: number, default: 1.0, exclusiveMinimum: 0}
+        weight: {type: number, default: 1.0, exclusiveMinimum: 0, maximum: 1000000}
         domain: {type: string, minLength: 1, maxLength: 1024}
         owner: {type: string, minLength: 1, maxLength: 1024}
       required:
@@ -2060,7 +2060,7 @@ components:
           type: array
           items: {type: string}
         usage_notes: {type: [string, "null"]}
-        weight: {type: number, exclusiveMinimum: 0}
+        weight: {type: number, exclusiveMinimum: 0, maximum: 1000000}
         domain: {type: string}
         owner: {type: string}
         reviewed_at: {type: [string, "null"], format: date-time}

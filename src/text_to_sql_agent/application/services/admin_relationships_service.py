@@ -26,6 +26,8 @@
 from __future__ import annotations
 
 from text_to_sql_agent.application.ports.admin import (
+    ADMIN_RELATIONSHIP_STATUS_ACTIVE,
+    ADMIN_RELATIONSHIP_STATUS_DRAFT,
     AdminCatalog,
     AdminConflictError,
     AdminRelationships,
@@ -108,7 +110,7 @@ class AdminRelationshipsService:
     ) -> RelationshipMutationResult:
         edge = validate_edge_id(edge_id)
         current = self._relationships.get_relationship(edge)
-        if current.status == "draft":
+        if current.status == ADMIN_RELATIONSHIP_STATUS_DRAFT:
             if new_edge_id is not None:
                 raise AdminValidationError("new_edge_id допустим только при замене активного ребра")
             normalized = self._validate(fields)
@@ -117,7 +119,7 @@ class AdminRelationshipsService:
                 edge_id=edge,
                 fields=normalized,
             )
-        if current.status == "active":
+        if current.status == ADMIN_RELATIONSHIP_STATUS_ACTIVE:
             if new_edge_id is None:
                 raise AdminValidationError("для правки активного ребра нужен new_edge_id")
             new_id = validate_edge_id(new_edge_id)
@@ -135,7 +137,7 @@ class AdminRelationshipsService:
     def activate(self, *, actor_user_id: str, edge_id: str) -> RelationshipMutationResult:
         edge = validate_edge_id(edge_id)
         current = self._relationships.get_relationship(edge)
-        if current.status != "draft":
+        if current.status != ADMIN_RELATIONSHIP_STATUS_DRAFT:
             raise AdminConflictError("активировать можно только черновик")
         # Повторная валидация по текущему снимку: дрейф схемы после создания
         # черновика не должен пропустить неактуальное ребро в active-вьюху.
@@ -154,7 +156,10 @@ class AdminRelationshipsService:
         if replacement is not None and replacement == edge:
             raise AdminValidationError("replaced_by не может указывать на само ребро")
         current = self._relationships.get_relationship(edge)
-        if current.status not in ("draft", "active"):
+        if current.status not in (
+            ADMIN_RELATIONSHIP_STATUS_DRAFT,
+            ADMIN_RELATIONSHIP_STATUS_ACTIVE,
+        ):
             raise AdminConflictError("ребро уже выведено из эксплуатации")
         return self._relationships.deprecate(
             actor_user_id=actor_user_id,
