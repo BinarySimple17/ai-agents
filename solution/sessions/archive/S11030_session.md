@@ -1,6 +1,6 @@
 # S11030 — Админ-контур: экран бизнес-связей и очередь заявок
 
-Этап: целевая линия, батч админ-контура S11025–S11031 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-relations-ui` (от неё) | Владелец: агент | Зависимости: S11029 | Оценка: 1.0 | Статус: ◐ в работе
+Этап: целевая линия, батч админ-контура S11025–S11031 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-relations-ui` (от неё) | Владелец: агент | Зависимости: S11029 | Оценка: 1.0 | Статус: ✅ 2026-12-25
 Фичи: feat-105 — Админ-контур: пользователи, права, каталог и связи; их dependencies уже в passing
 Роль по фиче: продолжает feat-105 — промежуточная, фича остаётся active
 
@@ -84,11 +84,11 @@ git log --oneline -3; git branch --show-current
 
 ## Критерии приёмки
 
-- [ ] `GET /admin/proposals`, `POST /admin/proposals/{proposal_id}/dismiss` работают; dismiss = UPDATE status='rejected'; DELETE/INSERT заявок не используются; аудит в той же транзакции; CSRF/403/404/409/422/503; limit 1..200
-- [ ] UI «Бизнес-связи»: список/фильтры, форма черновика/новой версии, активация/деактивация, показ `reviewed_at`/`deferred: BL-026` и статуса авто-refresh; XSS-тесты зелёные
-- [ ] UI очереди заявок: список (`hits`/сортировка сервера), dismiss, «создать по заявке» — только предзаполнение формы (без серверного promote; заявка остаётся open)
-- [ ] Событие `admin.mutation` action `proposal.dismiss` в `observability.md`, OpenAPI v1.10.0, ADR-006 §4.4 + ER тем же коммитом
-- [ ] `make check` зелёный; `code-reviewer` пройден; отчёт заполнен; `make close-session S=S11030`; merge в `feat-105-admin-panel`; `feat-105` `active`
+- [x] `GET /admin/proposals`, `POST /admin/proposals/{proposal_id}/dismiss` работают; dismiss = UPDATE status='rejected'; DELETE/INSERT заявок не используются; аудит в той же транзакции; CSRF/403/404/409/422/503; limit 1..200
+- [x] UI «Бизнес-связи»: список/фильтры, форма черновика/новой версии, активация/деактивация, показ `reviewed_at`/`deferred: BL-026` и статуса авто-refresh; XSS-тесты зелёные
+- [x] UI очереди заявок: список (`hits`/сортировка сервера), dismiss, «создать по заявке» — только предзаполнение формы (без серверного promote; заявка остаётся open)
+- [x] Событие `admin.mutation` action `proposal.dismiss` в `observability.md`, OpenAPI v1.10.0, ADR-006 §4.4 + ER тем же коммитом
+- [x] `make check` зелёный; `code-reviewer` пройден; отчёт заполнен; `make close-session S=S11030`; merge в `feat-105-admin-panel`; `feat-105` `active`
 
 ## Ловушки
 
@@ -102,13 +102,20 @@ git log --oneline -3; git branch --show-current
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
 - ARCH-GATE: ✅ violations (0 blocker, 5 warning, 4 note; findings внесены в план до кода: `admin.mutation` action `proposal.dismiss` вместо `admin.proposal.*`, статус `rejected` по ADR-006 §4.4 с дельтой в ADR/ER, отдельный порт `AdminProposals`/`PgAdminProposals` без сервисного слоя, сортировка/`hits = COUNT(*)` open-строк пары в SQL + `limit` 1..200, коды 404/409/422 и порядок guard admin→CSRF→объект, аудит без `question_sample`; rulings R1–R6 в плане; новых миграций/грантов/ADR не нужно) — architect canon-check 2026-12-25, план `solution/sessions/S11030_session.md`
-- REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
+- REVIEW-GATE: ✅ Ready to merge? Yes (0 Critical / 0 Important / 3 Minor → BL-123) — b345ba9..4e8cd89
 
 ## Отчёт по сессии (заполняется по факту)
 
 - Сделано:
-  - [Task: что реально сделано, коммиты, число тестов/ассертов, live-прогон]
+  - **Task 1 — очередь заявок (API/порт/адаптер):** `application/ports/admin.py` — `AdminProposals`/`AdminProposal`, статусы `open`/`rejected`, action `proposal.dismiss`, `object_type=proposal`, лимиты `ADMIN_PROPOSALS_LIMIT_DEFAULT=50`/`MAX=200`; `infrastructure/persistence/pg_admin_proposals.py` — `PgAdminProposals` (`registry_writer`, SELECT/UPDATE без DELETE/INSERT): `list_open` (open-строки, `hits = COUNT(*) OVER (PARTITION BY left_table, right_table)`, `ORDER BY hits DESC, created_at DESC, proposal_id DESC`, `LIMIT`), `dismiss` (`SELECT … FOR UPDATE` → проверка `open` → `UPDATE status='rejected'` → `append_audit` с before/after только `status`, без `question_sample`; 404/409, откат при сбое аудита); `composition/admin_runtime.py` (`proposals`, `list_proposals`/`dismiss_proposal`) и фасад `composition/runtime.py`; `apps/agent_api.py` — `GET /admin/proposals` (`limit` 1..200), `POST /admin/proposals/{proposal_id}/dismiss` (CSRF/Origin, 401/403/404/409/422/503, событие `admin.mutation`); `EdgeProposalStore`/`AdminRelationships` не тронуты.
+  - **Task 2 — UI `/admin`:** раздел «Бизнес-связи» (фильтры статус/таблица/домен, карточки рёбер с полями, `reviewed_at`, `ci_report` `deferred: BL-026`, кнопки редактировать/активировать/вывести/заменить, предупреждение replace-окна R3/BL-122, форма черновика/новой версии с `edge_id`/`new_edge_id` и JSON-полями, показ статуса авто-refresh со ссылкой на «Каталог и схема»), «Очередь заявок» (open-список, `hits`, «Отклонить», «Создать связь по заявке» → только предзаполнение `left_table`/`right_table`, заявка остаётся open); только текстовые NiceGUI-компоненты, JS-транспорт с CSRF, safe-ошибки, reload/опрос refresh после мутаций.
+  - **Коммиты:** `b615ec4` — очередь заявок (API, порт/адаптер, аудит, тесты, доки, старт сессии); `4e8cd89` — UI «Бизнес-связи» и очередь заявок. `make check` до ревью/закрытия — EXIT=0, **1787 passed / 16 skipped / 1 warning**.
+  - **Доки/контракт:** OpenAPI v1.10.0 (+2 path items `/admin/proposals`, `/admin/proposals/{proposal_id}/dismiss`, схемы `Proposal`/`ProposalsResponse`/`ProposalDismissResponse`), `observability.md` v1.32 (`admin.mutation` action `proposal.dismiss`; семейство `admin.proposal.*` не вводится), ADR-006 §4.4 v1.19, ER v1.21 (`rejected` ставит админ через dismiss, `accepted` в MVP не пишется; частота = COUNT(*) open-строк пары), `DECISIONS.md` D-090, `BL-123`; миграции/гранты/ADR не менялись.
+  - **Тесты:** `test_admin_proposals_api_unit.py` (7 функций / 8 кейсов), `test_admin_proposals_db.py` (3: HTTP list/сортировка/dismiss/аудит/событие/ошибки, гранты `registry_writer` + INSERT планировщика, откат при сбое аудита триггером), `test_frontend.py` (+3 S11030: script-литералы, XSS/рендер/формы/обработчики, `handle_result`/refresh-статус; всего 77), `test_admin_runtime.py` (сборка `PgAdminProposals`).
+  - **Ревью:** `b345ba9..4e8cd89` — Ready to merge? **Yes** (0 Critical / 0 Important / 3 Minor → `solution/backlog/BL-123-s11030-review-minors.md`).
 - Отклонения от плана:
-  - [что сделали не так, как в задаче, и почему; каждое отклонение — осознанное]
+  - По findings canon-check (R1–R6): событие — только `admin.mutation` action `proposal.dismiss` (не `admin.proposal.*`); статус `rejected` (словарь ADR-006 §4.4, `accepted` не пишется) с дельтой в ADR-006 §4.4 и ER; отдельный порт `AdminProposals`/`PgAdminProposals` без сервисного слоя; `hits = COUNT(*)` open-строк пары и сортировка/лимит в SQL; коды 404/409/422 и порядок guard admin→CSRF→объект, аудит без `question_sample`; OpenAPI v1.10.0, `observability.md` v1.32, `security.md`/`prd.md` без изменений; UI — текстовые компоненты, предупреждение replace-окна, заявка остаётся open после предзаполнения; новых миграций/грантов/ADR не потребовалось.
+  - По ревью: Minor 1–3 (reload связей без текущих фильтров; нет теста tie-break `proposal_id DESC`; `GET /admin/proposals` без маппинга `AdminActionError`) осознанно перенесены в `BL-123`, вердикт ревью — Ready to merge? Yes.
 - Перенесено в другие сессии:
-  - [ID сессии — что перенесено и почему; если в беклог — BL-99NNN-файл в solution/backlog/ (см. backlog/README.md)]
+  - **S11031** — E2E через Envoy (`/admin`), финальные факт-синки канона, ревью, `make verify-feature F=feat-105` и закрытие `feat-105`, merge в `milestone/target-arch`.
+  - **Беклог:** BL-123 (Minor ревью S11030); остаются открытыми BL-122, BL-121, BL-120, BL-119, BL-118, BL-117, BL-099; серверный `promote`/`accepted` — сознательно вне MVP.
