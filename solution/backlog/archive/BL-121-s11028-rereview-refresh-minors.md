@@ -30,7 +30,7 @@ Important ревью закрыты, приёмка S11028 не блокируе
 
 ## Закрытие
 
-2026-12-25, S11032 (ветка `harness/admin-backlog-minors`, коммит `0fc5241`; canon-check
+2026-12-25, S11032 (ветка `harness/admin-backlog-minors`, коммит `86ebaa9`; canon-check
 rulings R1/R2):
 1. `process_job` при сбое fallback `finish` пишет WARNING с `safe_error_text` и классом
    ошибки (без raw traceback/DSN — ruling R2); job остаётся `running` до рестарта, который

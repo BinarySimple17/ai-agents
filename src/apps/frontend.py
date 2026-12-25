@@ -2647,7 +2647,7 @@ class _AdminUi:
                 )
             return "adminLoadProposals()"
 
-        # Мутации (create_user/reset_password/set_active/activate/assign/unassign/deactivate).
+        # Мутации (create_user/reset_password/activate/assign/unassign/deactivate).
         if isinstance(status, int) and 200 <= status < 300:
             if kind == "create_user":
                 self.set_message(ADMIN_USER_CREATED_MESSAGE)

@@ -31,7 +31,7 @@
 
 ## Закрытие
 
-2026-12-25, S11032 (ветка `harness/admin-backlog-minors`, коммит `0fc5241` + docs `36aecf9`):
+2026-12-25, S11032 (ветка `harness/admin-backlog-minors`, коммит `86ebaa9` + docs `36aecf9`):
 1. `adminSetActive(false)` роутит на `adminDeactivateUser`; мёртвый kind `set_active`
    удалён, JS-тест проверяет ветку.
 2. Добавлен статический тест цепочки `adminLoadData → adminLoadUsers → adminLoadUserRoles`

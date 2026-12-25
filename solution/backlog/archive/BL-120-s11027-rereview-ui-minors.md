@@ -19,7 +19,7 @@
 
 ## Закрытие
 
-2026-12-25, S11032 (ветка `harness/admin-backlog-minors`, коммит `0fc5241`):
+2026-12-25, S11032 (ветка `harness/admin-backlog-minors`, коммит `86ebaa9`):
 - `test_admin_permissions_ui_renders_text_and_handlers` проверяет `permission_role.options`
   после `kind="roles"` (`["analyst", "hr_viewer"]`).
 - `_AdminUi` хранит `user_role_selects`; при `kind="roles"` вызывается

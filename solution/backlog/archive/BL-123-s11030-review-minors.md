@@ -29,7 +29,7 @@ Minor не блокируют приёмку и переносятся в бек
 
 ## Закрытие
 
-2026-12-25, S11032 (ветка `harness/admin-backlog-minors`, коммит `0fc5241`):
+2026-12-25, S11032 (ветка `harness/admin-backlog-minors`, коммит `86ebaa9`):
 1. `_relationship_reload_call`/`_relationship_reload_command` получают текущие фильтры
    из `_AdminUi._relationship_filters()` (JSON-экранирование, пустые — прежний вызов);
    reload после успеха и ошибки сохраняет фильтры; тест в `test_admin_relationships_and_proposals_handle_result`.
