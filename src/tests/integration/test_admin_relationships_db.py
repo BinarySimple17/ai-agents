@@ -790,6 +790,13 @@ def test_corrupted_jsonb_fields_return_safe_503(scratch_control: str) -> None:
     with TestClient(create_app(runtime=runtime)) as client:
         for column, value in corruptions:
             with psycopg.connect(scratch_control) as conn:
+                # Базовая строка восстанавливается перед каждой итерацией: иначе
+                # порча mandatory_predicates маскирует проверку temporal/ci_report.
+                conn.execute(
+                    "UPDATE agent_relationships SET mandatory_predicates = %s::jsonb, "
+                    "temporal = NULL, ci_report = NULL WHERE edge_id = 'e_customers_orders'",
+                    ('{"orders.status":"paid"}',),
+                )
                 conn.execute(
                     f"UPDATE agent_relationships SET {column} = %s::jsonb "  # noqa: S608 — whitelist
                     "WHERE edge_id = 'e_customers_orders'",
@@ -802,4 +809,3 @@ def test_corrupted_jsonb_fields_return_safe_503(scratch_control: str) -> None:
                 PgAdminRelationships(
                     _scratch_settings(scratch_control).registry_writer_dsn
                 ).list_relationships()
-    assert runtime is not None
