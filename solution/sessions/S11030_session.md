@@ -48,7 +48,7 @@ uv run pytest -q src/tests/integration/ -k "proposal or admin"   # passed (с и
 
 ### Task 2: UI «Бизнес-связи» и очередь заявок
 
-- NiceGUI-раздел `/admin`: список рёбер/фильтры, форма черновика/новой версии (поля контракта: `edge_id`, таблицы/колонки, `join_type`, `cardinality`, `fanout_guard`, `mandatory_predicates`/`temporal`, `meaning`, `intent_tags`, `usage_notes`, `weight`, `domain`, `owner`), кнопки `activate`/`deprecate`, показ `reviewed_at`/`ci_report`/ошибок валидации и статуса авто-refresh; секция заявок (open) с `dismiss` и «создать связь по заявке» → предзаполнение формы черновика.
+- NiceGUI-раздел `/admin`: список рёбер/фильтры, форма черновика/новой версии (поля контракта: `edge_id` / `new_edge_id` для замены активного, таблицы/колонки, `join_type`, `cardinality`, `fanout_guard`, `mandatory_predicates`/`temporal`, `meaning`, `intent_tags`, `usage_notes`, `weight`, `domain`, `owner`), кнопки `activate`/`deprecate`, показ `reviewed_at`/`ci_report`/ошибок валидации и статуса авто-refresh; при замене активного ребра (`replace`) предупредить, что старая версия исчезает из active-вьюхи до активации новой (S11029/R3, BL-122); секция заявок (open) с `dismiss` и «создать связь по заявке» → предзаполнение формы черновика.
 - Только текстовые NiceGUI-компоненты (без `ui.html`/`innerHTML`); ошибки — безопасным текстом.
 
 **✅ Самопроверка:**

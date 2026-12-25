@@ -61,17 +61,28 @@ from text_to_sql_agent.application.ports.admin import (
     ADMIN_ACTION_PERMISSION_DELETE,
     ADMIN_ACTION_PERMISSION_UPSERT,
     ADMIN_ACTION_REFRESH_START,
+    ADMIN_ACTION_RELATIONSHIP_ACTIVATE,
+    ADMIN_ACTION_RELATIONSHIP_CREATE,
+    ADMIN_ACTION_RELATIONSHIP_DEPRECATE,
+    ADMIN_ACTION_RELATIONSHIP_REPLACE,
+    ADMIN_ACTION_RELATIONSHIP_UPDATE,
     ADMIN_ACTION_USER_ROLE_ASSIGN,
     ADMIN_ACTION_USER_ROLE_UNASSIGN,
     ADMIN_CATALOG_ALIASES_MAX_COUNT,
     ADMIN_CATALOG_DESCRIPTION_MAX_CHARS,
     ADMIN_CATALOG_NAME_MAX_CHARS,
+    ADMIN_EDGE_ID_MAX_CHARS,
     ADMIN_OBJECT_TYPE_CATALOG,
     ADMIN_OBJECT_TYPE_PERMISSION,
     ADMIN_OBJECT_TYPE_REFRESH_JOB,
+    ADMIN_OBJECT_TYPE_RELATIONSHIP,
     ADMIN_PERMISSION_COLUMNS_MAX_CHARS,
     ADMIN_REFRESH_JOBS_LIMIT_DEFAULT,
     ADMIN_REFRESH_JOBS_LIMIT_MAX,
+    ADMIN_RELATIONSHIP_KEY_COLUMNS_MAX_COUNT,
+    ADMIN_RELATIONSHIP_NOTE_MAX_CHARS,
+    ADMIN_RELATIONSHIP_TAGS_MAX_COUNT,
+    ADMIN_RELATIONSHIP_TEXT_MAX_CHARS,
     ADMIN_ROLE_MAX_CHARS,
     ADMIN_TABLE_NAME_MAX_CHARS,
     ADMIN_USER_ID_MAX_CHARS,
@@ -83,6 +94,9 @@ from text_to_sql_agent.application.ports.admin import (
     CatalogView,
     PermissionEntry,
     RefreshJob,
+    Relationship,
+    RelationshipFields,
+    RelationshipMutationResult,
     SchemaStatus,
 )
 from text_to_sql_agent.composition.answer_contract import (
@@ -192,6 +206,55 @@ class AddCatalogRequest(BaseModel):
     display_name: str | None = Field(default=None, max_length=ADMIN_CATALOG_NAME_MAX_CHARS)
     description: str | None = Field(default=None, max_length=ADMIN_CATALOG_DESCRIPTION_MAX_CHARS)
     aliases: list[str] = Field(default_factory=list, max_length=ADMIN_CATALOG_ALIASES_MAX_COUNT)
+
+
+class RelationshipFieldsRequest(BaseModel):
+    """Редактируемые поля ребра реестра (S11029, ADR-006 §4.1; без серверных полей)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    left_table: str = Field(min_length=1, max_length=ADMIN_TABLE_NAME_MAX_CHARS)
+    left_columns: list[str] = Field(
+        min_length=1, max_length=ADMIN_RELATIONSHIP_KEY_COLUMNS_MAX_COUNT
+    )
+    right_table: str = Field(min_length=1, max_length=ADMIN_TABLE_NAME_MAX_CHARS)
+    right_columns: list[str] = Field(
+        min_length=1, max_length=ADMIN_RELATIONSHIP_KEY_COLUMNS_MAX_COUNT
+    )
+    join_operator: str = Field(default="=", max_length=16)
+    join_type: str = Field(default="inner", max_length=16)
+    cardinality: str = Field(min_length=1, max_length=16)
+    fanout_guard: bool = False
+    mandatory_predicates: dict[str, Any] = Field(default_factory=dict)
+    temporal: dict[str, Any] | None = None
+    meaning: str = Field(min_length=1, max_length=ADMIN_RELATIONSHIP_TEXT_MAX_CHARS)
+    intent_tags: list[str] = Field(
+        default_factory=list, max_length=ADMIN_RELATIONSHIP_TAGS_MAX_COUNT
+    )
+    usage_notes: str | None = Field(default=None, max_length=ADMIN_RELATIONSHIP_NOTE_MAX_CHARS)
+    weight: float = 1.0
+    domain: str = Field(min_length=1, max_length=ADMIN_RELATIONSHIP_TEXT_MAX_CHARS)
+    owner: str = Field(min_length=1, max_length=ADMIN_RELATIONSHIP_TEXT_MAX_CHARS)
+
+
+class CreateRelationshipRequest(RelationshipFieldsRequest):
+    """Тело `POST /admin/relationships`: черновик с клиентским `edge_id`."""
+
+    edge_id: str = Field(min_length=1, max_length=ADMIN_EDGE_ID_MAX_CHARS)
+
+
+class UpdateRelationshipRequest(RelationshipFieldsRequest):
+    """Тело `PUT /admin/relationships/{edge_id}`; `new_edge_id` — для замены активного."""
+
+    new_edge_id: str | None = Field(default=None, max_length=ADMIN_EDGE_ID_MAX_CHARS)
+
+
+class DeprecateRelationshipRequest(BaseModel):
+    """Тело `POST /admin/relationships/{edge_id}/deprecate` (опциональное)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    replaced_by: str | None = Field(default=None, max_length=ADMIN_EDGE_ID_MAX_CHARS)
 
 
 class ResumeRequest(BaseModel):
@@ -676,6 +739,184 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
             return admin_unavailable_response(active, user_id=actor, path=request.url.path)
         return _schema_status_payload(status)
 
+    @app.get("/admin/relationships")
+    async def admin_list_relationships(
+        request: Request,
+        status: str | None = Query(default=None, max_length=32),
+        table: str | None = Query(default=None, max_length=ADMIN_TABLE_NAME_MAX_CHARS),
+        domain: str | None = Query(default=None, max_length=ADMIN_RELATIONSHIP_TEXT_MAX_CHARS),
+    ) -> Any:
+        active = _runtime(request)
+        actor, denied = await require_admin(request, active)
+        if denied is not None:
+            return denied
+        try:
+            relationships = await run_in_threadpool(
+                active.admin_list_relationships,
+                status=status,
+                table=table,
+                domain=domain,
+            )
+        except AdminUnavailableError:
+            return admin_unavailable_response(active, user_id=actor, path=request.url.path)
+        except AdminActionError as exc:
+            response = business_error_response(exc)
+            if response is None:
+                raise
+            return response
+        return {"relationships": [_relationship_payload(item) for item in relationships]}
+
+    @app.post("/admin/relationships")
+    async def admin_create_relationship(
+        request: Request,
+        payload: CreateRelationshipRequest,
+    ) -> Any:
+        active = _runtime(request)
+        actor, denied = await require_admin(request, active)
+        if denied is not None:
+            return denied
+        rejected = csrf_rejection(request, active, user_id=actor)
+        if rejected is not None:
+            return rejected
+        try:
+            result = await run_in_threadpool(
+                active.admin_create_relationship,
+                actor_user_id=actor,
+                edge_id=payload.edge_id,
+                fields=_relationship_fields(payload),
+            )
+        except AdminUnavailableError:
+            return admin_unavailable_response(active, user_id=actor, path=request.url.path)
+        except AdminActionError as exc:
+            response = business_error_response(exc)
+            if response is None:
+                raise
+            return response
+        record_admin_mutation(
+            active,
+            actor_user_id=actor,
+            action=ADMIN_ACTION_RELATIONSHIP_CREATE,
+            object_type=ADMIN_OBJECT_TYPE_RELATIONSHIP,
+            object_id=result.relationship.edge_id,
+        )
+        return _relationship_mutation_payload(result)
+
+    @app.put("/admin/relationships/{edge_id}")
+    async def admin_update_relationship(
+        request: Request,
+        payload: UpdateRelationshipRequest,
+        edge_id: str = Path(..., min_length=1, max_length=ADMIN_EDGE_ID_MAX_CHARS),
+    ) -> Any:
+        active = _runtime(request)
+        actor, denied = await require_admin(request, active)
+        if denied is not None:
+            return denied
+        rejected = csrf_rejection(request, active, user_id=actor)
+        if rejected is not None:
+            return rejected
+        try:
+            result = await run_in_threadpool(
+                active.admin_update_relationship,
+                actor_user_id=actor,
+                edge_id=edge_id,
+                fields=_relationship_fields(payload),
+                new_edge_id=payload.new_edge_id,
+            )
+        except AdminUnavailableError:
+            return admin_unavailable_response(active, user_id=actor, path=request.url.path)
+        except AdminActionError as exc:
+            response = business_error_response(exc)
+            if response is None:
+                raise
+            return response
+        is_replace = result.replaced_edge_id is not None
+        record_admin_mutation(
+            active,
+            actor_user_id=actor,
+            action=(
+                ADMIN_ACTION_RELATIONSHIP_REPLACE
+                if is_replace
+                else ADMIN_ACTION_RELATIONSHIP_UPDATE
+            ),
+            object_type=ADMIN_OBJECT_TYPE_RELATIONSHIP,
+            object_id=result.replaced_edge_id or result.relationship.edge_id,
+            new_edge_id=result.relationship.edge_id if is_replace else None,
+        )
+        _launch_refresh_if_created(active, result)
+        return _relationship_mutation_payload(result)
+
+    @app.post("/admin/relationships/{edge_id}/activate")
+    async def admin_activate_relationship(
+        request: Request,
+        edge_id: str = Path(..., min_length=1, max_length=ADMIN_EDGE_ID_MAX_CHARS),
+    ) -> Any:
+        active = _runtime(request)
+        actor, denied = await require_admin(request, active)
+        if denied is not None:
+            return denied
+        rejected = csrf_rejection(request, active, user_id=actor)
+        if rejected is not None:
+            return rejected
+        try:
+            result = await run_in_threadpool(
+                active.admin_activate_relationship,
+                actor_user_id=actor,
+                edge_id=edge_id,
+            )
+        except AdminUnavailableError:
+            return admin_unavailable_response(active, user_id=actor, path=request.url.path)
+        except AdminActionError as exc:
+            response = business_error_response(exc)
+            if response is None:
+                raise
+            return response
+        record_admin_mutation(
+            active,
+            actor_user_id=actor,
+            action=ADMIN_ACTION_RELATIONSHIP_ACTIVATE,
+            object_type=ADMIN_OBJECT_TYPE_RELATIONSHIP,
+            object_id=result.relationship.edge_id,
+        )
+        _launch_refresh_if_created(active, result)
+        return _relationship_mutation_payload(result)
+
+    @app.post("/admin/relationships/{edge_id}/deprecate")
+    async def admin_deprecate_relationship(
+        request: Request,
+        payload: DeprecateRelationshipRequest | None = None,
+        edge_id: str = Path(..., min_length=1, max_length=ADMIN_EDGE_ID_MAX_CHARS),
+    ) -> Any:
+        active = _runtime(request)
+        actor, denied = await require_admin(request, active)
+        if denied is not None:
+            return denied
+        rejected = csrf_rejection(request, active, user_id=actor)
+        if rejected is not None:
+            return rejected
+        try:
+            result = await run_in_threadpool(
+                active.admin_deprecate_relationship,
+                actor_user_id=actor,
+                edge_id=edge_id,
+                replaced_by=payload.replaced_by if payload is not None else None,
+            )
+        except AdminUnavailableError:
+            return admin_unavailable_response(active, user_id=actor, path=request.url.path)
+        except AdminActionError as exc:
+            response = business_error_response(exc)
+            if response is None:
+                raise
+            return response
+        record_admin_mutation(
+            active,
+            actor_user_id=actor,
+            action=ADMIN_ACTION_RELATIONSHIP_DEPRECATE,
+            object_type=ADMIN_OBJECT_TYPE_RELATIONSHIP,
+            object_id=result.relationship.edge_id,
+        )
+        _launch_refresh_if_created(active, result)
+        return _relationship_mutation_payload(result)
+
     @app.post("/admin/refresh")
     async def admin_start_refresh(request: Request) -> Any:
         active = _runtime(request)
@@ -919,6 +1160,69 @@ def _catalog_mutation_payload(result: CatalogMutationResult) -> dict[str, Any]:
     }
 
 
+def _relationship_fields(payload: RelationshipFieldsRequest) -> RelationshipFields:
+    return RelationshipFields(
+        left_table=payload.left_table,
+        left_columns=tuple(payload.left_columns),
+        right_table=payload.right_table,
+        right_columns=tuple(payload.right_columns),
+        join_operator=payload.join_operator,
+        join_type=payload.join_type,
+        cardinality=payload.cardinality,
+        fanout_guard=payload.fanout_guard,
+        mandatory_predicates=dict(payload.mandatory_predicates),
+        temporal=dict(payload.temporal) if payload.temporal is not None else None,
+        meaning=payload.meaning,
+        intent_tags=tuple(payload.intent_tags),
+        usage_notes=payload.usage_notes,
+        weight=payload.weight,
+        domain=payload.domain,
+        owner=payload.owner,
+    )
+
+
+def _relationship_payload(relationship: Relationship) -> dict[str, Any]:
+    fields = relationship.fields
+    return {
+        "edge_id": relationship.edge_id,
+        "version": relationship.version,
+        "status": relationship.status,
+        "replaced_by": relationship.replaced_by,
+        "left_table": fields.left_table,
+        "left_columns": list(fields.left_columns),
+        "right_table": fields.right_table,
+        "right_columns": list(fields.right_columns),
+        "join_operator": fields.join_operator,
+        "join_type": fields.join_type,
+        "cardinality": fields.cardinality,
+        "fanout_guard": fields.fanout_guard,
+        "mandatory_predicates": dict(fields.mandatory_predicates),
+        "temporal": fields.temporal,
+        "meaning": fields.meaning,
+        "intent_tags": list(fields.intent_tags),
+        "usage_notes": fields.usage_notes,
+        "weight": fields.weight,
+        "domain": fields.domain,
+        "owner": fields.owner,
+        "reviewed_at": (
+            relationship.reviewed_at.isoformat() if relationship.reviewed_at is not None else None
+        ),
+        "ci_report": relationship.ci_report,
+        "created_at": (
+            relationship.created_at.isoformat() if relationship.created_at is not None else None
+        ),
+    }
+
+
+def _relationship_mutation_payload(result: RelationshipMutationResult) -> dict[str, Any]:
+    return {
+        "relationship": _relationship_payload(result.relationship),
+        "replaced_edge_id": result.replaced_edge_id,
+        "refresh_job_id": result.refresh_job_id,
+        "rerun_requested": result.rerun_requested,
+    }
+
+
 def _job_payload(job: RefreshJob) -> dict[str, Any]:
     return {
         "job_id": job.job_id,
@@ -946,7 +1250,10 @@ def _schema_status_payload(status: SchemaStatus) -> dict[str, Any]:
     }
 
 
-def _launch_refresh_if_created(runtime: Any, result: CatalogMutationResult) -> None:
+def _launch_refresh_if_created(
+    runtime: Any,
+    result: CatalogMutationResult | RelationshipMutationResult,
+) -> None:
     """Авто-постановка refresh в транзакции мутации уже создала job — стартовать поток."""
     if result.refresh_job_id is not None:
         _start_refresh_thread(runtime, result.refresh_job_id)

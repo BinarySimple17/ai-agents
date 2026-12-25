@@ -50,6 +50,7 @@ from neo4j.exceptions import DriverError, Neo4jError
 from psycopg.rows import dict_row
 
 from text_to_sql_agent.application.ports.schema_graph_store import (
+    SUPPORTED_JOIN_OPERATOR,
     EdgeSemantics,
     JoinEdge,
     JoinPath,
@@ -61,14 +62,8 @@ from text_to_sql_agent.domain.entities import RunContext
 
 _ERROR_MESSAGE_MAX_CHARS = 300  # сообщения стыка — не простыня psycopg/neo4j-хинтов
 
-# BL-050(c) (решение владельца 2026-11-26, D-041): контракт v1 ребра — только '='.
-# Оператор ≠ '=' не поддержан сквозняком: скелет рендерит оператор ребра, а IR-сверка
-# ON принимает только EQ-конъюнкты — FSM отклонил бы СОБСТВЕННЫЙ SQL как
-# hallucination (M1-петля на каждом вопросе по такому ребру). Рубеж переносит
-# отказ в жизненный цикл ребра — честный отказ до генерации SQL
-# (plan_joins_service переводит SchemaGraphError в fail). При постройке CI-гейта
-# активации пункт наследует BL-026 (ADR-006 §4.2); CHECK — в ближайшей миграции.
-SUPPORTED_JOIN_OPERATOR = "="
+# BL-050(c): SUPPORTED_JOIN_OPERATOR живёт в порту schema_graph_store (S11029/R4);
+# считыватель семантики и валидация админ-контура используют один SoT.
 
 # База данных Neo4j (композит: community-дефолт compose NEO4J_AUTH без NEO4J_DB —
 # БД 'neo4j'); повторяющийся литерал вынесен (AGENTS.md, магические литералы).

@@ -38,6 +38,19 @@ from text_to_sql_agent.domain.entities import RunContext
 # для plan_joins, инструмента find_join_paths и код-сборки плана solve.
 JOIN_PATH_CANDIDATES_K = 3
 
+# Контракт v1 ребра реестра (ADR-006 §4.1–4.2, D-041/BL-050c): оператор только
+# '=', join_type inner|left, cardinality из допустимого набора. Константы
+# подняты из адаптера графа (S11029/R4): валидация админ-контура в
+# application/services и считыватель семантики используют один SoT.
+SUPPORTED_JOIN_OPERATOR = "="
+RELATIONSHIP_JOIN_INNER = "inner"
+RELATIONSHIP_JOIN_LEFT = "left"
+SUPPORTED_RELATIONSHIP_JOIN_TYPES = frozenset({RELATIONSHIP_JOIN_INNER, RELATIONSHIP_JOIN_LEFT})
+RELATIONSHIP_CARDINALITIES = frozenset({"1:1", "1:n", "n:1", "n:m"})
+# fanout_guard осмыслен только для сторон «1:n»/«n:1» (ADR-004/ADR-006 §4.6):
+# guard на «1:1»/«n:m» ломает сборку плана (fanout_one_side не определён).
+FANOUT_GUARD_CARDINALITIES = frozenset({"1:n", "n:1"})
+
 
 class SchemaGraphError(Exception):
     """Сбой графовой памяти (Neo4j/PG): человекочитаемое сообщение, не traceback."""

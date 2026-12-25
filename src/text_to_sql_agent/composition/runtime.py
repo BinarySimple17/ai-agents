@@ -21,6 +21,9 @@ from text_to_sql_agent.application.ports.admin import (
     CatalogView,
     PermissionEntry,
     RefreshJob,
+    Relationship,
+    RelationshipFields,
+    RelationshipMutationResult,
     SchemaStatus,
 )
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
@@ -367,6 +370,63 @@ class AppRuntime:
     def admin_delete_catalog(self, *, actor_user_id: str, table_name: str) -> CatalogMutationResult:
         return self._require_admin_runtime().delete_catalog_table(
             actor_user_id=actor_user_id, table_name=table_name
+        )
+
+    # --- реестр связей (S11029) ---
+
+    def admin_list_relationships(
+        self,
+        *,
+        status: str | None = None,
+        table: str | None = None,
+        domain: str | None = None,
+    ) -> list[Relationship]:
+        return self._require_admin_runtime().list_relationships(
+            status=status, table=table, domain=domain
+        )
+
+    def admin_create_relationship(
+        self,
+        *,
+        actor_user_id: str,
+        edge_id: str,
+        fields: RelationshipFields,
+    ) -> RelationshipMutationResult:
+        return self._require_admin_runtime().create_relationship(
+            actor_user_id=actor_user_id, edge_id=edge_id, fields=fields
+        )
+
+    def admin_update_relationship(
+        self,
+        *,
+        actor_user_id: str,
+        edge_id: str,
+        fields: RelationshipFields,
+        new_edge_id: str | None = None,
+    ) -> RelationshipMutationResult:
+        return self._require_admin_runtime().update_relationship(
+            actor_user_id=actor_user_id,
+            edge_id=edge_id,
+            fields=fields,
+            new_edge_id=new_edge_id,
+        )
+
+    def admin_activate_relationship(
+        self, *, actor_user_id: str, edge_id: str
+    ) -> RelationshipMutationResult:
+        return self._require_admin_runtime().activate_relationship(
+            actor_user_id=actor_user_id, edge_id=edge_id
+        )
+
+    def admin_deprecate_relationship(
+        self,
+        *,
+        actor_user_id: str,
+        edge_id: str,
+        replaced_by: str | None = None,
+    ) -> RelationshipMutationResult:
+        return self._require_admin_runtime().deprecate_relationship(
+            actor_user_id=actor_user_id, edge_id=edge_id, replaced_by=replaced_by
         )
 
     # --- refresh-job (S11028) ---

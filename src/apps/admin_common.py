@@ -210,6 +210,7 @@ def record_admin_mutation(
     object_id: str | None = None,
     role: str | None = None,
     table_name: str | None = None,
+    new_edge_id: str | None = None,
 ) -> None:
     """Событие `admin.mutation` (SoT — append-only аудит; тут только метаданные)."""
     fields = {
@@ -222,4 +223,6 @@ def record_admin_mutation(
         fields["role"] = role
     if table_name is not None:
         fields["table_name"] = table_name
+    if new_edge_id is not None:
+        fields["new_edge_id"] = new_edge_id
     runtime.record_event(ADMIN_MUTATION_EVENT, fields)

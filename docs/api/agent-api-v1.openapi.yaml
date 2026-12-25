@@ -1,12 +1,19 @@
 openapi: 3.1.0
 info:
   title: Text-to-SQL Agent API
-  version: 1.8.0
+  version: 1.9.0
   summary: Синхронный HTTP-вход агента (этап V5) — SSE-прогон FSM и служебные маршруты
   description: |
     Контракт `agent-api` v1 (feat-027, S50; BL-047 этап 1, D-045/ADR-012).
     Источник истины для реализации: хендлеры и pydantic-модели приводятся к
     этому файлу, а не наоборот. Ревизия после canon-check архитектора (R1–R6).
+    v1.9.0 (S11029/ADR-015 §4 п.8): реестр связей — `GET/POST /admin/relationships`,
+    `PUT /admin/relationships/{edge_id}` (черновик или транзакционная замена
+    активного), `POST .../activate` и `POST .../deprecate`: жизненный цикл
+    `draft → active → deprecated`, `replaced_by`, валидация по каталогу/снимку
+    (таблицы/колонки/типы ключей, контракт v1), `reviewed_at`/`ci_report`
+    (`{"deferred":"BL-026"}`), аудит `relationship.*` и событие `admin.mutation`,
+    авто-refresh в транзакции мутации, без DELETE.
     v1.8.0 (S11028/ADR-015 §4 п.7): админ-маршруты каталога и схемы
     (`/admin/catalog*`, `/admin/schema/status`) и фонового refresh-job
     (`/admin/refresh*`): мутации каталога в одной транзакции с аудитом и
@@ -896,6 +903,224 @@ paths:
           $ref: "#/components/responses/ValidationError"
         "503":
           $ref: "#/components/responses/AdminUnavailable"
+  /admin/relationships:
+    get:
+      tags: [admin]
+      operationId: adminListRelationships
+      summary: Реестр связей — все статусы
+      description: |
+        Только администратор. Чтение всех строк `agent_relationships` (не только
+        `active`-вьюхи): фильтры `status` (`draft|active|deprecated`), `table`
+        (левая или правая таблица), `domain`; порядок — `edge_id`. Через дверь —
+        `GET /api/admin/relationships`.
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: {type: string, enum: [draft, active, deprecated]}
+        - name: table
+          in: query
+          required: false
+          schema: {type: string, maxLength: 128}
+        - name: domain
+          in: query
+          required: false
+          schema: {type: string, maxLength: 1024}
+      responses:
+        "200":
+          description: Список рёбер
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelationshipsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+    post:
+      tags: [admin]
+      operationId: adminCreateRelationship
+      summary: Создать черновик ребра
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Создаёт `draft` (`version=1`) после валидации по каталогу
+        `agent_data_sources` и снимку схемы: таблицы ∈ каталог и снимок, колонки
+        ∈ снимок своей стороны, непустая равная арность и равные типы ключевых пар,
+        запрет self-join, `join_operator='='`, `join_type ∈ {inner,left}`,
+        `cardinality ∈ {1:1,1:n,n:1,n:m}`, `fanout_guard` только для `1:n`/`n:1`,
+        `weight > 0`, непустые `meaning`/`domain`/`owner`, плоский
+        `mandatory_predicates` со скалярными значениями. `edge_id` задаёт клиент
+        (`[a-z0-9_]+`, уникальный). Refresh не ставится (active-вьюха не меняется);
+        аудит `relationship.create`, событие `admin.mutation` с action
+        `relationship.create`. Через дверь — `POST /api/admin/relationships`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRelationshipRequest"
+      responses:
+        "200":
+          description: Черновик создан
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelationshipMutationResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/AdminConflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/relationships/{edge_id}:
+    parameters:
+      - name: edge_id
+        in: path
+        required: true
+        schema: {type: string, minLength: 1, maxLength: 128, pattern: "^[a-z0-9_]+$"}
+    put:
+      tags: [admin]
+      operationId: adminUpdateRelationship
+      summary: Обновить черновик или заменить активное ребро
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Для `draft` — правка полей на месте (без `new_edge_id`).
+        Для `active` — замена одной транзакцией: новая строка с `new_edge_id`
+        (обязателен клиентский id, `[a-z0-9_]+`, уникальный, ≠ текущему),
+        `version+1`, статус `draft`; старая строка — `deprecated` с
+        `replaced_by=<new_edge_id>`. `deprecated` — 409. Валидация полей — как
+        при создании. Замена ставит refresh в той же транзакции (новый job или
+        `rerun_requested=true`), аудит — две записи `relationship.replace`
+        (старый и новый id), событие `admin.mutation` с action
+        `relationship.replace` (`object_id=<old_edge_id>`, `new_edge_id`).
+        Черновик refresh не ставит, аудит `relationship.update`. Новая версия —
+        черновик: старая active строка исчезает из active-вьюхи до активации
+        новой версии (канон ADR-015 §4 п.8). Через дверь —
+        `PUT /api/admin/relationships/{edge_id}`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRelationshipRequest"
+      responses:
+        "200":
+          description: Черновик обновлён или заменён
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelationshipMutationResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AdminNotFound"
+        "409":
+          $ref: "#/components/responses/AdminConflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/relationships/{edge_id}/activate:
+    parameters:
+      - name: edge_id
+        in: path
+        required: true
+        schema: {type: string, minLength: 1, maxLength: 128, pattern: "^[a-z0-9_]+$"}
+    post:
+      tags: [admin]
+      operationId: adminActivateRelationship
+      summary: Активировать черновик ребра
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Активировать можно только `draft` (иначе 409); перед активацией
+        поля повторно валидируются по текущему снимку схемы. Устанавливает
+        `status='active'`, `reviewed_at=now()`, `ci_report={"deferred":"BL-026"}`
+        (MVP-гейт ADR-015 §4 п.8). Ставит refresh в той же транзакции (новый job
+        или `rerun_requested=true`), аудит `relationship.activate`, событие
+        `admin.mutation`. Через дверь —
+        `POST /api/admin/relationships/{edge_id}/activate`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      responses:
+        "200":
+          description: Ребро активировано
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelationshipMutationResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AdminNotFound"
+        "409":
+          $ref: "#/components/responses/AdminConflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/relationships/{edge_id}/deprecate:
+    parameters:
+      - name: edge_id
+        in: path
+        required: true
+        schema: {type: string, minLength: 1, maxLength: 128, pattern: "^[a-z0-9_]+$"}
+    post:
+      tags: [admin]
+      operationId: adminDeprecateRelationship
+      summary: Вывести ребро из эксплуатации (без DELETE)
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Для `active` — `status='deprecated'` (опционально
+        `replaced_by` на существующее активное ребро, не self); для `draft` —
+        discard (единственный способ убрать черновик, DELETE запрещён). Для
+        `deprecated` — 409. Вытеснение активного ребра ставит refresh в той же
+        транзакции (новый job или `rerun_requested=true`); discard черновика
+        refresh не ставит. Аудит `relationship.deprecate`, событие
+        `admin.mutation`. Через дверь —
+        `POST /api/admin/relationships/{edge_id}/deprecate`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeprecateRelationshipRequest"
+      responses:
+        "200":
+          description: Ребро выведено из эксплуатации
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelationshipMutationResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AdminNotFound"
+        "409":
+          $ref: "#/components/responses/AdminConflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
 components:
   securitySchemes:
     bearerAuth:
@@ -1690,6 +1915,180 @@ components:
           oneOf:
             - $ref: "#/components/schemas/RefreshJob"
             - type: "null"
+    RelationshipFields:
+      type: object
+      description: |
+        Редактируемые поля ребра реестра (S11029, ADR-006 §4.1); серверные поля
+        (`edge_id`, `version`, `status`, `replaced_by`, `reviewed_at`, `ci_report`,
+        `created_at`) в запросах не принимаются (`additionalProperties: false`).
+      properties:
+        left_table: {type: string, minLength: 1, maxLength: 128}
+        left_columns:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items: {type: string}
+        right_table: {type: string, minLength: 1, maxLength: 128}
+        right_columns:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items: {type: string}
+        join_operator: {type: string, default: "=", maxLength: 16}
+        join_type: {type: string, default: inner, maxLength: 16}
+        cardinality: {type: string, minLength: 1, maxLength: 16}
+        fanout_guard: {type: boolean, default: false}
+        mandatory_predicates:
+          type: object
+          description: |
+            Плоский словарь `{колонка | таблица.колонка: скаляр|null}`;
+            значения — только строка/число/bool/null.
+          additionalProperties:
+            type: [string, number, boolean, "null"]
+        temporal:
+          oneOf:
+            - type: object
+              additionalProperties:
+                type: [string, number, boolean, "null"]
+            - type: "null"
+        meaning: {type: string, minLength: 1, maxLength: 1024}
+        intent_tags:
+          type: array
+          maxItems: 32
+          items: {type: string, minLength: 1, maxLength: 64}
+        usage_notes: {type: [string, "null"], maxLength: 2048}
+        weight: {type: number, default: 1.0, exclusiveMinimum: 0, maximum: 1000000}
+        domain: {type: string, minLength: 1, maxLength: 1024}
+        owner: {type: string, minLength: 1, maxLength: 1024}
+      required:
+        - left_table
+        - left_columns
+        - right_table
+        - right_columns
+        - cardinality
+        - meaning
+        - domain
+        - owner
+    CreateRelationshipRequest:
+      allOf:
+        - $ref: "#/components/schemas/RelationshipFields"
+        - type: object
+          properties:
+            edge_id: {type: string, minLength: 1, maxLength: 128, pattern: "^[a-z0-9_]+$"}
+          required: [edge_id]
+      unevaluatedProperties: false
+    UpdateRelationshipRequest:
+      allOf:
+        - $ref: "#/components/schemas/RelationshipFields"
+        - type: object
+          properties:
+            new_edge_id:
+              type: [string, "null"]
+              maxLength: 128
+              pattern: "^[a-z0-9_]+$"
+              description: |
+                Обязателен при правке `active` (новая версия, `version+1`,
+                `draft`); для `draft` — запрещён (422).
+      unevaluatedProperties: false
+    DeprecateRelationshipRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        replaced_by:
+          type: [string, "null"]
+          maxLength: 128
+          pattern: "^[a-z0-9_]+$"
+          description: Существующее активное ребро (не self); иначе 422.
+    Relationship:
+      type: object
+      additionalProperties: false
+      required:
+        - edge_id
+        - version
+        - status
+        - replaced_by
+        - left_table
+        - left_columns
+        - right_table
+        - right_columns
+        - join_operator
+        - join_type
+        - cardinality
+        - fanout_guard
+        - mandatory_predicates
+        - temporal
+        - meaning
+        - intent_tags
+        - usage_notes
+        - weight
+        - domain
+        - owner
+        - reviewed_at
+        - ci_report
+        - created_at
+      properties:
+        edge_id: {type: string}
+        version: {type: integer, minimum: 1}
+        status: {type: string, enum: [draft, active, deprecated]}
+        replaced_by: {type: [string, "null"]}
+        left_table: {type: string}
+        left_columns:
+          type: array
+          minItems: 1
+          items: {type: string}
+        right_table: {type: string}
+        right_columns:
+          type: array
+          minItems: 1
+          items: {type: string}
+        join_operator: {type: string, enum: ["="]}
+        join_type: {type: string, enum: [inner, left]}
+        cardinality: {type: string, enum: ["1:1", "1:n", "n:1", "n:m"]}
+        fanout_guard: {type: boolean}
+        mandatory_predicates:
+          type: object
+          additionalProperties:
+            type: [string, number, boolean, "null"]
+        temporal:
+          oneOf:
+            - type: object
+              additionalProperties:
+                type: [string, number, boolean, "null"]
+            - type: "null"
+        meaning: {type: string}
+        intent_tags:
+          type: array
+          items: {type: string}
+        usage_notes: {type: [string, "null"]}
+        weight: {type: number, exclusiveMinimum: 0, maximum: 1000000}
+        domain: {type: string}
+        owner: {type: string}
+        reviewed_at: {type: [string, "null"], format: date-time}
+        ci_report:
+          oneOf:
+            - type: object
+              additionalProperties: true
+            - type: "null"
+        created_at: {type: [string, "null"], format: date-time}
+    RelationshipsResponse:
+      type: object
+      additionalProperties: false
+      required: [relationships]
+      properties:
+        relationships:
+          type: array
+          items:
+            $ref: "#/components/schemas/Relationship"
+    RelationshipMutationResponse:
+      type: object
+      additionalProperties: false
+      required: [relationship, replaced_edge_id, refresh_job_id, rerun_requested]
+      properties:
+        relationship:
+          $ref: "#/components/schemas/Relationship"
+        replaced_edge_id: {type: [string, "null"]}
+        refresh_job_id: {type: [integer, "null"], minimum: 1}
+        rerun_requested: {type: boolean}
     Liveness:
       type: object
       additionalProperties: false

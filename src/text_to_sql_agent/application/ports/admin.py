@@ -47,6 +47,47 @@ ADMIN_ACTION_REFRESH_START = "refresh.start"
 ADMIN_OBJECT_TYPE_CATALOG = "catalog"
 ADMIN_OBJECT_TYPE_REFRESH_JOB = "refresh_job"
 
+# Реестр связей (S11029, ADR-006 §4.1–4.2, ADR-015 §4 п.8): статусы жизненного
+# цикла, действия аудита/события `admin.mutation` и границы полей. Семейство
+# `admin.relationship.*` не вводится — только actions в `admin.mutation`.
+ADMIN_RELATIONSHIP_STATUS_DRAFT = "draft"
+ADMIN_RELATIONSHIP_STATUS_ACTIVE = "active"
+ADMIN_RELATIONSHIP_STATUS_DEPRECATED = "deprecated"
+ADMIN_RELATIONSHIP_STATUSES = frozenset(
+    {
+        ADMIN_RELATIONSHIP_STATUS_DRAFT,
+        ADMIN_RELATIONSHIP_STATUS_ACTIVE,
+        ADMIN_RELATIONSHIP_STATUS_DEPRECATED,
+    }
+)
+ADMIN_ACTION_RELATIONSHIP_CREATE = "relationship.create"
+ADMIN_ACTION_RELATIONSHIP_UPDATE = "relationship.update"
+ADMIN_ACTION_RELATIONSHIP_REPLACE = "relationship.replace"
+ADMIN_ACTION_RELATIONSHIP_ACTIVATE = "relationship.activate"
+ADMIN_ACTION_RELATIONSHIP_DEPRECATE = "relationship.deprecate"
+ADMIN_OBJECT_TYPE_RELATIONSHIP = "relationship"
+
+# Пределы полей ребра (S11029): контракт v1 — тексты/идентификаторы ограничены,
+# чтобы админ-API не раздул JSONB/UI и не сохранял невалидное ребро. 128 — длина
+# идентификаторов/колонок каталога (как ADMIN_TABLE_NAME_MAX_CHARS); 1024/2048 —
+# смысл/заметка; 32 — число тегов/предикатов; 4096 — размер JSONB; 1e6 — верхняя
+# граница weight (защита от бессмысленных весов и NaN/Inf, OpenAPI maximum).
+ADMIN_EDGE_ID_MAX_CHARS = 128
+ADMIN_RELATIONSHIP_COLUMN_MAX_CHARS = 128
+ADMIN_RELATIONSHIP_TEXT_MAX_CHARS = 1024
+ADMIN_RELATIONSHIP_NOTE_MAX_CHARS = 2048
+ADMIN_RELATIONSHIP_TAG_MAX_CHARS = 64
+ADMIN_RELATIONSHIP_TAGS_MAX_COUNT = 32
+ADMIN_RELATIONSHIP_KEY_COLUMNS_MAX_COUNT = 16
+ADMIN_RELATIONSHIP_PREDICATES_MAX_COUNT = 32
+ADMIN_RELATIONSHIP_PREDICATE_KEY_MAX_CHARS = 256
+ADMIN_RELATIONSHIP_TEMPORAL_KEY_MAX_CHARS = 128
+ADMIN_RELATIONSHIP_PREDICATE_VALUE_MAX_CHARS = 512
+ADMIN_RELATIONSHIP_JSON_MAX_CHARS = 4096
+ADMIN_RELATIONSHIP_WEIGHT_MAX = 1_000_000.0
+# Отложенный CI-протокол MVP-гейта активации (ADR-015 §4 п.8, BL-026).
+RELATIONSHIP_CI_REPORT_DEFERRED = {"deferred": "BL-026"}
+
 # Валидация метаданных каталога (S11028): длины ограничены, чтобы админ-API
 # не мог раздуть JSONB/UI одним полем; алиасы — список коротких строк.
 ADMIN_CATALOG_NAME_MAX_CHARS = 256
@@ -369,3 +410,104 @@ class AdminAuditLog(Protocol):
     def list_recent(self, limit: int = ADMIN_AUDIT_LIMIT_DEFAULT) -> list[AuditEntry]:
         """Последние записи по `created_at DESC` (новые первыми)."""
         ...
+
+
+@dataclass(frozen=True, slots=True)
+class RelationshipFields:
+    """Валидированные редактируемые поля ребра `agent_relationships` (S11029)."""
+
+    left_table: str
+    left_columns: tuple[str, ...]
+    right_table: str
+    right_columns: tuple[str, ...]
+    join_operator: str
+    join_type: str
+    cardinality: str
+    fanout_guard: bool
+    mandatory_predicates: dict[str, Any]
+    temporal: dict[str, Any] | None
+    meaning: str
+    intent_tags: tuple[str, ...]
+    usage_notes: str | None
+    weight: float
+    domain: str
+    owner: str
+
+
+@dataclass(frozen=True, slots=True)
+class Relationship:
+    """Строка реестра `agent_relationships` любого статуса (S11029, ADR-006 §4.1)."""
+
+    edge_id: str
+    version: int
+    status: str
+    replaced_by: str | None
+    fields: RelationshipFields
+    reviewed_at: datetime | None
+    ci_report: dict[str, Any] | None
+    created_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class RelationshipMutationResult:
+    """Результат мутации ребра: запись + постановка refresh в той же транзакции."""
+
+    relationship: Relationship
+    replaced_edge_id: str | None = None
+    refresh_job_id: int | None = None
+    rerun_requested: bool = False
+
+
+@runtime_checkable
+class AdminRelationships(Protocol):
+    """Реестр связей `agent_relationships` (`registry_writer`, S11029).
+
+    Чтение всех статусов (не только active-вьюхи), запись без DELETE; мутация,
+    аудит и постановка refresh — в одной транзакции на одном соединении.
+    Валидация полей по каталогу/снимку — зона `AdminRelationshipsService`.
+    """
+
+    def list_relationships(
+        self,
+        *,
+        status: str | None = None,
+        table: str | None = None,
+        domain: str | None = None,
+    ) -> list[Relationship]: ...
+
+    def get_relationship(self, edge_id: str) -> Relationship: ...
+
+    def create_draft(
+        self,
+        *,
+        actor_user_id: str,
+        edge_id: str,
+        fields: RelationshipFields,
+    ) -> RelationshipMutationResult: ...
+
+    def update_draft(
+        self,
+        *,
+        actor_user_id: str,
+        edge_id: str,
+        fields: RelationshipFields,
+    ) -> RelationshipMutationResult: ...
+
+    def replace_active(
+        self,
+        *,
+        actor_user_id: str,
+        edge_id: str,
+        new_edge_id: str,
+        fields: RelationshipFields,
+    ) -> RelationshipMutationResult: ...
+
+    def activate(self, *, actor_user_id: str, edge_id: str) -> RelationshipMutationResult: ...
+
+    def deprecate(
+        self,
+        *,
+        actor_user_id: str,
+        edge_id: str,
+        replaced_by: str | None = None,
+    ) -> RelationshipMutationResult: ...
