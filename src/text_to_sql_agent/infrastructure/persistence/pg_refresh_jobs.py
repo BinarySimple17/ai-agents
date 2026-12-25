@@ -18,6 +18,8 @@ from typing import Any
 import psycopg
 
 from text_to_sql_agent.application.ports.admin import (
+    ADMIN_ACTION_REFRESH_START,
+    ADMIN_OBJECT_TYPE_REFRESH_JOB,
     ADMIN_REFRESH_JOBS_LIMIT_DEFAULT,
     ADMIN_REFRESH_JOBS_LIMIT_MAX,
     REFRESH_JOB_ERROR_INTERRUPTED,
@@ -31,6 +33,7 @@ from text_to_sql_agent.application.ports.admin import (
 )
 from text_to_sql_agent.application.ports.sql_executor import CONNECT_TIMEOUT_S
 from text_to_sql_agent.infrastructure.memory.errors import shorten_error_message
+from text_to_sql_agent.infrastructure.persistence.pg_admin_audit_log import append_audit
 
 # Advisory lock постановки/claim-rerun: одна транзакция проверяет running-job
 # и либо INSERT-ит новый, либо выставляет rerun_requested. ASCII 'REFR'.
@@ -140,8 +143,19 @@ class PgRefreshJobs:
                         _INSERT_RETURNING,
                         (_steps_json(REFRESH_STEPS_INITIAL), started_by),
                     ).fetchone()
-                if row is None:
-                    raise AdminUnavailableError("создание refresh-job не вернуло строку")
+                    if row is None:
+                        raise AdminUnavailableError("создание refresh-job не вернуло строку")
+                    # Ручной запуск — мутация админки: аудит в той же транзакции
+                    # (ADR-015 §4 п.5); авто-постановка аудируется мутацией-источником.
+                    append_audit(
+                        conn,
+                        actor_user_id=started_by,
+                        action=ADMIN_ACTION_REFRESH_START,
+                        object_type=ADMIN_OBJECT_TYPE_REFRESH_JOB,
+                        object_id=str(int(row[0])),
+                        before=None,
+                        after={"status": "running"},
+                    )
                 return _job(row)
         except psycopg.Error as exc:
             raise AdminUnavailableError(
