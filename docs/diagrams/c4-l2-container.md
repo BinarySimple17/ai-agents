@@ -10,7 +10,7 @@
 graph TB
     U["Пользователь<br/>(identity: проверенный токен)"]
     ADMIN["Администратор<br/>(platform_admin: agent_admins + cookie-JWT; /admin)"]
-    OWNER["Владелец данных<br/>(ревью реестра связей — SQL-настройки)"]
+    OWNER["Владелец данных<br/>(data_owner — следующий уровень, ADR-015;<br/>в MVP — platform_admin через /admin)"]
 
     subgraph APP ["Приложение — один процесс (Python 3.13)"]
         CLI["CLI (apps/cli --fsm --token)<br/>единственный контур исполнения<br/>+ утилиты: index_knowledge · sync_graph · plan_joins_demo · bench_retrieval"]

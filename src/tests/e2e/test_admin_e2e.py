@@ -129,6 +129,21 @@ def created_users(admin_client: httpx.Client, gateway_url: str) -> Iterator[list
         assert deactivated.status_code in {200, 404}, deactivated.text
 
 
+@pytest.fixture()
+def managed_permissions(
+    admin_client: httpx.Client, gateway_url: str
+) -> Iterator[list[tuple[str, str]]]:
+    """Удаляет выданные тестом права, если тест упал до явного DELETE."""
+    permissions: list[tuple[str, str]] = []
+    yield permissions
+    headers = _csrf(gateway_url)
+    for role, table_name in permissions:
+        response = admin_client.delete(
+            f"/api/admin/permissions/{role}/{table_name}", headers=headers
+        )
+        assert response.status_code in {200, 404}, response.text
+
+
 def _csrf(origin: str, *, header: bool = True, origin_value: str | None = None) -> dict[str, str]:
     headers = {"Origin": origin_value or origin}
     if header:
@@ -141,18 +156,29 @@ def _audit_count(dsn: str) -> int:
         return int(conn.execute("SELECT count(*) FROM agent_admin_audit_log").fetchone()[0])
 
 
-def _audit_rows(dsn: str, *, action: str | None = None) -> list[tuple[object, ...]]:
+def _audit_rows(
+    dsn: str,
+    *,
+    action: str | None = None,
+    after_log_id: int | None = None,
+) -> list[tuple[object, ...]]:
     sql = (
         "SELECT log_id, actor_user_id, action, object_type, object_id, before, after "
         "FROM agent_admin_audit_log"
     )
-    params: tuple[object, ...] = ()
+    clauses: list[str] = []
+    params: list[object] = []
     if action is not None:
-        sql += " WHERE action = %s"
-        params = (action,)
+        clauses.append("action = %s")
+        params.append(action)
+    if after_log_id is not None:
+        clauses.append("log_id > %s")
+        params.append(after_log_id)
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
     sql += " ORDER BY log_id"
     with psycopg.connect(dsn) as conn:
-        return conn.execute(sql, params).fetchall()
+        return conn.execute(sql, tuple(params)).fetchall()
 
 
 def _running_jobs(client: httpx.Client) -> list[dict[str, object]]:
@@ -261,7 +287,7 @@ def test_admin_access_control_and_csrf_through_gateway(
         denied_auth = admin_client.post(
             "/auth/admin/users",
             headers=headers,
-            json={"user_id": user_id, "password": "Csrf-deny-password-123"},
+            json={"user_id": user_id, "password": secrets.token_urlsafe(12)},
         )
         assert denied_auth.status_code == 403
         denied_api = admin_client.post("/api/admin/refresh", headers=headers)
@@ -275,12 +301,17 @@ def test_admin_contour_e2e_through_gateway(
     admin_client: httpx.Client,
     created_edges: list[str],
     created_users: list[str],
+    managed_permissions: list[tuple[str, str]],
 ) -> None:
     settings = load_settings()
     admin_dsn = settings.postgres_dsn.get_secret_value()
     planner_dsn = settings.agent_planner_dsn
     suffix = uuid.uuid4().hex[:10]
     csrf = _csrf(gateway_url)
+    with psycopg.connect(admin_dsn) as conn:
+        audit_before_id = int(
+            conn.execute("SELECT coalesce(max(log_id), 0) FROM agent_admin_audit_log").fetchone()[0]
+        )
 
     # --- 1. Пользователи через auth ---------------------------------------
     new_user = f"u_e2e_{suffix}"
@@ -329,6 +360,7 @@ def test_admin_contour_e2e_through_gateway(
                 "SELECT version FROM settings_version WHERE name = 'permissions'"
             ).fetchone()[0]
         )
+    managed_permissions.append(("analyst", "customers"))
     upserted = admin_client.put(
         "/api/admin/permissions",
         headers=csrf,
@@ -667,12 +699,12 @@ def test_admin_contour_e2e_through_gateway(
         "refresh.start",
         "user.deactivate",
     }
-    audit_rows = _audit_rows(admin_dsn)
+    audit_rows = _audit_rows(admin_dsn, after_log_id=audit_before_id)
     actions = {str(row[2]) for row in audit_rows}
     missing_actions = expected_actions - actions
     assert not missing_actions, f"в аудите нет действий: {sorted(missing_actions)}"
 
-    dismiss_rows = _audit_rows(admin_dsn, action="proposal.dismiss")
+    dismiss_rows = _audit_rows(admin_dsn, action="proposal.dismiss", after_log_id=audit_before_id)
     assert dismiss_rows
     dismiss_row = next(row for row in dismiss_rows if str(row[4]) == str(proposal_id))
     assert dismiss_row[1] == "u_admin"
@@ -684,15 +716,16 @@ def test_admin_contour_e2e_through_gateway(
     audit_api = admin_client.get("/api/admin/audit?limit=200")
     assert audit_api.status_code == 200, audit_api.text
     audit_text = audit_api.text
-    audit_blob = " ".join(str(value) for row in audit_rows for value in row)
+    all_audit_rows = _audit_rows(admin_dsn)
+    audit_blob = " ".join(str(value) for row in all_audit_rows for value in row)
     token = admin_client.cookies.get(_COOKIE_NAME) or ""
     for secret in (old_password, new_password, token, "postgresql://"):
         assert secret not in audit_text
         assert secret not in audit_blob
     if token:
-        logs = _docker_output("logs", "--no-color", "--tail=200", "auth", "agent-api", "envoy")
-        assert new_password not in logs
-        assert token not in logs
+        logs = _docker_output("logs", "--no-color", "--tail=500", "auth", "agent-api", "envoy")
+        for secret in (old_password, new_password, token, "postgresql://"):
+            assert secret not in logs
     env_example = (_REPO_ROOT / ".env.example").read_text(encoding="utf-8")
     assert new_password not in env_example
     assert "AUTH_DEMO_USERS=u_admin:" not in env_example
