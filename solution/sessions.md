@@ -16,7 +16,7 @@
 > В разделе — ТОЛЬКО статус последней закрытой сессии; подробности исполнения —
 > в файле самой сессии (закрытые переносятся `make archive` в sessions/archive/).
 
-- Последняя ✅: S11024 — 2026-12-22: S11024 закрыта — BL-115: оставлено deprecated (D-084), хвостовой батч S11020–S11024 завершён
+- Последняя ✅: S11031 — 2026-12-25: feat-105 — закрыто (см. отчёт в sessions/archive/S11031_session.md)
 
 ## Владельцы треков
 
@@ -139,6 +139,13 @@
 | S11022 | [sessions/archive/S11022_session.md](sessions/archive/S11022_session.md) | Остаточное качество eval: q02/q24/q19 и p95 | агент | S11021 | — (сессия без фичи, states не меняются) | 1.5 | P1 | ✅ 2026-12-21 |
 | S11023 | [sessions/archive/S11023_session.md](sessions/archive/S11023_session.md) | Канон, решения владельца и release-готовность | агент | S11022 | — (сессия без фичи, states не меняются) | 1.0 | P1 | ✅ 2026-12-22 |
 | S11024 | [sessions/archive/S11024_session.md](sessions/archive/S11024_session.md) | BL-115: StepEvent.tables/join_edges по решению | агент | S11023 | — (сессия без фичи, states не меняются) | 0.5 | P3 | ✅ 2026-12-22 |
+| S11025 | [sessions/archive/S11025_session.md](sessions/archive/S11025_session.md) | Админ-контур: фундамент, ADR-015, миграция и доступ | агент | S11024 | feat-105 — продолжает | 1.5 | P1 | ✅ 2026-12-24 |
+| S11026 | [sessions/archive/S11026_session.md](sessions/archive/S11026_session.md) | Админ-контур: пользователи через auth и привязка ролей | агент | S11025 | feat-105 — продолжает | 1.5 | P1 | ✅ 2026-12-24 |
+| S11027 | [sessions/archive/S11027_session.md](sessions/archive/S11027_session.md) | Админ-контур: роли и матрица прав | агент | S11026 | feat-105 — продолжает | 1.0 | P1 | ✅ 2026-12-24 |
+| S11028 | [sessions/archive/S11028_session.md](sessions/archive/S11028_session.md) | Админ-контур: каталог, схема и refresh-задача | агент | S11027 | feat-105 — продолжает | 1.5 | P1 | ✅ 2026-12-24 |
+| S11029 | [sessions/archive/S11029_session.md](sessions/archive/S11029_session.md) | Админ-контур: реестр связей — API и жизненный цикл | агент | S11028 | feat-105 — продолжает | 1.5 | P1 | ✅ 2026-12-25 |
+| S11030 | [sessions/archive/S11030_session.md](sessions/archive/S11030_session.md) | Админ-контур: экран бизнес-связей и очередь заявок | агент | S11029 | feat-105 — продолжает | 1.0 | P1 | ✅ 2026-12-25 |
+| S11031 | [sessions/archive/S11031_session.md](sessions/archive/S11031_session.md) | Админ-контур: E2E, канон, ревью и закрытие feat-105 | агент | S11030 | feat-105 — закрывает | 1.0 | P1 | ✅ 2026-12-25 |
 
 Статусы: ⬜ не начата · ◐ в работе · ✅ завершена (+дата). Статус обновляется в этой таблице и в шапке файла сессии; при закрытии файл сессии переносится в [sessions/archive/](sessions/archive/) скриптом `make archive` (строка в таблице остаётся как история).
 Колонка «Фичи» — фичи из `feature_list.json`, с которыми работает сессия; в ячейке — роль сессии по фиче: **«закрывает»** (финальная сессия фичи, доводит до `passing` через `make verify-feature`) или **«продолжает»** (промежуточная; фича остаётся `active`). Одна фича может занимать несколько сессий — закрывает ровно одна; зависимости фич согласованы с графом зависимостей сессий. Порядок исполнения задаётся вехами V1–V6 (порядок ДЗ, FIX-003), а не нумерацией S-NN; приоритет P0 — сессии ближайшей вехи (например, S19 — P0: дедлайн ДЗ-03 07.12 раньше P0-сессий вехи V4).
@@ -198,6 +205,7 @@ S61←S60,S55 · S62←S60 · S63←S57,S58,S55,S50,S18
 Батч 4 (eval, A/B, доводка, ветка `feat-103-eval-ab`): S11011 ← S11010 (после S11015) → S11012 → S11013 (закрывает feat-103); после S11013 — cleanup/review и решение владельца о выпуске.
 Follow-up S11016 (ветка `feat-104-quality`, от `milestone/target-arch`): S11017 ← S11016 — миноры BL-109/110/112/114 (ветка `harness/backlog-minors`); S11018 ← S11016 — BL-111 синк `hw-*`/`AGENTS.md` (ветка `harness/bl-111-hw-sync`); S11019 ← S11016 — BL-113 mandatory predicates × LEFT anti-join (ветка `harness/bl-113-mandatory-predicates`); независимы, старт по команде владельца; после merge S11016 — база `milestone/target-arch`.
 Хвостовой батч S11020–S11024 (ветка `harness/target-tails` от `milestone/target-arch`, план — [docs/plans/2026-12-21-target-tails-batch.md](../docs/plans/2026-12-21-target-tails-batch.md); canon-check 2026-12-21 — needs-decision, findings внесены): S11020 ← S11019 — cheap-качество (mini-eval/live `ok`, R1 ADR-007 до кода); S11021 ← S11020 — синхронизация ожиданий HW-06 demo с S11016; S11022 ← S11021 — остаточные q02/q24/q19 и p95 (жёсткий gate); S11023 ← S11022 — канон, решения владельца и release-готовность; S11024 ← S11023 — BL-115: решение владельца 2026-12-22 «оставить deprecated» (D-084), ветка `harness/bl-115-contract` от обновлённого `milestone/target-arch` (`3e28cda`), закрыта 2026-12-22.
+Батч админ-контура S11025–S11031 (интеграционная ветка `feat-105-admin-panel` от `milestone/target-arch` `d67ca9f`; рабочие ветки сессий режутся от неё и мержатся обратно в неё; после gate — merge `feat-105-admin-panel` → `milestone/target-arch` локально, push/PR — по команде владельца; план — [docs/plans/2026-12-24-agent-admin-panel.md](../docs/plans/2026-12-24-agent-admin-panel.md); canon-check 2026-12-24 — verdict violations, findings/решения владельца внесены, план упрощён после проверки на оверхед; после проверки на оверхед S11026 и S11028 разбиты на две сессии каждая, фича `feat-105`): S11025 (`feat-105-admin-foundation`) ← S11024 — ADR-015/миграция/гранты/админ-доступ/аудит/каркас; S11026 (`feat-105-admin-users`) ← S11025 — пользователи через auth + привязка ролей; S11027 (`feat-105-admin-permissions`) ← S11026 — роли и матрица прав; S11028 (`feat-105-admin-catalog`) ← S11027 — каталог/схема/refresh-задача; S11029 (`feat-105-admin-relationships`) ← S11028 — реестр связей: API/жизненный цикл; S11030 (`feat-105-admin-relations-ui`) ← S11029 — экран связей/очередь заявок; S11031 (`feat-105-admin-e2e`) ← S11030 — E2E через Envoy/канон/ревью/закрытие `feat-105`.
 
 Межвеховых блокировок нет: зависимости каждой фичи/сессии лежат в её вехе или раньше
 (проверено скриптом по feature_list.json; FIX-004).

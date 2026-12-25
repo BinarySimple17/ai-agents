@@ -1,12 +1,32 @@
 openapi: 3.1.0
 info:
   title: Text-to-SQL Agent API
-  version: 1.4.1
+  version: 1.10.0
   summary: Синхронный HTTP-вход агента (этап V5) — SSE-прогон FSM и служебные маршруты
   description: |
     Контракт `agent-api` v1 (feat-027, S50; BL-047 этап 1, D-045/ADR-012).
     Источник истины для реализации: хендлеры и pydantic-модели приводятся к
     этому файлу, а не наоборот. Ревизия после canon-check архитектора (R1–R6).
+    v1.10.0 (S11030/ADR-006 §4.4, ADR-015 §4 п.8): очередь заявок —
+    `GET /admin/proposals` (open, `hits = COUNT(*)` open-строк пары,
+    сортировка `hits DESC, created_at DESC, proposal_id DESC`, `limit` 1..200
+    default 50) и `POST /admin/proposals/{proposal_id}/dismiss` (`UPDATE
+    status='rejected'`, без DELETE; аудит `proposal.dismiss`, событие
+    `admin.mutation`, 404/409/422).
+    v1.9.0 (S11029/ADR-015 §4 п.8): реестр связей — `GET/POST /admin/relationships`,
+    `PUT /admin/relationships/{edge_id}` (черновик или транзакционная замена
+    активного), `POST .../activate` и `POST .../deprecate`: жизненный цикл
+    `draft → active → deprecated`, `replaced_by`, валидация по каталогу/снимку
+    (таблицы/колонки/типы ключей, контракт v1), `reviewed_at`/`ci_report`
+    (`{"deferred":"BL-026"}`), аудит `relationship.*` и событие `admin.mutation`,
+    авто-refresh в транзакции мутации, без DELETE.
+    v1.8.0 (S11028/ADR-015 §4 п.7): админ-маршруты каталога и схемы
+    (`/admin/catalog*`, `/admin/schema/status`) и фонового refresh-job
+    (`/admin/refresh*`): мутации каталога в одной транзакции с аудитом и
+    постановкой refresh (`rerun_requested` при активном running-job), ручной
+    запуск 202/409 с `job_id` активного, шаги `ingest → index-knowledge →
+    sync-graph`, статусы `fresh|stale|missing|unavailable` (недоступность
+    live-пробы — безопасный текст `live_error` в 200, а не 503).
 
     ## Топология этапа (ADR-012)
 
@@ -73,6 +93,44 @@ info:
     новый major и, при необходимости, префикс `/v2`. Расширение набора
     событий SSE или полей `result` — обратно совместимо (клиенты обязаны
     игнорировать неизвестные поля).
+
+    ## Админ-контур (v1.8.0, S11025–S11028/ADR-015)
+
+    Админ-роутер живёт в том же процессе `agent-api` (`/admin/*`); наружу через
+    Envoy — `/api/admin/*` (`prefix_rewrite: /admin`, `requires: auth_service`).
+    Идентичность — тот же cookie `auth_token` / Bearer (`AuthProvider.verify`),
+    затем проверка членства в `agent_admins` (не бизнес-роль). Ответы не-админу —
+    401 (identity) / 403 (не админ, без деталей); 403 пишется событием
+    `identity_rejected` (`reason=admin_required`). Мутации администратора
+    требуют `X-Admin-CSRF: 1` и same-origin `Origin ==
+    {x-forwarded-proto}://{Host}` (`Origin: null`/чужой/отсутствующий без
+    `Referer` → 403, событие `admin.access_denied`); `GET`-эндпоинты
+    идемпотентны. Успешные мутации пишут событие `admin.mutation` и запись
+    аудита в той же транзакции. Модули `AdminDirectory`/`AdminAuditLog`/
+    `AdminUserRoles` работают через `composition/` (control-БД:
+    `registry_writer` для ролей/аудита/админов, `auth_owner` — для
+    пользователей в `auth`). Матрица прав `/admin/permissions*` (S11027):
+    `AdminPermissionsService` (`registry_writer` для `agent_permissions` и
+    аудита, валидация по `agent_data_sources` и снимку схемы
+    `agent_schema_snapshot` через `agent_planner`), таблица и колонки
+    нормализуются в нижний регистр, `schema_name='public'`, ошибки валидации —
+    422, отсутствие права — 404, недоступность снимка/БД — 503
+    `admin_unavailable`. Событие `admin.mutation` с action
+    `permission.upsert`/`permission.delete`, `object_type=permission`,
+    `object_id=<role>:<table_name>` и полями `role`/`table_name` (колонок в
+    событии нет). Каталог и схема `/admin/catalog*`, `/admin/schema/status`
+    (S11028): `AdminCatalogService` (`registry_writer` для `agent_data_sources`
+    и аудита, снимок через `agent_planner`, живой fingerprint через `agent_ro`),
+    каждая мутация каталога в одной транзакции с аудитом
+    `catalog.update`/`catalog.add`/`catalog.delete` и постановкой refresh
+    (`INSERT` running-job или `rerun_requested=true`); удаление при ссылках в
+    `agent_permissions`/`agent_relationships` — 409. Refresh-job
+    `/admin/refresh*`: единый full `ingest → index-knowledge → sync-graph`,
+    один running (частичный уникальный индекс), ручной запуск 202 или 409 с
+    `job_id`, `refresh.job.started/finished/failed` — через резидентный tracer;
+    фоновый поток в `agent-api`, `/readyz` от job не зависит; рестарт
+    `running → failed (interrupted)`; `live_error`/`error`/`steps.detail` —
+    сокращённый безопасный текст без DSN/секретов.
 servers:
   - url: http://127.0.0.1:{api_port}
     description: |
@@ -89,6 +147,8 @@ tags:
     description: Прогон бизнес-вопроса
   - name: ops
     description: Служебные маршруты процесса
+  - name: admin
+    description: Админ-контур (ADR-015; за дверью — `/api/admin/*`)
 paths:
   /ask:
     post:
@@ -281,6 +341,866 @@ paths:
                 # HELP agent_api_info Agent API process information
                 # TYPE agent_api_info gauge
                 agent_api_info{version="0.1.0"} 1
+  /admin/whoami:
+    get:
+      tags: [admin]
+      operationId: adminWhoami
+      summary: Кто я в админ-контуре (членство в agent_admins)
+      description: |
+        Проверяет verified identity (cookie `auth_token` или Bearer) и членство
+        в `agent_admins`. Доступно только администратору; не-админ — 403 без
+        деталей (событие `identity_rejected`, `reason=admin_required`).
+        Недоступность control-БД — 503 fail-closed (`admin.unavailable`).
+        Через дверь путь — `GET /api/admin/whoami`.
+      responses:
+        "200":
+          description: Администратор платформы
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminWhoami"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/audit:
+    get:
+      tags: [admin]
+      operationId: adminAudit
+      summary: Последние записи журнала действий администраторов
+      description: |
+        Только администратор (как `/admin/whoami`). Читает append-only
+        `agent_admin_audit_log` (последние записи по `created_at DESC`, новые
+        первыми). Секреты, пароли, хэши и DSN в записи не попадают.
+        Через дверь путь — `GET /api/admin/audit`.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+          description: Сколько последних записей вернуть (1…200, default 50)
+      responses:
+        "200":
+          description: Журнал действий
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminAuditResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/roles:
+    get:
+      tags: [admin]
+      operationId: adminListRoles
+      summary: Каталог ролей для назначения пользователям
+      description: |
+        Только администратор. Объединение ролей `agent_permissions` и уже
+        назначенных ролей `agent_user_roles` (отсортировано). Через дверь —
+        `GET /api/admin/roles`.
+      responses:
+        "200":
+          description: Роли
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminRoleList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/users/{user_id}/roles:
+    parameters:
+      - $ref: "#/components/parameters/AdminUserId"
+    get:
+      tags: [admin]
+      operationId: adminListUserRoles
+      summary: Роли пользователя
+      description: |
+        Только администратор. Через дверь — `GET /api/admin/users/{user_id}/roles`.
+      responses:
+        "200":
+          description: Роли пользователя (пустой список, если ролей нет)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserRoles"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+    post:
+      tags: [admin]
+      operationId: adminAssignRole
+      summary: Назначить роль пользователю
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Роль обязана существовать в `agent_permissions` (иначе 422);
+        повторное назначение — 409. Пишет `granted_by`/`granted_at`, аудит
+        `user_role.assign`, событие `admin.mutation`. Через дверь —
+        `POST /api/admin/users/{user_id}/roles`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AssignRoleRequest"
+      responses:
+        "200":
+          description: Роли пользователя после назначения
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserRoles"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/AdminConflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+    delete:
+      tags: [admin]
+      operationId: adminUnassignAllRoles
+      summary: Снять все роли пользователя (collection)
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Одной транзакцией удаляет все роли пользователя (если ролей
+        не было — без аудита). Аудит `user_role.unassign`, событие
+        `admin.mutation`. Через дверь —
+        `DELETE /api/admin/users/{user_id}/roles`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      responses:
+        "200":
+          description: Роли пользователя после снятия (пустой список)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserRoles"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/users/{user_id}/roles/{role}:
+    parameters:
+      - $ref: "#/components/parameters/AdminUserId"
+      - name: role
+        in: path
+        required: true
+        schema: {type: string, minLength: 1, maxLength: 128}
+      - $ref: "#/components/parameters/AdminCsrfHeader"
+    delete:
+      tags: [admin]
+      operationId: adminUnassignRole
+      summary: Снять одну роль пользователя
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Не назначенная роль — 404 (`code: not_found`). Аудит
+        `user_role.unassign`, событие `admin.mutation`. Через дверь —
+        `DELETE /api/admin/users/{user_id}/roles/{role}`.
+      responses:
+        "200":
+          description: Роли пользователя после снятия
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserRoles"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AdminNotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/permissions:
+    get:
+      tags: [admin]
+      operationId: adminListPermissions
+      summary: Матрица прав (список, опционально по роли)
+      description: |
+        Только администратор. Возвращает строки `agent_permissions` схемы
+        `public` (сортировка `role`, `table_name`): `columns` — канонический CSV
+        (`*` или список колонок). `role` фильтрует по роли; недопустимый формат
+        — 422. Чтение недоступно при сбое control-БД — 503 `admin_unavailable`.
+      parameters:
+        - name: role
+          in: query
+          required: false
+          schema: {type: string, minLength: 1, maxLength: 128}
+          description: Фильтр по роли (bare identifier).
+      responses:
+        "200":
+          description: Список прав
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminPermissionsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+    put:
+      tags: [admin]
+      operationId: adminUpsertPermission
+      summary: Создать или обновить право роли на таблицу
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. `table_name` и `columns` нормализуются в нижний регистр,
+        `columns` — CSV (`*` или список колонок); `schema_name` фиксирован
+        `public`. Валидация: таблица есть в `agent_data_sources`, снимок схемы
+        доступен и содержит таблицу и колонки; иначе 422 (снимок недоступен/
+        повреждён — 503 `admin_unavailable`). Запись и аудит
+        `permission.upsert` — одной транзакцией; `updated_by` — актор,
+        `updated_at` — now(); меняется `settings_version('permissions')`
+        (NFR-5). Событие `admin.mutation`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PermissionUpsertRequest"
+      responses:
+        "200":
+          description: Сохранённое право
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionEntry"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/permissions/{role}/{table_name}:
+    parameters:
+      - name: role
+        in: path
+        required: true
+        schema: {type: string, minLength: 1, maxLength: 128}
+      - name: table_name
+        in: path
+        required: true
+        schema: {type: string, minLength: 1, maxLength: 128}
+      - $ref: "#/components/parameters/AdminCsrfHeader"
+    delete:
+      tags: [admin]
+      operationId: adminDeletePermission
+      summary: Удалить право роли на таблицу
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Удаляет строку схемы `public` (`table_name` нормализуется в
+        нижний регистр); отсутствие — 404 `not_found`. Снимок схемы и каталог
+        при удалении не проверяются. Аудит `permission.delete` и событие
+        `admin.mutation` — в той же транзакции; меняется
+        `settings_version('permissions')` (NFR-5).
+      responses:
+        "200":
+          description: Право удалено
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionDeleteResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AdminNotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/catalog:
+    get:
+      tags: [admin]
+      operationId: adminListCatalog
+      summary: Каталог таблиц и снимок схемы
+      description: |
+        Только администратор. Union таблиц снимка (`agent_schema_snapshot` под
+        `agent_planner`) и каталога (`agent_data_sources` под `registry_writer`):
+        поля `in_snapshot`/`in_catalog` различают таблицу снимка без каталога и
+        каталог без снимка; колонки/типы/описания — из снимка, метаданные
+        (`display_name`/`description`/`aliases`/`ds_id`/`protocol`) — из каталога.
+        Снимок недоступен/повреждён — 503 `admin_unavailable`; снимка нет — 200
+        с `snapshot_present: false` (видны только строки каталога). Через дверь —
+        `GET /api/admin/catalog`.
+      responses:
+        "200":
+          description: Таблицы каталога/снимка и состояние снимка
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminCatalogResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+    post:
+      tags: [admin]
+      operationId: adminAddCatalog
+      summary: Добавить таблицу из снимка в каталог
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Таблица обязана быть в снимке (иначе 422; снимок отсутствует/
+        недоступен/повреждён — 503), дубль — 409 `conflict`. `ds_id`/`protocol`
+        по умолчанию `pg`/`sql` (бизнес-источник). Аудит `catalog.add`, событие
+        `admin.mutation`; в той же транзакции — постановка refresh: нет активного
+        running-job → новый (возвращается его `refresh_job_id`), есть → `rerun_requested:
+        true`. Через дверь — `POST /api/admin/catalog`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddCatalogRequest"
+      responses:
+        "200":
+          description: Таблица добавлена; результат постановки refresh
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CatalogMutationResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/AdminConflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/catalog/{table_name}:
+    parameters:
+      - name: table_name
+        in: path
+        required: true
+        schema: {type: string, minLength: 1, maxLength: 128}
+      - $ref: "#/components/parameters/AdminCsrfHeader"
+    put:
+      tags: [admin]
+      operationId: adminUpdateCatalog
+      summary: Обновить метаданные таблицы каталога
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Полная замена метаданных (`display_name`, `description`,
+        `aliases`; пустая строка/`null` очищает); `table_name` нормализуется в
+        нижний регистр, отсутствие строки — 404 `not_found`. Аудит
+        `catalog.update` и событие `admin.mutation`; постановка refresh — в той
+        же транзакции (новый job или `rerun_requested`). Через дверь —
+        `PUT /api/admin/catalog/{table_name}`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCatalogRequest"
+      responses:
+        "200":
+          description: Метаданные сохранены; результат постановки refresh
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CatalogMutationResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AdminNotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+    delete:
+      tags: [admin]
+      operationId: adminDeleteCatalog
+      summary: Удалить таблицу из каталога
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Удаление запрещено (409 `conflict`), если на таблицу ссылаются
+        `agent_permissions` или `agent_relationships` (любой статус); отсутствие
+        строки — 404. Аудит `catalog.delete`, событие `admin.mutation`; постановка
+        refresh — в той же транзакции. Через дверь —
+        `DELETE /api/admin/catalog/{table_name}`.
+      responses:
+        "200":
+          description: Таблица удалена; результат постановки refresh
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CatalogDeleteResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AdminNotFound"
+        "409":
+          $ref: "#/components/responses/AdminConflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/schema/status:
+    get:
+      tags: [admin]
+      operationId: adminSchemaStatus
+      summary: Статус свежести снимка схемы vs живой fingerprint
+      description: |
+        Только администратор. Сравнивает `revision_hash` снимка с живым
+        fingerprint business-схемы под `agent_ro`: `status` = `fresh` | `stale` |
+        `missing` (снимка нет) | `unavailable` (снимок или живой срез недоступен/
+        повреждён) со `live_error` сокращённым безопасным текстом; счётчики
+        таблиц/колонок, `taken_at` снимка и последний refresh-job (`last_job`).
+        Ошибка live-пробы не превращает ответ в 503 — статус виден безопасно.
+        Через дверь — `GET /api/admin/schema/status`.
+      responses:
+        "200":
+          description: Статус свежести
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SchemaStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/refresh:
+    post:
+      tags: [admin]
+      operationId: adminStartRefresh
+      summary: Запустить полный refresh (ingest → index-knowledge → sync-graph)
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Создаёт `running`-job в `agent_refresh_jobs` (один running —
+        частичный уникальный индекс) и запускает фоновый воркер в процессе
+        `agent-api`; фоновый поток — daemon, `POST` не ждёт завершения цепочки.
+        Активный running-job есть — 409 `conflict` с его `job_id` (ручной запуск
+        без rerun; ADR-015 §4 п.7). Провал старта фонового потока после INSERT
+        помечает job `failed` (событие `refresh.job.failed`) и возвращает 503
+        `admin_unavailable` — job не остаётся `running` без обработчика. Аудит
+        `refresh.start`, событие `admin.mutation`. Через дверь —
+        `POST /api/admin/refresh`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      responses:
+        "202":
+          description: Job создан и поставлен в фон
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefreshJob"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Активный running-job
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [code, message, job_id]
+                properties:
+                  code: {type: string, const: conflict}
+                  message: {type: string}
+                  job_id: {type: integer, minimum: 1}
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/refresh/jobs:
+    get:
+      tags: [admin]
+      operationId: adminListRefreshJobs
+      summary: История refresh-job (новые первыми)
+      description: |
+        Только администратор. Последние задачи `agent_refresh_jobs` (до `limit`,
+        по умолчанию 20); шаги/статус/ошибка — безопасным текстом. Через дверь —
+        `GET /api/admin/refresh/jobs`.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      responses:
+        "200":
+          description: Список задач
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefreshJobsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/refresh/jobs/{job_id}:
+    parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema: {type: integer, minimum: 1}
+    get:
+      tags: [admin]
+      operationId: adminGetRefreshJob
+      summary: Статус и шаги одной refresh-job
+      description: |
+        Только администратор. Отсутствие — 404 `not_found`. Через дверь —
+        `GET /api/admin/refresh/jobs/{job_id}`.
+      responses:
+        "200":
+          description: Задача обновления
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefreshJob"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AdminNotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/relationships:
+    get:
+      tags: [admin]
+      operationId: adminListRelationships
+      summary: Реестр связей — все статусы
+      description: |
+        Только администратор. Чтение всех строк `agent_relationships` (не только
+        `active`-вьюхи): фильтры `status` (`draft|active|deprecated`), `table`
+        (левая или правая таблица), `domain`; порядок — `edge_id`. Через дверь —
+        `GET /api/admin/relationships`.
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: {type: string, enum: [draft, active, deprecated]}
+        - name: table
+          in: query
+          required: false
+          schema: {type: string, maxLength: 128}
+        - name: domain
+          in: query
+          required: false
+          schema: {type: string, maxLength: 1024}
+      responses:
+        "200":
+          description: Список рёбер
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelationshipsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+    post:
+      tags: [admin]
+      operationId: adminCreateRelationship
+      summary: Создать черновик ребра
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Создаёт `draft` (`version=1`) после валидации по каталогу
+        `agent_data_sources` и снимку схемы: таблицы ∈ каталог и снимок, колонки
+        ∈ снимок своей стороны, непустая равная арность и равные типы ключевых пар,
+        запрет self-join, `join_operator='='`, `join_type ∈ {inner,left}`,
+        `cardinality ∈ {1:1,1:n,n:1,n:m}`, `fanout_guard` только для `1:n`/`n:1`,
+        `weight > 0`, непустые `meaning`/`domain`/`owner`, плоский
+        `mandatory_predicates` со скалярными значениями. `edge_id` задаёт клиент
+        (`[a-z0-9_]+`, уникальный). Refresh не ставится (active-вьюха не меняется);
+        аудит `relationship.create`, событие `admin.mutation` с action
+        `relationship.create`. Через дверь — `POST /api/admin/relationships`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRelationshipRequest"
+      responses:
+        "200":
+          description: Черновик создан
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelationshipMutationResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/AdminConflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/relationships/{edge_id}:
+    parameters:
+      - name: edge_id
+        in: path
+        required: true
+        schema: {type: string, minLength: 1, maxLength: 128, pattern: "^[a-z0-9_]+$"}
+    put:
+      tags: [admin]
+      operationId: adminUpdateRelationship
+      summary: Обновить черновик или заменить активное ребро
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Для `draft` — правка полей на месте (без `new_edge_id`).
+        Для `active` — замена одной транзакцией: новая строка с `new_edge_id`
+        (обязателен клиентский id, `[a-z0-9_]+`, уникальный, ≠ текущему),
+        `version+1`, статус `draft`; старая строка — `deprecated` с
+        `replaced_by=<new_edge_id>`. `deprecated` — 409. Валидация полей — как
+        при создании. Замена ставит refresh в той же транзакции (новый job или
+        `rerun_requested=true`), аудит — две записи `relationship.replace`
+        (старый и новый id), событие `admin.mutation` с action
+        `relationship.replace` (`object_id=<old_edge_id>`, `new_edge_id`).
+        Черновик refresh не ставит, аудит `relationship.update`. Новая версия —
+        черновик: старая active строка исчезает из active-вьюхи до активации
+        новой версии (канон ADR-015 §4 п.8). Через дверь —
+        `PUT /api/admin/relationships/{edge_id}`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRelationshipRequest"
+      responses:
+        "200":
+          description: Черновик обновлён или заменён
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelationshipMutationResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AdminNotFound"
+        "409":
+          $ref: "#/components/responses/AdminConflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/relationships/{edge_id}/activate:
+    parameters:
+      - name: edge_id
+        in: path
+        required: true
+        schema: {type: string, minLength: 1, maxLength: 128, pattern: "^[a-z0-9_]+$"}
+    post:
+      tags: [admin]
+      operationId: adminActivateRelationship
+      summary: Активировать черновик ребра
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Активировать можно только `draft` (иначе 409); перед активацией
+        поля повторно валидируются по текущему снимку схемы. Устанавливает
+        `status='active'`, `reviewed_at=now()`, `ci_report={"deferred":"BL-026"}`
+        (MVP-гейт ADR-015 §4 п.8). Ставит refresh в той же транзакции (новый job
+        или `rerun_requested=true`), аудит `relationship.activate`, событие
+        `admin.mutation`. Через дверь —
+        `POST /api/admin/relationships/{edge_id}/activate`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      responses:
+        "200":
+          description: Ребро активировано
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelationshipMutationResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AdminNotFound"
+        "409":
+          $ref: "#/components/responses/AdminConflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/relationships/{edge_id}/deprecate:
+    parameters:
+      - name: edge_id
+        in: path
+        required: true
+        schema: {type: string, minLength: 1, maxLength: 128, pattern: "^[a-z0-9_]+$"}
+    post:
+      tags: [admin]
+      operationId: adminDeprecateRelationship
+      summary: Вывести ребро из эксплуатации (без DELETE)
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. Для `active` — `status='deprecated'` (опционально
+        `replaced_by` на существующее активное ребро, не self); для `draft` —
+        discard (единственный способ убрать черновик, DELETE запрещён). Для
+        `deprecated` — 409. Вытеснение активного ребра ставит refresh в той же
+        транзакции (новый job или `rerun_requested=true`); discard черновика
+        refresh не ставит. Аудит `relationship.deprecate`, событие
+        `admin.mutation`. Через дверь —
+        `POST /api/admin/relationships/{edge_id}/deprecate`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeprecateRelationshipRequest"
+      responses:
+        "200":
+          description: Ребро выведено из эксплуатации
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelationshipMutationResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AdminNotFound"
+        "409":
+          $ref: "#/components/responses/AdminConflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/proposals:
+    get:
+      tags: [admin]
+      operationId: adminListProposals
+      summary: Очередь заявок — open-заявки
+      description: |
+        Только администратор. Читает open-строки `agent_edge_proposals`
+        (`registry_writer`, SELECT); `hits` — вычисленная частота пары
+        (`COUNT(*)` open-строк той же `left_table`/`right_table`, колонка `hits`
+        не инкрементится), сортировка в SQL: `hits DESC, created_at DESC,
+        proposal_id DESC`; `limit` — 1..200, default 50. Через дверь —
+        `GET /api/admin/proposals`.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+      responses:
+        "200":
+          description: Open-заявки очереди
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProposalsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/proposals/{proposal_id}/dismiss:
+    parameters:
+      - name: proposal_id
+        in: path
+        required: true
+        schema: {type: integer, minimum: 1}
+    post:
+      tags: [admin]
+      operationId: adminDismissProposal
+      summary: Отклонить заявку (без DELETE)
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. `UPDATE agent_edge_proposals SET status='rejected' WHERE
+        proposal_id=... AND status='open'` в одной транзакции с аудитом
+        `proposal.dismiss` (`agent_admin_audit_log`, before/after только
+        `status`, без `question_sample`); без DELETE/INSERT. Неизвестный id —
+        404, уже обработанная (не `open`) — 409 `conflict`, не-int/≤0 id — 422;
+        при отказе аудит и событие не пишутся. Событие `admin.mutation`:
+        `action=proposal.dismiss`, `object_type=proposal`,
+        `object_id=<proposal_id>`. Через дверь —
+        `POST /api/admin/proposals/{proposal_id}/dismiss`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      responses:
+        "200":
+          description: Заявка отклонена
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProposalDismissResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AdminNotFound"
+        "409":
+          $ref: "#/components/responses/AdminConflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
 components:
   securitySchemes:
     bearerAuth:
@@ -300,6 +1220,21 @@ components:
         невалидный cookie — 401 без fallback на Bearer; cookie отсутствует —
         используется `Authorization: Bearer` (CLI/интеграции). Имя cookie —
         настройка `AUTH_COOKIE_NAME` (S54/ADR-012 v1.3).
+  parameters:
+    AdminUserId:
+      name: user_id
+      in: path
+      required: true
+      schema: {type: string, minLength: 1, maxLength: 320}
+    AdminCsrfHeader:
+      name: X-Admin-CSRF
+      in: header
+      required: true
+      schema: {type: string, const: "1"}
+      description: |
+        Обязательный CSRF-заголовок мутаций; вместе с ним проверяется
+        same-origin `Origin == {x-forwarded-proto}://{Host}` (fallback
+        `Referer`). Отсутствие/несовпадение → 403 `forbidden`.
   responses:
     Unauthorized:
       description: |
@@ -379,6 +1314,55 @@ components:
           example:
             code: rate_limited
             message: слишком много запросов — повторите позже
+    Forbidden:
+      description: |
+        Authenticated identity не является администратором (`agent_admins`) либо
+        запрос отклонён CSRF/Origin-чеком (мутации; `X-Admin-CSRF: 1` +
+        same-origin `Origin`). Без деталей существования объекта; событие
+        `identity_rejected` (`reason=admin_required`) или `admin.access_denied`
+        (`reason=csrf_failed`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: forbidden
+            message: доступ запрещён
+    AdminConflict:
+      description: |
+        Конфликт состояния: роль уже назначена (`conflict`) либо попытка
+        деактивировать последнего активного администратора (`last_admin`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: conflict
+            message: роль уже назначена пользователю
+    AdminNotFound:
+      description: |
+        Объект админ-контура не найден (например, роль не назначена
+        пользователю). Без раскрытия деталей хранилища.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: not_found
+            message: роль не назначена пользователю
+    AdminUnavailable:
+      description: |
+        Control-БД недоступна для проверки членства/чтения аудита или снимок
+        схемы недоступен/отсутствует/повреждён при валидации права — fail-closed
+        (права не подтверждены / не записаны). Событие `admin.unavailable`;
+        сырой текст БД/DSN наружу не идёт.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            code: admin_unavailable
+            message: админ-контур временно недоступен
   schemas:
     AskRequest:
       type: object
@@ -699,6 +1683,526 @@ components:
           type: string
         message:
           type: string
+    AdminWhoami:
+      type: object
+      additionalProperties: false
+      required: [user_id, is_admin]
+      properties:
+        user_id:
+          type: string
+          description: Verified identity (из cookie/JWT)
+        is_admin:
+          const: true
+          description: Членство в agent_admins подтверждено
+      example:
+        user_id: u_admin
+        is_admin: true
+    AdminAuditEntry:
+      type: object
+      additionalProperties: false
+      required: [log_id, actor_user_id, action, object_type, object_id, before, after, created_at]
+      properties:
+        log_id:
+          type: integer
+        actor_user_id:
+          type: string
+        action:
+          type: string
+          description: Имя действия (e.g. `user.deactivate`, `permission.update`)
+        object_type:
+          type: string
+          description: Тип объекта (user, role, permission, catalog, relationship, refresh_job)
+        object_id:
+          type: [string, "null"]
+        before:
+          description: Состояние до (JSON; без секретов/паролей/DSN)
+          oneOf:
+            - type: object
+            - type: "null"
+        after:
+          description: Состояние после (JSON; без секретов/паролей/DSN)
+          oneOf:
+            - type: object
+            - type: "null"
+        created_at:
+          type: string
+          format: date-time
+    AdminAuditResponse:
+      type: object
+      additionalProperties: false
+      required: [entries]
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminAuditEntry"
+    AdminRoleList:
+      type: object
+      additionalProperties: false
+      required: [roles]
+      properties:
+        roles:
+          type: array
+          items: {type: string}
+          description: Отсортированный каталог ролей (agent_permissions ∪ agent_user_roles)
+    AdminUserRoles:
+      type: object
+      additionalProperties: false
+      required: [user_id, roles]
+      properties:
+        user_id: {type: string}
+        roles:
+          type: array
+          items: {type: string}
+    AssignRoleRequest:
+      type: object
+      additionalProperties: false
+      required: [role]
+      properties:
+        role:
+          type: string
+          minLength: 1
+          maxLength: 128
+    PermissionEntry:
+      type: object
+      additionalProperties: false
+      required: [role, table_name, columns, updated_by, updated_at]
+      properties:
+        role: {type: string}
+        table_name: {type: string}
+        columns:
+          type: string
+          description: Канонический CSV (`*` или колонки в нижнем регистре)
+        updated_by: {type: [string, "null"]}
+        updated_at:
+          type: [string, "null"]
+          format: date-time
+    AdminPermissionsResponse:
+      type: object
+      additionalProperties: false
+      required: [permissions]
+      properties:
+        permissions:
+          type: array
+          items:
+            $ref: "#/components/schemas/PermissionEntry"
+    PermissionUpsertRequest:
+      type: object
+      additionalProperties: false
+      required: [role, table_name, columns]
+      properties:
+        role:
+          type: string
+          minLength: 1
+          maxLength: 128
+        table_name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        columns:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: CSV колонок или `*`; нормализуется в нижний регистр и дедуплицируется
+    PermissionDeleteResponse:
+      type: object
+      additionalProperties: false
+      required: [role, table_name, deleted]
+      properties:
+        role: {type: string}
+        table_name: {type: string}
+        deleted: {type: boolean, const: true}
+    CatalogColumn:
+      type: object
+      additionalProperties: false
+      required: [name, data_type, nullable, description]
+      properties:
+        name: {type: string}
+        data_type: {type: string}
+        nullable: {type: [boolean, "null"]}
+        description: {type: [string, "null"]}
+    CatalogMetadata:
+      type: object
+      additionalProperties: false
+      required: [table_name, ds_id, protocol, display_name, description, aliases]
+      properties:
+        table_name: {type: string}
+        ds_id: {type: string}
+        protocol: {type: string}
+        display_name: {type: [string, "null"]}
+        description: {type: [string, "null"]}
+        aliases:
+          type: array
+          items: {type: string}
+    CatalogTable:
+      type: object
+      additionalProperties: false
+      required:
+        - table_name
+        - in_snapshot
+        - in_catalog
+        - snapshot_description
+        - columns
+        - metadata
+      properties:
+        table_name: {type: string}
+        in_snapshot: {type: boolean}
+        in_catalog: {type: boolean}
+        snapshot_description: {type: [string, "null"]}
+        columns:
+          type: array
+          items:
+            $ref: "#/components/schemas/CatalogColumn"
+        metadata:
+          oneOf:
+            - $ref: "#/components/schemas/CatalogMetadata"
+            - type: "null"
+    AdminCatalogResponse:
+      type: object
+      additionalProperties: false
+      required: [tables, snapshot_present, revision_hash, taken_at]
+      properties:
+        tables:
+          type: array
+          items:
+            $ref: "#/components/schemas/CatalogTable"
+        snapshot_present: {type: boolean}
+        revision_hash: {type: [string, "null"]}
+        taken_at: {type: [string, "null"], format: date-time}
+    CatalogAliases:
+      type: array
+      maxItems: 64
+      items:
+        type: string
+        minLength: 1
+        maxLength: 128
+    UpdateCatalogRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        display_name: {type: [string, "null"], maxLength: 256}
+        description: {type: [string, "null"], maxLength: 2048}
+        aliases:
+          $ref: "#/components/schemas/CatalogAliases"
+    AddCatalogRequest:
+      type: object
+      additionalProperties: false
+      required: [table_name]
+      properties:
+        table_name: {type: string, minLength: 1, maxLength: 128}
+        ds_id: {type: [string, "null"], maxLength: 256}
+        protocol: {type: [string, "null"], maxLength: 256}
+        display_name: {type: [string, "null"], maxLength: 256}
+        description: {type: [string, "null"], maxLength: 2048}
+        aliases:
+          $ref: "#/components/schemas/CatalogAliases"
+    CatalogMutationResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - table_name
+        - ds_id
+        - protocol
+        - display_name
+        - description
+        - aliases
+        - refresh_job_id
+        - rerun_requested
+      properties:
+        table_name: {type: string}
+        ds_id: {type: string}
+        protocol: {type: string}
+        display_name: {type: [string, "null"]}
+        description: {type: [string, "null"]}
+        aliases:
+          type: array
+          items: {type: string}
+        refresh_job_id: {type: [integer, "null"], minimum: 1}
+        rerun_requested: {type: boolean}
+    CatalogDeleteResponse:
+      type: object
+      additionalProperties: false
+      required: [table_name, deleted, refresh_job_id, rerun_requested]
+      properties:
+        table_name: {type: string}
+        deleted: {type: boolean, const: true}
+        refresh_job_id: {type: [integer, "null"], minimum: 1}
+        rerun_requested: {type: boolean}
+    RefreshStep:
+      type: object
+      additionalProperties: false
+      required: [name, status]
+      properties:
+        name: {type: string}
+        status: {type: string, enum: [pending, running, done, failed]}
+        detail: {type: [string, "null"]}
+    RefreshJob:
+      type: object
+      additionalProperties: false
+      required:
+        - job_id
+        - status
+        - steps
+        - error
+        - started_by
+        - started_at
+        - finished_at
+        - rerun_requested
+      properties:
+        job_id: {type: integer, minimum: 1}
+        status: {type: string, enum: [running, done, failed]}
+        steps:
+          type: array
+          items:
+            $ref: "#/components/schemas/RefreshStep"
+        error: {type: [string, "null"]}
+        started_by: {type: string}
+        started_at: {type: [string, "null"], format: date-time}
+        finished_at: {type: [string, "null"], format: date-time}
+        rerun_requested: {type: boolean}
+    RefreshJobsResponse:
+      type: object
+      additionalProperties: false
+      required: [jobs]
+      properties:
+        jobs:
+          type: array
+          items:
+            $ref: "#/components/schemas/RefreshJob"
+    SchemaStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - fresh
+        - snapshot_revision_hash
+        - live_revision_hash
+        - tables_count
+        - columns_count
+        - taken_at
+        - live_error
+        - last_job
+      properties:
+        status: {type: string, enum: [fresh, stale, missing, unavailable]}
+        fresh: {type: [boolean, "null"]}
+        snapshot_revision_hash: {type: [string, "null"]}
+        live_revision_hash: {type: [string, "null"]}
+        tables_count: {type: integer, minimum: 0}
+        columns_count: {type: integer, minimum: 0}
+        taken_at: {type: [string, "null"], format: date-time}
+        live_error: {type: [string, "null"]}
+        last_job:
+          oneOf:
+            - $ref: "#/components/schemas/RefreshJob"
+            - type: "null"
+    RelationshipFields:
+      type: object
+      description: |
+        Редактируемые поля ребра реестра (S11029, ADR-006 §4.1); серверные поля
+        (`edge_id`, `version`, `status`, `replaced_by`, `reviewed_at`, `ci_report`,
+        `created_at`) в запросах не принимаются (`additionalProperties: false`).
+      properties:
+        left_table: {type: string, minLength: 1, maxLength: 128}
+        left_columns:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items: {type: string}
+        right_table: {type: string, minLength: 1, maxLength: 128}
+        right_columns:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items: {type: string}
+        join_operator: {type: string, default: "=", maxLength: 16}
+        join_type: {type: string, default: inner, maxLength: 16}
+        cardinality: {type: string, minLength: 1, maxLength: 16}
+        fanout_guard: {type: boolean, default: false}
+        mandatory_predicates:
+          type: object
+          description: |
+            Плоский словарь `{колонка | таблица.колонка: скаляр|null}`;
+            значения — только строка/число/bool/null.
+          additionalProperties:
+            type: [string, number, boolean, "null"]
+        temporal:
+          oneOf:
+            - type: object
+              additionalProperties:
+                type: [string, number, boolean, "null"]
+            - type: "null"
+        meaning: {type: string, minLength: 1, maxLength: 1024}
+        intent_tags:
+          type: array
+          maxItems: 32
+          items: {type: string, minLength: 1, maxLength: 64}
+        usage_notes: {type: [string, "null"], maxLength: 2048}
+        weight: {type: number, default: 1.0, exclusiveMinimum: 0, maximum: 1000000}
+        domain: {type: string, minLength: 1, maxLength: 1024}
+        owner: {type: string, minLength: 1, maxLength: 1024}
+      required:
+        - left_table
+        - left_columns
+        - right_table
+        - right_columns
+        - cardinality
+        - meaning
+        - domain
+        - owner
+    CreateRelationshipRequest:
+      allOf:
+        - $ref: "#/components/schemas/RelationshipFields"
+        - type: object
+          properties:
+            edge_id: {type: string, minLength: 1, maxLength: 128, pattern: "^[a-z0-9_]+$"}
+          required: [edge_id]
+      unevaluatedProperties: false
+    UpdateRelationshipRequest:
+      allOf:
+        - $ref: "#/components/schemas/RelationshipFields"
+        - type: object
+          properties:
+            new_edge_id:
+              type: [string, "null"]
+              maxLength: 128
+              pattern: "^[a-z0-9_]+$"
+              description: |
+                Обязателен при правке `active` (новая версия, `version+1`,
+                `draft`); для `draft` — запрещён (422).
+      unevaluatedProperties: false
+    DeprecateRelationshipRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        replaced_by:
+          type: [string, "null"]
+          maxLength: 128
+          pattern: "^[a-z0-9_]+$"
+          description: Существующее активное ребро (не self); иначе 422.
+    Relationship:
+      type: object
+      additionalProperties: false
+      required:
+        - edge_id
+        - version
+        - status
+        - replaced_by
+        - left_table
+        - left_columns
+        - right_table
+        - right_columns
+        - join_operator
+        - join_type
+        - cardinality
+        - fanout_guard
+        - mandatory_predicates
+        - temporal
+        - meaning
+        - intent_tags
+        - usage_notes
+        - weight
+        - domain
+        - owner
+        - reviewed_at
+        - ci_report
+        - created_at
+      properties:
+        edge_id: {type: string}
+        version: {type: integer, minimum: 1}
+        status: {type: string, enum: [draft, active, deprecated]}
+        replaced_by: {type: [string, "null"]}
+        left_table: {type: string}
+        left_columns:
+          type: array
+          minItems: 1
+          items: {type: string}
+        right_table: {type: string}
+        right_columns:
+          type: array
+          minItems: 1
+          items: {type: string}
+        join_operator: {type: string, enum: ["="]}
+        join_type: {type: string, enum: [inner, left]}
+        cardinality: {type: string, enum: ["1:1", "1:n", "n:1", "n:m"]}
+        fanout_guard: {type: boolean}
+        mandatory_predicates:
+          type: object
+          additionalProperties:
+            type: [string, number, boolean, "null"]
+        temporal:
+          oneOf:
+            - type: object
+              additionalProperties:
+                type: [string, number, boolean, "null"]
+            - type: "null"
+        meaning: {type: string}
+        intent_tags:
+          type: array
+          items: {type: string}
+        usage_notes: {type: [string, "null"]}
+        weight: {type: number, exclusiveMinimum: 0, maximum: 1000000}
+        domain: {type: string}
+        owner: {type: string}
+        reviewed_at: {type: [string, "null"], format: date-time}
+        ci_report:
+          oneOf:
+            - type: object
+              additionalProperties: true
+            - type: "null"
+        created_at: {type: [string, "null"], format: date-time}
+    RelationshipsResponse:
+      type: object
+      additionalProperties: false
+      required: [relationships]
+      properties:
+        relationships:
+          type: array
+          items:
+            $ref: "#/components/schemas/Relationship"
+    RelationshipMutationResponse:
+      type: object
+      additionalProperties: false
+      required: [relationship, replaced_edge_id, refresh_job_id, rerun_requested]
+      properties:
+        relationship:
+          $ref: "#/components/schemas/Relationship"
+        replaced_edge_id: {type: [string, "null"]}
+        refresh_job_id: {type: [integer, "null"], minimum: 1}
+        rerun_requested: {type: boolean}
+    Proposal:
+      type: object
+      additionalProperties: false
+      required:
+        [proposal_id, left_table, right_table, question_sample, hits, status, created_at]
+      properties:
+        proposal_id: {type: integer, minimum: 1}
+        left_table: {type: string}
+        right_table: {type: string}
+        question_sample:
+          type: string
+          description: Пример вопроса без активного пути (недоверенный текст для UI)
+        hits:
+          type: integer
+          minimum: 1
+          description: Частота пары — COUNT(*) open-строк этой пары
+        status: {type: string, enum: [open]}
+        created_at: {type: [string, "null"], format: date-time}
+    ProposalsResponse:
+      type: object
+      additionalProperties: false
+      required: [proposals]
+      properties:
+        proposals:
+          type: array
+          items:
+            $ref: "#/components/schemas/Proposal"
+    ProposalDismissResponse:
+      type: object
+      additionalProperties: false
+      required: [proposal_id, status]
+      properties:
+        proposal_id: {type: integer, minimum: 1}
+        status: {type: string, const: rejected}
     Liveness:
       type: object
       additionalProperties: false

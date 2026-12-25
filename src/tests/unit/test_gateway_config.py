@@ -35,6 +35,9 @@ _EXPECTED_ROUTES = {
     ("prefix", "/_nicegui_ws/"),
     ("prefix", "/_nicegui/"),
     ("path_separated_prefix", "/api/ask"),
+    ("path", "/admin"),
+    ("path_separated_prefix", "/api/admin"),
+    ("path_separated_prefix", "/auth/admin"),
     ("path", "/metrics"),
     ("path", "/livez"),
     ("path", "/readyz"),
@@ -58,6 +61,9 @@ _EXPECTED_CLUSTERS = {
     ("prefix", "/_nicegui_ws/"): "frontend",
     ("prefix", "/_nicegui/"): "frontend",
     ("path_separated_prefix", "/api/ask"): "agent_api",
+    ("path", "/admin"): "frontend",
+    ("path_separated_prefix", "/api/admin"): "agent_api",
+    ("path_separated_prefix", "/auth/admin"): "auth",
 }
 # R4: стираемые identity-заголовки и служебные, которые трогать нельзя.
 _STRIPPED = {
@@ -213,6 +219,28 @@ def test_api_route_rewrites_prefix_and_has_long_timeout() -> None:
     assert hcm["stream_idle_timeout"] == f"{_STREAM_IDLE_TIMEOUT_S}s"
 
 
+def test_admin_routes_contract() -> None:
+    """S11025/ADR-015: /admin → frontend; /api/admin → agent_api (rewrite /admin);
+    /auth/admin → auth без rewrite; jwt_authn обязателен для /api/admin и /auth/admin."""
+    routes = _routes()
+    assert routes[("path", "/admin")]["route"] == {"cluster": "frontend"}
+    api_admin = routes[("path_separated_prefix", "/api/admin")]["route"]
+    assert api_admin == {"cluster": "agent_api", "prefix_rewrite": "/admin"}
+    auth_admin = routes[("path_separated_prefix", "/auth/admin")]["route"]
+    assert auth_admin == {"cluster": "auth"}
+    # /auth/* целиком наружу не открывается — только точечный /auth/admin.
+    assert ("prefix", "/auth/") not in routes
+
+    rules = _hcm(_render_envoy())["http_filters"]
+    jwt_filter = next(item for item in rules if item["name"] == "envoy.filters.http.jwt_authn")
+    required = {
+        rule["match"]["path_separated_prefix"]
+        for rule in jwt_filter["typed_config"]["rules"]
+        if rule.get("requires", {}).get("provider_name") == "auth_service"
+    }
+    assert {"/api/ask", "/api/admin", "/auth/admin"} <= required
+
+
 def test_websocket_route_has_no_route_timeout() -> None:
     route = _routes()[("prefix", "/_nicegui_ws/")]["route"]
     assert route["cluster"] == "frontend"
@@ -248,7 +276,15 @@ def test_jwt_is_required_for_api_and_only_from_cookie(tmp_path) -> None:
         {
             "match": {"path_separated_prefix": "/api/ask"},
             "requires": {"provider_name": "auth_service"},
-        }
+        },
+        {
+            "match": {"path_separated_prefix": "/api/admin"},
+            "requires": {"provider_name": "auth_service"},
+        },
+        {
+            "match": {"path_separated_prefix": "/auth/admin"},
+            "requires": {"provider_name": "auth_service"},
+        },
     ]
     # Default-deny: единственный маршрут к agent-api покрыт правилом.
     assert _routes()[("path_separated_prefix", "/api/ask")]["match"] == {
@@ -407,8 +443,10 @@ def test_apps_never_read_identity_headers() -> None:
         for header in forbidden:
             assert header not in text, f"{path.name} читает identity-заголовок {header}"
 
+    admin_common = (apps_dir / "admin_common.py").read_text(encoding="utf-8").lower()
     agent_api = (apps_dir / "agent_api.py").read_text(encoding="utf-8").lower()
-    assert 'request.headers.get("authorization"' in agent_api
+    assert 'request.headers.get("authorization"' in admin_common
+    assert "verified_user_from_request" in agent_api
 
 
 def test_openapi_security_schemes_are_defined() -> None:

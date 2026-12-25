@@ -12,8 +12,25 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any
 
+from text_to_sql_agent.application.ports.admin import (
+    ADMIN_AUDIT_LIMIT_DEFAULT,
+    ADMIN_AUDIT_LIMIT_MAX,
+    ADMIN_PROPOSALS_LIMIT_DEFAULT,
+    AdminProposal,
+    AdminUnavailableError,
+    AuditEntry,
+    CatalogMutationResult,
+    CatalogView,
+    PermissionEntry,
+    RefreshJob,
+    Relationship,
+    RelationshipFields,
+    RelationshipMutationResult,
+    SchemaStatus,
+)
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
 from text_to_sql_agent.application.ports.eval_rows import EvalRowRecorder
+from text_to_sql_agent.composition.admin_runtime import AdminRuntime
 from text_to_sql_agent.composition.container import Container, build_container
 from text_to_sql_agent.composition.observability import build_observability, watch_breaker
 from text_to_sql_agent.config.settings import Settings, load_settings
@@ -32,7 +49,11 @@ from text_to_sql_agent.infrastructure.observability.sse_sink_tracer import SseSi
 from text_to_sql_agent.infrastructure.persistence.postgres_executor import PostgresExecutor
 
 __all__ = [
+    "ADMIN_AUDIT_LIMIT_DEFAULT",
+    "ADMIN_AUDIT_LIMIT_MAX",
+    "AdminUnavailableError",
     "AppRuntime",
+    "AuditEntry",
     "AuthenticationError",
     "EvalEnvironment",
     "build_eval_process",
@@ -133,6 +154,7 @@ class AppRuntime:
     # рода, что слот прогона, — живёт здесь, не в Container (его собирает и CLI).
     input_guard: InputGuard
     rate_limiter: UserRateLimiter
+    admin: AdminRuntime | None = None
     _run_slot: threading.Lock = field(default_factory=threading.Lock)
 
     @classmethod
@@ -158,6 +180,12 @@ class AppRuntime:
         # R2: gauge `agent_breaker_open` — состояние breaker из адаптера (события
         # «закрыт» в потоке нет); порт LLMProvider геттера не обещает — getattr.
         watch_breaker(telemetry, container.llm)
+
+        def _record_admin_event(event: str, payload: dict[str, Any]) -> None:
+            # События админ-контура/refresh-job — через резидентный tracer (S11028):
+            # одноразовые контейнеры шагов закрываются и OTel-sink'ов не держат.
+            container.tracer.record(Trace(event=event, payload=payload))
+
         return cls(
             settings=settings,
             container=container,
@@ -166,6 +194,11 @@ class AppRuntime:
             version=version,
             input_guard=InputGuard(max_chars=settings.guard_max_input_chars),
             rate_limiter=UserRateLimiter(per_minute=settings.rate_limit_user),
+            admin=AdminRuntime.build(
+                settings,
+                tracer_sinks=observability.tracer_sinks,
+                record_event=_record_admin_event,
+            ),
         )
 
     @classmethod
@@ -179,6 +212,7 @@ class AppRuntime:
         version: str = "test",
         input_guard: InputGuard | None = None,
         rate_limiter: UserRateLimiter | None = None,
+        admin: AdminRuntime | None = None,
     ) -> "AppRuntime":
         """Тестовая сборка: инъекция контейнера/метрик без инфры (прецедент S00-7)."""
         return cls(
@@ -189,6 +223,7 @@ class AppRuntime:
             version=version,
             input_guard=input_guard or InputGuard(max_chars=settings.guard_max_input_chars),
             rate_limiter=rate_limiter or UserRateLimiter(per_minute=settings.rate_limit_user),
+            admin=admin,
         )
 
     # --- identity / прогон ---
@@ -212,6 +247,228 @@ class AppRuntime:
 
     def bind_events(self, target: queue.Queue[Trace]) -> Any:
         return self.event_sink.bind(target)
+
+    # --- админ-контур (S11025/ADR-015) ---
+
+    def admin_is_admin(self, user_id: str) -> bool:
+        """Членство в `agent_admins`; контур не собран/сбой БД — fail-closed."""
+        if self.admin is None:
+            raise AdminUnavailableError("админ-контур не собран")
+        return self.admin.is_admin(user_id)
+
+    def admin_audit_recent(self, limit: int = ADMIN_AUDIT_LIMIT_DEFAULT) -> list[AuditEntry]:
+        """Последние записи append-only журнала действий администраторов."""
+        if self.admin is None:
+            raise AdminUnavailableError("админ-контур не собран")
+        return self.admin.audit_recent(limit)
+
+    # --- бизнес-роли пользователей (S11026) ---
+
+    def _require_admin_runtime(self) -> AdminRuntime:
+        if self.admin is None:
+            raise AdminUnavailableError("админ-контур не собран")
+        return self.admin
+
+    def admin_list_roles(self) -> list[str]:
+        return self._require_admin_runtime().list_roles()
+
+    def admin_list_user_roles(self, user_id: str) -> list[str]:
+        return self._require_admin_runtime().list_user_roles(user_id)
+
+    def admin_assign_role(self, *, actor_user_id: str, user_id: str, role: str) -> list[str]:
+        return self._require_admin_runtime().assign_role(
+            actor_user_id=actor_user_id, user_id=user_id, role=role
+        )
+
+    def admin_unassign_role(self, *, actor_user_id: str, user_id: str, role: str) -> list[str]:
+        return self._require_admin_runtime().unassign_role(
+            actor_user_id=actor_user_id, user_id=user_id, role=role
+        )
+
+    def admin_unassign_all_roles(self, *, actor_user_id: str, user_id: str) -> list[str]:
+        return self._require_admin_runtime().unassign_all_roles(
+            actor_user_id=actor_user_id, user_id=user_id
+        )
+
+    # --- матрица прав (S11027) ---
+
+    def admin_list_permissions(self, role: str | None = None) -> list[PermissionEntry]:
+        return self._require_admin_runtime().list_permissions(role)
+
+    def admin_upsert_permission(
+        self,
+        *,
+        actor_user_id: str,
+        role: str,
+        table_name: str,
+        columns: str,
+    ) -> PermissionEntry:
+        return self._require_admin_runtime().upsert_permission(
+            actor_user_id=actor_user_id,
+            role=role,
+            table_name=table_name,
+            columns=columns,
+        )
+
+    def admin_delete_permission(
+        self,
+        *,
+        actor_user_id: str,
+        role: str,
+        table_name: str,
+    ) -> PermissionEntry:
+        return self._require_admin_runtime().delete_permission(
+            actor_user_id=actor_user_id,
+            role=role,
+            table_name=table_name,
+        )
+
+    # --- каталог и статус свежести (S11028) ---
+
+    def admin_list_catalog(self) -> CatalogView:
+        return self._require_admin_runtime().list_catalog()
+
+    def admin_schema_status(self) -> SchemaStatus:
+        return self._require_admin_runtime().schema_status()
+
+    def admin_update_catalog(
+        self,
+        *,
+        actor_user_id: str,
+        table_name: str,
+        display_name: str | None,
+        description: str | None,
+        aliases: list[str] | tuple[str, ...] | None,
+    ) -> CatalogMutationResult:
+        return self._require_admin_runtime().update_catalog_table(
+            actor_user_id=actor_user_id,
+            table_name=table_name,
+            display_name=display_name,
+            description=description,
+            aliases=aliases,
+        )
+
+    def admin_add_catalog(
+        self,
+        *,
+        actor_user_id: str,
+        table_name: str,
+        ds_id: str | None = None,
+        protocol: str | None = None,
+        display_name: str | None = None,
+        description: str | None = None,
+        aliases: list[str] | tuple[str, ...] | None = None,
+    ) -> CatalogMutationResult:
+        return self._require_admin_runtime().add_catalog_table(
+            actor_user_id=actor_user_id,
+            table_name=table_name,
+            ds_id=ds_id,
+            protocol=protocol,
+            display_name=display_name,
+            description=description,
+            aliases=aliases,
+        )
+
+    def admin_delete_catalog(self, *, actor_user_id: str, table_name: str) -> CatalogMutationResult:
+        return self._require_admin_runtime().delete_catalog_table(
+            actor_user_id=actor_user_id, table_name=table_name
+        )
+
+    # --- реестр связей (S11029) ---
+
+    def admin_list_relationships(
+        self,
+        *,
+        status: str | None = None,
+        table: str | None = None,
+        domain: str | None = None,
+    ) -> list[Relationship]:
+        return self._require_admin_runtime().list_relationships(
+            status=status, table=table, domain=domain
+        )
+
+    def admin_create_relationship(
+        self,
+        *,
+        actor_user_id: str,
+        edge_id: str,
+        fields: RelationshipFields,
+    ) -> RelationshipMutationResult:
+        return self._require_admin_runtime().create_relationship(
+            actor_user_id=actor_user_id, edge_id=edge_id, fields=fields
+        )
+
+    def admin_update_relationship(
+        self,
+        *,
+        actor_user_id: str,
+        edge_id: str,
+        fields: RelationshipFields,
+        new_edge_id: str | None = None,
+    ) -> RelationshipMutationResult:
+        return self._require_admin_runtime().update_relationship(
+            actor_user_id=actor_user_id,
+            edge_id=edge_id,
+            fields=fields,
+            new_edge_id=new_edge_id,
+        )
+
+    def admin_activate_relationship(
+        self, *, actor_user_id: str, edge_id: str
+    ) -> RelationshipMutationResult:
+        return self._require_admin_runtime().activate_relationship(
+            actor_user_id=actor_user_id, edge_id=edge_id
+        )
+
+    def admin_deprecate_relationship(
+        self,
+        *,
+        actor_user_id: str,
+        edge_id: str,
+        replaced_by: str | None = None,
+    ) -> RelationshipMutationResult:
+        return self._require_admin_runtime().deprecate_relationship(
+            actor_user_id=actor_user_id, edge_id=edge_id, replaced_by=replaced_by
+        )
+
+    # --- очередь заявок (S11030) ---
+
+    def admin_list_proposals(
+        self, limit: int = ADMIN_PROPOSALS_LIMIT_DEFAULT
+    ) -> list[AdminProposal]:
+        return self._require_admin_runtime().list_proposals(limit)
+
+    def admin_dismiss_proposal(self, *, actor_user_id: str, proposal_id: int) -> None:
+        self._require_admin_runtime().dismiss_proposal(
+            actor_user_id=actor_user_id, proposal_id=proposal_id
+        )
+
+    # --- refresh-job (S11028) ---
+
+    def admin_list_refresh_jobs(self, limit: int) -> list[RefreshJob]:
+        return self._require_admin_runtime().list_refresh_jobs(limit)
+
+    def admin_get_refresh_job(self, job_id: int) -> RefreshJob:
+        return self._require_admin_runtime().get_refresh_job(job_id)
+
+    def admin_start_refresh(self, *, actor_user_id: str) -> RefreshJob:
+        return self._require_admin_runtime().start_refresh(actor_user_id=actor_user_id)
+
+    def admin_process_refresh_job(self, job_id: int) -> None:
+        self._require_admin_runtime().process_refresh_job(job_id)
+
+    def admin_fail_refresh_start(self, job_id: int) -> None:
+        self._require_admin_runtime().fail_refresh_start(job_id)
+
+    def admin_on_startup(self) -> int:
+        """Lifespan-start хуки админ-контура (S11028): прерванные job → failed.
+
+        Корректно только при одном процессе `agent-api` (ADR-012): другой живой
+        процесс мог бы вести свой running-job, но uvicorn запущен в один worker.
+        """
+        if self.admin is None:
+            return 0
+        return self.admin.mark_refresh_interrupted()
 
     # --- guardrails границы API (S51/feat-028) ---
 
