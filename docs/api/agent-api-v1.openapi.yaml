@@ -1,12 +1,18 @@
 openapi: 3.1.0
 info:
   title: Text-to-SQL Agent API
-  version: 1.9.0
+  version: 1.10.0
   summary: Синхронный HTTP-вход агента (этап V5) — SSE-прогон FSM и служебные маршруты
   description: |
     Контракт `agent-api` v1 (feat-027, S50; BL-047 этап 1, D-045/ADR-012).
     Источник истины для реализации: хендлеры и pydantic-модели приводятся к
     этому файлу, а не наоборот. Ревизия после canon-check архитектора (R1–R6).
+    v1.10.0 (S11030/ADR-006 §4.4, ADR-015 §4 п.8): очередь заявок —
+    `GET /admin/proposals` (open, `hits = COUNT(*)` open-строк пары,
+    сортировка `hits DESC, created_at DESC, proposal_id DESC`, `limit` 1..200
+    default 50) и `POST /admin/proposals/{proposal_id}/dismiss` (`UPDATE
+    status='rejected'`, без DELETE; аудит `proposal.dismiss`, событие
+    `admin.mutation`, 404/409/422).
     v1.9.0 (S11029/ADR-015 §4 п.8): реестр связей — `GET/POST /admin/relationships`,
     `PUT /admin/relationships/{edge_id}` (черновик или транзакционная замена
     активного), `POST .../activate` и `POST .../deprecate`: жизненный цикл
@@ -1121,6 +1127,80 @@ paths:
           $ref: "#/components/responses/ValidationError"
         "503":
           $ref: "#/components/responses/AdminUnavailable"
+  /admin/proposals:
+    get:
+      tags: [admin]
+      operationId: adminListProposals
+      summary: Очередь заявок — open-заявки
+      description: |
+        Только администратор. Читает open-строки `agent_edge_proposals`
+        (`registry_writer`, SELECT); `hits` — вычисленная частота пары
+        (`COUNT(*)` open-строк той же `left_table`/`right_table`, колонка `hits`
+        не инкрементится), сортировка в SQL: `hits DESC, created_at DESC,
+        proposal_id DESC`; `limit` — 1..200, default 50. Через дверь —
+        `GET /api/admin/proposals`.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+      responses:
+        "200":
+          description: Open-заявки очереди
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProposalsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
+  /admin/proposals/{proposal_id}/dismiss:
+    parameters:
+      - name: proposal_id
+        in: path
+        required: true
+        schema: {type: integer, minimum: 1}
+    post:
+      tags: [admin]
+      operationId: adminDismissProposal
+      summary: Отклонить заявку (без DELETE)
+      description: |
+        Только администратор; мутация требует CSRF-заголовок и same-origin
+        `Origin`. `UPDATE agent_edge_proposals SET status='rejected' WHERE
+        proposal_id=... AND status='open'` в одной транзакции с аудитом
+        `proposal.dismiss` (`agent_admin_audit_log`, before/after только
+        `status`, без `question_sample`); без DELETE/INSERT. Неизвестный id —
+        404, уже обработанная (не `open`) — 409 `conflict`, не-int/≤0 id — 422;
+        при отказе аудит и событие не пишутся. Событие `admin.mutation`:
+        `action=proposal.dismiss`, `object_type=proposal`,
+        `object_id=<proposal_id>`. Через дверь —
+        `POST /api/admin/proposals/{proposal_id}/dismiss`.
+      parameters:
+        - $ref: "#/components/parameters/AdminCsrfHeader"
+      responses:
+        "200":
+          description: Заявка отклонена
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProposalDismissResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AdminNotFound"
+        "409":
+          $ref: "#/components/responses/AdminConflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "503":
+          $ref: "#/components/responses/AdminUnavailable"
 components:
   securitySchemes:
     bearerAuth:
@@ -2089,6 +2169,40 @@ components:
         replaced_edge_id: {type: [string, "null"]}
         refresh_job_id: {type: [integer, "null"], minimum: 1}
         rerun_requested: {type: boolean}
+    Proposal:
+      type: object
+      additionalProperties: false
+      required:
+        [proposal_id, left_table, right_table, question_sample, hits, status, created_at]
+      properties:
+        proposal_id: {type: integer, minimum: 1}
+        left_table: {type: string}
+        right_table: {type: string}
+        question_sample:
+          type: string
+          description: Пример вопроса без активного пути (недоверенный текст для UI)
+        hits:
+          type: integer
+          minimum: 1
+          description: Частота пары — COUNT(*) open-строк этой пары
+        status: {type: string, enum: [open]}
+        created_at: {type: [string, "null"], format: date-time}
+    ProposalsResponse:
+      type: object
+      additionalProperties: false
+      required: [proposals]
+      properties:
+        proposals:
+          type: array
+          items:
+            $ref: "#/components/schemas/Proposal"
+    ProposalDismissResponse:
+      type: object
+      additionalProperties: false
+      required: [proposal_id, status]
+      properties:
+        proposal_id: {type: integer, minimum: 1}
+        status: {type: string, const: rejected}
     Liveness:
       type: object
       additionalProperties: false

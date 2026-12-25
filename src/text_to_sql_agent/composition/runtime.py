@@ -15,6 +15,8 @@ from typing import Any
 from text_to_sql_agent.application.ports.admin import (
     ADMIN_AUDIT_LIMIT_DEFAULT,
     ADMIN_AUDIT_LIMIT_MAX,
+    ADMIN_PROPOSALS_LIMIT_DEFAULT,
+    AdminProposal,
     AdminUnavailableError,
     AuditEntry,
     CatalogMutationResult,
@@ -427,6 +429,18 @@ class AppRuntime:
     ) -> RelationshipMutationResult:
         return self._require_admin_runtime().deprecate_relationship(
             actor_user_id=actor_user_id, edge_id=edge_id, replaced_by=replaced_by
+        )
+
+    # --- очередь заявок (S11030) ---
+
+    def admin_list_proposals(
+        self, limit: int = ADMIN_PROPOSALS_LIMIT_DEFAULT
+    ) -> list[AdminProposal]:
+        return self._require_admin_runtime().list_proposals(limit)
+
+    def admin_dismiss_proposal(self, *, actor_user_id: str, proposal_id: int) -> None:
+        self._require_admin_runtime().dismiss_proposal(
+            actor_user_id=actor_user_id, proposal_id=proposal_id
         )
 
     # --- refresh-job (S11028) ---

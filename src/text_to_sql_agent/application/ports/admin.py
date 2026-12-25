@@ -88,6 +88,18 @@ ADMIN_RELATIONSHIP_WEIGHT_MAX = 1_000_000.0
 # Отложенный CI-протокол MVP-гейта активации (ADR-015 §4 п.8, BL-026).
 RELATIONSHIP_CI_REPORT_DEFERRED = {"deferred": "BL-026"}
 
+# Очередь заявок (S11030, ADR-006 §4.4, ADR-015 §4 п.8): dismiss = UPDATE
+# status='rejected' (словарь ADR-006), без DELETE; семейство `admin.proposal.*`
+# не вводится — только action `proposal.dismiss` в `admin.mutation`.
+ADMIN_PROPOSAL_STATUS_OPEN = "open"
+ADMIN_PROPOSAL_STATUS_REJECTED = "rejected"
+ADMIN_ACTION_PROPOSAL_DISMISS = "proposal.dismiss"
+ADMIN_OBJECT_TYPE_PROPOSAL = "proposal"
+# Лимит выдачи очереди: 50 — рабочий экран, 200 — потолок запроса (защита от
+# вытягивания всей очереди одним GET; прецедент ADMIN_AUDIT_LIMIT_*).
+ADMIN_PROPOSALS_LIMIT_DEFAULT = 50
+ADMIN_PROPOSALS_LIMIT_MAX = 200
+
 # Валидация метаданных каталога (S11028): длины ограничены, чтобы админ-API
 # не мог раздуть JSONB/UI одним полем; алиасы — список коротких строк.
 ADMIN_CATALOG_NAME_MAX_CHARS = 256
@@ -511,3 +523,34 @@ class AdminRelationships(Protocol):
         edge_id: str,
         replaced_by: str | None = None,
     ) -> RelationshipMutationResult: ...
+
+
+@dataclass(frozen=True, slots=True)
+class AdminProposal:
+    """Open-заявка очереди `agent_edge_proposals` (S11030).
+
+    `hits` — вычисленная частота пары: COUNT(*) open-строк этой пары
+    (`agent_planner` пишет по строке на случай, колонка `hits` не инкрементится).
+    """
+
+    proposal_id: int
+    left_table: str
+    right_table: str
+    question_sample: str
+    hits: int
+    status: str
+    created_at: datetime | None
+
+
+@runtime_checkable
+class AdminProposals(Protocol):
+    """Очередь заявок `agent_edge_proposals` (`registry_writer`, S11030).
+
+    Только чтение open-заявок и dismiss (UPDATE status='rejected', без DELETE);
+    аудит и изменение — в одной транзакции. `EdgeProposalStore` планировщика
+    (INSERT под `agent_planner`) не затрагивается.
+    """
+
+    def list_open(self, *, limit: int = ADMIN_PROPOSALS_LIMIT_DEFAULT) -> list[AdminProposal]: ...
+
+    def dismiss(self, *, actor_user_id: str, proposal_id: int) -> None: ...

@@ -19,6 +19,7 @@ from text_to_sql_agent.composition.admin_runtime import AdminRuntime
 from text_to_sql_agent.config.settings import Settings
 from text_to_sql_agent.infrastructure.persistence.pg_admin_audit_log import PgAdminAuditLog
 from text_to_sql_agent.infrastructure.persistence.pg_admin_directory import PgAdminDirectory
+from text_to_sql_agent.infrastructure.persistence.pg_admin_proposals import PgAdminProposals
 
 
 def _settings(**overrides: str) -> Settings:
@@ -60,6 +61,7 @@ def test_build_wires_pg_adapters_with_registry_writer_dsn() -> None:
     runtime = AdminRuntime.build(settings)
     assert isinstance(runtime.directory, PgAdminDirectory)
     assert isinstance(runtime.audit, PgAdminAuditLog)
+    assert isinstance(runtime.proposals, PgAdminProposals)
     # Оба адаптера собраны на производном DSN роли registry_writer.
     assert runtime.settings.registry_writer_dsn == settings.registry_writer_dsn
     assert "registry_writer:" in settings.registry_writer_dsn

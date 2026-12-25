@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -95,12 +96,16 @@ API_ADMIN_CATALOG_PATH = "/api/admin/catalog"
 API_ADMIN_SCHEMA_STATUS_PATH = "/api/admin/schema/status"
 API_ADMIN_REFRESH_PATH = "/api/admin/refresh"
 API_ADMIN_REFRESH_JOBS_PATH = "/api/admin/refresh/jobs"
+API_ADMIN_RELATIONSHIPS_PATH = "/api/admin/relationships"
+API_ADMIN_PROPOSALS_PATH = "/api/admin/proposals"
 API_ADMIN_API_USERS_PREFIX = "/api/admin/users/"
 API_ADMIN_AUTH_USERS_PREFIX = "/auth/admin/users/"
 ADMIN_TITLE = "Администрирование"
 ADMIN_USERS_SECTION = "Пользователи"
 ADMIN_PERMISSIONS_SECTION = "Роли и права"
 ADMIN_CATALOG_SECTION = "Каталог и схема"
+ADMIN_RELATIONSHIPS_SECTION = "Бизнес-связи"
+ADMIN_PROPOSALS_SECTION = "Очередь заявок"
 ADMIN_CHECKING_MESSAGE = "Проверка доступа…"
 ADMIN_FORBIDDEN_MESSAGE = "Доступ запрещён"
 ADMIN_UNAVAILABLE_MESSAGE = "Сервис администрирования недоступен — повторите позже"
@@ -189,11 +194,82 @@ ADMIN_REFRESH_POLL_MS = 1500
 # Сколько последних refresh-job показываем в карточках UI (остальные — в API).
 ADMIN_REFRESH_JOBS_SHOWN = 5
 ADMIN_ERROR_MAX_CHARS = 300
+ADMIN_RELATIONSHIPS_LOAD_ERROR_MESSAGE = "Не удалось загрузить связи"
+ADMIN_RELATIONSHIPS_CREATED_MESSAGE = "Черновик связи создан"
+ADMIN_RELATIONSHIPS_SAVED_MESSAGE = "Связь сохранена"
+ADMIN_RELATIONSHIPS_REPLACED_MESSAGE = "Замена оформлена: новая версия — черновик"
+ADMIN_RELATIONSHIPS_ACTIVATED_MESSAGE = "Связь активирована"
+ADMIN_RELATIONSHIPS_DEPRECATED_MESSAGE = "Связь выведена из эксплуатации"
+ADMIN_RELATIONSHIPS_EDGE_REQUIRED_MESSAGE = "Укажите edge_id"
+ADMIN_RELATIONSHIPS_NEW_EDGE_REQUIRED_MESSAGE = "Укажите new_edge_id для замены активного ребра"
+ADMIN_RELATIONSHIPS_WEIGHT_INVALID_MESSAGE = "Укажите вес числом"
+ADMIN_RELATIONSHIPS_PREDICATES_JSON_MESSAGE = "Некорректный JSON в mandatory_predicates"
+ADMIN_RELATIONSHIPS_TEMPORAL_JSON_MESSAGE = "Некорректный JSON в temporal"
+ADMIN_RELATIONSHIPS_NO_ITEMS_MESSAGE = "Связей пока нет"
+ADMIN_RELATIONSHIPS_FILTERS_RESET_MESSAGE = "Фильтры очищены"
+ADMIN_RELATIONSHIPS_REPLACE_WARNING = (
+    "Внимание: при замене активного ребра старая версия сразу исчезает из active-вьюхи "
+    "до активации новой — после замены активируйте созданный черновик."
+)
+ADMIN_RELATIONSHIPS_REFRESH_HINT = "Авто-обновление схемы: статус — в разделе «Каталог и схема»"
+ADMIN_RELATIONSHIPS_REFRESH_STATUS_PREFIX = "Авто-обновление схемы: "
+ADMIN_RELATIONSHIPS_REFRESH_STATUS_SUFFIX = " — подробности в разделе «Каталог и схема»"
+ADMIN_RELATIONSHIPS_PREFILL_MESSAGE = "Форма заполнена по заявке"
+ADMIN_RELATIONSHIPS_PREFILL_SUFFIX = " — укажите edge_id и остальные поля; заявка остаётся open"
+ADMIN_RELATIONSHIPS_FORM_TITLE = "Черновик / новая версия связи"
+ADMIN_RELATIONSHIPS_FILTER_STATUS_LABEL = "Статус"
+ADMIN_RELATIONSHIPS_FILTER_TABLE_LABEL = "Таблица"
+ADMIN_RELATIONSHIPS_FILTER_DOMAIN_LABEL = "Домен"
+ADMIN_RELATIONSHIPS_FILTER_BUTTON = "Применить фильтры"
+ADMIN_RELATIONSHIPS_FILTER_RESET_BUTTON = "Сбросить фильтры"
+ADMIN_RELATIONSHIPS_EDGE_ID_LABEL = "edge_id"
+ADMIN_RELATIONSHIPS_NEW_EDGE_ID_LABEL = "new_edge_id (для замены активного)"
+ADMIN_RELATIONSHIPS_LEFT_TABLE_LABEL = "Левая таблица"
+ADMIN_RELATIONSHIPS_LEFT_COLUMNS_LABEL = "Колонки слева (через запятую)"
+ADMIN_RELATIONSHIPS_RIGHT_TABLE_LABEL = "Правая таблица"
+ADMIN_RELATIONSHIPS_RIGHT_COLUMNS_LABEL = "Колонки справа (через запятую)"
+ADMIN_RELATIONSHIPS_JOIN_OPERATOR_LABEL = "join_operator"
+ADMIN_RELATIONSHIPS_JOIN_TYPE_LABEL = "join_type"
+ADMIN_RELATIONSHIPS_CARDINALITY_LABEL = "cardinality"
+ADMIN_RELATIONSHIPS_FANOUT_LABEL = "fanout_guard"
+ADMIN_RELATIONSHIPS_PREDICATES_LABEL = "mandatory_predicates (JSON)"
+ADMIN_RELATIONSHIPS_TEMPORAL_LABEL = "temporal (JSON)"
+ADMIN_RELATIONSHIPS_MEANING_LABEL = "meaning"
+ADMIN_RELATIONSHIPS_TAGS_LABEL = "intent_tags (через запятую)"
+ADMIN_RELATIONSHIPS_NOTES_LABEL = "usage_notes"
+ADMIN_RELATIONSHIPS_WEIGHT_LABEL = "weight"
+ADMIN_RELATIONSHIPS_DOMAIN_LABEL = "domain"
+ADMIN_RELATIONSHIPS_OWNER_LABEL = "owner"
+ADMIN_RELATIONSHIPS_REPLACED_BY_LABEL = "replaced_by (при выводе, опционально)"
+ADMIN_RELATIONSHIPS_CREATE_BUTTON = "Создать черновик"
+ADMIN_RELATIONSHIPS_SAVE_BUTTON = "Сохранить черновик"
+ADMIN_RELATIONSHIPS_REPLACE_SAVE_BUTTON = "Заменить активное ребро"
+ADMIN_RELATIONSHIPS_RESET_FORM_BUTTON = "Очистить форму"
+ADMIN_RELATIONSHIPS_EDIT_BUTTON = "Редактировать"
+ADMIN_RELATIONSHIPS_REPLACE_PREPARE_BUTTON = "Заменить"
+ADMIN_RELATIONSHIPS_ACTIVATE_BUTTON = "Активировать"
+ADMIN_RELATIONSHIPS_DEPRECATE_BUTTON = "Вывести"
+ADMIN_RELATIONSHIP_STATUS_LABELS = {
+    "draft": "черновик",
+    "active": "активна",
+    "deprecated": "выведена",
+}
+ADMIN_RELATIONSHIP_STATUS_FILTER_OPTIONS = ("", "draft", "active", "deprecated")
+ADMIN_RELATIONSHIP_JOIN_TYPE_OPTIONS = ("inner", "left")
+ADMIN_RELATIONSHIP_CARDINALITY_OPTIONS = ("1:1", "1:n", "n:1", "n:m")
+ADMIN_PROPOSALS_LOAD_ERROR_MESSAGE = "Не удалось загрузить заявки"
+ADMIN_PROPOSALS_DISMISSED_MESSAGE = "Заявка отклонена"
+ADMIN_PROPOSALS_NO_ITEMS_MESSAGE = "Open-заявок нет"
+ADMIN_PROPOSALS_DISMISS_BUTTON = "Отклонить"
+ADMIN_PROPOSALS_CREATE_RELATION_BUTTON = "Создать связь по заявке"
+ADMIN_PROPOSALS_HITS_PREFIX = "Частота: "
+ADMIN_PROPOSALS_CREATED_PREFIX = "Создана: "
 ADMIN_SECTIONS = (
     ADMIN_USERS_SECTION,
     ADMIN_PERMISSIONS_SECTION,
     ADMIN_CATALOG_SECTION,
-    "Бизнес-связи",
+    ADMIN_RELATIONSHIPS_SECTION,
+    ADMIN_PROPOSALS_SECTION,
     "Журнал действий",
 )
 # Задержка перед fetch whoami: странице нужно успеть дорисоваться до клиента.
@@ -336,6 +412,8 @@ async function adminLoadData() {
   await adminLoadCatalog();
   await adminLoadSchemaStatus();
   await adminLoadRefreshJobs();
+  await adminLoadRelationships();
+  await adminLoadProposals();
 }
 async function adminCreateUser(userId, password) {
   const result = await adminFetch(
@@ -379,6 +457,49 @@ async function adminDeletePermission(role, tableName) {
     + encodeURIComponent(role) + '/' + encodeURIComponent(tableName);
   const result = await adminFetch('DELETE', path, null);
   await adminEmitResult('permission_delete', result, null);
+}
+async function adminLoadRelationships(status, table, domain) {
+  const params = new URLSearchParams();
+  if (status) { params.set('status', status); }
+  if (table) { params.set('table', table); }
+  if (domain) { params.set('domain', domain); }
+  const query = params.toString();
+  const path = __RELATIONSHIPS_PATH__ + (query ? '?' + query : '');
+  const result = await adminFetch('GET', path, null);
+  await adminEmitResult('relationships', result, null);
+}
+async function adminCreateRelationship(edgeId, fields) {
+  const body = Object.assign({}, fields);
+  body.edge_id = edgeId;
+  const result = await adminFetch('POST', __RELATIONSHIPS_PATH__, body);
+  await adminEmitResult('relationship_create', result, null);
+}
+async function adminUpdateRelationship(edgeId, newEdgeId, fields) {
+  const body = Object.assign({}, fields);
+  if (newEdgeId) { body.new_edge_id = newEdgeId; }
+  const path = __RELATIONSHIPS_PATH__ + '/' + encodeURIComponent(edgeId);
+  const result = await adminFetch('PUT', path, body);
+  await adminEmitResult('relationship_update', result, null);
+}
+async function adminActivateRelationship(edgeId) {
+  const path = __RELATIONSHIPS_PATH__ + '/' + encodeURIComponent(edgeId) + '/activate';
+  const result = await adminFetch('POST', path, {});
+  await adminEmitResult('relationship_activate', result, null);
+}
+async function adminDeprecateRelationship(edgeId, replacedBy) {
+  const body = replacedBy ? {replaced_by: replacedBy} : {};
+  const path = __RELATIONSHIPS_PATH__ + '/' + encodeURIComponent(edgeId) + '/deprecate';
+  const result = await adminFetch('POST', path, body);
+  await adminEmitResult('relationship_deprecate', result, null);
+}
+async function adminLoadProposals() {
+  const result = await adminFetch('GET', __PROPOSALS_PATH__, null);
+  await adminEmitResult('proposals', result, null);
+}
+async function adminDismissProposal(proposalId) {
+  const path = __PROPOSALS_PATH__ + '/' + encodeURIComponent(proposalId) + '/dismiss';
+  const result = await adminFetch('POST', path, {});
+  await adminEmitResult('proposal_dismiss', result, null);
 }
 async function adminDeactivateUser(userId) {
   const rolesPath = __API_USERS_PREFIX__
@@ -489,6 +610,8 @@ def _admin_script() -> str:
         "__SCHEMA_STATUS_PATH__": json.dumps(API_ADMIN_SCHEMA_STATUS_PATH),
         "__REFRESH_PATH__": json.dumps(API_ADMIN_REFRESH_PATH),
         "__REFRESH_JOBS_PATH__": json.dumps(API_ADMIN_REFRESH_JOBS_PATH),
+        "__RELATIONSHIPS_PATH__": json.dumps(API_ADMIN_RELATIONSHIPS_PATH),
+        "__PROPOSALS_PATH__": json.dumps(API_ADMIN_PROPOSALS_PATH),
         "__POLL_MS__": str(ADMIN_REFRESH_POLL_MS),
         "__API_USERS_PREFIX__": json.dumps(API_ADMIN_API_USERS_PREFIX),
         "__AUTH_USERS_PREFIX__": json.dumps(API_ADMIN_AUTH_USERS_PREFIX),
@@ -2234,6 +2357,38 @@ class _AdminUi:
     catalog_tables: list[dict[str, Any]] = field(default_factory=list)
     schema_status: dict[str, Any] | None = None
     refresh_jobs: list[dict[str, Any]] = field(default_factory=list)
+    relationship_message: Any = None
+    relationship_refresh_status: Any = None
+    relationships_box: Any = None
+    relationship_filter_status: Any = None
+    relationship_filter_table: Any = None
+    relationship_filter_domain: Any = None
+    relationship_edge_id: Any = None
+    relationship_new_edge_id: Any = None
+    relationship_left_table: Any = None
+    relationship_left_columns: Any = None
+    relationship_right_table: Any = None
+    relationship_right_columns: Any = None
+    relationship_join_operator: Any = None
+    relationship_join_type: Any = None
+    relationship_cardinality: Any = None
+    relationship_fanout_guard: Any = None
+    relationship_mandatory_predicates: Any = None
+    relationship_temporal: Any = None
+    relationship_meaning: Any = None
+    relationship_intent_tags: Any = None
+    relationship_usage_notes: Any = None
+    relationship_weight: Any = None
+    relationship_domain: Any = None
+    relationship_owner: Any = None
+    relationship_replaced_by: Any = None
+    relationship_save_button: Any = None
+    relationships: list[dict[str, Any]] = field(default_factory=list)
+    relationship_editing_edge_id: str | None = None
+    relationship_editing_status: str | None = None
+    proposals_message: Any = None
+    proposals_box: Any = None
+    proposals: list[dict[str, Any]] = field(default_factory=list)
 
     def show_forbidden(self) -> None:
         self.status.set_text(ADMIN_FORBIDDEN_MESSAGE)
@@ -2251,6 +2406,8 @@ class _AdminUi:
         self.set_message(ADMIN_LOADING_MESSAGE)
         self.set_permissions_message(ADMIN_LOADING_MESSAGE)
         self.set_catalog_message(ADMIN_LOADING_MESSAGE)
+        self.set_relationship_message(ADMIN_LOADING_MESSAGE)
+        self.set_proposals_message(ADMIN_LOADING_MESSAGE)
 
     def set_message(self, text: str) -> None:
         if self.message is None:
@@ -2275,6 +2432,18 @@ class _AdminUi:
             return
         self.refresh_message.set_text(text)
         self.refresh_message.set_visibility(bool(text))
+
+    def set_relationship_message(self, text: str) -> None:
+        if self.relationship_message is None:
+            return
+        self.relationship_message.set_text(text)
+        self.relationship_message.set_visibility(bool(text))
+
+    def set_proposals_message(self, text: str) -> None:
+        if self.proposals_message is None:
+            return
+        self.proposals_message.set_text(text)
+        self.proposals_message.set_visibility(bool(text))
 
     def handle_result(self, payload: dict[str, Any]) -> str | None:
         """Обработать результат fetch из браузера; вернуть JS-команду обновления."""
@@ -2420,6 +2589,57 @@ class _AdminUi:
                 _admin_error_message(data, ADMIN_OPERATION_ERROR_MESSAGE, status)
             )
             return "adminLoadRefreshJobs()"
+        if kind == "relationships":
+            if (
+                status == ADMIN_HTTP_OK
+                and isinstance(data, dict)
+                and isinstance(data.get("relationships"), list)
+            ):
+                self.relationships = _normalize_relationships(data["relationships"])
+                self._rebuild_relationships()
+                self._update_relationship_refresh_status()
+                self._clear_relationship_loading_message()
+            else:
+                self.set_relationship_message(
+                    _admin_error_message(data, ADMIN_RELATIONSHIPS_LOAD_ERROR_MESSAGE, status)
+                )
+            return None
+        if kind == "proposals":
+            if (
+                status == ADMIN_HTTP_OK
+                and isinstance(data, dict)
+                and isinstance(data.get("proposals"), list)
+            ):
+                self.proposals = _normalize_proposals(data["proposals"])
+                self._rebuild_proposals()
+                self._clear_proposals_loading_message()
+            else:
+                self.set_proposals_message(
+                    _admin_error_message(data, ADMIN_PROPOSALS_LOAD_ERROR_MESSAGE, status)
+                )
+            return None
+        if kind in {
+            "relationship_create",
+            "relationship_update",
+            "relationship_activate",
+            "relationship_deprecate",
+        }:
+            if isinstance(status, int) and 200 <= status < 300:
+                self._reset_relationship_form()
+                self.set_relationship_message(_relationship_success_message(kind, data))
+                return _relationship_reload_command(data)
+            self.set_relationship_message(
+                _admin_error_message(data, ADMIN_OPERATION_ERROR_MESSAGE, status)
+            )
+            return "adminLoadRelationships()"
+        if kind == "proposal_dismiss":
+            if isinstance(status, int) and 200 <= status < 300:
+                self.set_proposals_message(ADMIN_PROPOSALS_DISMISSED_MESSAGE)
+            else:
+                self.set_proposals_message(
+                    _admin_error_message(data, ADMIN_OPERATION_ERROR_MESSAGE, status)
+                )
+            return "adminLoadProposals()"
 
         # Мутации (create_user/reset_password/set_active/activate/assign/unassign/deactivate).
         if isinstance(status, int) and 200 <= status < 300:
@@ -2703,6 +2923,7 @@ class _AdminUi:
                             )
 
     def _rebuild_refresh(self) -> None:
+        self._update_relationship_refresh_status()
         if self.refresh_box is None:
             return
         self.refresh_box.clear()
@@ -2733,6 +2954,316 @@ class _AdminUi:
                         ui.label(f"ошибка: {job['error']}")
                     if job["rerun_requested"]:
                         ui.label("запрошен повторный запуск").classes("text-grey")
+
+    def _clear_relationship_loading_message(self) -> None:
+        if (
+            self.relationship_message is not None
+            and getattr(self.relationship_message, "text", None) == ADMIN_LOADING_MESSAGE
+        ):
+            self.set_relationship_message("")
+
+    def _clear_proposals_loading_message(self) -> None:
+        if (
+            self.proposals_message is not None
+            and getattr(self.proposals_message, "text", None) == ADMIN_LOADING_MESSAGE
+        ):
+            self.set_proposals_message("")
+
+    def _update_relationship_refresh_status(self) -> None:
+        if self.relationship_refresh_status is None:
+            return
+        if not self.refresh_jobs:
+            self.relationship_refresh_status.set_text(ADMIN_RELATIONSHIPS_REFRESH_HINT)
+            return
+        job = self.refresh_jobs[0]
+        status_name = ADMIN_REFRESH_STATUS_NAMES.get(job["status"], job["status"])
+        self.relationship_refresh_status.set_text(
+            f"{ADMIN_RELATIONSHIPS_REFRESH_STATUS_PREFIX}задача {job['job_id']} — {status_name}"
+            f"{ADMIN_RELATIONSHIPS_REFRESH_STATUS_SUFFIX}"
+        )
+
+    def _apply_relationship_filters(self) -> None:
+        status = _input_text(self.relationship_filter_status) or None
+        table = _input_text(self.relationship_filter_table) or None
+        domain = _input_text(self.relationship_filter_domain) or None
+        _admin_run_js("adminLoadRelationships", status, table, domain)
+
+    def _clear_relationship_filters(self) -> None:
+        _set_admin_value(self.relationship_filter_status, "")
+        _set_admin_value(self.relationship_filter_table, "")
+        _set_admin_value(self.relationship_filter_domain, "")
+        self.set_relationship_message(ADMIN_RELATIONSHIPS_FILTERS_RESET_MESSAGE)
+        self._apply_relationship_filters()
+
+    def _rebuild_relationships(self) -> None:
+        if self.relationships_box is None:
+            return
+        self.relationships_box.clear()
+        with self.relationships_box:
+            if not self.relationships:
+                ui.label(ADMIN_RELATIONSHIPS_NO_ITEMS_MESSAGE).classes("text-grey")
+                return
+            for entry in self.relationships:
+                edge_id = entry["edge_id"]
+                status = entry["status"]
+                status_label = ADMIN_RELATIONSHIP_STATUS_LABELS.get(status, status)
+                with ui.card().classes("w-full admin-relationship"):
+                    ui.label(f"{edge_id} (v{entry['version']}) — {status_label}").classes("text-lg")
+                    ui.label(
+                        f"{entry['left_table']} ({', '.join(entry['left_columns'])}) → "
+                        f"{entry['right_table']} ({', '.join(entry['right_columns'])})"
+                    )
+                    ui.label(
+                        f"join: {entry['join_operator']} {entry['join_type']}; "
+                        f"cardinality={entry['cardinality']}; "
+                        f"fanout_guard={entry['fanout_guard']}; weight={entry['weight']}"
+                    )
+                    ui.label(f"domain: {entry['domain']}; owner: {entry['owner']}")
+                    ui.label(f"meaning: {entry['meaning']}")
+                    if entry["intent_tags"]:
+                        ui.label(f"intent_tags: {', '.join(entry['intent_tags'])}")
+                    ui.label(
+                        "mandatory_predicates: "
+                        f"{json.dumps(entry['mandatory_predicates'], ensure_ascii=False)}"
+                    )
+                    if entry["temporal"] is not None:
+                        ui.label(f"temporal: {json.dumps(entry['temporal'], ensure_ascii=False)}")
+                    if entry["usage_notes"]:
+                        ui.label(f"usage_notes: {entry['usage_notes']}")
+                    if entry["replaced_by"]:
+                        ui.label(f"replaced_by: {entry['replaced_by']}")
+                    if entry["reviewed_at"]:
+                        ui.label(f"reviewed_at: {entry['reviewed_at']}")
+                    if entry["ci_report"] is not None:
+                        ui.label(f"ci_report: {json.dumps(entry['ci_report'], ensure_ascii=False)}")
+                    with ui.row():
+                        if status == "draft":
+                            ui.button(
+                                ADMIN_RELATIONSHIPS_EDIT_BUTTON,
+                                on_click=lambda e=entry: self._fill_relationship_form(e),
+                            )
+                            ui.button(
+                                ADMIN_RELATIONSHIPS_ACTIVATE_BUTTON,
+                                on_click=lambda i=edge_id: self._activate_relationship(i),
+                            )
+                            ui.button(
+                                ADMIN_RELATIONSHIPS_DEPRECATE_BUTTON,
+                                on_click=lambda i=edge_id: self._deprecate_relationship(i),
+                            )
+                        elif status == "active":
+                            ui.button(
+                                ADMIN_RELATIONSHIPS_REPLACE_PREPARE_BUTTON,
+                                on_click=lambda e=entry: self._fill_relationship_form(e),
+                            )
+                            ui.button(
+                                ADMIN_RELATIONSHIPS_DEPRECATE_BUTTON,
+                                on_click=lambda i=edge_id: self._deprecate_relationship(i),
+                            )
+
+    def _rebuild_proposals(self) -> None:
+        if self.proposals_box is None:
+            return
+        self.proposals_box.clear()
+        with self.proposals_box:
+            if not self.proposals:
+                ui.label(ADMIN_PROPOSALS_NO_ITEMS_MESSAGE).classes("text-grey")
+                return
+            for entry in self.proposals:
+                with ui.card().classes("w-full admin-proposal"):
+                    ui.label(
+                        f"Заявка {entry['proposal_id']}: "
+                        f"{entry['left_table']} → {entry['right_table']}"
+                    ).classes("text-lg")
+                    ui.label(f"{ADMIN_PROPOSALS_HITS_PREFIX}{entry['hits']}").classes("text-grey")
+                    if entry["created_at"]:
+                        ui.label(f"{ADMIN_PROPOSALS_CREATED_PREFIX}{entry['created_at']}").classes(
+                            "text-grey"
+                        )
+                    ui.label(f"Вопрос: {entry['question_sample']}")
+                    with ui.row():
+                        ui.button(
+                            ADMIN_PROPOSALS_DISMISS_BUTTON,
+                            on_click=lambda i=entry["proposal_id"]: self._dismiss_proposal(i),
+                        )
+                        ui.button(
+                            ADMIN_PROPOSALS_CREATE_RELATION_BUTTON,
+                            on_click=lambda e=entry: self._fill_relationship_from_proposal(e),
+                        )
+
+    def _dismiss_proposal(self, proposal_id: int) -> None:
+        _admin_run_js("adminDismissProposal", proposal_id)
+
+    def _form_fields_payload(self) -> dict[str, Any] | None:
+        try:
+            weight = float(_input_text(self.relationship_weight))
+        except ValueError:
+            self.set_relationship_message(ADMIN_RELATIONSHIPS_WEIGHT_INVALID_MESSAGE)
+            return None
+        if not math.isfinite(weight):
+            self.set_relationship_message(ADMIN_RELATIONSHIPS_WEIGHT_INVALID_MESSAGE)
+            return None
+        predicates_text = _input_text(self.relationship_mandatory_predicates) or "{}"
+        try:
+            predicates = json.loads(predicates_text)
+        except json.JSONDecodeError:
+            self.set_relationship_message(ADMIN_RELATIONSHIPS_PREDICATES_JSON_MESSAGE)
+            return None
+        if not isinstance(predicates, dict):
+            self.set_relationship_message(ADMIN_RELATIONSHIPS_PREDICATES_JSON_MESSAGE)
+            return None
+        try:
+            json.dumps(predicates, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError):
+            self.set_relationship_message(ADMIN_RELATIONSHIPS_PREDICATES_JSON_MESSAGE)
+            return None
+        temporal_text = _input_text(self.relationship_temporal) or "null"
+        try:
+            temporal = json.loads(temporal_text)
+        except json.JSONDecodeError:
+            self.set_relationship_message(ADMIN_RELATIONSHIPS_TEMPORAL_JSON_MESSAGE)
+            return None
+        if temporal is not None and not isinstance(temporal, dict):
+            self.set_relationship_message(ADMIN_RELATIONSHIPS_TEMPORAL_JSON_MESSAGE)
+            return None
+        if temporal is not None:
+            try:
+                json.dumps(temporal, ensure_ascii=False, allow_nan=False)
+            except (TypeError, ValueError):
+                self.set_relationship_message(ADMIN_RELATIONSHIPS_TEMPORAL_JSON_MESSAGE)
+                return None
+        return {
+            "left_table": _input_text(self.relationship_left_table),
+            "left_columns": _split_csv(_input_text(self.relationship_left_columns)),
+            "right_table": _input_text(self.relationship_right_table),
+            "right_columns": _split_csv(_input_text(self.relationship_right_columns)),
+            "join_operator": _input_text(self.relationship_join_operator),
+            "join_type": _input_text(self.relationship_join_type),
+            "cardinality": _input_text(self.relationship_cardinality),
+            "fanout_guard": bool(getattr(self.relationship_fanout_guard, "value", False)),
+            "mandatory_predicates": predicates,
+            "temporal": temporal,
+            "meaning": _input_text(self.relationship_meaning),
+            "intent_tags": _split_csv(_input_text(self.relationship_intent_tags)),
+            "usage_notes": _input_text(self.relationship_usage_notes) or None,
+            "weight": weight,
+            "domain": _input_text(self.relationship_domain),
+            "owner": _input_text(self.relationship_owner),
+        }
+
+    def _save_relationship(self) -> None:
+        fields = self._form_fields_payload()
+        if fields is None:
+            return
+        if self.relationship_editing_edge_id is not None:
+            edge_id = self.relationship_editing_edge_id
+            if self.relationship_editing_status == "active":
+                new_edge_id = _input_text(self.relationship_new_edge_id)
+                if not new_edge_id:
+                    self.set_relationship_message(ADMIN_RELATIONSHIPS_NEW_EDGE_REQUIRED_MESSAGE)
+                    return
+                _admin_run_js("adminUpdateRelationship", edge_id, new_edge_id, fields)
+            else:
+                _admin_run_js("adminUpdateRelationship", edge_id, None, fields)
+            return
+        edge_id = _input_text(self.relationship_edge_id)
+        if not edge_id:
+            self.set_relationship_message(ADMIN_RELATIONSHIPS_EDGE_REQUIRED_MESSAGE)
+            return
+        _admin_run_js("adminCreateRelationship", edge_id, fields)
+
+    def _fill_relationship_form(self, entry: dict[str, Any]) -> None:
+        self.relationship_editing_edge_id = entry["edge_id"]
+        self.relationship_editing_status = entry["status"]
+        _set_admin_value(self.relationship_edge_id, entry["edge_id"])
+        _set_admin_value(self.relationship_new_edge_id, "")
+        _set_admin_value(self.relationship_left_table, entry["left_table"])
+        _set_admin_value(self.relationship_left_columns, ", ".join(entry["left_columns"]))
+        _set_admin_value(self.relationship_right_table, entry["right_table"])
+        _set_admin_value(self.relationship_right_columns, ", ".join(entry["right_columns"]))
+        _set_admin_value(self.relationship_join_operator, entry["join_operator"])
+        _set_admin_value(self.relationship_join_type, entry["join_type"])
+        _set_admin_value(self.relationship_cardinality, entry["cardinality"])
+        _set_admin_value(self.relationship_fanout_guard, entry["fanout_guard"])
+        _set_admin_value(
+            self.relationship_mandatory_predicates,
+            json.dumps(entry["mandatory_predicates"], ensure_ascii=False),
+        )
+        temporal = entry["temporal"]
+        _set_admin_value(
+            self.relationship_temporal,
+            json.dumps(temporal, ensure_ascii=False) if temporal is not None else "null",
+        )
+        _set_admin_value(self.relationship_meaning, entry["meaning"])
+        _set_admin_value(self.relationship_intent_tags, ", ".join(entry["intent_tags"]))
+        _set_admin_value(self.relationship_usage_notes, entry["usage_notes"] or "")
+        _set_admin_value(self.relationship_weight, str(entry["weight"]))
+        _set_admin_value(self.relationship_domain, entry["domain"])
+        _set_admin_value(self.relationship_owner, entry["owner"])
+        _set_admin_value(self.relationship_replaced_by, "")
+        self.set_relationship_message(
+            ADMIN_RELATIONSHIPS_REPLACE_WARNING if entry["status"] == "active" else ""
+        )
+        self._update_relationship_save_button()
+
+    def _fill_relationship_from_proposal(self, entry: dict[str, Any]) -> None:
+        self._reset_relationship_form()
+        _set_admin_value(self.relationship_left_table, entry["left_table"])
+        _set_admin_value(self.relationship_right_table, entry["right_table"])
+        self.set_relationship_message(
+            f"{ADMIN_RELATIONSHIPS_PREFILL_MESSAGE} {entry['proposal_id']}"
+            f"{ADMIN_RELATIONSHIPS_PREFILL_SUFFIX}"
+        )
+
+    def _reset_relationship_form(self) -> None:
+        self.relationship_editing_edge_id = None
+        self.relationship_editing_status = None
+        defaults = (
+            (self.relationship_edge_id, ""),
+            (self.relationship_new_edge_id, ""),
+            (self.relationship_left_table, ""),
+            (self.relationship_left_columns, ""),
+            (self.relationship_right_table, ""),
+            (self.relationship_right_columns, ""),
+            (self.relationship_join_operator, "="),
+            (self.relationship_join_type, "inner"),
+            (self.relationship_cardinality, "n:1"),
+            (self.relationship_fanout_guard, False),
+            (self.relationship_mandatory_predicates, "{}"),
+            (self.relationship_temporal, "null"),
+            (self.relationship_meaning, ""),
+            (self.relationship_intent_tags, ""),
+            (self.relationship_usage_notes, ""),
+            (self.relationship_weight, "1.0"),
+            (self.relationship_domain, ""),
+            (self.relationship_owner, ""),
+            (self.relationship_replaced_by, ""),
+        )
+        for element, value in defaults:
+            _set_admin_value(element, value)
+        self.set_relationship_message("")
+        self._update_relationship_save_button()
+
+    def _update_relationship_save_button(self) -> None:
+        if self.relationship_save_button is None:
+            return
+        if self.relationship_editing_status == "active":
+            label = ADMIN_RELATIONSHIPS_REPLACE_SAVE_BUTTON
+        elif self.relationship_editing_status == "draft":
+            label = ADMIN_RELATIONSHIPS_SAVE_BUTTON
+        else:
+            label = ADMIN_RELATIONSHIPS_CREATE_BUTTON
+        setter = getattr(self.relationship_save_button, "set_text", None)
+        if callable(setter):
+            setter(label)
+        else:
+            self.relationship_save_button.text = label
+
+    def _activate_relationship(self, edge_id: str) -> None:
+        _admin_run_js("adminActivateRelationship", edge_id)
+
+    def _deprecate_relationship(self, edge_id: str) -> None:
+        replaced_by = _input_text(self.relationship_replaced_by) or None
+        _admin_run_js("adminDeprecateRelationship", edge_id, replaced_by)
 
     def _rebuild_permissions(self) -> None:
         if self.permissions_box is None:
@@ -2999,6 +3530,165 @@ def _normalize_refresh_jobs(raw_jobs: list[Any]) -> list[dict[str, Any]]:
     return normalized
 
 
+def _input_text(element: Any) -> str:
+    value = getattr(element, "value", "") if element is not None else ""
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _set_admin_value(element: Any, value: Any) -> None:
+    if element is None:
+        return
+    setter = getattr(element, "set_value", None)
+    if callable(setter):
+        setter(value)
+    else:
+        element.value = value
+
+
+def _split_csv(value: str) -> list[str]:
+    return [part.strip() for part in value.split(",") if part.strip()]
+
+
+def _str_list(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, str) and item]
+
+
+def _normalize_relationship(raw: Any) -> dict[str, Any] | None:
+    """Не доверять форме JSON связи: только строки/числа/простые JSON-объекты."""
+    if not isinstance(raw, dict):
+        return None
+    edge_id = raw.get("edge_id")
+    left_table = raw.get("left_table")
+    right_table = raw.get("right_table")
+    status = raw.get("status")
+    if (
+        not isinstance(edge_id, str)
+        or not edge_id.strip()
+        or not isinstance(left_table, str)
+        or not isinstance(right_table, str)
+        or not isinstance(status, str)
+        or status not in ADMIN_RELATIONSHIP_STATUS_LABELS
+    ):
+        return None
+    version = raw.get("version")
+    weight = raw.get("weight")
+    mandatory_predicates = raw.get("mandatory_predicates")
+    temporal = raw.get("temporal")
+    ci_report = raw.get("ci_report")
+    intents = _str_list(raw.get("intent_tags"))
+    return {
+        "edge_id": edge_id,
+        "version": version if isinstance(version, int) and not isinstance(version, bool) else 1,
+        "status": status,
+        "replaced_by": _str_or_none(raw.get("replaced_by")),
+        "left_table": left_table,
+        "left_columns": _str_list(raw.get("left_columns")),
+        "right_table": right_table,
+        "right_columns": _str_list(raw.get("right_columns")),
+        "join_operator": raw.get("join_operator")
+        if isinstance(raw.get("join_operator"), str)
+        else "=",
+        "join_type": raw.get("join_type") if isinstance(raw.get("join_type"), str) else "",
+        "cardinality": raw.get("cardinality") if isinstance(raw.get("cardinality"), str) else "",
+        "fanout_guard": bool(raw.get("fanout_guard")),
+        "mandatory_predicates": dict(mandatory_predicates)
+        if isinstance(mandatory_predicates, dict)
+        else {},
+        "temporal": dict(temporal) if isinstance(temporal, dict) else None,
+        "meaning": raw.get("meaning") if isinstance(raw.get("meaning"), str) else "",
+        "intent_tags": intents,
+        "usage_notes": _str_or_none(raw.get("usage_notes")),
+        "weight": float(weight)
+        if isinstance(weight, (int, float)) and not isinstance(weight, bool)
+        else 0.0,
+        "domain": raw.get("domain") if isinstance(raw.get("domain"), str) else "",
+        "owner": raw.get("owner") if isinstance(raw.get("owner"), str) else "",
+        "reviewed_at": _str_or_none(raw.get("reviewed_at")),
+        "ci_report": dict(ci_report) if isinstance(ci_report, dict) else None,
+        "created_at": _str_or_none(raw.get("created_at")),
+    }
+
+
+def _normalize_relationships(raw_relationships: list[Any]) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    for raw in raw_relationships:
+        entry = _normalize_relationship(raw)
+        if entry is not None:
+            normalized.append(entry)
+    return normalized
+
+
+def _normalize_proposal(raw: Any) -> dict[str, Any] | None:
+    """Не доверять форме JSON заявки: question_sample — только текст (XSS)."""
+    if not isinstance(raw, dict):
+        return None
+    proposal_id = raw.get("proposal_id")
+    left_table = raw.get("left_table")
+    right_table = raw.get("right_table")
+    question_sample = raw.get("question_sample")
+    status = raw.get("status")
+    if (
+        not isinstance(proposal_id, int)
+        or isinstance(proposal_id, bool)
+        or proposal_id < 1
+        or not isinstance(left_table, str)
+        or not isinstance(right_table, str)
+        or not isinstance(question_sample, str)
+        or not isinstance(status, str)
+    ):
+        return None
+    hits = raw.get("hits")
+    return {
+        "proposal_id": proposal_id,
+        "left_table": left_table,
+        "right_table": right_table,
+        "question_sample": question_sample,
+        "hits": hits if isinstance(hits, int) and not isinstance(hits, bool) else 0,
+        "status": status,
+        "created_at": _str_or_none(raw.get("created_at")),
+    }
+
+
+def _normalize_proposals(raw_proposals: list[Any]) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    for raw in raw_proposals:
+        entry = _normalize_proposal(raw)
+        if entry is not None:
+            normalized.append(entry)
+    return normalized
+
+
+def _relationship_success_message(kind: str, data: Any) -> str:
+    base = {
+        "relationship_create": ADMIN_RELATIONSHIPS_CREATED_MESSAGE,
+        "relationship_update": ADMIN_RELATIONSHIPS_SAVED_MESSAGE,
+        "relationship_activate": ADMIN_RELATIONSHIPS_ACTIVATED_MESSAGE,
+        "relationship_deprecate": ADMIN_RELATIONSHIPS_DEPRECATED_MESSAGE,
+    }[kind]
+    if not isinstance(data, dict):
+        return base
+    extras: list[str] = []
+    job_id = data.get("refresh_job_id")
+    if isinstance(job_id, int) and not isinstance(job_id, bool):
+        extras.append(f"обновление: задача {job_id}")
+    if data.get("rerun_requested") is True:
+        extras.append("запрошен повторный запуск")
+    if extras:
+        return f"{base} ({'; '.join(extras)})"
+    return base
+
+
+def _relationship_reload_command(data: Any) -> str:
+    command = "adminLoadRelationships(); adminLoadSchemaStatus(); adminLoadRefreshJobs()"
+    if isinstance(data, dict) and (
+        data.get("refresh_job_id") is not None or data.get("rerun_requested") is True
+    ):
+        command += "; adminPollRefresh()"
+    return command
+
+
 def _normalize_schema_status(raw: dict[str, Any]) -> dict[str, Any]:
     fresh = raw.get("fresh")
     status = raw.get("status")
@@ -3062,6 +3752,34 @@ def _build_admin_ui() -> None:
     catalog_aliases = None
     refresh_message = None
     refresh_box = None
+    relationship_message = None
+    relationship_refresh_status = None
+    relationships_box = None
+    relationship_filter_status = None
+    relationship_filter_table = None
+    relationship_filter_domain = None
+    relationship_edge_id = None
+    relationship_new_edge_id = None
+    relationship_left_table = None
+    relationship_left_columns = None
+    relationship_right_table = None
+    relationship_right_columns = None
+    relationship_join_operator = None
+    relationship_join_type = None
+    relationship_cardinality = None
+    relationship_fanout_guard = None
+    relationship_mandatory_predicates = None
+    relationship_temporal = None
+    relationship_meaning = None
+    relationship_intent_tags = None
+    relationship_usage_notes = None
+    relationship_weight = None
+    relationship_domain = None
+    relationship_owner = None
+    relationship_replaced_by = None
+    relationship_save_button = None
+    proposals_message = None
+    proposals_box = None
     holder: dict[str, _AdminUi] = {}
     with ui.element("div").classes("admin-page"):
         with ui.element("header").classes("topbar"):
@@ -3131,6 +3849,103 @@ def _build_admin_ui() -> None:
                         refresh_message = ui.label().classes("text-grey admin-message")
                         refresh_message.set_visibility(False)
                         refresh_box = ui.column().classes("w-full admin-refresh-jobs")
+                    elif name == ADMIN_RELATIONSHIPS_SECTION:
+                        relationship_message = ui.label().classes("text-grey admin-message")
+                        relationship_message.set_visibility(False)
+                        relationship_refresh_status = ui.label(
+                            ADMIN_RELATIONSHIPS_REFRESH_HINT
+                        ).classes("text-grey")
+                        with ui.row().classes("items-end"):
+                            relationship_filter_status = ui.select(
+                                list(ADMIN_RELATIONSHIP_STATUS_FILTER_OPTIONS),
+                                value="",
+                                label=ADMIN_RELATIONSHIPS_FILTER_STATUS_LABEL,
+                            )
+                            relationship_filter_table = ui.input(
+                                ADMIN_RELATIONSHIPS_FILTER_TABLE_LABEL
+                            )
+                            relationship_filter_domain = ui.input(
+                                ADMIN_RELATIONSHIPS_FILTER_DOMAIN_LABEL
+                            )
+                        with ui.row():
+                            ui.button(
+                                ADMIN_RELATIONSHIPS_FILTER_BUTTON,
+                                on_click=lambda: holder["page"]._apply_relationship_filters(),
+                            )
+                            ui.button(
+                                ADMIN_RELATIONSHIPS_FILTER_RESET_BUTTON,
+                                on_click=lambda: holder["page"]._clear_relationship_filters(),
+                            )
+                        relationships_box = ui.column().classes("w-full admin-relationships")
+                        ui.separator()
+                        ui.label(ADMIN_RELATIONSHIPS_FORM_TITLE).classes("text-lg")
+                        ui.label(ADMIN_RELATIONSHIPS_REPLACE_WARNING).classes("text-orange")
+                        with ui.row().classes("items-end"):
+                            relationship_edge_id = ui.input(ADMIN_RELATIONSHIPS_EDGE_ID_LABEL)
+                            relationship_new_edge_id = ui.input(
+                                ADMIN_RELATIONSHIPS_NEW_EDGE_ID_LABEL
+                            )
+                        with ui.row().classes("items-end"):
+                            relationship_left_table = ui.input(ADMIN_RELATIONSHIPS_LEFT_TABLE_LABEL)
+                            relationship_left_columns = ui.input(
+                                ADMIN_RELATIONSHIPS_LEFT_COLUMNS_LABEL
+                            )
+                            relationship_right_table = ui.input(
+                                ADMIN_RELATIONSHIPS_RIGHT_TABLE_LABEL
+                            )
+                            relationship_right_columns = ui.input(
+                                ADMIN_RELATIONSHIPS_RIGHT_COLUMNS_LABEL
+                            )
+                        with ui.row().classes("items-end"):
+                            relationship_join_operator = ui.input(
+                                ADMIN_RELATIONSHIPS_JOIN_OPERATOR_LABEL, value="="
+                            )
+                            relationship_join_type = ui.select(
+                                list(ADMIN_RELATIONSHIP_JOIN_TYPE_OPTIONS),
+                                value="inner",
+                                label=ADMIN_RELATIONSHIPS_JOIN_TYPE_LABEL,
+                            )
+                            relationship_cardinality = ui.select(
+                                list(ADMIN_RELATIONSHIP_CARDINALITY_OPTIONS),
+                                value="n:1",
+                                label=ADMIN_RELATIONSHIPS_CARDINALITY_LABEL,
+                            )
+                            relationship_fanout_guard = ui.checkbox(
+                                ADMIN_RELATIONSHIPS_FANOUT_LABEL
+                            )
+                        with ui.row().classes("items-end"):
+                            relationship_mandatory_predicates = ui.input(
+                                ADMIN_RELATIONSHIPS_PREDICATES_LABEL, value="{}"
+                            )
+                            relationship_temporal = ui.input(
+                                ADMIN_RELATIONSHIPS_TEMPORAL_LABEL, value="null"
+                            )
+                        with ui.row().classes("items-end"):
+                            relationship_meaning = ui.input(ADMIN_RELATIONSHIPS_MEANING_LABEL)
+                            relationship_intent_tags = ui.input(ADMIN_RELATIONSHIPS_TAGS_LABEL)
+                            relationship_usage_notes = ui.input(ADMIN_RELATIONSHIPS_NOTES_LABEL)
+                        with ui.row().classes("items-end"):
+                            relationship_weight = ui.input(
+                                ADMIN_RELATIONSHIPS_WEIGHT_LABEL, value="1.0"
+                            )
+                            relationship_domain = ui.input(ADMIN_RELATIONSHIPS_DOMAIN_LABEL)
+                            relationship_owner = ui.input(ADMIN_RELATIONSHIPS_OWNER_LABEL)
+                            relationship_replaced_by = ui.input(
+                                ADMIN_RELATIONSHIPS_REPLACED_BY_LABEL
+                            )
+                        with ui.row():
+                            relationship_save_button = ui.button(
+                                ADMIN_RELATIONSHIPS_CREATE_BUTTON,
+                                on_click=lambda: holder["page"]._save_relationship(),
+                            )
+                            ui.button(
+                                ADMIN_RELATIONSHIPS_RESET_FORM_BUTTON,
+                                on_click=lambda: holder["page"]._reset_relationship_form(),
+                            )
+                    elif name == ADMIN_PROPOSALS_SECTION:
+                        proposals_message = ui.label().classes("text-grey admin-message")
+                        proposals_message.set_visibility(False)
+                        proposals_box = ui.column().classes("w-full admin-proposals")
                     else:
                         ui.label(ADMIN_STUB_MESSAGE).classes("text-grey")
         sections.set_visibility(False)
@@ -3157,6 +3972,34 @@ def _build_admin_ui() -> None:
         catalog_aliases=catalog_aliases,
         refresh_message=refresh_message,
         refresh_box=refresh_box,
+        relationship_message=relationship_message,
+        relationship_refresh_status=relationship_refresh_status,
+        relationships_box=relationships_box,
+        relationship_filter_status=relationship_filter_status,
+        relationship_filter_table=relationship_filter_table,
+        relationship_filter_domain=relationship_filter_domain,
+        relationship_edge_id=relationship_edge_id,
+        relationship_new_edge_id=relationship_new_edge_id,
+        relationship_left_table=relationship_left_table,
+        relationship_left_columns=relationship_left_columns,
+        relationship_right_table=relationship_right_table,
+        relationship_right_columns=relationship_right_columns,
+        relationship_join_operator=relationship_join_operator,
+        relationship_join_type=relationship_join_type,
+        relationship_cardinality=relationship_cardinality,
+        relationship_fanout_guard=relationship_fanout_guard,
+        relationship_mandatory_predicates=relationship_mandatory_predicates,
+        relationship_temporal=relationship_temporal,
+        relationship_meaning=relationship_meaning,
+        relationship_intent_tags=relationship_intent_tags,
+        relationship_usage_notes=relationship_usage_notes,
+        relationship_weight=relationship_weight,
+        relationship_domain=relationship_domain,
+        relationship_owner=relationship_owner,
+        relationship_replaced_by=relationship_replaced_by,
+        relationship_save_button=relationship_save_button,
+        proposals_message=proposals_message,
+        proposals_box=proposals_box,
     )
     holder["page"] = page
     client = ui.context.client
