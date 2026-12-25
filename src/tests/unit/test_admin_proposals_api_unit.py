@@ -25,6 +25,7 @@ from text_to_sql_agent.application.ports.admin import (
     AdminNotFoundError,
     AdminProposal,
     AdminUnavailableError,
+    AdminValidationError,
 )
 from text_to_sql_agent.application.ports.auth_provider import AuthenticationError
 
@@ -262,6 +263,15 @@ def test_unavailable_maps_to_503_with_event_and_sanitized_message() -> None:
     events = [payload for event, payload in runtime.events if event == "admin.unavailable"]
     assert len(events) == 2
     assert _mutation_events(runtime) == []
+
+
+def test_list_maps_admin_action_error() -> None:
+    """BL-123: бизнес-отказ списка маппится в 4xx, а не в 500."""
+    runtime = _FakeRuntime(list_error=AdminValidationError("некорректный запрос"))
+    with TestClient(create_app(runtime=runtime)) as client:
+        response = client.get("/admin/proposals", headers=_auth())
+    assert response.status_code == 422
+    assert response.json() == {"code": "validation_error", "message": "некорректный запрос"}
 
 
 def test_unexpected_list_error_is_not_masked() -> None:

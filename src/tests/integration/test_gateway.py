@@ -9,44 +9,24 @@ skip с причиной (CI `/init.sh` гоняется без gateway). Реа
 from __future__ import annotations
 
 import os
-import socket
-import subprocess
 import time
-from pathlib import Path
 
 import httpx
 import pytest
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
+from tests.gateway_helpers import COOKIE_NAME, compose, require_gateway_url
+
 _ASK = "/api/ask"
 _LOGIN = "/auth/login"
-_COOKIE_NAME = os.getenv("AUTH_COOKIE_NAME", "auth_token")
 # > GUARD_MAX_INPUT_CHARS (по умолчанию 8000) — отказ guardrails до запуска графа
 # (без LLM). Порог берём из окружения, чтобы тест не запускал реальный прогон,
 # если стенд поднят с другим лимитом.
 _TOO_LONG_QUESTION = "в" * (int(os.getenv("GUARD_MAX_INPUT_CHARS", "8000")) + 1)
 
 
-def _reachable(host: str, port: int) -> bool:
-    with socket.socket() as sock:
-        sock.settimeout(0.5)
-        try:
-            sock.connect((host, port))
-        except OSError:
-            return False
-    return True
-
-
-def _gateway_address() -> tuple[str, int]:
-    return os.getenv("GATEWAY_HOST", "127.0.0.1"), int(os.getenv("GATEWAY_PORT", "8088"))
-
-
 @pytest.fixture(scope="session")
 def gateway_url() -> str:
-    host, port = _gateway_address()
-    if not _reachable(host, port):
-        pytest.skip(f"дверь недоступна на {host}:{port} — make infra-gateway-up")
-    return f"http://{host}:{port}"
+    return require_gateway_url()
 
 
 @pytest.fixture()
@@ -64,7 +44,7 @@ def auth_token(gateway_url: str) -> str:
     """Один вход на сессию тестов: cookie-лимит auth не тратится каждым тестом."""
     with httpx.Client(base_url=gateway_url, follow_redirects=False, timeout=30.0) as client:
         _login(client)
-        token = client.cookies.get(_COOKIE_NAME)
+        token = client.cookies.get(COOKIE_NAME)
     assert token
     return token
 
@@ -82,23 +62,12 @@ def _login(client: httpx.Client) -> str:
     user, password = _demo_credentials()
     response = client.post(_LOGIN, data={"username": user, "password": password})
     assert response.status_code == 303, response.text
-    assert f"{_COOKIE_NAME}=" in response.headers.get("set-cookie", "")
+    assert f"{COOKIE_NAME}=" in response.headers.get("set-cookie", "")
     return user
 
 
-def _compose(*args: str, timeout: int = 60) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["docker", "compose", *args],
-        cwd=_REPO_ROOT,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
-
-
 def test_envoy_config_validates(gateway_url: str) -> None:
-    result = _compose("exec", "-T", "envoy", "envoy", "--mode", "validate", "-c", "/tmp/envoy.yaml")
+    result = compose("exec", "-T", "envoy", "envoy", "--mode", "validate", "-c", "/tmp/envoy.yaml")
     assert result.returncode == 0, (result.stderr or result.stdout)[-1500:]
     assert "OK" in (result.stdout + result.stderr)
 
@@ -110,7 +79,7 @@ def test_api_without_cookie_is_rejected_by_gateway(gateway: httpx.Client) -> Non
 
 
 def test_api_with_foreign_cookie_is_rejected(gateway: httpx.Client) -> None:
-    gateway.cookies.set(_COOKIE_NAME, "not-a-valid-jwt")
+    gateway.cookies.set(COOKIE_NAME, "not-a-valid-jwt")
     response = gateway.post(_ASK, json={"question": "Сколько заказов?"})
     assert response.status_code == 401
     assert response.headers.get("server") == "text-to-sql-gateway"
@@ -148,7 +117,7 @@ def test_api_prefix_does_not_proxy_internal_endpoints(
     gateway: httpx.Client, auth_token: str
 ) -> None:
     """R6/C2: /api/* — не общий прокси; /api/metrics и др. — 404 даже с cookie."""
-    gateway.cookies.set(_COOKIE_NAME, auth_token)
+    gateway.cookies.set(COOKIE_NAME, auth_token)
     for path in ("/api/metrics", "/api/livez", "/api/readyz"):
         response = gateway.get(path)
         assert response.status_code == 404, path
@@ -173,7 +142,7 @@ def test_page_requires_login_and_is_served_with_cookie(gateway: httpx.Client) ->
 
 def test_identity_passes_gate_with_valid_cookie(gateway: httpx.Client, auth_token: str) -> None:
     """Cookie, проверенная дверью, доходит до agent-api: отказ guardrails 422 (без LLM)."""
-    gateway.cookies.set(_COOKIE_NAME, auth_token)
+    gateway.cookies.set(COOKIE_NAME, auth_token)
     response = gateway.post(_ASK, json={"question": _TOO_LONG_QUESTION})
     assert response.status_code == 422, response.text
     assert response.json()["code"] == "input_too_long"
@@ -181,7 +150,7 @@ def test_identity_passes_gate_with_valid_cookie(gateway: httpx.Client, auth_toke
 
 def test_spoofed_input_does_not_affect_identity(gateway: httpx.Client, auth_token: str) -> None:
     """R10: подставленные identity-заголовки не меняют исход проверки cookie."""
-    gateway.cookies.set(_COOKIE_NAME, auth_token)
+    gateway.cookies.set(COOKIE_NAME, auth_token)
     response = gateway.post(
         _ASK,
         json={"question": _TOO_LONG_QUESTION},
@@ -201,7 +170,7 @@ def test_websocket_upgrade_survives_default_route_timeout(
     """
     ws_client = pytest.importorskip("websockets.sync.client")
     url = f"{gateway_url.replace('http://', 'ws://')}/_nicegui_ws/socket.io/?EIO=4&transport=websocket"
-    headers = {"Cookie": f"{_COOKIE_NAME}={auth_token}"}
+    headers = {"Cookie": f"{COOKIE_NAME}={auth_token}"}
     with ws_client.connect(url, open_timeout=10, additional_headers=headers) as ws:
         assert ws.recv(timeout=5).startswith("0"), "нет engine.io open-пакета"
         ws.send("40")
@@ -240,14 +209,14 @@ def test_spoofed_xff_does_not_split_auth_ip_bucket(gateway_url: str) -> None:
             assert statuses[-1] == 429, statuses
             assert all(code in {303, 429} for code in statuses), statuses
     finally:
-        _compose("--profile", "gateway", "restart", "auth", timeout=120)
+        compose("--profile", "gateway", "restart", "auth", timeout=120)
         _wait_auth_ready()
 
 
 def _wait_auth_ready(timeout_s: float = 30.0) -> None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        result = _compose(
+        result = compose(
             "exec",
             "-T",
             "auth",

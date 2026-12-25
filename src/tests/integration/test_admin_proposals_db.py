@@ -286,6 +286,22 @@ def test_http_list_sort_dismiss_audit_events_and_errors(scratch_control: str) ->
     }
 
 
+def test_list_open_tie_break_proposal_id_desc(scratch_control: str) -> None:
+    """BL-123: при равных hits/created_at open-строки одной пары — proposal_id DESC."""
+    by_sample = _seed_planner_proposals(scratch_control)
+    first = by_sample["Какие отправления у заказа?"]
+    second = by_sample["Где посылки по заказу?"]
+    with psycopg.connect(scratch_control) as conn:
+        conn.execute(
+            "UPDATE agent_edge_proposals SET created_at = %s::timestamptz "
+            "WHERE proposal_id IN (%s, %s)",
+            (_TIMES[0], first, second),
+        )
+    adapter = PgAdminProposals(_scratch_settings(scratch_control).registry_writer_dsn)
+    listed = adapter.list_open(limit=10)
+    assert [item.proposal_id for item in listed[:2]] == sorted([first, second], reverse=True)
+
+
 def test_registry_writer_grants_and_planner_writes(scratch_control: str) -> None:
     settings = _scratch_settings(scratch_control)
     writer_dsn = settings.registry_writer_dsn

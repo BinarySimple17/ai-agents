@@ -1,8 +1,10 @@
 """Оркестратор фоновой refresh-задачи (S11028, ADR-015 §4 п.7).
 
-Слой `application/services`: без IO — порт `RefreshJobStore` и инъецированные
+Слой `application/services`: без внешнего IO — порт `RefreshJobStore` и инъецированные
 step-callable (composition собирает шаги `ingest_schema_snapshot` →
-`index_knowledge` → `sync_graph`). Один воркер на процесс `agent-api`
+`index_knowledge` → `sync_graph`); диагностический WARNING (безопасный текст,
+без raw traceback/DSN — ruling R2 S11032/BL-121) — при сбое `finish`.
+Один воркер на процесс `agent-api`
 (`_worker_lock`): последовательно проходит шаги job-а, сохраняет статусы в
 `steps`/`error`, по завершении фиксирует `done`/`failed` и, если на job-е
 выставлен `rerun_requested` (мутация во время running), сбрасывает флаг и
@@ -16,6 +18,7 @@ step-callable (composition собирает шаги `ingest_schema_snapshot` �
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -27,6 +30,7 @@ from text_to_sql_agent.application.ports.admin import (
     REFRESH_JOB_STATUS_DONE,
     REFRESH_JOB_STATUS_FAILED,
     REFRESH_JOB_STATUS_RUNNING,
+    AdminActionError,
     AdminNotFoundError,
     AdminUnavailableError,
     RefreshJob,
@@ -41,6 +45,7 @@ from text_to_sql_agent.application.services.admin_safety import safe_error_text
 
 EventRecorder = Callable[[str, dict[str, Any]], None]
 StepDetail = str | None
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,10 +104,10 @@ class RefreshJobService:
         теряется молча.
         """
         message = "не удалось запустить обработчик обновления"
-        finish_error: AdminUnavailableError | None = None
+        finish_error: AdminUnavailableError | AdminActionError | None = None
         try:
             self._store.finish(job_id, status=REFRESH_JOB_STATUS_FAILED, error=message)
-        except AdminUnavailableError as exc:
+        except (AdminUnavailableError, AdminActionError) as exc:
             finish_error = exc
         self._record_event(
             EVENT_REFRESH_JOB_FAILED,
@@ -140,8 +145,14 @@ class RefreshJobService:
                     text = safe_error_text(exc)
                     try:
                         self._store.finish(current, status=REFRESH_JOB_STATUS_FAILED, error=text)
-                    except Exception:
-                        pass
+                    except Exception as finish_exc:
+                        # Ruling R2 (S11032/BL-121): безопасный WARNING без raw traceback/DSN.
+                        _LOGGER.warning(
+                            "refresh-job %s: не удалось пометить failed: %s (%s)",
+                            current,
+                            safe_error_text(finish_exc),
+                            type(finish_exc).__name__,
+                        )
                     self._record_event(
                         EVENT_REFRESH_JOB_FAILED,
                         {

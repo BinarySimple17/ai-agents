@@ -90,7 +90,11 @@ class SetActiveRequest(BaseModel):
 
 
 def _admin_error(exc: AdminActionError) -> JSONResponse:
-    """Безопасный 4xx для бизнес-отказов админ-методов `auth`."""
+    """Безопасный 4xx для бизнес-отказов админ-методов `auth`.
+
+    Тексты — фиксированные сообщения адаптеров `AdminActionError`/подклассов
+    (константные строки без пользовательского ввода/секретов, BL-118).
+    """
     response = business_error_response(exc)
     if response is None:
         raise exc

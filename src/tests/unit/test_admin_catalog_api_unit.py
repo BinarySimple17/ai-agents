@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -565,6 +566,30 @@ def test_refresh_start_launch_failure_returns_503_and_records_unavailable(monkey
     assert response.json()["code"] == "admin_unavailable"
     assert runtime.events[-1][0] == "admin.unavailable"
     assert runtime.calls[-1] == ("start", _ADMIN)
+
+
+def test_catalog_mutation_launch_failure_logs_warning_keeps_payload(monkeypatch) -> None:
+    """BL-121/R1: провал авто-старта потока — WARNING, payload 200 без изменений."""
+    captured: list[tuple[str, tuple[object, ...]]] = []
+    monkeypatch.setattr(
+        logging.getLogger(agent_api.__name__),
+        "warning",
+        lambda message, *args: captured.append((message, args)),
+    )
+    runtime = _FakeRuntime()
+    monkeypatch.setattr(agent_api, "_start_refresh_thread", lambda runtime, job_id: False)
+    with _client(runtime) as client:
+        response = client.put(
+            "/admin/catalog/orders",
+            headers={**_auth(), **_CSRF},
+            json={"display_name": "X"},
+        )
+    assert response.status_code == 200
+    assert response.json()["refresh_job_id"] == 5
+    assert not any(event == "admin.unavailable" for event, _ in runtime.events)
+    messages = [message % args for message, args in captured]
+    assert any("refresh-job 5" in message for message in messages)
+    assert any("после авто-мутации" in message for message in messages)
 
 
 def test_start_refresh_thread_failure_marks_job_failed(monkeypatch) -> None:
