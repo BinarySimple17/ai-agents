@@ -559,11 +559,25 @@ def test_refresh_job_api_worker_failure_and_done(scratch_control: str, launches)
         job_id = started.json()["job_id"]
         assert started.json()["status"] == "running"
         assert [job for _runtime_, job in launches] == [job_id]
+        # Ручной запуск — мутация админки: аудит в той же транзакции (ADR-015 §4 п.5).
+        with psycopg.connect(scratch_control) as conn:
+            assert _audit(conn) == [
+                (
+                    _ADMIN,
+                    "refresh.start",
+                    "refresh_job",
+                    str(job_id),
+                    None,
+                    {"status": "running"},
+                )
+            ]
 
         conflict = client.post("/admin/refresh", headers={**_auth(), **_CSRF})
         assert conflict.status_code == 409
         assert conflict.json()["code"] == "conflict"
         assert conflict.json()["job_id"] == job_id
+        with psycopg.connect(scratch_control) as conn:
+            assert len(_audit(conn)) == 1
 
         # Сбой шага index-knowledge: job failed, ingest остаётся done, error безопасен.
         runtime.admin_process_refresh_job(job_id)
@@ -593,6 +607,10 @@ def test_refresh_job_api_worker_failure_and_done(scratch_control: str, launches)
         assert listed.status_code == 200
         assert [job["job_id"] for job in listed.json()["jobs"]] == [retry_id, job_id]
         assert client.get("/admin/refresh/jobs/9999", headers=_auth()).status_code == 404
+        with psycopg.connect(scratch_control) as conn:
+            rows = _audit(conn)
+        assert [row[1] for row in rows] == ["refresh.start", "refresh.start"]
+        assert [row[3] for row in rows] == [str(job_id), str(retry_id)]
 
     events = [trace.event for trace in container.tracer.events]
     assert events.count("refresh.job.started") == 2

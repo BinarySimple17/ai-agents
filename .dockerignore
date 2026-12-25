@@ -11,7 +11,11 @@
 .secrets
 .harness
 .docs
-docs
+# Из docs в образ попадают только кураторские источники знаний refresh-job
+# (index_knowledge читает docs/glossary.md и docs/few_shot.md, S11031).
+docs/*
+!docs/glossary.md
+!docs/few_shot.md
 solution
 hw-*
 templates

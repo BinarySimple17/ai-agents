@@ -1,6 +1,6 @@
 # S11031 — Админ-контур: E2E, канон, ревью и закрытие feat-105
 
-Этап: целевая линия, батч админ-контура S11025–S11031 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-e2e` (от неё) | Владелец: агент | Зависимости: S11030 | Оценка: 1.0 | Статус: [ ] не начата
+Этап: целевая линия, батч админ-контура S11025–S11031 — интеграционная ветка `feat-105-admin-panel`, рабочая ветка `feat-105-admin-e2e` (от неё) | Владелец: агент | Зависимости: S11030 | Оценка: 1.0 | Статус: ◐ в работе
 Фичи: feat-105 — Админ-контур: пользователи, права, каталог и связи; их dependencies уже в passing
 Роль по фиче: закрывает feat-105 — финальная сессия, через make verify-feature
 
@@ -27,10 +27,10 @@
 
 ## Предусловия
 
-- [ ] S11030 закрыта: `test -f solution/sessions/archive/S11030_session.md` → exit 0; изменения в `feat-105-admin-panel`
-- [ ] Рабочая ветка `feat-105-admin-e2e` от кончика `feat-105-admin-panel`; `git branch --show-current` → она
+- [x] S11030 закрыта: `test -f solution/sessions/archive/S11030_session.md` → exit 0; изменения в `feat-105-admin-panel`
+- [x] Рабочая ветка `feat-105-admin-e2e` от кончика `feat-105-admin-panel`; `git branch --show-current` → она
 - [ ] `feat-105` в `state=active` (`WIP=1`); `make check` зелёный; инфра и gateway доступны (`make infra-up && make infra-migrate && make auth-keys && make infra-gateway-up`)
-- [ ] Сессия СТАРТУЕТ: шапка → «◐ в работе», ARCH-GATE ✅ до кода (план + ADR-015; факты батча)
+- [x] Сессия СТАРТУЕТ: шапка → «◐ в работе», ARCH-GATE ✅ до кода (план + ADR-015; факты батча)
 
 ## Задачи
 
@@ -105,7 +105,7 @@ git status --short   # пусто
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: [✅ <verdict: compliant | violations | needs-decision> + <план/файл> | N/A — <причина>]
+- ARCH-GATE: [N/A — сессия приёмки: E2E-тесты/скрипты, синхронизация фактов канона, бэклог, verify-feature и закрытие feat-105; границы модулей, зависимости, схема/ER и миграции не меняются]
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)

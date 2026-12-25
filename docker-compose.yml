@@ -307,6 +307,9 @@ services:
       FORWARDED_ALLOW_IPS: "10.42.0.10"
     volumes:
       - ./.secrets/auth-jwt.pem:/app/.secrets/auth-jwt.pem:ro
+      # Админ-методы auth проверяют admin-JWT публичным ключом (S11026/S11031):
+      # без него AuthRuntime.build() падает на старте — нужен тот же публичный ключ.
+      - ./.secrets/auth-jwt.pub.pem:/app/.secrets/auth-jwt.pub.pem:ro
     networks:
       internal: {}
       # Схема auth в PostgreSQL — сеть данных (default).

@@ -18,6 +18,9 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY src ./src
+# Кураторские источники знаний для refresh-job (index_knowledge читает
+# docs/glossary.md и docs/few_shot.md; остальные docs в образ не входят — S11031).
+COPY docs/glossary.md docs/few_shot.md ./docs/
 RUN uv sync --frozen --no-dev
 
 ENV PATH="/app/.venv/bin:${PATH}"
