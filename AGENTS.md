@@ -13,7 +13,7 @@ work, and resume cleanly.
 полные исторические спецификации (вне гита, **READ ONLY** — D-011). Полная историческая
 спецификация ДЗ-1 — `.docs/hw-01/README.md` (≈89 КБ, только чтение); живые прикладные
 требования — [docs/prd.md](docs/prd.md); `hw-01/README.md` — решение ДЗ-1 (≈42 КБ).
-Архитектурный пакет v1.20 (15 ADR, C4 L1–L3, FSM, ER, prd, security) — [docs/arch-package.md](docs/arch-package.md);
+Архитектурный пакет v1.21 (15 ADR, C4 L1–L3, FSM, ER, prd, security) — [docs/arch-package.md](docs/arch-package.md);
 краткие свёртки — [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PRODUCT.md](docs/PRODUCT.md).
 
 **Стек:** Python 3.13 · LangGraph · PostgreSQL (pgvector) · Neo4j (граф связей) · Valkey ·
@@ -152,7 +152,7 @@ The repo is in a consistent state when `make check` exits 0.
 - `src/text_to_sql_agent/config/` — pydantic-settings, единственная точка чтения env;
 - `src/text_to_sql_agent/composition/` — единственное место сборки зависимостей;
 - `src/apps/` — презентационный слой: cli.py, agent_api.py (HTTP v1 — SSE, `/livez`/`/readyz`/`/metrics`; S50), auth_service.py (сервис `auth` — `/auth/login`, JWKS, `/auth/livez`; S53), frontend.py + frontend_view.py (страницы `/login` и `/`: FastAPI + NiceGUI; прокси `/api/*` снят в S54 — маршрут держит Envoy), generate_auth_keys.py (`make auth-keys`), ingest_schema.py (`make ingest-schema`), index_knowledge.py, sync_graph.py, plan_joins_demo.py (демо), bench_retrieval.py, mini_eval.py (`make mini-eval`), hw06_demo.py (`make hw06-demo`), eval_run.py + eval_dataset/eval_verifier/eval_report (eval-сет ДЗ-06, S55);
-- `src/migrations/` — Alembic: единственный способ создать/изменить схему БД (`make infra-migrate`); раздельные истории control/business (ADR-013), правка применённой миграции запрещена;
+- `src/migrations/` — Alembic: единственный способ создать/изменить схему БД (`make infra-migrate`); раздельные истории control/business (ADR-013), правка применённой миграции запрещена (искл. D-085: downgrade-only правка непримёрженной миграции до merge допустима);
 - `src/tests/` — unit / integration / e2e / eval (БД-тесты скипаются без инфры).
 
 Allowed dependencies: `apps → composition → orchestration → application/services → domain`; `infrastructure` реализует порты (зависимость внутрь). Forbidden: узлы вызывают друг друга напрямую (только через state machine), бизнес-код читает `os.environ` мимо `Settings`, LLM-вызовы из `domain`, сборка зависимостей вне `composition`, CREATE TABLE вне миграций Alembic.
