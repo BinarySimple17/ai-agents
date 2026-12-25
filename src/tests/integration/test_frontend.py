@@ -1820,3 +1820,396 @@ def test_admin_catalog_ui_schema_status_badges_and_normalization() -> None:
             "metadata": None,
         }
     ]
+
+
+# --- /admin: бизнес-связи и очередь заявок (S11030) ---
+
+
+def _relationship_payload(
+    edge_id: str = "e_orders_customers",
+    *,
+    status: str = "draft",
+    version: int = 1,
+    **overrides: object,
+) -> dict[str, object]:
+    base: dict[str, object] = {
+        "edge_id": edge_id,
+        "version": version,
+        "status": status,
+        "replaced_by": None,
+        "left_table": "orders",
+        "left_columns": ["customer_id"],
+        "right_table": "customers",
+        "right_columns": ["customer_id"],
+        "join_operator": "=",
+        "join_type": "inner",
+        "cardinality": "n:1",
+        "fanout_guard": False,
+        "mandatory_predicates": {"orders.status": "paid"},
+        "temporal": {"mode": "as_of"},
+        "meaning": "заказ принадлежит клиенту",
+        "intent_tags": ["buyer", "sales"],
+        "usage_notes": "заметка",
+        "weight": 1.5,
+        "domain": "sales",
+        "owner": "curator",
+        "reviewed_at": None,
+        "ci_report": None,
+        "created_at": "2026-12-25T12:00:00+00:00",
+    }
+    base.update(overrides)
+    return base
+
+
+def _proposal_payload(proposal_id: int = 1, **overrides: object) -> dict[str, object]:
+    base: dict[str, object] = {
+        "proposal_id": proposal_id,
+        "left_table": "orders",
+        "right_table": "shipments",
+        "question_sample": "Какие отправления у заказа?",
+        "hits": 2,
+        "status": "open",
+        "created_at": "2026-12-25T11:00:00+00:00",
+    }
+    base.update(overrides)
+    return base
+
+
+def test_admin_relationships_and_proposals_script_transport_literals() -> None:
+    script = frontend._admin_script()
+    for literal in (
+        frontend.API_ADMIN_RELATIONSHIPS_PATH,
+        frontend.API_ADMIN_PROPOSALS_PATH,
+    ):
+        assert json.dumps(literal) in script
+    for function in (
+        "adminLoadRelationships",
+        "adminCreateRelationship",
+        "adminUpdateRelationship",
+        "adminActivateRelationship",
+        "adminDeprecateRelationship",
+        "adminLoadProposals",
+        "adminDismissProposal",
+    ):
+        assert f"function {function}" in script
+    assert "adminLoadRelationships();" in script
+    assert "adminLoadProposals();" in script
+    for placeholder in ("__RELATIONSHIPS_PATH__", "__PROPOSALS_PATH__"):
+        assert placeholder not in script
+
+
+def test_admin_relationships_and_proposals_ui_renders_text_and_handlers(api, monkeypatch) -> None:
+    """S11030: связи и заявки рендерятся текстом (XSS-граница); формы/кнопки."""
+    client, _, _ = api
+    _login(client)
+    before = set(Client.instances)
+    response = client.get("/admin")
+    assert response.status_code == 200
+    page_client = next(c for cid, c in Client.instances.items() if cid not in before)
+    layout = page_client.layout
+    listeners = [
+        listener
+        for listener in layout._event_listeners.values()  # noqa: SLF001 — шов диспетчеризации NiceGUI
+        if listener.type == frontend.EVENT_ADMIN_RESULT
+    ]
+    assert listeners, "admin_result должен быть зарегистрирован на клиенте страницы"
+    page = frontend._ADMIN_UI[page_client.id]
+    malicious = "<img src=x onerror=alert(1)>"
+
+    def send(payload: dict[str, object]) -> None:
+        page_client.handle_event(
+            {
+                "id": layout.id,
+                "listener_id": listeners[0].id,
+                "args": [json.dumps(payload, ensure_ascii=False)],
+            }
+        )
+
+    send(
+        {
+            "kind": "relationships",
+            "status": frontend.ADMIN_HTTP_OK,
+            "data": {
+                "relationships": [
+                    _relationship_payload(
+                        "e_orders_customers",
+                        meaning=malicious,
+                        usage_notes=malicious,
+                        intent_tags=[malicious],
+                        domain=malicious,
+                    ),
+                    _relationship_payload(
+                        "e_active",
+                        status="active",
+                        version=2,
+                        reviewed_at="2026-12-25T12:30:00+00:00",
+                        ci_report={"deferred": "BL-026"},
+                    ),
+                    "not-a-dict",
+                    {"edge_id": 123},
+                ]
+            },
+        }
+    )
+    send(
+        {
+            "kind": "proposals",
+            "status": frontend.ADMIN_HTTP_OK,
+            "data": {
+                "proposals": [
+                    _proposal_payload(question_sample=malicious),
+                    "not-a-dict",
+                    {"proposal_id": "1"},
+                ]
+            },
+        }
+    )
+    elements = _layout_elements(page_client)
+    texts = [text for el in elements if isinstance(text := getattr(el, "text", None), str)]
+    assert any(malicious in text for text in texts)
+    assert not any(getattr(el, "tag", None) == "img" for el in elements)
+    assert [entry["edge_id"] for entry in page.relationships] == [
+        "e_orders_customers",
+        "e_active",
+    ]
+    assert page.relationships[1]["ci_report"] == {"deferred": "BL-026"}
+    assert page.proposals[0]["question_sample"] == malicious
+    assert frontend.ADMIN_RELATIONSHIPS_REFRESH_HINT in texts
+    for button in (
+        frontend.ADMIN_RELATIONSHIPS_EDIT_BUTTON,
+        frontend.ADMIN_RELATIONSHIPS_ACTIVATE_BUTTON,
+        frontend.ADMIN_RELATIONSHIPS_REPLACE_PREPARE_BUTTON,
+        frontend.ADMIN_RELATIONSHIPS_DEPRECATE_BUTTON,
+        frontend.ADMIN_PROPOSALS_DISMISS_BUTTON,
+        frontend.ADMIN_PROPOSALS_CREATE_RELATION_BUTTON,
+    ):
+        assert button in texts, button
+    assert any("reviewed_at" in text for text in texts)
+    assert any("ci_report" in text and "BL-026" in text for text in texts)
+    assert any(frontend.ADMIN_PROPOSALS_HITS_PREFIX in text for text in texts)
+
+    calls: list[tuple[str, tuple[object, ...]]] = []
+    monkeypatch.setattr(frontend, "_admin_run_js", lambda fn, *args: calls.append((fn, args)))
+
+    page.relationship_filter_status.value = "active"
+    page.relationship_filter_table.value = "orders"
+    page.relationship_filter_domain.value = "sales"
+    page._apply_relationship_filters()
+    assert calls[-1] == ("adminLoadRelationships", ("active", "orders", "sales"))
+    page._clear_relationship_filters()
+    assert calls[-1] == ("adminLoadRelationships", (None, None, None))
+
+    page._reset_relationship_form()
+    page.relationship_edge_id.value = "e_new"
+    page.relationship_left_table.value = "orders"
+    page.relationship_left_columns.value = "customer_id"
+    page.relationship_right_table.value = "customers"
+    page.relationship_right_columns.value = "customer_id"
+    page.relationship_join_operator.value = "="
+    page.relationship_join_type.value = "inner"
+    page.relationship_cardinality.value = "n:1"
+    page.relationship_fanout_guard.value = False
+    page.relationship_mandatory_predicates.value = '{"orders.status": "paid"}'
+    page.relationship_temporal.value = '{"mode": "as_of"}'
+    page.relationship_meaning.value = "заказ принадлежит клиенту"
+    page.relationship_intent_tags.value = "buyer, sales"
+    page.relationship_usage_notes.value = " заметка "
+    page.relationship_weight.value = "1.5"
+    page.relationship_domain.value = "sales"
+    page.relationship_owner.value = "curator"
+    page._save_relationship()
+    expected_fields = {
+        "left_table": "orders",
+        "left_columns": ["customer_id"],
+        "right_table": "customers",
+        "right_columns": ["customer_id"],
+        "join_operator": "=",
+        "join_type": "inner",
+        "cardinality": "n:1",
+        "fanout_guard": False,
+        "mandatory_predicates": {"orders.status": "paid"},
+        "temporal": {"mode": "as_of"},
+        "meaning": "заказ принадлежит клиенту",
+        "intent_tags": ["buyer", "sales"],
+        "usage_notes": "заметка",
+        "weight": 1.5,
+        "domain": "sales",
+        "owner": "curator",
+    }
+    assert calls[-1] == ("adminCreateRelationship", ("e_new", expected_fields))
+
+    page._reset_relationship_form()
+    page._save_relationship()
+    assert page.relationship_message.text == frontend.ADMIN_RELATIONSHIPS_EDGE_REQUIRED_MESSAGE
+    page.relationship_weight.value = "abc"
+    page.relationship_edge_id.value = "e_x"
+    page._save_relationship()
+    assert page.relationship_message.text == frontend.ADMIN_RELATIONSHIPS_WEIGHT_INVALID_MESSAGE
+    page.relationship_weight.value = "1.0"
+    page.relationship_mandatory_predicates.value = "{bad"
+    page._save_relationship()
+    assert page.relationship_message.text == frontend.ADMIN_RELATIONSHIPS_PREDICATES_JSON_MESSAGE
+    page.relationship_mandatory_predicates.value = "{}"
+    page.relationship_temporal.value = "[1, 2]"
+    page._save_relationship()
+    assert page.relationship_message.text == frontend.ADMIN_RELATIONSHIPS_TEMPORAL_JSON_MESSAGE
+
+    clean = frontend._normalize_relationship(_relationship_payload("e_clean"))
+    assert clean is not None
+    page._fill_relationship_form(clean)
+    assert page.relationship_editing_edge_id == "e_clean"
+    assert page.relationship_editing_status == "draft"
+    assert page.relationship_save_button.text == frontend.ADMIN_RELATIONSHIPS_SAVE_BUTTON
+    page._save_relationship()
+    assert calls[-1] == (
+        "adminUpdateRelationship",
+        ("e_clean", None, expected_fields),
+    )
+
+    page._fill_relationship_form(page.relationships[1])
+    assert page.relationship_message.text == frontend.ADMIN_RELATIONSHIPS_REPLACE_WARNING
+    assert page.relationship_save_button.text == frontend.ADMIN_RELATIONSHIPS_REPLACE_SAVE_BUTTON
+    call_count = len(calls)
+    page._save_relationship()
+    assert len(calls) == call_count
+    assert page.relationship_message.text == frontend.ADMIN_RELATIONSHIPS_NEW_EDGE_REQUIRED_MESSAGE
+    page.relationship_new_edge_id.value = "e_active_v3"
+    page._save_relationship()
+    assert calls[-1] == (
+        "adminUpdateRelationship",
+        ("e_active", "e_active_v3", expected_fields),
+    )
+
+    page._activate_relationship("e_orders_customers")
+    assert calls[-1] == ("adminActivateRelationship", ("e_orders_customers",))
+    page.relationship_replaced_by.value = "e_active_v3"
+    page._deprecate_relationship("e_active")
+    assert calls[-1] == ("adminDeprecateRelationship", ("e_active", "e_active_v3"))
+    page.relationship_replaced_by.value = ""
+    page._deprecate_relationship("e_active")
+    assert calls[-1] == ("adminDeprecateRelationship", ("e_active", None))
+
+    proposal = page.proposals[0]
+    page._fill_relationship_from_proposal(proposal)
+    assert page.relationship_left_table.value == "orders"
+    assert page.relationship_right_table.value == "shipments"
+    assert page.relationship_edge_id.value == ""
+    assert page.relationship_editing_edge_id is None
+    assert page.relationship_editing_status is None
+    assert malicious not in (page.relationship_message.text or "")
+    assert "1" in (page.relationship_message.text or "")
+    page._dismiss_proposal(proposal["proposal_id"])
+    assert calls[-1] == ("adminDismissProposal", (proposal["proposal_id"],))
+
+
+def test_admin_relationships_and_proposals_handle_result() -> None:
+    page = frontend._AdminUi(
+        status=_FakeElement(),
+        sections=_FakeElement(),
+        relationship_message=_FakeElement(),
+        proposals_message=_FakeElement(),
+        relationship_refresh_status=_FakeElement(),
+    )
+
+    assert (
+        page.handle_result(
+            {
+                "kind": "relationships",
+                "status": 200,
+                "data": {
+                    "relationships": [
+                        "bad",
+                        {"edge_id": 1},
+                        {"edge_id": "e_x", "left_table": "a", "right_table": "b", "status": []},
+                        _relationship_payload("e_1"),
+                        _relationship_payload("e_2", status="weird"),
+                    ]
+                },
+            }
+        )
+        is None
+    )
+    assert [entry["edge_id"] for entry in page.relationships] == ["e_1"]
+    page.handle_result({"kind": "relationships", "status": 503, "data": None})
+    assert page.relationship_message.text == frontend.ADMIN_RELATIONSHIPS_LOAD_ERROR_MESSAGE
+
+    assert (
+        page.handle_result(
+            {
+                "kind": "proposals",
+                "status": 200,
+                "data": {
+                    "proposals": [
+                        "bad",
+                        {"proposal_id": "1"},
+                        _proposal_payload(7),
+                    ]
+                },
+            }
+        )
+        is None
+    )
+    assert [entry["proposal_id"] for entry in page.proposals] == [7]
+    page.handle_result({"kind": "proposals", "status": 503, "data": None})
+    assert page.proposals_message.text == frontend.ADMIN_PROPOSALS_LOAD_ERROR_MESSAGE
+
+    command = page.handle_result(
+        {
+            "kind": "relationship_create",
+            "status": 200,
+            "data": {"refresh_job_id": 5, "rerun_requested": True},
+        }
+    )
+    assert command == (
+        "adminLoadRelationships(); adminLoadSchemaStatus(); adminLoadRefreshJobs(); "
+        "adminPollRefresh()"
+    )
+    assert page.relationship_message.text == (
+        f"{frontend.ADMIN_RELATIONSHIPS_CREATED_MESSAGE} "
+        "(обновление: задача 5; запрошен повторный запуск)"
+    )
+    command = page.handle_result(
+        {"kind": "relationship_update", "status": 200, "data": {"refresh_job_id": None}}
+    )
+    assert command == "adminLoadRelationships(); adminLoadSchemaStatus(); adminLoadRefreshJobs()"
+    assert page.relationship_message.text == frontend.ADMIN_RELATIONSHIPS_SAVED_MESSAGE
+    command = page.handle_result(
+        {"kind": "relationship_activate", "status": 409, "data": {"message": "нельзя"}}
+    )
+    assert command == "adminLoadRelationships()"
+    assert page.relationship_message.text == "нельзя"
+    command = page.handle_result(
+        {"kind": "relationship_deprecate", "status": 200, "data": {"refresh_job_id": 9}}
+    )
+    assert command.endswith("adminPollRefresh()")
+    assert "задача 9" in (page.relationship_message.text or "")
+
+    assert page.handle_result({"kind": "proposal_dismiss", "status": 200, "data": {}}) == (
+        "adminLoadProposals()"
+    )
+    assert page.proposals_message.text == frontend.ADMIN_PROPOSALS_DISMISSED_MESSAGE
+    assert (
+        page.handle_result(
+            {"kind": "proposal_dismiss", "status": 409, "data": {"message": "уже обработана"}}
+        )
+        == "adminLoadProposals()"
+    )
+    assert page.proposals_message.text == "уже обработана"
+
+    jobs = [
+        {
+            "job_id": 7,
+            "status": "running",
+            "steps": [],
+            "error": None,
+            "started_by": "u_admin",
+            "started_at": None,
+            "finished_at": None,
+            "rerun_requested": False,
+        }
+    ]
+    page.handle_result({"kind": "refresh_jobs", "status": 200, "data": {"jobs": jobs}})
+    assert page.relationship_refresh_status.text == (
+        f"{frontend.ADMIN_RELATIONSHIPS_REFRESH_STATUS_PREFIX}задача 7 — выполняется"
+        f"{frontend.ADMIN_RELATIONSHIPS_REFRESH_STATUS_SUFFIX}"
+    )
