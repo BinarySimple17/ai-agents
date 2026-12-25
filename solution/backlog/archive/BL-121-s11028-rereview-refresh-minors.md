@@ -1,6 +1,6 @@
 # BL-121 — S11028 re-review: остаточные Minor обработки сбоев refresh-job
 
-- **Статус:** открыт
+- **Статус:** закрыт (2026-12-25: WARNING с safe_error_text при сбое finish; fail_started эмитит событие при обоих типах ошибок; WARNING при False старта потока)
 - **Дата:** 2026-12-24
 - **Сессия-источник:** S11028 (re-review fix-волны `cec0b17..329253c`, 3 Minor, verdict Ready to merge? Yes)
 - **Приоритет:** P3
@@ -28,6 +28,17 @@
 Редкие сценарии сбоя при завершении/старте фонового потока; Critical и все
 Important ревью закрыты, приёмка S11028 не блокируется.
 
-## Закрытие (заполняется при закрытии)
+## Закрытие
 
-Закрыть при следующей правке refresh-воркера/админ-контура (S11029/S11031).
+2026-12-25, S11032 (ветка `harness/admin-backlog-minors`, коммит `0fc5241`; canon-check
+rulings R1/R2):
+1. `process_job` при сбое fallback `finish` пишет WARNING с `safe_error_text` и классом
+   ошибки (без raw traceback/DSN — ruling R2); job остаётся `running` до рестарта, который
+   по существующему контракту ADR-015 §4 п.7 помечает его `failed (interrupted)`.
+   Регресс-тест `test_process_job_finish_failure_logs_safe_warning`.
+2. `fail_started` ловит `AdminUnavailableError` и `AdminActionError` (включая
+   `AdminNotFoundError`), эмитит `refresh.job.failed` всегда, затем re-raise.
+   Регресс-тест `test_fail_started_not_found_still_emits_event_and_raises`.
+3. `_launch_refresh_if_created` при `False` от `_start_refresh_thread` пишет WARNING с
+   `job_id` (ruling R1: без события `admin.unavailable` — пара 503↔событие сохраняется,
+   payload 200 не меняется); тест `test_catalog_mutation_launch_failure_logs_warning_keeps_payload`.

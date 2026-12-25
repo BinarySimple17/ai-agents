@@ -1,6 +1,6 @@
 # BL-119 — S11027 review: дублирование валидации роли в admin-путях
 
-- **Статус:** открыт
+- **Статус:** закрыт (2026-12-25: единый `validate_role` в `application/ports/admin.py`, адаптер и сервис используют его)
 - **Дата:** 2026-12-24
 - **Сессия-источник:** S11027 (review `07aa28f..ea17b03`, Minor 2, verdict With fixes)
 - **Приоритет:** P3
@@ -17,6 +17,13 @@
    (например, domain/порт-константа) и использовать в обоих путях, не меняя
    поведение S11026 без явного решения.
 
-## Закрытие (заполняется при закрытии)
+## Закрытие
 
-Закрыть при следующей правке валидации ролей админ-контура.
+2026-12-25, S11032 (ветка `harness/admin-backlog-minors`, коммит `fd548a6`):
+- `validate_role` и `ADMIN_ROLE_IDENTIFIER_RE` вынесены в `application/ports/admin.py`
+  (инфраструктуре запрещён импорт `application.services`); `admin_safety.validate_role`
+  делегирует, `pg_admin_user_roles._validate_role` использует тот же контракт.
+- Явное решение (D-092): адаптер ужесточён с «non-blank + длина» до bare-идентификатора
+  (`[A-Za-z0-9_.-]+`, ≤128); по HTTP 422→422 (меняется только текст), сиды bare;
+  инвариант зафиксирован в docstring `AdminUserRoles`.
+- Регресс-тест: `src/tests/unit/test_admin_role_validation.py`.

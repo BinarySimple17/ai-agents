@@ -1,6 +1,6 @@
 # BL-120 — S11027 re-review: остаточные Minor UI матрицы прав
 
-- **Статус:** открыт
+- **Статус:** закрыт (2026-12-25: ассерт options `permission_role`; обновление селектов ролей без пересборки пользователей)
 - **Дата:** 2026-12-24
 - **Сессия-источник:** S11027 (re-review fix-волны `ea17b03..95324cb`, 2 Minor, verdict Ready to merge? Yes)
 - **Приоритет:** P3
@@ -17,6 +17,12 @@
    безопасно, но лишний визуальный сброс форм раздела «Пользователи»; разделить
    обновление списка ролей и пересборку пользователей.
 
-## Закрытие (заполняется при закрытии)
+## Закрытие
 
-Закрыть при следующей правке UI админ-контура (S11028/S11031).
+2026-12-25, S11032 (ветка `harness/admin-backlog-minors`, коммит `0fc5241`):
+- `test_admin_permissions_ui_renders_text_and_handlers` проверяет `permission_role.options`
+  после `kind="roles"` (`["analyst", "hr_viewer"]`).
+- `_AdminUi` хранит `user_role_selects`; при `kind="roles"` вызывается
+  `_refresh_user_role_selects` (обновляет `.set_options` без `_rebuild_users`, выбранные
+  роли сохраняются; пересборка — только если карточки были собраны без селектов при
+  пустых ролях). Регресс-тест `test_admin_roles_update_preserves_user_role_selection`.
