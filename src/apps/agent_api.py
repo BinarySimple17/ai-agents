@@ -60,6 +60,7 @@ from text_to_sql_agent.application.ports.admin import (
     ADMIN_ACTION_CATALOG_UPDATE,
     ADMIN_ACTION_PERMISSION_DELETE,
     ADMIN_ACTION_PERMISSION_UPSERT,
+    ADMIN_ACTION_PROPOSAL_DISMISS,
     ADMIN_ACTION_REFRESH_START,
     ADMIN_ACTION_RELATIONSHIP_ACTIVATE,
     ADMIN_ACTION_RELATIONSHIP_CREATE,
@@ -74,9 +75,13 @@ from text_to_sql_agent.application.ports.admin import (
     ADMIN_EDGE_ID_MAX_CHARS,
     ADMIN_OBJECT_TYPE_CATALOG,
     ADMIN_OBJECT_TYPE_PERMISSION,
+    ADMIN_OBJECT_TYPE_PROPOSAL,
     ADMIN_OBJECT_TYPE_REFRESH_JOB,
     ADMIN_OBJECT_TYPE_RELATIONSHIP,
     ADMIN_PERMISSION_COLUMNS_MAX_CHARS,
+    ADMIN_PROPOSAL_STATUS_REJECTED,
+    ADMIN_PROPOSALS_LIMIT_DEFAULT,
+    ADMIN_PROPOSALS_LIMIT_MAX,
     ADMIN_REFRESH_JOBS_LIMIT_DEFAULT,
     ADMIN_REFRESH_JOBS_LIMIT_MAX,
     ADMIN_RELATIONSHIP_KEY_COLUMNS_MAX_COUNT,
@@ -87,6 +92,7 @@ from text_to_sql_agent.application.ports.admin import (
     ADMIN_TABLE_NAME_MAX_CHARS,
     ADMIN_USER_ID_MAX_CHARS,
     AdminActionError,
+    AdminProposal,
     AdminUnavailableError,
     CatalogMetadata,
     CatalogMutationResult,
@@ -917,6 +923,59 @@ def create_app(*, runtime: AppRuntime | None = None) -> FastAPI:
         _launch_refresh_if_created(active, result)
         return _relationship_mutation_payload(result)
 
+    @app.get("/admin/proposals")
+    async def admin_list_proposals(
+        request: Request,
+        limit: int = Query(
+            default=ADMIN_PROPOSALS_LIMIT_DEFAULT,
+            ge=1,
+            le=ADMIN_PROPOSALS_LIMIT_MAX,
+        ),
+    ) -> Any:
+        active = _runtime(request)
+        actor, denied = await require_admin(request, active)
+        if denied is not None:
+            return denied
+        try:
+            proposals = await run_in_threadpool(active.admin_list_proposals, limit=limit)
+        except AdminUnavailableError:
+            return admin_unavailable_response(active, user_id=actor, path=request.url.path)
+        return {"proposals": [_proposal_payload(item) for item in proposals]}
+
+    @app.post("/admin/proposals/{proposal_id}/dismiss")
+    async def admin_dismiss_proposal(
+        request: Request,
+        proposal_id: int = Path(..., ge=1),
+    ) -> Any:
+        active = _runtime(request)
+        actor, denied = await require_admin(request, active)
+        if denied is not None:
+            return denied
+        rejected = csrf_rejection(request, active, user_id=actor)
+        if rejected is not None:
+            return rejected
+        try:
+            await run_in_threadpool(
+                active.admin_dismiss_proposal,
+                actor_user_id=actor,
+                proposal_id=proposal_id,
+            )
+        except AdminUnavailableError:
+            return admin_unavailable_response(active, user_id=actor, path=request.url.path)
+        except AdminActionError as exc:
+            response = business_error_response(exc)
+            if response is None:
+                raise
+            return response
+        record_admin_mutation(
+            active,
+            actor_user_id=actor,
+            action=ADMIN_ACTION_PROPOSAL_DISMISS,
+            object_type=ADMIN_OBJECT_TYPE_PROPOSAL,
+            object_id=str(proposal_id),
+        )
+        return {"proposal_id": proposal_id, "status": ADMIN_PROPOSAL_STATUS_REJECTED}
+
     @app.post("/admin/refresh")
     async def admin_start_refresh(request: Request) -> Any:
         active = _runtime(request)
@@ -1220,6 +1279,20 @@ def _relationship_mutation_payload(result: RelationshipMutationResult) -> dict[s
         "replaced_edge_id": result.replaced_edge_id,
         "refresh_job_id": result.refresh_job_id,
         "rerun_requested": result.rerun_requested,
+    }
+
+
+def _proposal_payload(proposal: AdminProposal) -> dict[str, Any]:
+    return {
+        "proposal_id": proposal.proposal_id,
+        "left_table": proposal.left_table,
+        "right_table": proposal.right_table,
+        "question_sample": proposal.question_sample,
+        "hits": proposal.hits,
+        "status": proposal.status,
+        "created_at": (
+            proposal.created_at.isoformat() if proposal.created_at is not None else None
+        ),
     }
 
 

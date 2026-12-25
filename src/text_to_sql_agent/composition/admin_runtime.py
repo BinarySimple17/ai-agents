@@ -19,8 +19,11 @@ from typing import Any
 
 from text_to_sql_agent.application.ports.admin import (
     ADMIN_AUDIT_LIMIT_DEFAULT,
+    ADMIN_PROPOSALS_LIMIT_DEFAULT,
     AdminAuditLog,
     AdminDirectory,
+    AdminProposal,
+    AdminProposals,
     AdminUnavailableError,
     AdminUserRoles,
     AuditEntry,
@@ -56,6 +59,7 @@ from text_to_sql_agent.infrastructure.persistence.pg_admin_audit_log import PgAd
 from text_to_sql_agent.infrastructure.persistence.pg_admin_catalog import PgAdminCatalog
 from text_to_sql_agent.infrastructure.persistence.pg_admin_directory import PgAdminDirectory
 from text_to_sql_agent.infrastructure.persistence.pg_admin_permissions import PgAdminPermissions
+from text_to_sql_agent.infrastructure.persistence.pg_admin_proposals import PgAdminProposals
 from text_to_sql_agent.infrastructure.persistence.pg_admin_relationships import (
     PgAdminRelationships,
 )
@@ -80,6 +84,7 @@ class AdminRuntime:
     refresh: RefreshJobService | None = None
     refresh_jobs: RefreshJobStore | None = None
     relationships: AdminRelationshipsService | None = None
+    proposals: AdminProposals | None = None
 
     @classmethod
     def build(
@@ -134,6 +139,7 @@ class AdminRuntime:
             refresh=refresh,
             refresh_jobs=refresh_jobs,
             relationships=relationships,
+            proposals=PgAdminProposals(dsn),
         )
 
     # --- шов для apps (без импорта infrastructure) ---
@@ -344,6 +350,19 @@ class AdminRuntime:
         return self._require_relationships().deprecate(
             actor_user_id=actor_user_id, edge_id=edge_id, replaced_by=replaced_by
         )
+
+    # --- очередь заявок (S11030) ---
+
+    def _require_proposals(self) -> AdminProposals:
+        if self.proposals is None:
+            raise AdminUnavailableError("очередь заявок админ-контура не собрана")
+        return self.proposals
+
+    def list_proposals(self, limit: int = ADMIN_PROPOSALS_LIMIT_DEFAULT) -> list[AdminProposal]:
+        return self._require_proposals().list_open(limit=limit)
+
+    def dismiss_proposal(self, *, actor_user_id: str, proposal_id: int) -> None:
+        self._require_proposals().dismiss(actor_user_id=actor_user_id, proposal_id=proposal_id)
 
     # --- refresh-job (S11028) ---
 
