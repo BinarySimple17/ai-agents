@@ -1,7 +1,8 @@
 """Сборка сервиса frontend (S52/feat-029; canon-check R1/R3/R5; S54 — прокси снят).
 
 Composition — единственное место сборки (AGENTS.md Boundaries): presentation
-(`apps/frontend.py`) видит только этот объект и сторонние библиотеки. С S54
+(`apps/frontend.py`, `frontend_login.py`, `frontend_agent.py`, `frontend_admin.py`,
+`frontend_common.py`) видит только этот объект и сторонние библиотеки. С S54
 (ADR-012 v1.3 §3.6) серверного HTTP-клиента к agent-api нет: `/api/*` маршрутизирует
 Envoy, identity — cookie `auth_token`, которую проверяет agent-api.
 

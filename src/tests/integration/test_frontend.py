@@ -27,7 +27,7 @@ from nicegui import Client, ui
 from nicegui import app as nicegui_app
 from pydantic import SecretStr
 
-from apps import frontend
+from apps import frontend, frontend_admin, frontend_agent, frontend_common
 from apps.admin_common import ADMIN_CSRF_HEADER, ADMIN_CSRF_VALUE
 from apps.frontend_view import (
     ESCALATION_LABEL,
@@ -243,12 +243,12 @@ def test_login_sets_server_side_httponly_cookie(api) -> None:
     assert response.status_code == 303
     assert response.headers["location"] == "/"
     cookie = response.headers["set-cookie"]
-    assert frontend.COOKIE_SESSION in cookie
+    assert frontend_common.COOKIE_SESSION in cookie
     assert "HttpOnly" in cookie
     assert "SameSite=lax" in cookie
     # Токен остался на сервере: в cookie только непрозрачный id.
     assert _ANALYST_TOKEN not in cookie
-    sid = client.cookies.get(frontend.COOKIE_SESSION)
+    sid = client.cookies.get(frontend_common.COOKIE_SESSION)
     assert runtime.session_user(sid) == "u_analyst"
     assert runtime.identity_token(session_id=sid, auth_cookie=None) == _ANALYST_TOKEN
 
@@ -258,7 +258,7 @@ def test_login_unknown_user_is_refused(api) -> None:
     response = client.get("/auth/dev?user=ghost", follow_redirects=False)
     assert response.status_code == 303
     assert response.headers["location"] == "/login?error=user"
-    assert frontend.COOKIE_SESSION not in client.cookies
+    assert frontend_common.COOKIE_SESSION not in client.cookies
 
 
 def test_empty_dev_tokens_forbid_login(tmp_path) -> None:
@@ -312,13 +312,13 @@ def test_auth_cookie_name_comes_from_settings(tmp_path) -> None:
         "headers": [(b"cookie", b"custom_jwt=abc")],
         "app": SimpleNamespace(state=SimpleNamespace(runtime=runtime)),
     }
-    assert frontend._auth_cookie(Request(scope)) == "abc"
+    assert frontend_common._auth_cookie(Request(scope)) == "abc"
 
 
 def test_logout_revokes_session(api) -> None:
     client, _, runtime = api
     _login(client)
-    sid = client.cookies.get(frontend.COOKIE_SESSION)
+    sid = client.cookies.get(frontend_common.COOKIE_SESSION)
     response = client.get("/auth/logout", follow_redirects=False)
     assert response.status_code == 303
     assert response.headers["location"] == "/login"
@@ -451,24 +451,31 @@ def test_answer_blocks_render_dict_assumptions_as_text() -> None:
 
 def test_contract_text_is_never_rendered_as_markup() -> None:
     """XSS-граница: JS только транспорт, данные контракта — только текст NiceGUI."""
-    source = (Path(frontend.__file__)).read_text(encoding="utf-8")
-    for banned in ("ui.html(", "ui.markdown(", ".innerHTML", "v-html"):
-        assert banned not in source
+    package = Path(frontend.__file__).parent
+    modules = sorted(package.glob("frontend*.py"))
+    assert len(modules) >= 4
+    for module_path in modules:
+        source = module_path.read_text(encoding="utf-8")
+        for banned in ("ui.html(", "ui.markdown(", ".innerHTML", "v-html"):
+            assert banned not in source, f"{banned} в {module_path.name}"
     # Транспорт обязан быть: события уходят в Python, а не строят DOM.
-    script = frontend._stream_script()
-    assert f"emitEvent({json.dumps(frontend.EVENT_AGENT)}" in script
+    script = frontend_common._stream_script()
+    assert f"emitEvent({json.dumps(frontend_common.EVENT_AGENT)}" in script
     assert "__EVENT__" not in script and "__UNAVAILABLE__" not in script
     assert "fetch(url" in script
 
 
 def test_stream_transport_substitutions_are_js_literals() -> None:
     """C-new ревью: подстановки — JS-литералы (имя/пути/сообщение в кавычках)."""
-    script = frontend._stream_script()
-    assert f"emitEvent({json.dumps(frontend.EVENT_AGENT)}, {{type: 'error'" in script
-    assert f"agentStream({json.dumps(frontend.API_ASK_PATH)}, {{question" in script
-    assert f"agentStream({json.dumps(frontend.API_RESUME_PREFIX)} + encodeURIComponent" in script
+    script = frontend_common._stream_script()
+    assert f"emitEvent({json.dumps(frontend_common.EVENT_AGENT)}, {{type: 'error'" in script
+    assert f"agentStream({json.dumps(frontend_common.API_ASK_PATH)}, {{question" in script
+    assert (
+        f"agentStream({json.dumps(frontend_common.API_RESUME_PREFIX)} + encodeURIComponent"
+        in script
+    )
     # Сообщение — JSON-строка: проверка работает и там, где node недоступен (M4).
-    unavailable = json.dumps(frontend.UPSTREAM_UNAVAILABLE_MESSAGE, ensure_ascii=False)
+    unavailable = json.dumps(frontend_common.UPSTREAM_UNAVAILABLE_MESSAGE, ensure_ascii=False)
     assert f"payload: {{message: {unavailable}}}" in script
     # Шаблонные плейсхолдеры не должны просочиться ни в одном месте.
     for placeholder in ("__EVENT__", "__UNAVAILABLE__", "__ASK_PATH__", "__RESUME_PREFIX__"):
@@ -477,7 +484,7 @@ def test_stream_transport_substitutions_are_js_literals() -> None:
 
 def test_stream_transport_redirects_on_gateway_401() -> None:
     """401 двери (plain-text) — редирект на /login до разбора тела/общей ошибки."""
-    script = frontend._stream_script()
+    script = frontend_common._stream_script()
     assert "window.location.assign('/login')" in script
     assert script.index("response.status === 401") < script.index("!response.ok")
 
@@ -488,7 +495,7 @@ def test_stream_transport_is_valid_javascript(tmp_path) -> None:
     if node is None:
         pytest.skip("node не установлен — проверяются только литералы подстановок")
     script_path = tmp_path / "stream.js"
-    script_path.write_text(frontend._stream_script(), encoding="utf-8")
+    script_path.write_text(frontend_common._stream_script(), encoding="utf-8")
     completed = subprocess.run(  # noqa: S603 — фиксированный argv, путь из tmp_path
         [node, "--check", str(script_path)],
         capture_output=True,
@@ -500,7 +507,7 @@ def test_stream_transport_is_valid_javascript(tmp_path) -> None:
 
 def test_terminal_guard_in_stream_transport() -> None:
     """I2 ревью: обрыв потока без терминального кадра — событие error, не вечное ожидание."""
-    script = frontend._stream_script()
+    script = frontend_common._stream_script()
     assert "let terminal = false" in script
     assert "if (!terminal)" in script
     # Сброс terminal в catch цикла чтения вернул бы затирание уже показанного result.
@@ -609,7 +616,7 @@ def test_agent_event_reaches_page_client(api) -> None:
     listeners = [
         listener
         for listener in layout._event_listeners.values()  # noqa: SLF001 — внутренний шов NiceGUI: тест диспетчеризации
-        if listener.type == frontend.EVENT_AGENT
+        if listener.type == frontend_common.EVENT_AGENT
     ]
     assert listeners, "agent_event должен быть зарегистрирован на клиенте страницы"
     event = {"type": "result", "outcome": "done", "answer": {"text": "ответ"}}
@@ -620,7 +627,7 @@ def test_agent_event_reaches_page_client(api) -> None:
             "args": [json.dumps(event, ensure_ascii=False)],
         }
     )
-    page = frontend._PAGE_UI[page_client.id]
+    page = frontend_agent._PAGE_UI[page_client.id]
     assert page.status.text == "Готово"
     assert page.result.default_slot.children, "результат должен отрендериться"
 
@@ -645,7 +652,7 @@ def test_agent_page_has_three_columns_tree_and_inspector(api) -> None:
 
     switch_texts = {element.text for element in elements if isinstance(element, ui.switch)}
     assert "Полный режим" in switch_texts
-    assert {title for _, title in frontend.INSPECTOR_SECTIONS} <= switch_texts
+    assert {title for _, title in frontend_agent.INSPECTOR_SECTIONS} <= switch_texts
 
     # S59: каркас прототипа — точки на спайне, чип статуса, маршруты, счётчик дерева.
     assert sum(1 for item in classes if "stage-dot" in item) == len(STAGE_ORDER)
@@ -733,8 +740,8 @@ def test_agent_page_consumes_step_frames(api) -> None:
     assert page.panels.counts["log"].text == str(len(page.tree.log_lines))
     assert page.status.text == "Готово"
     assert page.runline.text == "Прогон завершён"
-    assert page.tree.route_counts[frontend.ROUTE_CYCLE].count.text == "2"
-    assert page.tree.route_counts[frontend.ROUTE_ESCALATION].count.text == "0"
+    assert page.tree.route_counts[frontend_agent.ROUTE_CYCLE].count.text == "2"
+    assert page.tree.route_counts[frontend_agent.ROUTE_ESCALATION].count.text == "0"
     assert page.tree.counter.text == f"1 / {len(STAGE_ORDER)}"
 
 
@@ -756,7 +763,7 @@ def test_page_restores_settings_from_server_session(api) -> None:
     sid = runtime.sessions.create(user_id="u_analyst", token=_ANALYST_TOKEN)
     runtime.sessions.set_setting(sid, "tree", False)
     runtime.sessions.set_setting(sid, "cost", False)
-    client.cookies.set(frontend.COOKIE_SESSION, sid)
+    client.cookies.set(frontend_common.COOKIE_SESSION, sid)
     before = set(Client.instances)
     client.get("/")
     page_client = next(c for cid, c in Client.instances.items() if cid not in before)
@@ -768,7 +775,7 @@ def test_page_restores_settings_from_server_session(api) -> None:
     assert switch_values["Стоимость"] is False
     assert switch_values["Лог"] is True
     assert switch_values["Полный режим"] is False
-    page = frontend._PAGE_UI[page_client.id]
+    page = frontend_agent._PAGE_UI[page_client.id]
     assert page.cost_label.visible is False
 
 
@@ -785,8 +792,8 @@ def test_auth_mode_lazily_creates_settings_session(api, tmp_path) -> None:
         client.cookies.set("auth_token", "jwt-cookie")
         response = client.get("/")
         assert response.status_code == 200
-        assert frontend.COOKIE_SESSION in response.headers.get("set-cookie", "")
-        sid = client.cookies.get(frontend.COOKIE_SESSION)
+        assert frontend_common.COOKIE_SESSION in response.headers.get("set-cookie", "")
+        sid = client.cookies.get(frontend_common.COOKIE_SESSION)
         session = auth_runtime.sessions.get(sid)
         assert session is not None
         assert session.token == ""  # токен не сохраняется (Q3)
@@ -794,7 +801,9 @@ def test_auth_mode_lazily_creates_settings_session(api, tmp_path) -> None:
         # Повторный запрос переиспользует ту же сессию, настройки переживают F5.
         auth_runtime.sessions.set_setting(sid, "tree", False)
         response = client.get("/")
-        assert f"{frontend.COOKIE_SESSION}={sid}" not in response.headers.get("set-cookie", "")
+        assert f"{frontend_common.COOKIE_SESSION}={sid}" not in response.headers.get(
+            "set-cookie", ""
+        )
         assert auth_runtime.sessions.settings_for(sid) == {"tree": False}
     finally:
         client.cookies.pop("auth_token", None)
@@ -813,7 +822,7 @@ def _open_page(api):
     listener = next(
         listener
         for listener in layout._event_listeners.values()  # noqa: SLF001 — шов диспетчеризации
-        if listener.type == frontend.EVENT_AGENT
+        if listener.type == frontend_common.EVENT_AGENT
     )
 
     def dispatch(event: dict[str, object]) -> None:
@@ -825,7 +834,7 @@ def _open_page(api):
             }
         )
 
-    return client, page_client, frontend._PAGE_UI[page_client.id], dispatch
+    return client, page_client, frontend_agent._PAGE_UI[page_client.id], dispatch
 
 
 def test_tree_marks_escalation_only_on_pause_and_resume_clears_it(api) -> None:
@@ -835,8 +844,8 @@ def test_tree_marks_escalation_only_on_pause_and_resume_clears_it(api) -> None:
     assert "state-active" in page.tree.rows["clarify"].row.classes
     dispatch({"type": "step", "payload": {"node": "clarify", "phase": "exit", "verdict": "paused"}})
     assert "state-escalated" in page.tree.rows["clarify"].row.classes
-    assert page.tree.route_counts[frontend.ROUTE_ESCALATION].count.text == "1"
-    assert page.tree.route_counts[frontend.ROUTE_STOP].count.text == "0"
+    assert page.tree.route_counts[frontend_agent.ROUTE_ESCALATION].count.text == "1"
+    assert page.tree.route_counts[frontend_agent.ROUTE_STOP].count.text == "0"
     # Резюм: узел снова в работе, после ответа — done (не красная эскалация).
     dispatch({"type": "step", "payload": {"node": "clarify", "phase": "enter"}})
     assert "state-active" in page.tree.rows["clarify"].row.classes
@@ -856,11 +865,11 @@ def test_terminal_fail_marks_last_visited_node(api) -> None:
         }
     )
     assert "state-fail" in page.tree.rows["reason"].row.classes
-    assert page.tree.route_counts[frontend.ROUTE_STOP].count.text == "1"
+    assert page.tree.route_counts[frontend_agent.ROUTE_STOP].count.text == "1"
     with page_client.layout:
         page.start_run()
-    assert page.tree.route_counts[frontend.ROUTE_STOP].count.text == "0"
-    assert page.tree.route_counts[frontend.ROUTE_ESCALATION].count.text == "0"
+    assert page.tree.route_counts[frontend_agent.ROUTE_STOP].count.text == "0"
+    assert page.tree.route_counts[frontend_agent.ROUTE_ESCALATION].count.text == "0"
     assert page.tree.counter.text == f"0 / {len(STAGE_ORDER)}"
 
 
@@ -938,7 +947,7 @@ def test_cycle_counter_from_real_runner_events(api, tmp_path: Path) -> None:
     for frame in frames:
         dispatch({"type": "step", "payload": frame})
 
-    assert page.tree.route_counts[frontend.ROUTE_CYCLE].count.text == "1"
+    assert page.tree.route_counts[frontend_agent.ROUTE_CYCLE].count.text == "1"
     assert page.tree.rows["reason"].badge.text == "повтор 1"
     assert page.tree.rows["reason"].badge.visible is True
     assert any(node == "reason" for node, _verdict in page.tree.decisions)
@@ -967,7 +976,7 @@ def test_answer_blocks_keep_line_breaks(api) -> None:
     assert all("whitespace-pre-wrap" in label.classes for label in labels)
 
 
-@pytest.mark.parametrize("outcome", sorted(frontend.FAILED_OUTCOMES))
+@pytest.mark.parametrize("outcome", sorted(FAILED_OUTCOMES))
 def test_failed_outcome_uses_error_chip(api, outcome: str) -> None:
     """Important ревью-2: любой терминальный отказ — чип «Ошибка», не «Готово»."""
     _, _, page, dispatch = _open_page(api)
@@ -1012,7 +1021,7 @@ def test_switch_persists_setting_in_server_session(api) -> None:
     """Minor ревью: путь switch → SessionStore.set_setting + индикатор режима."""
     client, page_client, _, _ = _open_page(api)
     _, _, runtime = api
-    sid = client.cookies.get(frontend.COOKIE_SESSION)
+    sid = client.cookies.get(frontend_common.COOKIE_SESSION)
     elements = _layout_elements(page_client)
     tree_switch = next(
         element
@@ -1044,15 +1053,17 @@ def test_page_state_survives_reconnect_and_clears_on_delete(api) -> None:
     before = set(Client.instances)
     client.get("/")
     page_client = next(c for cid, c in Client.instances.items() if cid not in before)
-    assert page_client.id in frontend._PAGE_UI
+    assert page_client.id in frontend_agent._PAGE_UI
 
     for handler in list(page_client.disconnect_handlers):
         page_client.safe_invoke(handler)
-    assert page_client.id in frontend._PAGE_UI, "реконнект не должен терять состояние страницы"
+    assert page_client.id in frontend_agent._PAGE_UI, (
+        "реконнект не должен терять состояние страницы"
+    )
 
     for handler in list(page_client.delete_handlers):
         page_client.safe_invoke(handler)
-    assert page_client.id not in frontend._PAGE_UI
+    assert page_client.id not in frontend_agent._PAGE_UI
 
 
 # --- /admin: каркас админ-контура (S11025) ---
@@ -1075,11 +1086,11 @@ def test_admin_page_renders_skeleton_for_identified_user(api) -> None:
     page_client = next(c for cid, c in Client.instances.items() if cid not in before)
     elements = _layout_elements(page_client)
     texts = [text for el in elements if (text := getattr(el, "text", None))]
-    assert frontend.ADMIN_TITLE in texts
-    assert frontend.ADMIN_CHECKING_MESSAGE in texts
-    for section in frontend.ADMIN_SECTIONS:
+    assert frontend_admin.ADMIN_TITLE in texts
+    assert frontend_admin.ADMIN_CHECKING_MESSAGE in texts
+    for section in frontend_admin.ADMIN_SECTIONS:
         assert section in texts, f"раздел-заглушка «{section}» не отрисован"
-    assert page_client.id in frontend._ADMIN_UI
+    assert page_client.id in frontend_admin._ADMIN_UI
 
 
 def test_admin_sections_navigation_shows_one_panel_at_a_time(api) -> None:
@@ -1090,13 +1101,13 @@ def test_admin_sections_navigation_shows_one_panel_at_a_time(api) -> None:
     response = client.get("/admin")
     assert response.status_code == 200
     page_client = next(c for cid, c in Client.instances.items() if cid not in before)
-    page = frontend._ADMIN_UI[page_client.id]
-    assert set(page.panels) == set(frontend.ADMIN_SECTIONS)
-    assert len(page.section_buttons) == len(frontend.ADMIN_SECTIONS)
+    page = frontend_admin._ADMIN_UI[page_client.id]
+    assert set(page.panels) == set(frontend_admin.ADMIN_SECTIONS)
+    assert len(page.section_buttons) == len(frontend_admin.ADMIN_SECTIONS)
     assert {name for name, panel in page.panels.items() if panel.visible} == {
-        frontend.ADMIN_SECTIONS[0]
+        frontend_admin.ADMIN_SECTIONS[0]
     }
-    button = dict(page.section_buttons)[frontend.ADMIN_RELATIONSHIPS_SECTION]
+    button = dict(page.section_buttons)[frontend_admin.ADMIN_RELATIONSHIPS_SECTION]
     click = next(
         listener
         for listener in button._event_listeners.values()  # noqa: SLF001 — шов диспетчеризации NiceGUI
@@ -1104,15 +1115,15 @@ def test_admin_sections_navigation_shows_one_panel_at_a_time(api) -> None:
     )
     page_client.handle_event({"id": button.id, "listener_id": click.id, "args": []})
     assert {name for name, panel in page.panels.items() if panel.visible} == {
-        frontend.ADMIN_RELATIONSHIPS_SECTION
+        frontend_admin.ADMIN_RELATIONSHIPS_SECTION
     }
     active = [name for name, btn in page.section_buttons if "active" in btn.classes]
-    assert active == [frontend.ADMIN_RELATIONSHIPS_SECTION]
+    assert active == [frontend_admin.ADMIN_RELATIONSHIPS_SECTION]
     assert button.props.get("aria-current") == "page"
     assert all(
         btn.props.get("aria-current") is None
         for name, btn in page.section_buttons
-        if name != frontend.ADMIN_RELATIONSHIPS_SECTION
+        if name != frontend_admin.ADMIN_RELATIONSHIPS_SECTION
     )
 
 
@@ -1135,15 +1146,15 @@ class _FakeElement:
 def test_admin_ui_switches_forbidden_and_admin_views() -> None:
     status = _FakeElement()
     sections = _FakeElement()
-    page = frontend._AdminUi(status=status, sections=sections)
+    page = frontend_admin._AdminUi(status=status, sections=sections)
 
     page.show_forbidden()
-    assert status.text == frontend.ADMIN_FORBIDDEN_MESSAGE
+    assert status.text == frontend_admin.ADMIN_FORBIDDEN_MESSAGE
     assert status.visible is True
     assert sections.visible is False
 
     page.show_unavailable()
-    assert status.text == frontend.ADMIN_UNAVAILABLE_MESSAGE
+    assert status.text == frontend_admin.ADMIN_UNAVAILABLE_MESSAGE
     assert status.visible is True
     assert sections.visible is False
 
@@ -1154,20 +1165,20 @@ def test_admin_ui_switches_forbidden_and_admin_views() -> None:
 
 def test_admin_script_transport_literals() -> None:
     """JS-транспорт админки: пути/события — JS-литералы, CSRF-заголовок, без DOM."""
-    script = frontend._admin_script()
-    assert f"fetch({json.dumps(frontend.API_ADMIN_WHOAMI_PATH)}" in script
-    assert f"emitEvent({json.dumps(frontend.EVENT_ADMIN_WHOAMI)}" in script
-    assert json.dumps(frontend.API_ADMIN_USERS_PATH) in script
-    assert json.dumps(frontend.API_ADMIN_ROLES_PATH) in script
-    assert json.dumps(frontend.API_ADMIN_PERMISSIONS_PATH) in script
-    assert json.dumps(frontend.EVENT_ADMIN_RESULT) in script
+    script = frontend_admin._admin_script()
+    assert f"fetch({json.dumps(frontend_admin.API_ADMIN_WHOAMI_PATH)}" in script
+    assert f"emitEvent({json.dumps(frontend_admin.EVENT_ADMIN_WHOAMI)}" in script
+    assert json.dumps(frontend_admin.API_ADMIN_USERS_PATH) in script
+    assert json.dumps(frontend_admin.API_ADMIN_ROLES_PATH) in script
+    assert json.dumps(frontend_admin.API_ADMIN_PERMISSIONS_PATH) in script
+    assert json.dumps(frontend_admin.EVENT_ADMIN_RESULT) in script
     assert json.dumps(ADMIN_CSRF_HEADER) in script
     assert json.dumps(ADMIN_CSRF_VALUE) in script
     assert "adminDeactivateUser" in script and "adminLoadData" in script
     assert "adminLoadPermissions" in script
     assert "adminSavePermission" in script and "adminDeletePermission" in script
     assert "window.location.assign('/login')" in script
-    assert f"response.status === {frontend.HTTP_UNAUTHORIZED}" in script
+    assert f"response.status === {frontend_admin.HTTP_UNAUTHORIZED}" in script
     set_active_fn = script[script.index("async function adminSetActive") :]
     set_active_fn = set_active_fn[: set_active_fn.index("\n}") + 2]
     assert "adminDeactivateUser(userId)" in set_active_fn
@@ -1199,7 +1210,7 @@ def test_admin_script_transport_literals() -> None:
 
 def test_admin_load_data_chain_script() -> None:
     """BL-118: adminLoadData опирается на return adminLoadUsers и грузит роли каждого."""
-    script = frontend._admin_script()
+    script = frontend_admin._admin_script()
     users_fn = script[script.index("async function adminLoadUsers") :]
     users_fn = users_fn[: users_fn.index("\n}") + 2]
     assert "return result;" in users_fn
@@ -1220,16 +1231,18 @@ def test_admin_roles_update_preserves_user_role_selection(monkeypatch) -> None:
         def set_options(self, options: list[str]) -> None:
             self.options = list(options)
 
-    page = frontend._AdminUi(status=_FakeElement(), sections=_FakeElement())
+    page = frontend_admin._AdminUi(status=_FakeElement(), sections=_FakeElement())
     page.users = [{"user_id": "u_1", "is_active": True, "is_admin": False}]
     select = _Select()
     page.user_role_selects = [select]
     rebuilds: list[bool] = []
-    monkeypatch.setattr(frontend._AdminUi, "_rebuild_users", lambda self: rebuilds.append(True))
+    monkeypatch.setattr(
+        frontend_admin._AdminUi, "_rebuild_users", lambda self: rebuilds.append(True)
+    )
     page.handle_result(
         {
             "kind": "roles",
-            "status": frontend.ADMIN_HTTP_OK,
+            "status": frontend_admin.ADMIN_HTTP_OK,
             "data": {"roles": ["hr_viewer", "analyst"]},
         }
     )
@@ -1250,10 +1263,10 @@ def test_admin_whoami_event_switches_page_via_real_client(api) -> None:
     listeners = [
         listener
         for listener in layout._event_listeners.values()  # noqa: SLF001 — шов диспетчеризации NiceGUI
-        if listener.type == frontend.EVENT_ADMIN_WHOAMI
+        if listener.type == frontend_admin.EVENT_ADMIN_WHOAMI
     ]
     assert listeners, "admin_whoami должен быть зарегистрирован на клиенте страницы"
-    page = frontend._ADMIN_UI[page_client.id]
+    page = frontend_admin._ADMIN_UI[page_client.id]
 
     def send(status: int) -> None:
         page_client.handle_event(
@@ -1264,18 +1277,18 @@ def test_admin_whoami_event_switches_page_via_real_client(api) -> None:
             }
         )
 
-    send(frontend.ADMIN_HTTP_FORBIDDEN)
-    assert page.status.text == frontend.ADMIN_FORBIDDEN_MESSAGE
+    send(frontend_admin.ADMIN_HTTP_FORBIDDEN)
+    assert page.status.text == frontend_admin.ADMIN_FORBIDDEN_MESSAGE
     assert page.status.visible is True
     assert page.sections.visible is False
 
-    send(frontend.ADMIN_HTTP_OK)
+    send(frontend_admin.ADMIN_HTTP_OK)
     assert page.status.visible is False
     assert page.sections.visible is True
 
-    for status in (503, frontend.ADMIN_NETWORK_ERROR_STATUS):
+    for status in (503, frontend_admin.ADMIN_NETWORK_ERROR_STATUS):
         send(status)
-        assert page.status.text == frontend.ADMIN_UNAVAILABLE_MESSAGE
+        assert page.status.text == frontend_admin.ADMIN_UNAVAILABLE_MESSAGE
         assert page.status.visible is True
         assert page.sections.visible is False
 
@@ -1292,10 +1305,10 @@ def test_admin_result_event_renders_users_as_text_only(api) -> None:
     listeners = [
         listener
         for listener in layout._event_listeners.values()  # noqa: SLF001 — шов диспетчеризации NiceGUI
-        if listener.type == frontend.EVENT_ADMIN_RESULT
+        if listener.type == frontend_admin.EVENT_ADMIN_RESULT
     ]
     assert listeners, "admin_result должен быть зарегистрирован на клиенте страницы"
-    page = frontend._ADMIN_UI[page_client.id]
+    page = frontend_admin._ADMIN_UI[page_client.id]
     malicious = "<img src=x onerror=alert(1)>"
 
     def send(payload: dict[str, object]) -> None:
@@ -1310,7 +1323,7 @@ def test_admin_result_event_renders_users_as_text_only(api) -> None:
     send(
         {
             "kind": "users",
-            "status": frontend.ADMIN_HTTP_OK,
+            "status": frontend_admin.ADMIN_HTTP_OK,
             "data": {"users": [{"user_id": malicious, "is_active": True}]},
         }
     )
@@ -1335,15 +1348,15 @@ def test_admin_result_event_renders_users_as_text_only(api) -> None:
     assert page.message.text == "нельзя деактивировать последнего администратора"
     assert page.message.visible is True
 
-    send({"kind": "deactivate", "status": frontend.ADMIN_NETWORK_ERROR_STATUS, "data": None})
-    assert page.message.text == frontend.ADMIN_UNAVAILABLE_MESSAGE
+    send({"kind": "deactivate", "status": frontend_admin.ADMIN_NETWORK_ERROR_STATUS, "data": None})
+    assert page.message.text == frontend_admin.ADMIN_UNAVAILABLE_MESSAGE
 
 
 def test_admin_ui_blocks_last_admin_before_clearing_roles(monkeypatch) -> None:
     """S11026 review: последнего админа нельзя деактивировать до снятия ролей."""
     calls: list[tuple[str, tuple[object, ...]]] = []
-    monkeypatch.setattr(frontend, "_admin_run_js", lambda fn, *args: calls.append((fn, args)))
-    page = frontend._AdminUi(
+    monkeypatch.setattr(frontend_admin, "_admin_run_js", lambda fn, *args: calls.append((fn, args)))
+    page = frontend_admin._AdminUi(
         status=_FakeElement(),
         sections=_FakeElement(),
         message=_FakeElement(),
@@ -1351,7 +1364,7 @@ def test_admin_ui_blocks_last_admin_before_clearing_roles(monkeypatch) -> None:
     page.handle_result(
         {
             "kind": "users",
-            "status": frontend.ADMIN_HTTP_OK,
+            "status": frontend_admin.ADMIN_HTTP_OK,
             "data": {
                 "users": [
                     {"user_id": "u_admin", "is_active": True, "is_admin": True},
@@ -1362,7 +1375,7 @@ def test_admin_ui_blocks_last_admin_before_clearing_roles(monkeypatch) -> None:
     )
     page._deactivate_user("u_admin")
     assert calls == []
-    assert page.message.text == frontend.ADMIN_LAST_ADMIN_BLOCKED_MESSAGE
+    assert page.message.text == frontend_admin.ADMIN_LAST_ADMIN_BLOCKED_MESSAGE
 
     page._deactivate_user("u_analyst")
     assert calls == [("adminDeactivateUser", ("u_analyst",))]
@@ -1371,7 +1384,7 @@ def test_admin_ui_blocks_last_admin_before_clearing_roles(monkeypatch) -> None:
     page.handle_result(
         {
             "kind": "users",
-            "status": frontend.ADMIN_HTTP_OK,
+            "status": frontend_admin.ADMIN_HTTP_OK,
             "data": {
                 "users": [
                     {"user_id": "u_admin", "is_active": True, "is_admin": True},
@@ -1397,10 +1410,10 @@ def test_admin_permissions_ui_renders_text_and_handlers(api, monkeypatch) -> Non
     listeners = [
         listener
         for listener in layout._event_listeners.values()  # noqa: SLF001 — шов диспетчеризации NiceGUI
-        if listener.type == frontend.EVENT_ADMIN_RESULT
+        if listener.type == frontend_admin.EVENT_ADMIN_RESULT
     ]
     assert listeners, "admin_result должен быть зарегистрирован на клиенте страницы"
-    page = frontend._ADMIN_UI[page_client.id]
+    page = frontend_admin._ADMIN_UI[page_client.id]
     malicious = "<img src=x onerror=alert(1)>"
 
     def send(payload: dict[str, object]) -> None:
@@ -1415,7 +1428,7 @@ def test_admin_permissions_ui_renders_text_and_handlers(api, monkeypatch) -> Non
     send(
         {
             "kind": "roles",
-            "status": frontend.ADMIN_HTTP_OK,
+            "status": frontend_admin.ADMIN_HTTP_OK,
             "data": {"roles": ["analyst", "hr_viewer"]},
         }
     )
@@ -1423,7 +1436,7 @@ def test_admin_permissions_ui_renders_text_and_handlers(api, monkeypatch) -> Non
     send(
         {
             "kind": "permissions",
-            "status": frontend.ADMIN_HTTP_OK,
+            "status": frontend_admin.ADMIN_HTTP_OK,
             "data": {
                 "permissions": [
                     {
@@ -1452,10 +1465,10 @@ def test_admin_permissions_ui_renders_text_and_handlers(api, monkeypatch) -> Non
     assert not any(getattr(el, "tag", None) == "img" for el in elements)
 
     calls: list[tuple[str, tuple[object, ...]]] = []
-    monkeypatch.setattr(frontend, "_admin_run_js", lambda fn, *args: calls.append((fn, args)))
+    monkeypatch.setattr(frontend_admin, "_admin_run_js", lambda fn, *args: calls.append((fn, args)))
     page._save_permission()
     assert calls == []
-    assert page.permissions_message.text == frontend.ADMIN_PERMISSION_FIELDS_REQUIRED_MESSAGE
+    assert page.permissions_message.text == frontend_admin.ADMIN_PERMISSION_FIELDS_REQUIRED_MESSAGE
     page.permission_role.value = "analyst"
     page.permission_table.value = "orders"
     page.permission_columns.value = "id,name"
@@ -1475,11 +1488,11 @@ def test_admin_permissions_ui_renders_text_and_handlers(api, monkeypatch) -> Non
     page.permissions_message = message
     assert (
         page.handle_result(
-            {"kind": "permission_save", "status": frontend.ADMIN_HTTP_OK, "data": {}}
+            {"kind": "permission_save", "status": frontend_admin.ADMIN_HTTP_OK, "data": {}}
         )
         == "adminLoadRoles(); adminLoadPermissions()"
     )
-    assert message.text == frontend.ADMIN_PERMISSION_SAVED_MESSAGE
+    assert message.text == frontend_admin.ADMIN_PERMISSION_SAVED_MESSAGE
     assert (
         page.handle_result(
             {
@@ -1498,7 +1511,7 @@ def test_admin_ui_handle_result_roles_and_mutations() -> None:
     message = _FakeElement()
     password = _FakeElement()
     password.value = "secret"
-    page = frontend._AdminUi(
+    page = frontend_admin._AdminUi(
         status=_FakeElement(),
         sections=_FakeElement(),
         message=message,
@@ -1506,7 +1519,7 @@ def test_admin_ui_handle_result_roles_and_mutations() -> None:
     )
     assert (
         page.handle_result(
-            {"kind": "roles", "status": frontend.ADMIN_HTTP_OK, "data": {"roles": ["b", "a"]}}
+            {"kind": "roles", "status": frontend_admin.ADMIN_HTTP_OK, "data": {"roles": ["b", "a"]}}
         )
         is None
     )
@@ -1514,7 +1527,7 @@ def test_admin_ui_handle_result_roles_and_mutations() -> None:
     page.handle_result(
         {
             "kind": "users",
-            "status": frontend.ADMIN_HTTP_OK,
+            "status": frontend_admin.ADMIN_HTTP_OK,
             "data": {
                 "users": [
                     {"user_id": "u_1", "is_active": True, "is_admin": True},
@@ -1527,7 +1540,7 @@ def test_admin_ui_handle_result_roles_and_mutations() -> None:
     page.handle_result(
         {
             "kind": "user_roles",
-            "status": frontend.ADMIN_HTTP_OK,
+            "status": frontend_admin.ADMIN_HTTP_OK,
             "user_id": "u_1",
             "data": {"roles": ["analyst"]},
         }
@@ -1535,15 +1548,15 @@ def test_admin_ui_handle_result_roles_and_mutations() -> None:
     assert page.user_roles == {"u_1": ["analyst"], "u_2": None}
 
     for kind, expected in (
-        ("create_user", frontend.ADMIN_USER_CREATED_MESSAGE),
-        ("reset_password", frontend.ADMIN_PASSWORD_RESET_MESSAGE),
-        ("deactivate", frontend.ADMIN_DEACTIVATED_MESSAGE),
-        ("activate", frontend.ADMIN_ACTIVATED_MESSAGE),
-        ("assign_role", frontend.ADMIN_OPERATION_OK_MESSAGE),
-        ("unassign_role", frontend.ADMIN_OPERATION_OK_MESSAGE),
+        ("create_user", frontend_admin.ADMIN_USER_CREATED_MESSAGE),
+        ("reset_password", frontend_admin.ADMIN_PASSWORD_RESET_MESSAGE),
+        ("deactivate", frontend_admin.ADMIN_DEACTIVATED_MESSAGE),
+        ("activate", frontend_admin.ADMIN_ACTIVATED_MESSAGE),
+        ("assign_role", frontend_admin.ADMIN_OPERATION_OK_MESSAGE),
+        ("unassign_role", frontend_admin.ADMIN_OPERATION_OK_MESSAGE),
     ):
         assert page.handle_result(
-            {"kind": kind, "status": frontend.ADMIN_HTTP_OK, "data": {"user_id": "u_1"}}
+            {"kind": kind, "status": frontend_admin.ADMIN_HTTP_OK, "data": {"user_id": "u_1"}}
         ) == ("adminLoadData()"), kind
         assert page.message.text == expected, kind
         assert page.handle_result({"kind": kind, "status": 500, "data": None}) == (
@@ -1551,7 +1564,7 @@ def test_admin_ui_handle_result_roles_and_mutations() -> None:
         )
 
     page.handle_result(
-        {"kind": "create_user", "status": frontend.ADMIN_HTTP_OK, "data": {"user_id": "u_1"}}
+        {"kind": "create_user", "status": frontend_admin.ADMIN_HTTP_OK, "data": {"user_id": "u_1"}}
     )
     assert password.value == ""
     assert page.handle_result(
@@ -1568,12 +1581,12 @@ def test_admin_ui_handle_result_roles_and_mutations() -> None:
 
 
 def test_admin_catalog_script_transport_literals() -> None:
-    script = frontend._admin_script()
+    script = frontend_admin._admin_script()
     for literal in (
-        frontend.API_ADMIN_CATALOG_PATH,
-        frontend.API_ADMIN_SCHEMA_STATUS_PATH,
-        frontend.API_ADMIN_REFRESH_PATH,
-        frontend.API_ADMIN_REFRESH_JOBS_PATH,
+        frontend_admin.API_ADMIN_CATALOG_PATH,
+        frontend_admin.API_ADMIN_SCHEMA_STATUS_PATH,
+        frontend_admin.API_ADMIN_REFRESH_PATH,
+        frontend_admin.API_ADMIN_REFRESH_JOBS_PATH,
     ):
         assert json.dumps(literal) in script
     for function in (
@@ -1588,7 +1601,7 @@ def test_admin_catalog_script_transport_literals() -> None:
     ):
         assert f"function {function}" in script
     assert "setTimeout(function()" in script
-    assert str(frontend.ADMIN_REFRESH_POLL_MS) in script
+    assert str(frontend_admin.ADMIN_REFRESH_POLL_MS) in script
     for placeholder in (
         "__CATALOG_PATH__",
         "__SCHEMA_STATUS_PATH__",
@@ -1611,10 +1624,10 @@ def test_admin_catalog_ui_renders_text_and_handlers(api, monkeypatch) -> None:
     listeners = [
         listener
         for listener in layout._event_listeners.values()  # noqa: SLF001 — шов диспетчеризации NiceGUI
-        if listener.type == frontend.EVENT_ADMIN_RESULT
+        if listener.type == frontend_admin.EVENT_ADMIN_RESULT
     ]
     assert listeners, "admin_result должен быть зарегистрирован на клиенте страницы"
-    page = frontend._ADMIN_UI[page_client.id]
+    page = frontend_admin._ADMIN_UI[page_client.id]
     malicious = "<img src=x onerror=alert(1)>"
 
     def send(payload: dict[str, object]) -> None:
@@ -1629,7 +1642,7 @@ def test_admin_catalog_ui_renders_text_and_handlers(api, monkeypatch) -> None:
     send(
         {
             "kind": "catalog",
-            "status": frontend.ADMIN_HTTP_OK,
+            "status": frontend_admin.ADMIN_HTTP_OK,
             "data": {
                 "tables": [
                     {
@@ -1672,7 +1685,7 @@ def test_admin_catalog_ui_renders_text_and_handlers(api, monkeypatch) -> None:
     send(
         {
             "kind": "schema_status",
-            "status": frontend.ADMIN_HTTP_OK,
+            "status": frontend_admin.ADMIN_HTTP_OK,
             "data": {
                 "status": "stale",
                 "fresh": False,
@@ -1713,17 +1726,17 @@ def test_admin_catalog_ui_renders_text_and_handlers(api, monkeypatch) -> None:
         "metadata": None,
     }
     assert page.catalog_badge.text == (
-        f"{frontend.ADMIN_SCHEMA_STATUS_PREFIX}{frontend.ADMIN_SCHEMA_STALE_TEXT}"
+        f"{frontend_admin.ADMIN_SCHEMA_STATUS_PREFIX}{frontend_admin.ADMIN_SCHEMA_STALE_TEXT}"
     )
     assert page.catalog_badge.visible is True
     assert "таблиц: 2" in page.schema_details.text
 
     calls: list[tuple[str, tuple[object, ...]]] = []
-    monkeypatch.setattr(frontend, "_admin_run_js", lambda fn, *args: calls.append((fn, args)))
+    monkeypatch.setattr(frontend_admin, "_admin_run_js", lambda fn, *args: calls.append((fn, args)))
     page.catalog_table.value = ""
     page._save_catalog()
     assert calls == []
-    assert page.catalog_message.text == frontend.ADMIN_CATALOG_FIELDS_REQUIRED_MESSAGE
+    assert page.catalog_message.text == frontend_admin.ADMIN_CATALOG_FIELDS_REQUIRED_MESSAGE
 
     page.catalog_table.value = "orders"
     page.catalog_display_name.value = " Заказы "
@@ -1751,11 +1764,11 @@ def test_admin_catalog_ui_renders_text_and_handlers(api, monkeypatch) -> None:
 
     page._pick_catalog_add("invoices")
     assert page.catalog_table.value == "invoices"
-    assert page.catalog_message.text == frontend.ADMIN_CATALOG_ADD_HINT
+    assert page.catalog_message.text == frontend_admin.ADMIN_CATALOG_ADD_HINT
 
 
 def test_admin_catalog_ui_commands_and_polling() -> None:
-    page = frontend._AdminUi(
+    page = frontend_admin._AdminUi(
         status=_FakeElement(),
         sections=_FakeElement(),
         message=_FakeElement(),
@@ -1804,11 +1817,11 @@ def test_admin_catalog_ui_commands_and_polling() -> None:
         assert "adminLoadCatalog()" in command
         assert "adminLoadSchemaStatus()" in command
         assert "adminLoadRefreshJobs()" in command
-    assert page.catalog_message.text == frontend.ADMIN_CATALOG_DELETED_MESSAGE
+    assert page.catalog_message.text == frontend_admin.ADMIN_CATALOG_DELETED_MESSAGE
 
     command = page.handle_result({"kind": "refresh_start", "status": 202, "data": {"job_id": 5}})
     assert "adminPollRefresh()" in command
-    assert page.refresh_message.text == frontend.ADMIN_CATALOG_REFRESH_STARTED_MESSAGE
+    assert page.refresh_message.text == frontend_admin.ADMIN_CATALOG_REFRESH_STARTED_MESSAGE
 
     command = page.handle_result(
         {
@@ -1823,29 +1836,29 @@ def test_admin_catalog_ui_commands_and_polling() -> None:
 
     command = page.handle_result({"kind": "refresh_start", "status": 500, "data": None})
     assert command == "adminLoadRefreshJobs()"
-    assert page.refresh_message.text == frontend.ADMIN_OPERATION_ERROR_MESSAGE
+    assert page.refresh_message.text == frontend_admin.ADMIN_OPERATION_ERROR_MESSAGE
 
     page.handle_result({"kind": "catalog", "status": 503, "data": None})
-    assert page.catalog_message.text == frontend.ADMIN_CATALOG_LOAD_ERROR_MESSAGE
+    assert page.catalog_message.text == frontend_admin.ADMIN_CATALOG_LOAD_ERROR_MESSAGE
     page.handle_result({"kind": "schema_status", "status": 503, "data": None})
-    assert page.catalog_message.text == frontend.ADMIN_SCHEMA_LOAD_ERROR_MESSAGE
+    assert page.catalog_message.text == frontend_admin.ADMIN_SCHEMA_LOAD_ERROR_MESSAGE
     page.handle_result({"kind": "refresh_jobs", "status": 503, "data": None})
-    assert page.refresh_message.text == frontend.ADMIN_REFRESH_LOAD_ERROR_MESSAGE
+    assert page.refresh_message.text == frontend_admin.ADMIN_REFRESH_LOAD_ERROR_MESSAGE
 
 
 def test_admin_catalog_ui_schema_status_badges_and_normalization() -> None:
-    page = frontend._AdminUi(
+    page = frontend_admin._AdminUi(
         status=_FakeElement(),
         sections=_FakeElement(),
         catalog_badge=_FakeElement(),
         schema_details=_FakeElement(),
     )
     for raw_status, text in (
-        ("fresh", frontend.ADMIN_SCHEMA_FRESH_TEXT),
-        ("stale", frontend.ADMIN_SCHEMA_STALE_TEXT),
-        ("missing", frontend.ADMIN_SCHEMA_MISSING_TEXT),
-        ("unavailable", frontend.ADMIN_SCHEMA_UNAVAILABLE_TEXT),
-        ("unknown", frontend.ADMIN_SCHEMA_UNAVAILABLE_TEXT),
+        ("fresh", frontend_admin.ADMIN_SCHEMA_FRESH_TEXT),
+        ("stale", frontend_admin.ADMIN_SCHEMA_STALE_TEXT),
+        ("missing", frontend_admin.ADMIN_SCHEMA_MISSING_TEXT),
+        ("unavailable", frontend_admin.ADMIN_SCHEMA_UNAVAILABLE_TEXT),
+        ("unknown", frontend_admin.ADMIN_SCHEMA_UNAVAILABLE_TEXT),
     ):
         page.handle_result(
             {
@@ -1860,7 +1873,7 @@ def test_admin_catalog_ui_schema_status_badges_and_normalization() -> None:
                 },
             }
         )
-        assert page.catalog_badge.text == f"{frontend.ADMIN_SCHEMA_STATUS_PREFIX}{text}"
+        assert page.catalog_badge.text == f"{frontend_admin.ADMIN_SCHEMA_STATUS_PREFIX}{text}"
         assert page.schema_status["tables_count"] == 0
         assert page.schema_status["columns_count"] == 0
         assert page.schema_status["live_error"] is None
@@ -1960,10 +1973,10 @@ def _proposal_payload(proposal_id: int = 1, **overrides: object) -> dict[str, ob
 
 
 def test_admin_relationships_and_proposals_script_transport_literals() -> None:
-    script = frontend._admin_script()
+    script = frontend_admin._admin_script()
     for literal in (
-        frontend.API_ADMIN_RELATIONSHIPS_PATH,
-        frontend.API_ADMIN_PROPOSALS_PATH,
+        frontend_admin.API_ADMIN_RELATIONSHIPS_PATH,
+        frontend_admin.API_ADMIN_PROPOSALS_PATH,
     ):
         assert json.dumps(literal) in script
     for function in (
@@ -1994,10 +2007,10 @@ def test_admin_relationships_and_proposals_ui_renders_text_and_handlers(api, mon
     listeners = [
         listener
         for listener in layout._event_listeners.values()  # noqa: SLF001 — шов диспетчеризации NiceGUI
-        if listener.type == frontend.EVENT_ADMIN_RESULT
+        if listener.type == frontend_admin.EVENT_ADMIN_RESULT
     ]
     assert listeners, "admin_result должен быть зарегистрирован на клиенте страницы"
-    page = frontend._ADMIN_UI[page_client.id]
+    page = frontend_admin._ADMIN_UI[page_client.id]
     malicious = "<img src=x onerror=alert(1)>"
 
     def send(payload: dict[str, object]) -> None:
@@ -2012,7 +2025,7 @@ def test_admin_relationships_and_proposals_ui_renders_text_and_handlers(api, mon
     send(
         {
             "kind": "relationships",
-            "status": frontend.ADMIN_HTTP_OK,
+            "status": frontend_admin.ADMIN_HTTP_OK,
             "data": {
                 "relationships": [
                     _relationship_payload(
@@ -2038,7 +2051,7 @@ def test_admin_relationships_and_proposals_ui_renders_text_and_handlers(api, mon
     send(
         {
             "kind": "proposals",
-            "status": frontend.ADMIN_HTTP_OK,
+            "status": frontend_admin.ADMIN_HTTP_OK,
             "data": {
                 "proposals": [
                     _proposal_payload(question_sample=malicious),
@@ -2061,22 +2074,22 @@ def test_admin_relationships_and_proposals_ui_renders_text_and_handlers(api, mon
     ]
     assert page.relationships[1]["ci_report"] == {"deferred": "BL-026"}
     assert page.proposals[0]["question_sample"] == malicious
-    assert frontend.ADMIN_RELATIONSHIPS_REFRESH_HINT in texts
+    assert frontend_admin.ADMIN_RELATIONSHIPS_REFRESH_HINT in texts
     for button in (
-        frontend.ADMIN_RELATIONSHIPS_EDIT_BUTTON,
-        frontend.ADMIN_RELATIONSHIPS_ACTIVATE_BUTTON,
-        frontend.ADMIN_RELATIONSHIPS_REPLACE_PREPARE_BUTTON,
-        frontend.ADMIN_RELATIONSHIPS_DEPRECATE_BUTTON,
-        frontend.ADMIN_PROPOSALS_DISMISS_BUTTON,
-        frontend.ADMIN_PROPOSALS_CREATE_RELATION_BUTTON,
+        frontend_admin.ADMIN_RELATIONSHIPS_EDIT_BUTTON,
+        frontend_admin.ADMIN_RELATIONSHIPS_ACTIVATE_BUTTON,
+        frontend_admin.ADMIN_RELATIONSHIPS_REPLACE_PREPARE_BUTTON,
+        frontend_admin.ADMIN_RELATIONSHIPS_DEPRECATE_BUTTON,
+        frontend_admin.ADMIN_PROPOSALS_DISMISS_BUTTON,
+        frontend_admin.ADMIN_PROPOSALS_CREATE_RELATION_BUTTON,
     ):
         assert button in texts, button
     assert any("reviewed_at" in text for text in texts)
     assert any("ci_report" in text and "BL-026" in text for text in texts)
-    assert any(frontend.ADMIN_PROPOSALS_HITS_PREFIX in text for text in texts)
+    assert any(frontend_admin.ADMIN_PROPOSALS_HITS_PREFIX in text for text in texts)
 
     calls: list[tuple[str, tuple[object, ...]]] = []
-    monkeypatch.setattr(frontend, "_admin_run_js", lambda fn, *args: calls.append((fn, args)))
+    monkeypatch.setattr(frontend_admin, "_admin_run_js", lambda fn, *args: calls.append((fn, args)))
 
     page.relationship_filter_status.value = "active"
     page.relationship_filter_table.value = "orders"
@@ -2127,26 +2140,34 @@ def test_admin_relationships_and_proposals_ui_renders_text_and_handlers(api, mon
 
     page._reset_relationship_form()
     page._save_relationship()
-    assert page.relationship_message.text == frontend.ADMIN_RELATIONSHIPS_EDGE_REQUIRED_MESSAGE
+    assert (
+        page.relationship_message.text == frontend_admin.ADMIN_RELATIONSHIPS_EDGE_REQUIRED_MESSAGE
+    )
     page.relationship_weight.value = "abc"
     page.relationship_edge_id.value = "e_x"
     page._save_relationship()
-    assert page.relationship_message.text == frontend.ADMIN_RELATIONSHIPS_WEIGHT_INVALID_MESSAGE
+    assert (
+        page.relationship_message.text == frontend_admin.ADMIN_RELATIONSHIPS_WEIGHT_INVALID_MESSAGE
+    )
     page.relationship_weight.value = "1.0"
     page.relationship_mandatory_predicates.value = "{bad"
     page._save_relationship()
-    assert page.relationship_message.text == frontend.ADMIN_RELATIONSHIPS_PREDICATES_JSON_MESSAGE
+    assert (
+        page.relationship_message.text == frontend_admin.ADMIN_RELATIONSHIPS_PREDICATES_JSON_MESSAGE
+    )
     page.relationship_mandatory_predicates.value = "{}"
     page.relationship_temporal.value = "[1, 2]"
     page._save_relationship()
-    assert page.relationship_message.text == frontend.ADMIN_RELATIONSHIPS_TEMPORAL_JSON_MESSAGE
+    assert (
+        page.relationship_message.text == frontend_admin.ADMIN_RELATIONSHIPS_TEMPORAL_JSON_MESSAGE
+    )
 
-    clean = frontend._normalize_relationship(_relationship_payload("e_clean"))
+    clean = frontend_admin._normalize_relationship(_relationship_payload("e_clean"))
     assert clean is not None
     page._fill_relationship_form(clean)
     assert page.relationship_editing_edge_id == "e_clean"
     assert page.relationship_editing_status == "draft"
-    assert page.relationship_save_button.text == frontend.ADMIN_RELATIONSHIPS_SAVE_BUTTON
+    assert page.relationship_save_button.text == frontend_admin.ADMIN_RELATIONSHIPS_SAVE_BUTTON
     page._save_relationship()
     assert calls[-1] == (
         "adminUpdateRelationship",
@@ -2154,12 +2175,17 @@ def test_admin_relationships_and_proposals_ui_renders_text_and_handlers(api, mon
     )
 
     page._fill_relationship_form(page.relationships[1])
-    assert page.relationship_message.text == frontend.ADMIN_RELATIONSHIPS_REPLACE_WARNING
-    assert page.relationship_save_button.text == frontend.ADMIN_RELATIONSHIPS_REPLACE_SAVE_BUTTON
+    assert page.relationship_message.text == frontend_admin.ADMIN_RELATIONSHIPS_REPLACE_WARNING
+    assert (
+        page.relationship_save_button.text == frontend_admin.ADMIN_RELATIONSHIPS_REPLACE_SAVE_BUTTON
+    )
     call_count = len(calls)
     page._save_relationship()
     assert len(calls) == call_count
-    assert page.relationship_message.text == frontend.ADMIN_RELATIONSHIPS_NEW_EDGE_REQUIRED_MESSAGE
+    assert (
+        page.relationship_message.text
+        == frontend_admin.ADMIN_RELATIONSHIPS_NEW_EDGE_REQUIRED_MESSAGE
+    )
     page.relationship_new_edge_id.value = "e_active_v3"
     page._save_relationship()
     assert calls[-1] == (
@@ -2190,7 +2216,7 @@ def test_admin_relationships_and_proposals_ui_renders_text_and_handlers(api, mon
 
 
 def test_admin_relationships_and_proposals_handle_result() -> None:
-    page = frontend._AdminUi(
+    page = frontend_admin._AdminUi(
         status=_FakeElement(),
         sections=_FakeElement(),
         relationship_message=_FakeElement(),
@@ -2218,7 +2244,7 @@ def test_admin_relationships_and_proposals_handle_result() -> None:
     )
     assert [entry["edge_id"] for entry in page.relationships] == ["e_1"]
     page.handle_result({"kind": "relationships", "status": 503, "data": None})
-    assert page.relationship_message.text == frontend.ADMIN_RELATIONSHIPS_LOAD_ERROR_MESSAGE
+    assert page.relationship_message.text == frontend_admin.ADMIN_RELATIONSHIPS_LOAD_ERROR_MESSAGE
 
     assert (
         page.handle_result(
@@ -2238,7 +2264,7 @@ def test_admin_relationships_and_proposals_handle_result() -> None:
     )
     assert [entry["proposal_id"] for entry in page.proposals] == [7]
     page.handle_result({"kind": "proposals", "status": 503, "data": None})
-    assert page.proposals_message.text == frontend.ADMIN_PROPOSALS_LOAD_ERROR_MESSAGE
+    assert page.proposals_message.text == frontend_admin.ADMIN_PROPOSALS_LOAD_ERROR_MESSAGE
 
     command = page.handle_result(
         {
@@ -2252,14 +2278,14 @@ def test_admin_relationships_and_proposals_handle_result() -> None:
         "adminPollRefresh()"
     )
     assert page.relationship_message.text == (
-        f"{frontend.ADMIN_RELATIONSHIPS_CREATED_MESSAGE} "
+        f"{frontend_admin.ADMIN_RELATIONSHIPS_CREATED_MESSAGE} "
         "(обновление: задача 5; запрошен повторный запуск)"
     )
     command = page.handle_result(
         {"kind": "relationship_update", "status": 200, "data": {"refresh_job_id": None}}
     )
     assert command == "adminLoadRelationships(); adminLoadSchemaStatus(); adminLoadRefreshJobs()"
-    assert page.relationship_message.text == frontend.ADMIN_RELATIONSHIPS_SAVED_MESSAGE
+    assert page.relationship_message.text == frontend_admin.ADMIN_RELATIONSHIPS_SAVED_MESSAGE
     command = page.handle_result(
         {"kind": "relationship_activate", "status": 409, "data": {"message": "нельзя"}}
     )
@@ -2293,7 +2319,7 @@ def test_admin_relationships_and_proposals_handle_result() -> None:
     assert page.handle_result({"kind": "proposal_dismiss", "status": 200, "data": {}}) == (
         "adminLoadProposals()"
     )
-    assert page.proposals_message.text == frontend.ADMIN_PROPOSALS_DISMISSED_MESSAGE
+    assert page.proposals_message.text == frontend_admin.ADMIN_PROPOSALS_DISMISSED_MESSAGE
     assert (
         page.handle_result(
             {"kind": "proposal_dismiss", "status": 409, "data": {"message": "уже обработана"}}
@@ -2316,6 +2342,6 @@ def test_admin_relationships_and_proposals_handle_result() -> None:
     ]
     page.handle_result({"kind": "refresh_jobs", "status": 200, "data": {"jobs": jobs}})
     assert page.relationship_refresh_status.text == (
-        f"{frontend.ADMIN_RELATIONSHIPS_REFRESH_STATUS_PREFIX}задача 7 — выполняется"
-        f"{frontend.ADMIN_RELATIONSHIPS_REFRESH_STATUS_SUFFIX}"
+        f"{frontend_admin.ADMIN_RELATIONSHIPS_REFRESH_STATUS_PREFIX}задача 7 — выполняется"
+        f"{frontend_admin.ADMIN_RELATIONSHIPS_REFRESH_STATUS_SUFFIX}"
     )
