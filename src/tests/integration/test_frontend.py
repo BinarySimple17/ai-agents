@@ -1082,6 +1082,27 @@ def test_admin_page_renders_skeleton_for_identified_user(api) -> None:
     assert page_client.id in frontend._ADMIN_UI
 
 
+def test_admin_sections_navigation_shows_one_panel_at_a_time(api) -> None:
+    """S11033: разделы админки переключаются навигацией; видимый — ровно один."""
+    client, _, _ = api
+    _login(client)
+    before = set(Client.instances)
+    response = client.get("/admin")
+    assert response.status_code == 200
+    page_client = next(c for cid, c in Client.instances.items() if cid not in before)
+    page = frontend._ADMIN_UI[page_client.id]
+    assert set(page.panels) == set(frontend.ADMIN_SECTIONS)
+    assert {name for name, panel in page.panels.items() if panel.visible} == {
+        frontend.ADMIN_SECTIONS[0]
+    }
+    page.show_section(frontend.ADMIN_RELATIONSHIPS_SECTION)
+    assert {name for name, panel in page.panels.items() if panel.visible} == {
+        frontend.ADMIN_RELATIONSHIPS_SECTION
+    }
+    active = [name for name, button in page.section_buttons if "active" in button.classes]
+    assert active == [frontend.ADMIN_RELATIONSHIPS_SECTION]
+
+
 class _FakeElement:
     def __init__(self) -> None:
         self.text: str | None = None

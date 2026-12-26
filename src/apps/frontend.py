@@ -101,6 +101,9 @@ API_ADMIN_PROPOSALS_PATH = "/api/admin/proposals"
 API_ADMIN_API_USERS_PREFIX = "/api/admin/users/"
 API_ADMIN_AUTH_USERS_PREFIX = "/auth/admin/users/"
 ADMIN_TITLE = "Администрирование"
+ADMIN_SUBTITLE = "Пользователи, права, каталог и связи"
+ADMIN_NAV_TITLE = "Разделы"
+ADMIN_USER_ADMIN_BADGE = "администратор"
 ADMIN_USERS_SECTION = "Пользователи"
 ADMIN_PERMISSIONS_SECTION = "Роли и права"
 ADMIN_CATALOG_SECTION = "Каталог и схема"
@@ -264,6 +267,33 @@ ADMIN_PROPOSALS_DISMISS_BUTTON = "Отклонить"
 ADMIN_PROPOSALS_CREATE_RELATION_BUTTON = "Создать связь по заявке"
 ADMIN_PROPOSALS_HITS_PREFIX = "Частота: "
 ADMIN_PROPOSALS_CREATED_PREFIX = "Создана: "
+ADMIN_CATALOG_IN_CATALOG_BADGE = "в каталоге"
+ADMIN_CATALOG_OUT_OF_CATALOG_BADGE = "нет в каталоге"
+ADMIN_CATALOG_IN_SNAPSHOT_BADGE = "в снимке"
+ADMIN_CATALOG_OUT_OF_SNAPSHOT_BADGE = "нет в снимке"
+ADMIN_RELATIONSHIPS_DETAILS_LABEL = "Детали"
+ADMIN_RELATIONSHIPS_FILTERS_TITLE = "Фильтры"
+ADMIN_RELATIONSHIPS_GROUP_EDGE = "Ребро"
+ADMIN_RELATIONSHIPS_GROUP_TABLES = "Таблицы и колонки"
+ADMIN_RELATIONSHIPS_GROUP_JOIN = "Соединение"
+ADMIN_RELATIONSHIPS_GROUP_MEANING = "Смысл и ограничения"
+ADMIN_RELATIONSHIPS_GROUP_META = "Метаданные"
+ADMIN_CATALOG_FORM_TITLE = "Метаданные таблицы"
+ADMIN_REFRESH_TITLE = "Обновление схемы"
+ADMIN_USERS_TABLE_HEADERS = ("Пользователь", "Роли", "Назначить роль", "Пароль", "Доступ")
+ADMIN_PERMISSIONS_TABLE_HEADERS = ("Роль", "Таблица", "Колонки", "Изменено", "Действия")
+ADMIN_CATALOG_TABLE_HEADERS = ("Таблица", "Состояние", "Метаданные", "Колонки", "Действия")
+ADMIN_REFRESH_TABLE_HEADERS = ("Задача", "Статус", "Этапы", "Ошибка")
+ADMIN_RELATIONSHIPS_TABLE_HEADERS = (
+    "Связь",
+    "Статус",
+    "Соединение",
+    "Правила",
+    "Домен / владелец",
+    "Смысл",
+    "Действия",
+)
+ADMIN_PROPOSALS_TABLE_HEADERS = ("Заявка", "Отношение", "Частота", "Создана", "Вопрос", "Действия")
 ADMIN_SECTIONS = (
     ADMIN_USERS_SECTION,
     ADMIN_PERMISSIONS_SECTION,
@@ -699,12 +729,9 @@ STAGE_ICONS: dict[str, str] = {
     "interpret": "chat",
 }
 
-# Статические стили страницы агента (без подстановки данных). Палитра и каркас —
-# по прототипу владельца `.reference/REF-agent-runtime-console.html`: рейлы с фоном,
-# дерево на вертикальном спайне с точками состояний, компактные переключатели,
-# ответ-карточка, моно-лог. Классы `run-tree`/`run-main`/`run-inspector` — якоря
-# раскладки для тестов и `set_visibility` (S58), переименовывать нельзя.
-_PAGE_STYLE = """
+# Общий визуальный язык страниц (`/` и `/admin`): токены light-dark, оболочка
+# NiceGUI, топбар, типографика, чипы статусов, ссылки. Без консольных селекторов.
+_BASE_STYLE = """
   #ac {
     --bg: light-dark(#f2f0eb, #0f1215);
     --panel: light-dark(#fbfaf7, #161a1f);
@@ -807,6 +834,23 @@ _PAGE_STYLE = """
   .logout { font-size: 12px; color: var(--ink2);
     text-decoration: underline dotted; white-space: nowrap; }
 
+  /* NiceGUI-адаптеры страницы: shell на всю ширину/высоту, без отступов контента. */
+  html, body { color-scheme: light dark; }
+  body { margin: 0; background: light-dark(#f2f0eb, #0f1215); }
+  .nicegui-content { width: 100%; align-items: stretch !important;
+    padding: 0 !important; gap: 0 !important; }
+  #ac { border: 0; border-radius: 0; min-height: 100vh; width: 100%;
+    display: flex; flex-direction: column; }
+"""
+
+# Статические стили страницы агента (без подстановки данных). Палитра и каркас —
+# по прототипу владельца `.reference/REF-agent-runtime-console.html`: рейлы с фоном,
+# дерево на вертикальном спайне с точками состояний, компактные переключатели,
+# ответ-карточка, моно-лог. Классы `run-tree`/`run-main`/`run-inspector` — якоря
+# раскладки для тестов и `set_visibility` (S58), переименовывать нельзя.
+_PAGE_STYLE = (
+    _BASE_STYLE
+    + """
   /* ---------- workspace ---------- */
   .workspace { display: grid; grid-template-columns: 300px minmax(0, 1fr) 322px;
     align-items: stretch; }
@@ -1251,13 +1295,7 @@ _PAGE_STYLE = """
   }
 
 /* --- NiceGUI adapters (S59): каркас 1:1 из прототипа, контролы — Quasar. --- */
-#ac { border: 0; border-radius: 0; min-height: 100vh; width: 100%;
-  display: flex; flex-direction: column; }
 #ac .workspace { width: 100%; flex: 1; }
-.nicegui-content { width: 100%; align-items: stretch !important;
-  padding: 0 !important; gap: 0 !important; }
-html, body { color-scheme: light dark; }
-body { margin: 0; background: light-dark(#f2f0eb, #0f1215); }
 #ac .q-toggle { font-size: 28px; min-height: 0; padding: 2px 0; }
 #ac .q-toggle__inner { font-size: 28px; }
 #ac .q-toggle__label { font-size: 12.5px; color: var(--ink); margin-left: 9px; }
@@ -1312,6 +1350,290 @@ body { margin: 0; background: light-dark(#f2f0eb, #0f1215); }
   stroke-dasharray: 3 3; opacity: 0.9; animation: dash 1.2s linear infinite; }
 #ac .retry-head { fill: none; stroke: var(--accent); stroke-width: 1.4; }
 """
+)
+
+# Стили страницы `/admin` (S11033): тот же визуальный язык, что и `/` (base-токены,
+# топбар, типографика), плюс админ-раскладка: боковая навигация по разделам,
+# таблицы с действиями, плотные формы. Селекторы — только под `#ac`.
+_ADMIN_STYLE = (
+    _BASE_STYLE
+    + """
+  #ac .admin-status {
+    padding: 11px 18px;
+    color: var(--ink2);
+    font-size: 12.5px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+  }
+  #ac .admin-layout {
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+    align-items: stretch;
+    flex: 1;
+    min-width: 0;
+  }
+  #ac .admin-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 14px 10px;
+    background: var(--panel);
+    border-right: 1px solid var(--line);
+    min-width: 0;
+  }
+  #ac .admin-nav-title {
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink2);
+    padding: 2px 8px 8px;
+  }
+  #ac .q-btn.admin-nav-btn {
+    width: 100%;
+    justify-content: flex-start;
+    text-align: left;
+    min-height: 34px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    color: var(--ink2) !important;
+    font-size: 13px;
+    font-weight: 400;
+    letter-spacing: 0;
+    text-transform: none;
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+  #ac .q-btn.admin-nav-btn:hover {
+    color: var(--ink) !important;
+    background: var(--panel2) !important;
+  }
+  #ac .q-btn.admin-nav-btn.active {
+    color: var(--accent) !important;
+    background: var(--soft) !important;
+    box-shadow: inset 2px 0 0 var(--accent) !important;
+  }
+  #ac .admin-content {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 18px 20px 26px;
+    min-width: 0;
+  }
+  #ac .admin-panel { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  #ac .admin-section-title {
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    margin: 0;
+  }
+  #ac .admin-panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  #ac .admin-panel-head-main {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  #ac .admin-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: flex-end;
+  }
+  #ac .admin-group {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel);
+    min-width: 0;
+  }
+  #ac .admin-group-title { font-size: 12px; font-weight: 500; color: var(--ink); margin: 0; }
+  #ac .admin-group-hint { font-size: 11px; color: var(--ink2); }
+  #ac .admin-warning { font-size: 11.5px; color: var(--warn); }
+  #ac .admin-form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px 12px;
+    align-items: start;
+  }
+  #ac .admin-form-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: flex-end;
+  }
+  #ac .admin-form-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  #ac .q-btn.admin-btn {
+    min-height: 30px;
+    padding: 0 11px !important;
+    border-radius: 8px;
+    border: 1px solid var(--line2);
+    background: var(--panel) !important;
+    color: var(--ink) !important;
+    font-size: 12.5px;
+    font-weight: 500;
+    letter-spacing: 0;
+    text-transform: none;
+    box-shadow: none !important;
+    white-space: nowrap;
+  }
+  #ac .q-btn.admin-btn:hover { border-color: var(--accent); color: var(--accent) !important; }
+  #ac .q-btn.admin-btn.primary {
+    background: var(--accent) !important;
+    border-color: var(--accent);
+    color: var(--accent-ink) !important;
+  }
+  #ac .q-btn.admin-btn.primary:hover {
+    filter: brightness(1.05);
+    color: var(--accent-ink) !important;
+  }
+  #ac .q-btn.admin-btn.danger { color: var(--bad) !important; border-color: var(--bad); }
+  #ac .q-btn.admin-btn.danger:hover { background: var(--bad) !important; color: #fff !important; }
+  #ac .q-btn.admin-btn .q-focus-helper, #ac .q-btn.admin-btn .q-ripple { display: none !important; }
+  #ac .admin-field { min-width: 150px; }
+  #ac .admin-field .q-field__control {
+    height: 34px;
+    min-height: 34px;
+    border-radius: 8px;
+    background: var(--panel);
+  }
+  #ac .admin-field.q-field--outlined .q-field__control:before { border-color: var(--line2); }
+  #ac .admin-field.q-field--outlined.q-field--highlighted .q-field__control:after {
+    border-color: var(--accent);
+  }
+  #ac .admin-field .q-field__native, #ac .admin-field .q-field__input,
+  #ac .admin-field .q-field__prefix, #ac .admin-field .q-field__suffix {
+    font-size: 12.5px;
+    color: var(--ink);
+  }
+  #ac .admin-field .q-field__label { font-size: 12px; color: var(--ink2); }
+  #ac .admin-field.q-field--dense .q-field__control { padding: 0 10px; }
+  #ac .admin-field.q-field--dense .q-field__native { padding-top: 0; padding-bottom: 0; }
+  #ac .admin-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel);
+  }
+  #ac .admin-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+    line-height: 1.4;
+  }
+  #ac .admin-table th {
+    text-align: left;
+    font-size: 10.5px;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink2);
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--line2);
+    background: var(--panel2);
+    white-space: nowrap;
+  }
+  #ac .admin-table td {
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+    color: var(--ink);
+    min-width: 0;
+  }
+  #ac .admin-table tbody tr:last-child td { border-bottom: 0; }
+  #ac .admin-table tr.admin-row-details td { padding-top: 0; border-top: 0; }
+  #ac .admin-table tbody tr:hover > td { background: var(--panel2); }
+  #ac .admin-table tbody tr.admin-row-details:hover > td { background: transparent; }
+  #ac .admin-cell-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    align-items: flex-start;
+    min-width: 0;
+  }
+  #ac .admin-cell-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  #ac .admin-strong { font-weight: 500; overflow-wrap: anywhere; }
+  #ac .admin-nowrap { white-space: nowrap; overflow-wrap: normal; }
+  #ac .admin-mono { font-family: var(--mono); font-size: 11.5px; overflow-wrap: anywhere; }
+  #ac .admin-muted { color: var(--ink2); font-size: 11.5px; overflow-wrap: anywhere; }
+  #ac .admin-empty { color: var(--ink2); font-size: 12.5px; padding: 6px 2px; }
+  #ac .admin-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 99px;
+    border: 1px solid var(--line2);
+    background: var(--panel2);
+    color: var(--ink2);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  #ac .admin-badge.ok { color: var(--ok); border-color: var(--ok); }
+  #ac .admin-badge.warn { color: var(--warn); border-color: var(--warn); }
+  #ac .admin-badge.bad { color: var(--bad); border-color: var(--bad); }
+  #ac .admin-badge.accent { color: var(--accent); border-color: var(--accent); }
+  #ac .admin-details summary {
+    cursor: pointer;
+    list-style: none;
+    color: var(--ink2);
+    font-size: 11.5px;
+    user-select: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  #ac .admin-details summary::-webkit-details-marker { display: none; }
+  #ac .admin-details summary::before { content: "\\25B8"; color: var(--accent); }
+  #ac .admin-details[open] summary::before { content: "\\25BE"; }
+  #ac .admin-details summary:hover { color: var(--ink); }
+  #ac .admin-details-body {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 5px 16px;
+    padding: 8px 0 2px;
+  }
+  #ac .admin-details-line { font-size: 11.5px; color: var(--ink2); overflow-wrap: anywhere; }
+  #ac .admin-users, #ac .admin-permissions, #ac .admin-catalog,
+  #ac .admin-refresh-jobs, #ac .admin-relationships, #ac .admin-proposals {
+    width: 100%;
+    gap: 0;
+    align-items: stretch;
+  }
+  @media (max-width: 860px) {
+    #ac .admin-layout { grid-template-columns: minmax(0, 1fr); }
+    #ac .admin-nav {
+      flex-direction: row;
+      align-items: center;
+      gap: 4px;
+      overflow-x: auto;
+      border-right: 0;
+      border-bottom: 1px solid var(--line);
+      padding: 8px 10px;
+    }
+    #ac .admin-nav-title { display: none; }
+    #ac .q-btn.admin-nav-btn {
+      width: auto;
+      height: 30px;
+      min-height: 30px;
+      white-space: nowrap;
+      padding: 0 10px;
+      align-self: center;
+    }
+    #ac .q-btn.admin-nav-btn.active { box-shadow: inset 0 -2px 0 var(--accent) !important; }
+    #ac .admin-content { padding: 14px 12px 22px; }
+  }
+"""
+)
 
 # Дуга цикла ReAct `act → reason`: статический скрипт (без данных)
 # считает координаты строк и рисует SVG-путь справа от дерева. Перерисовка — на
@@ -2394,6 +2716,22 @@ class _AdminUi:
     proposals_message: Any = None
     proposals_box: Any = None
     proposals: list[dict[str, Any]] = field(default_factory=list)
+    panels: dict[str, Any] = field(default_factory=dict)
+    section_buttons: list[tuple[str, Any]] = field(default_factory=list)
+    active_section: str = ADMIN_SECTIONS[0]
+
+    def show_section(self, name: str) -> None:
+        """Переключить видимый раздел админки (клиентская навигация)."""
+        if name not in self.panels:
+            return
+        self.active_section = name
+        for key, panel in self.panels.items():
+            panel.set_visibility(key == name)
+        for key, button in self.section_buttons:
+            if key == name:
+                button.classes(add="active")
+            else:
+                button.classes(remove="active")
 
     def show_forbidden(self) -> None:
         self.status.set_text(ADMIN_FORBIDDEN_MESSAGE)
@@ -2408,6 +2746,8 @@ class _AdminUi:
     def show_admin(self) -> None:
         self.status.set_visibility(False)
         self.sections.set_visibility(True)
+        if self.panels:
+            self.show_section(self.active_section)
         self.set_message(ADMIN_LOADING_MESSAGE)
         self.set_permissions_message(ADMIN_LOADING_MESSAGE)
         self.set_catalog_message(ADMIN_LOADING_MESSAGE)
@@ -2889,56 +3229,90 @@ class _AdminUi:
         self.catalog_box.clear()
         with self.catalog_box:
             if not self.catalog_tables:
-                ui.label(ADMIN_CATALOG_NO_TABLES_MESSAGE).classes("text-grey")
+                ui.label(ADMIN_CATALOG_NO_TABLES_MESSAGE).classes("admin-empty")
                 return
-            for entry in self.catalog_tables:
-                table_name = entry["table_name"]
-                title = table_name
-                if not entry["in_catalog"]:
-                    title += ADMIN_CATALOG_OUT_OF_CATALOG_SUFFIX
-                if not entry["in_snapshot"]:
-                    title += ADMIN_CATALOG_OUT_OF_SNAPSHOT_SUFFIX
-                with ui.card().classes("w-full admin-catalog-table"):
-                    ui.label(title).classes("text-lg")
-                    meta = entry["metadata"]
-                    if meta is not None:
-                        ui.label(
-                            f"{ADMIN_CATALOG_METADATA_PREFIX}{meta['display_name'] or '—'}; "
-                            f"ds_id={meta['ds_id']}; protocol={meta['protocol']}"
-                        )
-                        if meta["description"]:
-                            ui.label(meta["description"])
-                        if meta["aliases"]:
-                            ui.label(f"{ADMIN_CATALOG_ALIASES_PREFIX}{', '.join(meta['aliases'])}")
-                    if entry["snapshot_description"]:
-                        ui.label(entry["snapshot_description"]).classes("text-grey")
-                    if entry["columns"]:
-                        ui.label(f"{ADMIN_CATALOG_COLUMNS_PREFIX}{len(entry['columns'])}").classes(
-                            "text-grey"
-                        )
-                        for column in entry["columns"]:
-                            parts = [column["name"], column["data_type"]]
-                            if column["nullable"] is False:
-                                parts.append("NOT NULL")
-                            text = " ".join(part for part in parts if part)
-                            if column["description"]:
-                                text += f" — {column['description']}"
-                            ui.label(text)
-                    with ui.row():
-                        if entry["in_catalog"]:
-                            ui.button(
-                                ADMIN_CATALOG_EDIT_BUTTON,
-                                on_click=lambda e=entry: self._fill_catalog_form(e),
-                            )
-                            ui.button(
-                                ADMIN_CATALOG_DELETE_BUTTON,
-                                on_click=lambda t=table_name: self._delete_catalog(t),
-                            )
-                        if entry["in_snapshot"] and not entry["in_catalog"]:
-                            ui.button(
-                                ADMIN_CATALOG_PICK_ADD_BUTTON,
-                                on_click=lambda t=table_name: self._pick_catalog_add(t),
-                            )
+            with ui.element("div").classes("admin-table-wrap"):
+                with ui.element("table").classes("admin-table"):
+                    _admin_table_head(ADMIN_CATALOG_TABLE_HEADERS)
+                    with ui.element("tbody"):
+                        for entry in self.catalog_tables:
+                            table_name = entry["table_name"]
+                            with ui.element("tr"):
+                                with ui.element("td"):
+                                    ui.label(table_name).classes("admin-strong")
+                                with ui.element("td"):
+                                    with ui.element("div").classes("admin-cell-actions"):
+                                        _admin_badge(
+                                            ADMIN_CATALOG_IN_CATALOG_BADGE
+                                            if entry["in_catalog"]
+                                            else ADMIN_CATALOG_OUT_OF_CATALOG_BADGE,
+                                            "ok" if entry["in_catalog"] else "",
+                                        )
+                                        _admin_badge(
+                                            ADMIN_CATALOG_IN_SNAPSHOT_BADGE
+                                            if entry["in_snapshot"]
+                                            else ADMIN_CATALOG_OUT_OF_SNAPSHOT_BADGE,
+                                            "ok" if entry["in_snapshot"] else "",
+                                        )
+                                with ui.element("td"):
+                                    with ui.element("div").classes("admin-cell-stack"):
+                                        meta = entry["metadata"]
+                                        if meta is not None:
+                                            ui.label(
+                                                f"{ADMIN_CATALOG_METADATA_PREFIX}"
+                                                f"{meta['display_name'] or '—'}; "
+                                                f"ds_id={meta['ds_id']}; "
+                                                f"protocol={meta['protocol']}"
+                                            )
+                                            if meta["description"]:
+                                                ui.label(meta["description"])
+                                            if meta["aliases"]:
+                                                ui.label(
+                                                    f"{ADMIN_CATALOG_ALIASES_PREFIX}"
+                                                    f"{', '.join(meta['aliases'])}"
+                                                ).classes("admin-muted")
+                                        if entry["snapshot_description"]:
+                                            ui.label(entry["snapshot_description"]).classes(
+                                                "admin-muted"
+                                            )
+                                        if meta is None and not entry["snapshot_description"]:
+                                            ui.label("—").classes("admin-muted")
+                                with ui.element("td"):
+                                    if entry["columns"]:
+                                        with ui.element("details").classes("admin-details"):
+                                            with ui.element("summary"):
+                                                ui.label(
+                                                    f"{ADMIN_CATALOG_COLUMNS_PREFIX}"
+                                                    f"{len(entry['columns'])}"
+                                                )
+                                            with ui.element("div").classes("admin-details-body"):
+                                                for column in entry["columns"]:
+                                                    parts = [column["name"], column["data_type"]]
+                                                    if column["nullable"] is False:
+                                                        parts.append("NOT NULL")
+                                                    text = " ".join(part for part in parts if part)
+                                                    if column["description"]:
+                                                        text += f" — {column['description']}"
+                                                    ui.label(text).classes("admin-details-line")
+                                    else:
+                                        ui.label("—").classes("admin-muted")
+                                with ui.element("td"):
+                                    with ui.element("div").classes("admin-cell-actions"):
+                                        if entry["in_catalog"]:
+                                            _admin_button(
+                                                ADMIN_CATALOG_EDIT_BUTTON,
+                                                lambda e=entry: self._fill_catalog_form(e),
+                                            )
+                                            _admin_button(
+                                                ADMIN_CATALOG_DELETE_BUTTON,
+                                                lambda t=table_name: self._delete_catalog(t),
+                                                "danger",
+                                            )
+                                        if entry["in_snapshot"] and not entry["in_catalog"]:
+                                            _admin_button(
+                                                ADMIN_CATALOG_PICK_ADD_BUTTON,
+                                                lambda t=table_name: self._pick_catalog_add(t),
+                                            )
 
     def _rebuild_refresh(self) -> None:
         self._update_relationship_refresh_status()
@@ -2947,31 +3321,69 @@ class _AdminUi:
         self.refresh_box.clear()
         with self.refresh_box:
             if not self.refresh_jobs:
-                ui.label(ADMIN_NO_REFRESH_JOBS_MESSAGE).classes("text-grey")
+                ui.label(ADMIN_NO_REFRESH_JOBS_MESSAGE).classes("admin-empty")
                 return
-            for job in self.refresh_jobs[:ADMIN_REFRESH_JOBS_SHOWN]:
-                status_name = ADMIN_REFRESH_STATUS_NAMES.get(job["status"], job["status"])
-                with ui.card().classes("w-full admin-refresh-job"):
-                    ui.label(
-                        f"{ADMIN_REFRESH_LABEL_PREFIX}{job['job_id']} — {status_name}"
-                    ).classes("text-lg")
-                    started_meta = [
-                        f"начато: {job['started_at']}" if job["started_at"] else "",
-                        f"автор: {job['started_by']}" if job["started_by"] else "",
-                    ]
-                    meta_text = "; ".join(part for part in started_meta if part)
-                    if meta_text:
-                        ui.label(meta_text).classes("text-grey")
-                    for step in job["steps"]:
-                        step_status = ADMIN_REFRESH_STATUS_NAMES.get(step["status"], step["status"])
-                        line = f"{step['name']}{ADMIN_REFRESH_STEP_SUFFIX}{step_status}"
-                        if step["detail"]:
-                            line += f": {step['detail']}"
-                        ui.label(line)
-                    if job["error"]:
-                        ui.label(f"ошибка: {job['error']}")
-                    if job["rerun_requested"]:
-                        ui.label("запрошен повторный запуск").classes("text-grey")
+            with ui.element("div").classes("admin-table-wrap"):
+                with ui.element("table").classes("admin-table"):
+                    _admin_table_head(ADMIN_REFRESH_TABLE_HEADERS)
+                    with ui.element("tbody"):
+                        for job in self.refresh_jobs[:ADMIN_REFRESH_JOBS_SHOWN]:
+                            status_name = ADMIN_REFRESH_STATUS_NAMES.get(
+                                job["status"], job["status"]
+                            )
+                            with ui.element("tr"):
+                                with ui.element("td"):
+                                    with ui.element("div").classes("admin-cell-stack"):
+                                        ui.label(
+                                            f"{ADMIN_REFRESH_LABEL_PREFIX}{job['job_id']}"
+                                        ).classes("admin-strong")
+                                        started_meta = [
+                                            f"начато: {job['started_at']}"
+                                            if job["started_at"]
+                                            else "",
+                                            f"автор: {job['started_by']}"
+                                            if job["started_by"]
+                                            else "",
+                                        ]
+                                        meta_text = "; ".join(part for part in started_meta if part)
+                                        if meta_text:
+                                            ui.label(meta_text).classes("admin-muted")
+                                        if job["rerun_requested"]:
+                                            ui.label("запрошен повторный запуск").classes(
+                                                "admin-muted"
+                                            )
+                                with ui.element("td"):
+                                    tone = {
+                                        "running": "accent",
+                                        "done": "ok",
+                                        "failed": "bad",
+                                        "pending": "warn",
+                                    }.get(job["status"], "")
+                                    _admin_badge(status_name, tone)
+                                with ui.element("td"):
+                                    if job["steps"]:
+                                        with ui.element("div").classes("admin-cell-stack"):
+                                            for step in job["steps"]:
+                                                step_status = ADMIN_REFRESH_STATUS_NAMES.get(
+                                                    step["status"], step["status"]
+                                                )
+                                                line = (
+                                                    f"{step['name']}"
+                                                    f"{ADMIN_REFRESH_STEP_SUFFIX}"
+                                                    f"{step_status}"
+                                                )
+                                                if step["detail"]:
+                                                    line += f": {step['detail']}"
+                                                ui.label(line).classes("admin-muted")
+                                    else:
+                                        ui.label("—").classes("admin-muted")
+                                with ui.element("td"):
+                                    if job["error"]:
+                                        ui.label(f"ошибка: {job['error']}").classes(
+                                            "admin-details-line"
+                                        )
+                                    else:
+                                        ui.label("—").classes("admin-muted")
 
     def _clear_relationship_loading_message(self) -> None:
         if (
@@ -3024,64 +3436,109 @@ class _AdminUi:
         self.relationships_box.clear()
         with self.relationships_box:
             if not self.relationships:
-                ui.label(ADMIN_RELATIONSHIPS_NO_ITEMS_MESSAGE).classes("text-grey")
+                ui.label(ADMIN_RELATIONSHIPS_NO_ITEMS_MESSAGE).classes("admin-empty")
                 return
-            for entry in self.relationships:
-                edge_id = entry["edge_id"]
-                status = entry["status"]
-                status_label = ADMIN_RELATIONSHIP_STATUS_LABELS.get(status, status)
-                with ui.card().classes("w-full admin-relationship"):
-                    ui.label(f"{edge_id} (v{entry['version']}) — {status_label}").classes("text-lg")
-                    ui.label(
-                        f"{entry['left_table']} ({', '.join(entry['left_columns'])}) → "
-                        f"{entry['right_table']} ({', '.join(entry['right_columns'])})"
-                    )
-                    ui.label(
-                        f"join: {entry['join_operator']} {entry['join_type']}; "
-                        f"cardinality={entry['cardinality']}; "
-                        f"fanout_guard={entry['fanout_guard']}; weight={entry['weight']}"
-                    )
-                    ui.label(f"domain: {entry['domain']}; owner: {entry['owner']}")
-                    ui.label(f"meaning: {entry['meaning']}")
-                    if entry["intent_tags"]:
-                        ui.label(f"intent_tags: {', '.join(entry['intent_tags'])}")
-                    ui.label(
-                        "mandatory_predicates: "
-                        f"{json.dumps(entry['mandatory_predicates'], ensure_ascii=False)}"
-                    )
-                    if entry["temporal"] is not None:
-                        ui.label(f"temporal: {json.dumps(entry['temporal'], ensure_ascii=False)}")
-                    if entry["usage_notes"]:
-                        ui.label(f"usage_notes: {entry['usage_notes']}")
-                    if entry["replaced_by"]:
-                        ui.label(f"replaced_by: {entry['replaced_by']}")
-                    if entry["reviewed_at"]:
-                        ui.label(f"reviewed_at: {entry['reviewed_at']}")
-                    if entry["ci_report"] is not None:
-                        ui.label(f"ci_report: {json.dumps(entry['ci_report'], ensure_ascii=False)}")
-                    with ui.row():
-                        if status == "draft":
-                            ui.button(
-                                ADMIN_RELATIONSHIPS_EDIT_BUTTON,
-                                on_click=lambda e=entry: self._fill_relationship_form(e),
-                            )
-                            ui.button(
-                                ADMIN_RELATIONSHIPS_ACTIVATE_BUTTON,
-                                on_click=lambda i=edge_id: self._activate_relationship(i),
-                            )
-                            ui.button(
-                                ADMIN_RELATIONSHIPS_DEPRECATE_BUTTON,
-                                on_click=lambda i=edge_id: self._deprecate_relationship(i),
-                            )
-                        elif status == "active":
-                            ui.button(
-                                ADMIN_RELATIONSHIPS_REPLACE_PREPARE_BUTTON,
-                                on_click=lambda e=entry: self._fill_relationship_form(e),
-                            )
-                            ui.button(
-                                ADMIN_RELATIONSHIPS_DEPRECATE_BUTTON,
-                                on_click=lambda i=edge_id: self._deprecate_relationship(i),
-                            )
+            with ui.element("div").classes("admin-table-wrap"):
+                with ui.element("table").classes("admin-table"):
+                    _admin_table_head(ADMIN_RELATIONSHIPS_TABLE_HEADERS)
+                    with ui.element("tbody"):
+                        for entry in self.relationships:
+                            edge_id = entry["edge_id"]
+                            status = entry["status"]
+                            status_label = ADMIN_RELATIONSHIP_STATUS_LABELS.get(status, status)
+                            status_tone = {
+                                "draft": "warn",
+                                "active": "ok",
+                                "deprecated": "",
+                            }.get(status, "")
+                            with ui.element("tr"):
+                                with ui.element("td"):
+                                    with ui.element("div").classes("admin-cell-stack"):
+                                        ui.label(edge_id).classes("admin-strong admin-nowrap")
+                                        ui.label(f"v{entry['version']}").classes("admin-muted")
+                                with ui.element("td"):
+                                    _admin_badge(status_label, status_tone)
+                                with ui.element("td"):
+                                    with ui.element("div").classes("admin-cell-stack"):
+                                        ui.label(
+                                            f"{entry['left_table']} "
+                                            f"({', '.join(entry['left_columns'])})"
+                                        )
+                                        ui.label(
+                                            f"→ {entry['right_table']} "
+                                            f"({', '.join(entry['right_columns'])})"
+                                        )
+                                with ui.element("td"):
+                                    ui.label(
+                                        f"join: {entry['join_operator']} {entry['join_type']}; "
+                                        f"cardinality={entry['cardinality']}; "
+                                        f"fanout_guard={entry['fanout_guard']}; "
+                                        f"weight={entry['weight']}"
+                                    ).classes("admin-muted")
+                                with ui.element("td"):
+                                    ui.label(
+                                        f"domain: {entry['domain']}; owner: {entry['owner']}"
+                                    ).classes("admin-muted")
+                                with ui.element("td"):
+                                    with ui.element("div").classes("admin-cell-stack"):
+                                        ui.label(entry["meaning"])
+                                        if entry["intent_tags"]:
+                                            ui.label(
+                                                f"intent_tags: {', '.join(entry['intent_tags'])}"
+                                            ).classes("admin-muted")
+                                with ui.element("td"):
+                                    with ui.element("div").classes("admin-cell-actions"):
+                                        if status == "draft":
+                                            _admin_button(
+                                                ADMIN_RELATIONSHIPS_EDIT_BUTTON,
+                                                lambda e=entry: self._fill_relationship_form(e),
+                                                "primary",
+                                            )
+                                            _admin_button(
+                                                ADMIN_RELATIONSHIPS_ACTIVATE_BUTTON,
+                                                lambda i=edge_id: self._activate_relationship(i),
+                                            )
+                                            _admin_button(
+                                                ADMIN_RELATIONSHIPS_DEPRECATE_BUTTON,
+                                                lambda i=edge_id: self._deprecate_relationship(i),
+                                                "danger",
+                                            )
+                                        elif status == "active":
+                                            _admin_button(
+                                                ADMIN_RELATIONSHIPS_REPLACE_PREPARE_BUTTON,
+                                                lambda e=entry: self._fill_relationship_form(e),
+                                                "primary",
+                                            )
+                                            _admin_button(
+                                                ADMIN_RELATIONSHIPS_DEPRECATE_BUTTON,
+                                                lambda i=edge_id: self._deprecate_relationship(i),
+                                                "danger",
+                                            )
+                            details_lines: list[str] = [
+                                "mandatory_predicates: "
+                                f"{json.dumps(entry['mandatory_predicates'], ensure_ascii=False)}"
+                            ]
+                            if entry["temporal"] is not None:
+                                details_lines.append(
+                                    f"temporal: {json.dumps(entry['temporal'], ensure_ascii=False)}"
+                                )
+                            if entry["usage_notes"]:
+                                details_lines.append(f"usage_notes: {entry['usage_notes']}")
+                            if entry["replaced_by"]:
+                                details_lines.append(f"replaced_by: {entry['replaced_by']}")
+                            if entry["reviewed_at"]:
+                                details_lines.append(f"reviewed_at: {entry['reviewed_at']}")
+                            if entry["ci_report"] is not None:
+                                details_lines.append(
+                                    "ci_report: "
+                                    f"{json.dumps(entry['ci_report'], ensure_ascii=False)}"
+                                )
+                            if details_lines:
+                                with ui.element("tr").classes("admin-row-details"):
+                                    with ui.element("td").props(
+                                        f"colspan={len(ADMIN_RELATIONSHIPS_TABLE_HEADERS)}"
+                                    ):
+                                        _admin_details(details_lines)
 
     def _rebuild_proposals(self) -> None:
         if self.proposals_box is None:
@@ -3089,29 +3546,47 @@ class _AdminUi:
         self.proposals_box.clear()
         with self.proposals_box:
             if not self.proposals:
-                ui.label(ADMIN_PROPOSALS_NO_ITEMS_MESSAGE).classes("text-grey")
+                ui.label(ADMIN_PROPOSALS_NO_ITEMS_MESSAGE).classes("admin-empty")
                 return
-            for entry in self.proposals:
-                with ui.card().classes("w-full admin-proposal"):
-                    ui.label(
-                        f"Заявка {entry['proposal_id']}: "
-                        f"{entry['left_table']} → {entry['right_table']}"
-                    ).classes("text-lg")
-                    ui.label(f"{ADMIN_PROPOSALS_HITS_PREFIX}{entry['hits']}").classes("text-grey")
-                    if entry["created_at"]:
-                        ui.label(f"{ADMIN_PROPOSALS_CREATED_PREFIX}{entry['created_at']}").classes(
-                            "text-grey"
-                        )
-                    ui.label(f"Вопрос: {entry['question_sample']}")
-                    with ui.row():
-                        ui.button(
-                            ADMIN_PROPOSALS_DISMISS_BUTTON,
-                            on_click=lambda i=entry["proposal_id"]: self._dismiss_proposal(i),
-                        )
-                        ui.button(
-                            ADMIN_PROPOSALS_CREATE_RELATION_BUTTON,
-                            on_click=lambda e=entry: self._fill_relationship_from_proposal(e),
-                        )
+            with ui.element("div").classes("admin-table-wrap"):
+                with ui.element("table").classes("admin-table"):
+                    _admin_table_head(ADMIN_PROPOSALS_TABLE_HEADERS)
+                    with ui.element("tbody"):
+                        for entry in self.proposals:
+                            with ui.element("tr"):
+                                with ui.element("td"):
+                                    ui.label(f"Заявка {entry['proposal_id']}").classes(
+                                        "admin-strong"
+                                    )
+                                with ui.element("td"):
+                                    ui.label(f"{entry['left_table']} → {entry['right_table']}")
+                                with ui.element("td"):
+                                    ui.label(f"{ADMIN_PROPOSALS_HITS_PREFIX}{entry['hits']}")
+                                with ui.element("td"):
+                                    if entry["created_at"]:
+                                        ui.label(
+                                            f"{ADMIN_PROPOSALS_CREATED_PREFIX}{entry['created_at']}"
+                                        ).classes("admin-muted")
+                                    else:
+                                        ui.label("—").classes("admin-muted")
+                                with ui.element("td"):
+                                    ui.label(entry["question_sample"])
+                                with ui.element("td"):
+                                    with ui.element("div").classes("admin-cell-actions"):
+                                        _admin_button(
+                                            ADMIN_PROPOSALS_DISMISS_BUTTON,
+                                            lambda i=entry["proposal_id"]: self._dismiss_proposal(
+                                                i
+                                            ),
+                                            "danger",
+                                        )
+                                        _admin_button(
+                                            ADMIN_PROPOSALS_CREATE_RELATION_BUTTON,
+                                            lambda e=entry: self._fill_relationship_from_proposal(
+                                                e
+                                            ),
+                                            "primary",
+                                        )
 
     def _dismiss_proposal(self, proposal_id: int) -> None:
         _admin_run_js("adminDismissProposal", proposal_id)
@@ -3294,33 +3769,49 @@ class _AdminUi:
         self.permissions_box.clear()
         with self.permissions_box:
             if not self.permissions:
-                ui.label(ADMIN_NO_PERMISSIONS_MESSAGE).classes("text-grey")
+                ui.label(ADMIN_NO_PERMISSIONS_MESSAGE).classes("admin-empty")
                 return
-            for entry in self.permissions:
-                role = entry["role"]
-                table_name = entry["table_name"]
-                columns = entry["columns"]
-                with ui.card().classes("w-full admin-permission"):
-                    ui.label(f"{role} → {table_name}").classes("text-lg")
-                    ui.label(f"Колонки: {columns}")
-                    meta_parts = [
-                        f"изменил: {entry['updated_by']}" if entry.get("updated_by") else "",
-                        f"обновлено: {entry['updated_at']}" if entry.get("updated_at") else "",
-                    ]
-                    meta = "; ".join(part for part in meta_parts if part)
-                    if meta:
-                        ui.label(meta).classes("text-grey")
-                    with ui.row():
-                        ui.button(
-                            ADMIN_PERMISSION_EDIT_BUTTON,
-                            on_click=lambda r=role, t=table_name, c=columns: self._edit_permission(
-                                r, t, c
-                            ),
-                        )
-                        ui.button(
-                            ADMIN_PERMISSION_DELETE_BUTTON,
-                            on_click=lambda r=role, t=table_name: self._delete_permission(r, t),
-                        )
+            with ui.element("div").classes("admin-table-wrap"):
+                with ui.element("table").classes("admin-table"):
+                    _admin_table_head(ADMIN_PERMISSIONS_TABLE_HEADERS)
+                    with ui.element("tbody"):
+                        for entry in self.permissions:
+                            role = entry["role"]
+                            table_name = entry["table_name"]
+                            columns = entry["columns"]
+                            with ui.element("tr"):
+                                with ui.element("td"):
+                                    ui.label(role).classes("admin-strong")
+                                with ui.element("td"):
+                                    ui.label(table_name).classes("admin-mono")
+                                with ui.element("td"):
+                                    ui.label(columns).classes("admin-mono")
+                                with ui.element("td"):
+                                    meta_parts = [
+                                        f"изменил: {entry['updated_by']}"
+                                        if entry.get("updated_by")
+                                        else "",
+                                        f"обновлено: {entry['updated_at']}"
+                                        if entry.get("updated_at")
+                                        else "",
+                                    ]
+                                    meta = "; ".join(part for part in meta_parts if part)
+                                    ui.label(meta or "—").classes("admin-muted")
+                                with ui.element("td"):
+                                    with ui.element("div").classes("admin-cell-actions"):
+                                        _admin_button(
+                                            ADMIN_PERMISSION_EDIT_BUTTON,
+                                            lambda r=role, t=table_name, c=columns: (
+                                                self._edit_permission(r, t, c)
+                                            ),
+                                        )
+                                        _admin_button(
+                                            ADMIN_PERMISSION_DELETE_BUTTON,
+                                            lambda r=role, t=table_name: self._delete_permission(
+                                                r, t
+                                            ),
+                                            "danger",
+                                        )
 
     def _rebuild_users(self) -> None:
         if self.users_box is None:
@@ -3329,61 +3820,80 @@ class _AdminUi:
         self.users_box.clear()
         with self.users_box:
             if not self.users:
-                ui.label(ADMIN_NO_USERS_MESSAGE).classes("text-grey")
+                ui.label(ADMIN_NO_USERS_MESSAGE).classes("admin-empty")
                 return
-            for user in self.users:
-                user_id = user["user_id"]
-                is_active = bool(user["is_active"])
-                with ui.card().classes("w-full admin-user"):
-                    with ui.row().classes("items-center"):
-                        ui.label(user_id).classes("text-lg")
-                        state_text = (
-                            ADMIN_USER_ACTIVE_TEXT if is_active else ADMIN_USER_INACTIVE_TEXT
-                        )
-                        ui.label(state_text).classes("text-grey")
-                    roles = self.user_roles.get(user_id)
-                    roles_text = (
-                        ", ".join(roles)
-                        if roles
-                        else (ADMIN_ROLES_UNKNOWN_TEXT if roles is None else "нет")
-                    )
-                    ui.label(f"Роли: {roles_text}")
-                    with ui.row().classes("items-end"):
-                        role_select = (
-                            ui.select(list(self.roles), label=ADMIN_ROLE_SELECT_LABEL)
-                            if self.roles
-                            else None
-                        )
-                        if role_select is None:
-                            ui.label(ADMIN_ROLES_UNKNOWN_TEXT).classes("text-grey")
-                        else:
-                            self.user_role_selects.append(role_select)
-                            ui.button(
-                                ADMIN_ASSIGN_ROLE_BUTTON,
-                                on_click=lambda u=user_id, s=role_select: self._assign_role(u, s),
-                            )
-                            ui.button(
-                                ADMIN_UNASSIGN_ROLE_BUTTON,
-                                on_click=lambda u=user_id, s=role_select: self._unassign_role(u, s),
-                            )
-                    with ui.row().classes("items-end"):
-                        reset_input = ui.input(ADMIN_NEW_PASSWORD_LABEL, password=True)
-                        ui.button(
-                            ADMIN_RESET_PASSWORD_BUTTON,
-                            on_click=lambda u=user_id, field=reset_input: self._reset_password(
-                                u, field
-                            ),
-                        )
-                    if is_active:
-                        ui.button(
-                            ADMIN_DEACTIVATE_BUTTON,
-                            on_click=lambda u=user_id: self._deactivate_user(u),
-                        )
-                    else:
-                        ui.button(
-                            ADMIN_ACTIVATE_BUTTON,
-                            on_click=lambda u=user_id: self._activate_user(u),
-                        )
+            with ui.element("div").classes("admin-table-wrap"):
+                with ui.element("table").classes("admin-table"):
+                    _admin_table_head(ADMIN_USERS_TABLE_HEADERS)
+                    with ui.element("tbody"):
+                        for user in self.users:
+                            user_id = user["user_id"]
+                            is_active = bool(user["is_active"])
+                            with ui.element("tr"):
+                                with ui.element("td"):
+                                    with ui.element("div").classes("admin-cell-stack"):
+                                        ui.label(user_id).classes("admin-strong")
+                                        with ui.element("div").classes("admin-cell-actions"):
+                                            _admin_badge(
+                                                ADMIN_USER_ACTIVE_TEXT
+                                                if is_active
+                                                else ADMIN_USER_INACTIVE_TEXT,
+                                                "ok" if is_active else "",
+                                            )
+                                            if user.get("is_admin"):
+                                                _admin_badge(ADMIN_USER_ADMIN_BADGE, "accent")
+                                with ui.element("td"):
+                                    roles = self.user_roles.get(user_id)
+                                    roles_text = (
+                                        ", ".join(roles)
+                                        if roles
+                                        else (ADMIN_ROLES_UNKNOWN_TEXT if roles is None else "нет")
+                                    )
+                                    ui.label(roles_text).classes("admin-muted")
+                                with ui.element("td"):
+                                    if self.roles:
+                                        role_select = _admin_field_select(
+                                            list(self.roles), label=ADMIN_ROLE_SELECT_LABEL
+                                        )
+                                        self.user_role_selects.append(role_select)
+                                        with ui.element("div").classes("admin-cell-actions"):
+                                            _admin_button(
+                                                ADMIN_ASSIGN_ROLE_BUTTON,
+                                                lambda u=user_id, s=role_select: self._assign_role(
+                                                    u, s
+                                                ),
+                                            )
+                                            _admin_button(
+                                                ADMIN_UNASSIGN_ROLE_BUTTON,
+                                                lambda u=user_id, s=role_select: (
+                                                    self._unassign_role(u, s)
+                                                ),
+                                            )
+                                    else:
+                                        ui.label(ADMIN_ROLES_UNKNOWN_TEXT).classes("admin-muted")
+                                with ui.element("td"):
+                                    with ui.element("div").classes("admin-cell-stack"):
+                                        reset_input = _admin_field_input(
+                                            ADMIN_NEW_PASSWORD_LABEL, password=True
+                                        )
+                                        _admin_button(
+                                            ADMIN_RESET_PASSWORD_BUTTON,
+                                            lambda u=user_id, field=reset_input: (
+                                                self._reset_password(u, field)
+                                            ),
+                                        )
+                                with ui.element("td"):
+                                    if is_active:
+                                        _admin_button(
+                                            ADMIN_DEACTIVATE_BUTTON,
+                                            lambda u=user_id: self._deactivate_user(u),
+                                            "danger",
+                                        )
+                                    else:
+                                        _admin_button(
+                                            ADMIN_ACTIVATE_BUTTON,
+                                            lambda u=user_id: self._activate_user(u),
+                                        )
 
 
 def _normalize_admin_users(raw_users: list[Any]) -> list[dict[str, Any]]:
@@ -3764,14 +4274,71 @@ def _admin_run_js(function: str, *args: Any) -> None:
 _ADMIN_UI: dict[str, _AdminUi] = {}
 
 
+def _admin_table_head(headers: tuple[str, ...]) -> None:
+    """Шапка таблицы раздела (thead/tr/th; тексты — NiceGUI-лейблами)."""
+    with ui.element("thead"):
+        with ui.element("tr"):
+            for header in headers:
+                with ui.element("th"):
+                    ui.label(header)
+
+
+def _admin_badge(text: str, tone: str = "") -> None:
+    """Бейдж статуса в общей палитре страницы."""
+    ui.label(text).classes(f"admin-badge {tone}".strip())
+
+
+def _admin_button(text: str, on_click: Any, kind: str = "") -> Any:
+    """Компактная кнопка действия админки (`kind`: primary | danger | пусто)."""
+    return (
+        ui.button(text, on_click=on_click, color=None)
+        .props("unelevated no-caps")
+        .classes(f"admin-btn {kind}".strip())
+    )
+
+
+def _admin_field_input(label: str, *, password: bool = False, value: str | None = None) -> Any:
+    """Плотное текстовое поле админки в общей палитре страницы."""
+    kwargs: dict[str, Any] = {"label": label}
+    if password:
+        kwargs["password"] = True
+    if value is not None:
+        kwargs["value"] = value
+    return ui.input(**kwargs).props("outlined dense").classes("admin-field")
+
+
+def _admin_field_select(options: list[Any], *, label: str, value: Any = None) -> Any:
+    """Плотный селект админки; `value` передаётся, только когда задан."""
+    kwargs: dict[str, Any] = {"label": label}
+    if value is not None:
+        kwargs["value"] = value
+    return ui.select(options, **kwargs).props("outlined dense").classes("admin-field")
+
+
+def _admin_details(lines: list[str]) -> None:
+    """Раскрывающийся блок «Детали» строки таблицы (текстом, без HTML)."""
+    if not lines:
+        return
+    with ui.element("details").classes("admin-details"):
+        with ui.element("summary"):
+            ui.label(ADMIN_RELATIONSHIPS_DETAILS_LABEL)
+        with ui.element("div").classes("admin-details-body"):
+            for line in lines:
+                ui.label(line).classes("admin-details-line")
+
+
 def _build_admin_ui() -> None:
-    """Страница `/admin`: каркас, «Пользователи» и «Роли и права» (S11025–S11027).
+    """Страница `/admin`: одностраничная админка с навигацией по разделам.
 
     Доступ проверяет API; данные — только через `fetch` same-origin (cookie-JWT
     за дверью, мутации с `X-Admin-CSRF: 1`). Тексты/видимость — только NiceGUI
     (XSS-граница: никаких html/markdown-вставок и ручного DOM-рендера).
+    Раскладка — общий визуальный язык `/` (`_BASE_STYLE`): боковая навигация,
+    таблицы с действиями, плотные формы; активный раздел один за раз.
     """
     ui.add_head_html(f"<script>{_admin_script()}</script>")
+    ui.add_head_html(f"<style>{_ADMIN_STYLE}</style>")
+    ui.colors(primary=ACCENT_COLOR)
     message = None
     users_box = None
     create_user = None
@@ -3821,173 +4388,256 @@ def _build_admin_ui() -> None:
     proposals_message = None
     proposals_box = None
     holder: dict[str, _AdminUi] = {}
-    with ui.element("div").classes("admin-page"):
+    panels: dict[str, Any] = {}
+    section_buttons: list[tuple[str, Any]] = []
+    with ui.element("div").classes("admin-page").props("id=ac"):
         with ui.element("header").classes("topbar"):
-            ui.label(ADMIN_TITLE).classes("brand-title")
-            ui.link("К агенту", "/").classes("logout")
-        status = ui.label(ADMIN_CHECKING_MESSAGE)
+            with ui.element("div").classes("brand"):
+                with ui.element("span").classes("brand-mark"):
+                    ui.icon("admin_panel_settings")
+                with ui.element("div"):
+                    ui.label(ADMIN_TITLE).classes("brand-title")
+                    ui.label(ADMIN_SUBTITLE).classes("brand-sub")
+            with ui.element("div").classes("topbar-meta"):
+                ui.link("К агенту", "/").classes("logout")
+        status = ui.label(ADMIN_CHECKING_MESSAGE).classes("admin-status")
         status.props("aria-live=polite")
-        sections = ui.column().classes("admin-sections w-full")
-        with sections:
-            for name in ADMIN_SECTIONS:
-                with ui.card().classes("w-full"):
-                    ui.label(name).classes("text-lg")
-                    if name == ADMIN_USERS_SECTION:
-                        message = ui.label().classes("text-grey admin-message")
-                        message.set_visibility(False)
-                        with ui.row().classes("items-end"):
-                            create_user = ui.input(ADMIN_USER_LOGIN_LABEL)
-                            create_password = ui.input(ADMIN_USER_PASSWORD_LABEL, password=True)
+        with ui.element("div").classes("admin-layout") as sections:
+            with ui.element("nav").classes("admin-nav"):
+                ui.label(ADMIN_NAV_TITLE).classes("admin-nav-title")
+                for name in ADMIN_SECTIONS:
+                    section_buttons.append(
+                        (
+                            name,
                             ui.button(
-                                ADMIN_CREATE_USER_BUTTON,
-                                on_click=lambda: holder["page"]._create_user(),
+                                name,
+                                on_click=lambda n=name: holder["page"].show_section(n),
+                                color=None,
                             )
-                        users_box = ui.column().classes("w-full admin-users")
-                    elif name == ADMIN_PERMISSIONS_SECTION:
-                        permissions_message = ui.label().classes("text-grey admin-message")
-                        permissions_message.set_visibility(False)
-                        permissions_roles_label = ui.label().classes("text-grey")
-                        ui.label(ADMIN_PERMISSION_HINT).classes("text-grey")
-                        with ui.row().classes("items-end"):
-                            permission_role = ui.select([], label=ADMIN_PERMISSION_ROLE_LABEL)
-                            permission_table = ui.input(ADMIN_PERMISSION_TABLE_LABEL)
-                            permission_columns = ui.input(ADMIN_PERMISSION_COLUMNS_LABEL)
-                            ui.button(
-                                ADMIN_PERMISSION_SAVE_BUTTON,
-                                on_click=lambda: holder["page"]._save_permission(),
-                            )
-                        permissions_box = ui.column().classes("w-full admin-permissions")
-                    elif name == ADMIN_CATALOG_SECTION:
-                        catalog_badge = ui.label().classes("text-lg")
-                        catalog_badge.set_visibility(False)
-                        schema_details = ui.label().classes("text-grey")
-                        schema_details.set_visibility(False)
-                        catalog_message = ui.label().classes("text-grey admin-message")
-                        catalog_message.set_visibility(False)
-                        ui.label(ADMIN_CATALOG_ADD_HINT).classes("text-grey")
-                        with ui.row().classes("items-end"):
-                            catalog_table = ui.input(ADMIN_CATALOG_TABLE_LABEL)
-                            catalog_display_name = ui.input(ADMIN_CATALOG_DISPLAY_NAME_LABEL)
-                            catalog_description = ui.input(ADMIN_CATALOG_DESCRIPTION_LABEL)
-                            catalog_aliases = ui.input(ADMIN_CATALOG_ALIASES_LABEL)
-                        with ui.row():
-                            ui.button(
-                                ADMIN_CATALOG_SAVE_BUTTON,
-                                on_click=lambda: holder["page"]._save_catalog(),
-                            )
-                            ui.button(
-                                ADMIN_CATALOG_ADD_TABLE_BUTTON,
-                                on_click=lambda: holder["page"]._add_catalog(),
-                            )
-                        catalog_box = ui.column().classes("w-full admin-catalog")
-                        ui.separator()
-                        with ui.row().classes("items-center"):
-                            ui.button(
-                                ADMIN_CATALOG_REFRESH_BUTTON,
-                                on_click=lambda: holder["page"]._start_refresh(),
-                            )
-                        refresh_message = ui.label().classes("text-grey admin-message")
-                        refresh_message.set_visibility(False)
-                        refresh_box = ui.column().classes("w-full admin-refresh-jobs")
-                    elif name == ADMIN_RELATIONSHIPS_SECTION:
-                        relationship_message = ui.label().classes("text-grey admin-message")
-                        relationship_message.set_visibility(False)
-                        relationship_refresh_status = ui.label(
-                            ADMIN_RELATIONSHIPS_REFRESH_HINT
-                        ).classes("text-grey")
-                        with ui.row().classes("items-end"):
-                            relationship_filter_status = ui.select(
-                                list(ADMIN_RELATIONSHIP_STATUS_FILTER_OPTIONS),
-                                value="",
-                                label=ADMIN_RELATIONSHIPS_FILTER_STATUS_LABEL,
-                            )
-                            relationship_filter_table = ui.input(
-                                ADMIN_RELATIONSHIPS_FILTER_TABLE_LABEL
-                            )
-                            relationship_filter_domain = ui.input(
-                                ADMIN_RELATIONSHIPS_FILTER_DOMAIN_LABEL
-                            )
-                        with ui.row():
-                            ui.button(
-                                ADMIN_RELATIONSHIPS_FILTER_BUTTON,
-                                on_click=lambda: holder["page"]._apply_relationship_filters(),
-                            )
-                            ui.button(
-                                ADMIN_RELATIONSHIPS_FILTER_RESET_BUTTON,
-                                on_click=lambda: holder["page"]._clear_relationship_filters(),
-                            )
-                        relationships_box = ui.column().classes("w-full admin-relationships")
-                        ui.separator()
-                        ui.label(ADMIN_RELATIONSHIPS_FORM_TITLE).classes("text-lg")
-                        ui.label(ADMIN_RELATIONSHIPS_REPLACE_WARNING).classes("text-orange")
-                        with ui.row().classes("items-end"):
-                            relationship_edge_id = ui.input(ADMIN_RELATIONSHIPS_EDGE_ID_LABEL)
-                            relationship_new_edge_id = ui.input(
-                                ADMIN_RELATIONSHIPS_NEW_EDGE_ID_LABEL
-                            )
-                        with ui.row().classes("items-end"):
-                            relationship_left_table = ui.input(ADMIN_RELATIONSHIPS_LEFT_TABLE_LABEL)
-                            relationship_left_columns = ui.input(
-                                ADMIN_RELATIONSHIPS_LEFT_COLUMNS_LABEL
-                            )
-                            relationship_right_table = ui.input(
-                                ADMIN_RELATIONSHIPS_RIGHT_TABLE_LABEL
-                            )
-                            relationship_right_columns = ui.input(
-                                ADMIN_RELATIONSHIPS_RIGHT_COLUMNS_LABEL
-                            )
-                        with ui.row().classes("items-end"):
-                            relationship_join_operator = ui.input(
-                                ADMIN_RELATIONSHIPS_JOIN_OPERATOR_LABEL, value="="
-                            )
-                            relationship_join_type = ui.select(
-                                list(ADMIN_RELATIONSHIP_JOIN_TYPE_OPTIONS),
-                                value="inner",
-                                label=ADMIN_RELATIONSHIPS_JOIN_TYPE_LABEL,
-                            )
-                            relationship_cardinality = ui.select(
-                                list(ADMIN_RELATIONSHIP_CARDINALITY_OPTIONS),
-                                value="n:1",
-                                label=ADMIN_RELATIONSHIPS_CARDINALITY_LABEL,
-                            )
-                            relationship_fanout_guard = ui.checkbox(
-                                ADMIN_RELATIONSHIPS_FANOUT_LABEL
-                            )
-                        with ui.row().classes("items-end"):
-                            relationship_mandatory_predicates = ui.input(
-                                ADMIN_RELATIONSHIPS_PREDICATES_LABEL, value="{}"
-                            )
-                            relationship_temporal = ui.input(
-                                ADMIN_RELATIONSHIPS_TEMPORAL_LABEL, value="null"
-                            )
-                        with ui.row().classes("items-end"):
-                            relationship_meaning = ui.input(ADMIN_RELATIONSHIPS_MEANING_LABEL)
-                            relationship_intent_tags = ui.input(ADMIN_RELATIONSHIPS_TAGS_LABEL)
-                            relationship_usage_notes = ui.input(ADMIN_RELATIONSHIPS_NOTES_LABEL)
-                        with ui.row().classes("items-end"):
-                            relationship_weight = ui.input(
-                                ADMIN_RELATIONSHIPS_WEIGHT_LABEL, value="1.0"
-                            )
-                            relationship_domain = ui.input(ADMIN_RELATIONSHIPS_DOMAIN_LABEL)
-                            relationship_owner = ui.input(ADMIN_RELATIONSHIPS_OWNER_LABEL)
-                            relationship_replaced_by = ui.input(
-                                ADMIN_RELATIONSHIPS_REPLACED_BY_LABEL
-                            )
-                        with ui.row():
-                            relationship_save_button = ui.button(
-                                ADMIN_RELATIONSHIPS_CREATE_BUTTON,
-                                on_click=lambda: holder["page"]._save_relationship(),
-                            )
-                            ui.button(
-                                ADMIN_RELATIONSHIPS_RESET_FORM_BUTTON,
-                                on_click=lambda: holder["page"]._reset_relationship_form(),
-                            )
-                    elif name == ADMIN_PROPOSALS_SECTION:
-                        proposals_message = ui.label().classes("text-grey admin-message")
-                        proposals_message.set_visibility(False)
-                        proposals_box = ui.column().classes("w-full admin-proposals")
-                    else:
-                        ui.label(ADMIN_STUB_MESSAGE).classes("text-grey")
+                            .props("flat no-caps")
+                            .classes(
+                                "admin-nav-btn" + (" active" if name == ADMIN_SECTIONS[0] else "")
+                            ),
+                        )
+                    )
+            with ui.element("div").classes("admin-content"):
+                for name in ADMIN_SECTIONS:
+                    with ui.element("section").classes("admin-panel") as panel:
+                        panels[name] = panel
+                        panel.set_visibility(name == ADMIN_SECTIONS[0])
+                        ui.label(name).classes("admin-section-title")
+                        if name == ADMIN_USERS_SECTION:
+                            message = ui.label().classes("admin-message")
+                            message.set_visibility(False)
+                            with ui.element("div").classes("admin-form-row"):
+                                create_user = _admin_field_input(ADMIN_USER_LOGIN_LABEL)
+                                create_password = _admin_field_input(
+                                    ADMIN_USER_PASSWORD_LABEL, password=True
+                                )
+                                _admin_button(
+                                    ADMIN_CREATE_USER_BUTTON,
+                                    lambda: holder["page"]._create_user(),
+                                    "primary",
+                                )
+                            users_box = ui.column().classes("w-full admin-users")
+                        elif name == ADMIN_PERMISSIONS_SECTION:
+                            permissions_message = ui.label().classes("admin-message")
+                            permissions_message.set_visibility(False)
+                            permissions_roles_label = ui.label().classes("admin-muted")
+                            ui.label(ADMIN_PERMISSION_HINT).classes("admin-muted")
+                            with ui.element("div").classes("admin-form-row"):
+                                permission_role = _admin_field_select(
+                                    [], label=ADMIN_PERMISSION_ROLE_LABEL
+                                )
+                                permission_table = _admin_field_input(ADMIN_PERMISSION_TABLE_LABEL)
+                                permission_columns = _admin_field_input(
+                                    ADMIN_PERMISSION_COLUMNS_LABEL
+                                )
+                                _admin_button(
+                                    ADMIN_PERMISSION_SAVE_BUTTON,
+                                    lambda: holder["page"]._save_permission(),
+                                    "primary",
+                                )
+                            permissions_box = ui.column().classes("w-full admin-permissions")
+                        elif name == ADMIN_CATALOG_SECTION:
+                            with ui.element("div").classes("admin-panel-head"):
+                                with ui.element("div").classes("admin-panel-head-main"):
+                                    catalog_badge = ui.label().classes("admin-badge")
+                                    catalog_badge.set_visibility(False)
+                                    schema_details = ui.label().classes("admin-muted")
+                                    schema_details.set_visibility(False)
+                                _admin_button(
+                                    ADMIN_CATALOG_REFRESH_BUTTON,
+                                    lambda: holder["page"]._start_refresh(),
+                                    "primary",
+                                )
+                            refresh_message = ui.label().classes("admin-message")
+                            refresh_message.set_visibility(False)
+                            refresh_box = ui.column().classes("w-full admin-refresh-jobs")
+                            catalog_message = ui.label().classes("admin-message")
+                            catalog_message.set_visibility(False)
+                            with ui.element("div").classes("admin-group"):
+                                ui.label(ADMIN_CATALOG_FORM_TITLE).classes("admin-group-title")
+                                ui.label(ADMIN_CATALOG_ADD_HINT).classes("admin-group-hint")
+                                with ui.element("div").classes("admin-form-grid"):
+                                    catalog_table = _admin_field_input(ADMIN_CATALOG_TABLE_LABEL)
+                                    catalog_display_name = _admin_field_input(
+                                        ADMIN_CATALOG_DISPLAY_NAME_LABEL
+                                    )
+                                    catalog_description = _admin_field_input(
+                                        ADMIN_CATALOG_DESCRIPTION_LABEL
+                                    )
+                                    catalog_aliases = _admin_field_input(
+                                        ADMIN_CATALOG_ALIASES_LABEL
+                                    )
+                                with ui.element("div").classes("admin-form-actions"):
+                                    _admin_button(
+                                        ADMIN_CATALOG_SAVE_BUTTON,
+                                        lambda: holder["page"]._save_catalog(),
+                                        "primary",
+                                    )
+                                    _admin_button(
+                                        ADMIN_CATALOG_ADD_TABLE_BUTTON,
+                                        lambda: holder["page"]._add_catalog(),
+                                    )
+                            catalog_box = ui.column().classes("w-full admin-catalog")
+                        elif name == ADMIN_RELATIONSHIPS_SECTION:
+                            relationship_message = ui.label().classes("admin-message")
+                            relationship_message.set_visibility(False)
+                            relationship_refresh_status = ui.label(
+                                ADMIN_RELATIONSHIPS_REFRESH_HINT
+                            ).classes("admin-muted")
+                            with ui.element("div").classes("admin-group"):
+                                ui.label(ADMIN_RELATIONSHIPS_FILTERS_TITLE).classes(
+                                    "admin-group-title"
+                                )
+                                with ui.element("div").classes("admin-form-row"):
+                                    relationship_filter_status = _admin_field_select(
+                                        list(ADMIN_RELATIONSHIP_STATUS_FILTER_OPTIONS),
+                                        value="",
+                                        label=ADMIN_RELATIONSHIPS_FILTER_STATUS_LABEL,
+                                    )
+                                    relationship_filter_table = _admin_field_input(
+                                        ADMIN_RELATIONSHIPS_FILTER_TABLE_LABEL
+                                    )
+                                    relationship_filter_domain = _admin_field_input(
+                                        ADMIN_RELATIONSHIPS_FILTER_DOMAIN_LABEL
+                                    )
+                                    with ui.element("div").classes("admin-form-actions"):
+                                        _admin_button(
+                                            ADMIN_RELATIONSHIPS_FILTER_BUTTON,
+                                            lambda: holder["page"]._apply_relationship_filters(),
+                                            "primary",
+                                        )
+                                        _admin_button(
+                                            ADMIN_RELATIONSHIPS_FILTER_RESET_BUTTON,
+                                            lambda: holder["page"]._clear_relationship_filters(),
+                                        )
+                            relationships_box = ui.column().classes("w-full admin-relationships")
+                            with ui.element("div").classes("admin-group"):
+                                ui.label(ADMIN_RELATIONSHIPS_FORM_TITLE).classes(
+                                    "admin-group-title"
+                                )
+                                ui.label(ADMIN_RELATIONSHIPS_REPLACE_WARNING).classes(
+                                    "admin-warning"
+                                )
+                                ui.label(ADMIN_RELATIONSHIPS_GROUP_EDGE).classes(
+                                    "admin-group-title"
+                                )
+                                with ui.element("div").classes("admin-form-grid"):
+                                    relationship_edge_id = _admin_field_input(
+                                        ADMIN_RELATIONSHIPS_EDGE_ID_LABEL
+                                    )
+                                    relationship_new_edge_id = _admin_field_input(
+                                        ADMIN_RELATIONSHIPS_NEW_EDGE_ID_LABEL
+                                    )
+                                ui.label(ADMIN_RELATIONSHIPS_GROUP_TABLES).classes(
+                                    "admin-group-title"
+                                )
+                                with ui.element("div").classes("admin-form-grid"):
+                                    relationship_left_table = _admin_field_input(
+                                        ADMIN_RELATIONSHIPS_LEFT_TABLE_LABEL
+                                    )
+                                    relationship_left_columns = _admin_field_input(
+                                        ADMIN_RELATIONSHIPS_LEFT_COLUMNS_LABEL
+                                    )
+                                    relationship_right_table = _admin_field_input(
+                                        ADMIN_RELATIONSHIPS_RIGHT_TABLE_LABEL
+                                    )
+                                    relationship_right_columns = _admin_field_input(
+                                        ADMIN_RELATIONSHIPS_RIGHT_COLUMNS_LABEL
+                                    )
+                                ui.label(ADMIN_RELATIONSHIPS_GROUP_JOIN).classes(
+                                    "admin-group-title"
+                                )
+                                with ui.element("div").classes("admin-form-grid"):
+                                    relationship_join_operator = _admin_field_input(
+                                        ADMIN_RELATIONSHIPS_JOIN_OPERATOR_LABEL, value="="
+                                    )
+                                    relationship_join_type = _admin_field_select(
+                                        list(ADMIN_RELATIONSHIP_JOIN_TYPE_OPTIONS),
+                                        value="inner",
+                                        label=ADMIN_RELATIONSHIPS_JOIN_TYPE_LABEL,
+                                    )
+                                    relationship_cardinality = _admin_field_select(
+                                        list(ADMIN_RELATIONSHIP_CARDINALITY_OPTIONS),
+                                        value="n:1",
+                                        label=ADMIN_RELATIONSHIPS_CARDINALITY_LABEL,
+                                    )
+                                    relationship_fanout_guard = ui.checkbox(
+                                        ADMIN_RELATIONSHIPS_FANOUT_LABEL
+                                    ).classes("admin-checkbox")
+                                ui.label(ADMIN_RELATIONSHIPS_GROUP_MEANING).classes(
+                                    "admin-group-title"
+                                )
+                                with ui.element("div").classes("admin-form-grid"):
+                                    relationship_mandatory_predicates = _admin_field_input(
+                                        ADMIN_RELATIONSHIPS_PREDICATES_LABEL, value="{}"
+                                    )
+                                    relationship_temporal = _admin_field_input(
+                                        ADMIN_RELATIONSHIPS_TEMPORAL_LABEL, value="null"
+                                    )
+                                    relationship_meaning = _admin_field_input(
+                                        ADMIN_RELATIONSHIPS_MEANING_LABEL
+                                    )
+                                    relationship_intent_tags = _admin_field_input(
+                                        ADMIN_RELATIONSHIPS_TAGS_LABEL
+                                    )
+                                    relationship_usage_notes = _admin_field_input(
+                                        ADMIN_RELATIONSHIPS_NOTES_LABEL
+                                    )
+                                ui.label(ADMIN_RELATIONSHIPS_GROUP_META).classes(
+                                    "admin-group-title"
+                                )
+                                with ui.element("div").classes("admin-form-grid"):
+                                    relationship_weight = _admin_field_input(
+                                        ADMIN_RELATIONSHIPS_WEIGHT_LABEL, value="1.0"
+                                    )
+                                    relationship_domain = _admin_field_input(
+                                        ADMIN_RELATIONSHIPS_DOMAIN_LABEL
+                                    )
+                                    relationship_owner = _admin_field_input(
+                                        ADMIN_RELATIONSHIPS_OWNER_LABEL
+                                    )
+                                    relationship_replaced_by = _admin_field_input(
+                                        ADMIN_RELATIONSHIPS_REPLACED_BY_LABEL
+                                    )
+                                with ui.element("div").classes("admin-form-actions"):
+                                    relationship_save_button = _admin_button(
+                                        ADMIN_RELATIONSHIPS_CREATE_BUTTON,
+                                        lambda: holder["page"]._save_relationship(),
+                                        "primary",
+                                    )
+                                    _admin_button(
+                                        ADMIN_RELATIONSHIPS_RESET_FORM_BUTTON,
+                                        lambda: holder["page"]._reset_relationship_form(),
+                                    )
+                        elif name == ADMIN_PROPOSALS_SECTION:
+                            proposals_message = ui.label().classes("admin-message")
+                            proposals_message.set_visibility(False)
+                            proposals_box = ui.column().classes("w-full admin-proposals")
+                        else:
+                            ui.label(ADMIN_STUB_MESSAGE).classes("admin-empty")
         sections.set_visibility(False)
     page = _AdminUi(
         status=status,
@@ -4040,6 +4690,8 @@ def _build_admin_ui() -> None:
         relationship_save_button=relationship_save_button,
         proposals_message=proposals_message,
         proposals_box=proposals_box,
+        panels=panels,
+        section_buttons=section_buttons,
     )
     holder["page"] = page
     client = ui.context.client
