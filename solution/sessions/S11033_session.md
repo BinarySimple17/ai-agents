@@ -14,6 +14,7 @@
 3. **Task 3 — реализация:** правки презентационного слоя `/admin` в `src/apps/frontend.py` (`_build_admin_ui`, `_AdminUi`, CSS), при необходимости — тесты `src/tests/integration/test_frontend.py`; контракт API и поведение мутаций не меняются.
 4. **Task 4 — приёмка:** `make check` зелёный; визуальная проверка рендера `/admin` (light/dark, desktop/mobile); code-reviewer; закрытие через `make close-session`.
 5. **Task 5 — декомпозиция `frontend.py` (добавлено владельцем 2026-12-26, после редизайна):** разделить god-модуль `src/apps/frontend.py` (~4782 строки) по страницам на плоские модули `apps`: `frontend_common.py` (base-стили/токены, ACCENT_COLOR, общие константы/хелперы runtime, потоковый транспорт `_STREAM_SCRIPT_TEMPLATE`/`_stream_script`), `frontend_login.py` (`/login`), `frontend_agent.py` (`/`), `frontend_admin.py` (`/admin`), `frontend.py` — тонкая сборка (`create_app`, `/auth/*`, `_register_pages`, `main`, без ре-экспорта приватных имён); `frontend_view.py` без изменений. DAG: `common ← {login, agent, admin} ← frontend.py`; страницы друг друга и фасад не импортируют. Тесты перевести на defining-модули; XSS-скан `test_contract_text_is_never_rendered_as_markup` параметризовать по glob `frontend*.py`. Доки синхронизировать тем же коммитом.
+6. **Task 6 — демо-лента действий агента (добавлено владельцем 2026-12-26, согласовано):** на `/` чекбокс «Демо» в «Отображение» (по умолчанию выкл., сохраняется в серверной сессии) показывает в основном окне под runline/ответом широкую прокручиваемую «Демо-ленту действий» (`Что делает агент · live`) со всеми событиями прогона, пригодную для показа на приёмке: вход/выход этапов, `solve.step` (инструмент, шаг, маршрут, повтор, ошибка, тайминг, остаток бюджета/LLM), LLM-стоимость, `clarify`, `result`, `error`, старт/resume; авто-скролл к последнему с паузой при ручной прокрутке и кнопкой «↓ к последнему»; карточка ответа при завершении — выше ленты. Только презентационный слой (`frontend_agent.py`, CSS/статический JS, чистый форматтер событий по белому списку контракта); без новых API-полей, промптов/сырого SQL/данных; XSS-граница — текст NiceGUI.
 
 Сознательно НЕ делается: изменение API `/api/admin/*`, схемы БД/миграций, канона ADR-012/ADR-015, новые зависимости, правки `hw-*` и `.docs/`, push/PR.
 
@@ -92,6 +93,18 @@ uv run lint-imports
 make check
 ```
 
+### Task 6: Демо-лента действий агента на главной
+
+Добавить чекбокс «Демо» (по умолчанию выкл., серверная сессия) и в основном окне прокручиваемую ленту «Что делает агент · live» с событиями прогона по белому списку `step`/контракта (без новых API-полей); автопрокрутка с паузой при ручном скролле и кнопка «↓ к последнему»; ответ после `result` — выше ленты. Стили — общие токены, статический JS без данных, текст NiceGUI (XSS-граница). Тесты: чистый форматтер + события/сброс/переключатель/панель.
+
+**✅ Самопроверка:**
+
+```bash
+uv run pytest -q src/tests/integration/test_frontend.py
+uv run ruff check src/apps/frontend_agent.py src/tests/integration/test_frontend.py
+make check
+```
+
 ## Критерии приёмки
 
 - [x] Task 1: оценка переиспользования стиля `/` дана в чат и зафиксирована в отчёте сессии
@@ -99,6 +112,7 @@ make check
 - [x] Task 3: редизайн `/admin` реализован; все секции доступны и функциональны; существующие тесты/контракты не сломаны; XSS-граница сохранена
 - [ ] Task 4: `make check` зелёный; визуальная проверка выполнена; code-reviewer пройден (Critical/Important закрыты или в беклог); `make close-session` выполнена
 - [x] Task 5: `frontend.py` разделён по страницам (`frontend_common/login/agent/admin` + тонкая сборка); DAG `common ← страницы ← frontend`; XSS-скан по glob `frontend*.py`; тесты/доки синхронизированы; `make check` зелёный
+- [x] Task 6: чекбокс «Демо» + прокручиваемая лента действий в основном окне (все события прогона, автопрокрутка/пауза/«↓ к последнему», ответ выше ленты); тесты зелёные
 
 ## Ловушки
 
@@ -110,7 +124,7 @@ make check
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: ✅ canon-check Task 5 (architect, 2026-12-26): verdict violations → findings закрыты в плане до кода — XSS-скан параметризуется по glob `frontend*.py`; потоковый транспорт в `frontend_common.py`; патчи тестов на defining-модули (`frontend_admin`), фасад без приватных ре-экспортов; синхронизация доков тем же коммитом; `apps/frontend/` пакет отклонён (ADR-012 §3.6)
+- ARCH-GATE: ✅ canon-check Task 5 (architect, 2026-12-26): verdict violations → findings закрыты в плане до кода — XSS-скан параметризуется по glob `frontend*.py`; потоковый транспорт в `frontend_common.py`; патчи тестов на defining-модули (`frontend_admin`), фасад без приватных ре-экспортов; синхронизация доков тем же коммитом; `apps/frontend/` пакет отклонён (ADR-012 §3.6); Task 6 (2026-12-26): презентационный слой `/` (лента/стили/статический JS), границы модулей, зависимости и контракты не затронуты
 - REVIEW-GATE: ✅ Ready to merge? Yes (`2d6c948..3b634de`, code-reviewer 2026-12-26): Critical/Important нет; Minor 1–4 → BL-127 (мёртвые суффиксы каталога, ARIA `aria-current`, контраст `#fff` на `--bad`, строгость XSS-скана)
 
 ## Отчёт по сессии (заполняется по факту)
@@ -123,6 +137,7 @@ make check
   - Проверки: `uv run pytest -q src/tests/integration/test_frontend.py` → 80 passed; `make check` → 1626 passed, 189 skipped (EXIT=0).
   - Task 5 (декомпозиция `frontend.py`, 2026-12-26): `frontend.py` (205 строк) — сборка `create_app`, `/auth/*`, `_register_pages`, `main`; `frontend_common.py` (216 строк) — общие константы, `_BASE_STYLE`, cookie/runtime-хелперы, `_STREAM_SCRIPT_TEMPLATE`/`_stream_script`; `frontend_login.py` (57 строк) — `/login`; `frontend_agent.py` (1481 строка) — `/`; `frontend_admin.py` (2897 строк) — `/admin`; `frontend_view.py` не изменён. Тесты переведены на defining-модули (`frontend_admin.*`, `frontend_agent.*`, `frontend_common.*`, monkeypatch `frontend_admin._admin_run_js`), XSS-скан параметризован по glob `frontend*.py` (`>=4` модуля). Доки синхронизированы: `AGENTS.md`, `docs/ARCHITECTURE.md`, `docs/quality-document.md`, `docs/diagrams/c4-l2-container.md`, docstring `composition/frontend_runtime.py`. Проверки: `uv run lint-imports` → Contracts: 10 kept, 0 broken; `make check` → 1626 passed, 189 skipped, ruff/format/lint-imports/guard self-tests зелёные (EXIT=0). `@dataclass(slots=True)` у `_AdminUi` восстановлен после переноса.
   - Фикс полей админки (замечание владельца, 2026-12-26): у всех `.admin-field` (input/select) значение наплывало на плавающий label — CSS сжимал `.q-field__control` до 34px и обнулял `padding-top/bottom` native, ломая разметку Quasar dense; убраны height/padding-overrides (Quasar dense 40px сам держит `label` и текст), добавлен регрессионный тест `test_admin_field_css_leaves_room_for_floating_label`; визуально проверено в headless Chrome на временной странице с полями форм связей (`mandatory_predicates`, `temporal`, `weight`, `operator`, пустое/парольное). Проверки: `pytest test_frontend.py` → 81 passed, ruff чисто.
+  - Task 6 (демо-лента на `/`, 2026-12-26): чекбокс «Демо» в «Отображение» (по умолчанию выкл., сохраняется в серверной сессии), широкая карточка «Что делает агент · live» в основном окне под runline/ответом: `_Panels` собирает все действия прогона (старт/resume, вход/выход этапов, `solve.step` с шагом/инструментом/маршрутом/повтором/ошибкой/таймингом/остатком LLM-бюджета, LLM-стоимость, `clarify`, `result`, `error`) по белому списку контракта; `_demo_event` — чистый форматтер, карточка ответа при `result` остаётся выше ленты, новая попытка очищает ленту. Внутренняя прокрутка (`max-height: 46vh`), статический `_DEMO_SCROLL_SCRIPT` с автоподходом к последним действиям, паузой при ручной прокрутке и кнопкой «↓ к последнему»; XSS-граница — только текст NiceGUI/статический CSS/JS. Тесты: `test_demo_event_formats_all_contract_events`, `test_agent_demo_feed_tracks_all_run_events_and_resets`, `test_agent_demo_toggle_default_off_and_persisted`, `test_page_restores_demo_toggle_from_server_session`; визуальный прогон в headless Chrome на временной странице с `_build_agent_ui` и 17 событиями прогона (лента прокручена к «итогу», ответ над ней). Проверки: `pytest test_frontend.py` → 85 passed, ruff/format чисто; `make check` → 1816 passed, 4 skipped, lint-imports 10 kept, EXIT=0.
 - Отклонения от плана:
   - Task 2/3 выполнены в одной волне по прямой директиве владельца в чате (таблицы с кнопками, разбор «Бизнес-связей»); отдельного прототипа-макета не делали — сразу реализация в NiceGUI + визуальная проверка рендера.
 - Перенесено в другие сессии:

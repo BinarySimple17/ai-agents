@@ -38,6 +38,10 @@ from apps.frontend_view import (
 )
 from text_to_sql_agent.composition.frontend_runtime import FrontendRuntime
 
+# Ключ раздела демо-ленты (S11033): панель живёт в основном окне, а не в
+# правом инспекторе, но переключатель и настройка — общие для всех разделов.
+DEMO_SECTION = "demo"
+
 # Разделы правого инспектора (S58/feat-033): ключ → подпись. Значения — статическая
 # конфигурация страницы, не данные контракта; «дерево» скрывает левую колонку,
 # остальные — свои панели. Выключенный раздел убирается из раскладки
@@ -51,7 +55,44 @@ INSPECTOR_SECTIONS: tuple[tuple[str, str], ...] = (
     ("fields", "Смысл связей"),
     ("decisions", "Решения"),
     ("cost", "Стоимость"),
+    (DEMO_SECTION, "Демо"),
 )
+
+# Демо-лента — явный режим показа на приёмке (S11033): по умолчанию выключена,
+# чтобы обычный экран `/` не менялся; включается чекбоксом и запоминается в
+# серверной сессии как остальные переключатели.
+INSPECTOR_DEFAULT_OFF: frozenset[str] = frozenset({DEMO_SECTION})
+
+# Виды событий демо-ленты → короткая подпись в карточке. Это не сырые коды
+# контракта, а фиксированные бизнес-ярлыки презентационного слоя.
+DEMO_START = "start"
+DEMO_RESUME = "resume"
+DEMO_ENTER = "enter"
+DEMO_EXIT = "exit"
+DEMO_STEP = "step"
+DEMO_TOOL = "tool"
+DEMO_RETRY = "retry"
+DEMO_LLM = "llm"
+DEMO_CLARIFY = "clarify"
+DEMO_DONE = "done"
+DEMO_RESULT = "result"
+DEMO_FAIL = "fail"
+DEMO_ERROR = "error"
+DEMO_KIND_LABELS: dict[str, str] = {
+    DEMO_START: "старт",
+    DEMO_RESUME: "продолжение",
+    DEMO_ENTER: "вход",
+    DEMO_EXIT: "выход",
+    DEMO_STEP: "шаг",
+    DEMO_TOOL: "инструмент",
+    DEMO_RETRY: "повтор",
+    DEMO_LLM: "LLM",
+    DEMO_CLARIFY: "пауза",
+    DEMO_DONE: "итог",
+    DEMO_RESULT: "итог",
+    DEMO_FAIL: "отказ",
+    DEMO_ERROR: "ошибка",
+}
 
 # Блок «Маршруты» дерева (S59): ключ → подпись. Один источник ключей для разметки
 # и `_StageTree._set_route` — расхождение ключей не должно проходить молча.
@@ -463,6 +504,69 @@ _PAGE_STYLE = (
   .answer-foot .cost-final { font-family: var(--mono); color: var(--ink); }
   #ac.hide-cost .cost-inline { display: none; }
 
+  /* ---------- demo feed (S11033): wide live action trail in the center ---------- */
+  .demo-panel {
+    margin-top: 14px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--panel);
+    overflow: hidden;
+  }
+  .demo-panel-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .demo-panel-title {
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink2);
+  }
+  .demo-count { font-family: var(--mono); font-size: 11px; color: var(--ink2); }
+  .demo-feed {
+    max-height: 46vh;
+    overflow-y: auto;
+    padding: 10px 12px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .demo-empty { color: var(--ink2); font-size: 12px; }
+  .demo-event { border-left: 2px solid var(--line2); padding: 2px 0 2px 10px; }
+  .demo-event[data-kind="enter"], .demo-event[data-kind="tool"],
+  .demo-event[data-kind="result"] {
+    border-left-color: var(--accent);
+  }
+  .demo-event[data-kind="exit"], .demo-event[data-kind="done"] { border-left-color: var(--ok); }
+  .demo-event[data-kind="retry"], .demo-event[data-kind="clarify"] {
+    border-left-color: var(--warn);
+  }
+  .demo-event[data-kind="fail"], .demo-event[data-kind="error"] { border-left-color: var(--bad); }
+  .demo-event-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .demo-kind {
+    font-size: 10.5px;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--ink2);
+  }
+  .demo-event[data-kind="done"] .demo-kind { color: var(--ok); }
+  .demo-event[data-kind="fail"] .demo-kind, .demo-event[data-kind="error"] .demo-kind {
+    color: var(--bad);
+  }
+  .demo-event[data-kind="retry"] .demo-kind, .demo-event[data-kind="clarify"] .demo-kind {
+    color: var(--warn);
+  }
+  .demo-time { flex: none; font-family: var(--mono); font-size: 10.5px; color: var(--ink2); }
+  .demo-text { font-size: 12.5px; line-height: 1.45; color: var(--ink); overflow-wrap: anywhere; }
+
   /* ---------- inspector ---------- */
   .switches { margin-top: 10px; }
   .switch {
@@ -594,6 +698,23 @@ _PAGE_STYLE = (
 #ac .q-toggle__thumb { color: var(--accent-ink) !important; }
 #ac .switch-master .q-toggle__label { font-weight: 500; }
 #ac .switch-sep { border: 0; border-top: 1px solid var(--line); margin: 8px 0; width: 100%; }
+#ac .demo-jump {
+  display: none !important;
+  margin-left: auto;
+  min-height: 24px !important;
+  height: 24px !important;
+  padding: 0 9px !important;
+  border-radius: 99px !important;
+  border: 1px solid var(--line2);
+  background: var(--panel2) !important;
+  color: var(--accent) !important;
+  font-size: 11px !important;
+  font-weight: 500 !important;
+  text-transform: none !important;
+  box-shadow: none !important;
+}
+#ac .demo-jump.show { display: inline-flex !important; }
+#ac .demo-jump .q-focus-helper, #ac .demo-jump .q-ripple { display: none !important; }
 #ac .composer .q-field { flex: 1; min-width: 0; }
 #ac .composer input { border: 0 !important; border-radius: 0 !important;
   height: auto !important; padding: 0 !important; background: transparent !important;
@@ -700,6 +821,57 @@ _RETRY_ARC_SCRIPT = """
 })();
 """
 
+# Автопрокрутка демо-ленты (S11033): статический скрипт без данных контракта.
+# Пока пользователь у нижнего края, лента следует за новыми действиями; ручная
+# прокрутка вверх ставит следование на паузу и показывает кнопку «↓ к последнему».
+_DEMO_SCROLL_SCRIPT = """
+(function () {
+  var FEED_ID = 'demo-feed';
+  var JUMP_ID = 'demo-jump';
+  var BOTTOM_EPSILON_PX = 24;
+  var INITIAL_DELAYS_MS = [0, 200, 600, 1200];
+  var follow = true;
+  function feedElement() { return document.getElementById(FEED_ID); }
+  function jumpElement() { return document.getElementById(JUMP_ID); }
+  function syncJump(feed) {
+    var jump = jumpElement();
+    if (!jump) { return; }
+    var overflows = feed.scrollHeight > feed.clientHeight + BOTTOM_EPSILON_PX;
+    jump.classList.toggle('show', overflows && !follow);
+  }
+  function scrollToLatest() {
+    var feed = feedElement();
+    if (!feed) { return; }
+    if (follow) { feed.scrollTop = feed.scrollHeight; }
+    syncJump(feed);
+  }
+  function bind() {
+    var feed = feedElement();
+    if (!feed) { return; }
+    if (!feed.__demoBound) {
+      feed.__demoBound = true;
+      feed.addEventListener('scroll', function () {
+        follow = feed.scrollHeight - feed.scrollTop - feed.clientHeight < BOTTOM_EPSILON_PX;
+        syncJump(feed);
+      });
+    }
+    var jump = jumpElement();
+    if (jump && !jump.__demoBound) {
+      jump.__demoBound = true;
+      jump.addEventListener('click', function () {
+        follow = true;
+        scrollToLatest();
+      });
+    }
+    scrollToLatest();
+  }
+  window.__demoScroll = scrollToLatest;
+  INITIAL_DELAYS_MS.forEach(function (delay) { setTimeout(bind, delay); });
+  document.addEventListener('DOMContentLoaded', bind);
+  window.addEventListener('load', bind);
+})();
+"""
+
 
 def _build_agent_ui(
     runtime: FrontendRuntime,
@@ -718,7 +890,7 @@ def _build_agent_ui(
     saved = settings or {}
 
     def enabled(key: str) -> bool:
-        return bool(saved.get(key, True))
+        return bool(saved.get(key, key not in INSPECTOR_DEFAULT_OFF))
 
     ui.colors(primary=ACCENT_COLOR)
     with ui.element("div").props("id=ac") as shell:
@@ -772,6 +944,19 @@ def _build_agent_ui(
                     result = ui.column().classes("answer w-full gap-0")
                     result.props("aria-live=polite")
                     result.set_visibility(False)
+                    with ui.column().classes("demo-panel w-full gap-0") as demo_panel:
+                        demo_panel.props("id=demo-panel")
+                        with ui.element("div").classes("demo-panel-head"):
+                            ui.label("Что делает агент").classes("demo-panel-title")
+                            demo_count = ui.label("0").classes("demo-count")
+                            (
+                                ui.button("↓ к последнему", color=None)
+                                .props("id=demo-jump unelevated no-caps")
+                                .classes("demo-jump")
+                            )
+                        with ui.column().classes("demo-feed w-full") as demo_feed:
+                            demo_feed.props("id=demo-feed aria-live=polite")
+                            ui.label("—").classes("demo-empty")
             with ui.element("aside").classes("rail-right run-inspector"):
                 ui.label("Отображение").classes("panel-head")
                 full_mode = (
@@ -789,8 +974,10 @@ def _build_agent_ui(
                 panel_bodies: dict[str, Any] = {}
                 panel_counts: dict[str, Any] = {}
                 panels: dict[str, Any] = {}
+                panel_bodies[DEMO_SECTION] = demo_feed
+                panel_counts[DEMO_SECTION] = demo_count
                 for key, title in INSPECTOR_SECTIONS:
-                    if key == "tree":
+                    if key in {"tree", DEMO_SECTION}:
                         continue
                     panel = ui.column().classes("panel w-full gap-0")
                     with panel:
@@ -808,10 +995,13 @@ def _build_agent_ui(
             runtime.sessions.set_setting(session_id, key, value)
 
     def apply_section(key: str, visible: bool) -> None:
-        target = tree_col if key == "tree" else panels[key]
-        target.set_visibility(visible)
         if key == "tree":
+            tree_col.set_visibility(visible)
             shell.classes(add="hide-tree") if not visible else shell.classes(remove="hide-tree")
+        elif key == DEMO_SECTION:
+            demo_panel.set_visibility(visible)
+        else:
+            panels[key].set_visibility(visible)
         if key == "cost":
             cost_label.set_visibility(visible)
             shell.classes(add="hide-cost") if not visible else shell.classes(remove="hide-cost")
@@ -823,6 +1013,8 @@ def _build_agent_ui(
     def toggle(key: str, value: bool) -> None:
         apply_section(key, value)
         persist(key, value)
+        if key == DEMO_SECTION and value:
+            ui.run_javascript("window.__demoScroll && window.__demoScroll()")
         if not syncing["busy"]:
             syncing["busy"] = True
             try:
@@ -952,6 +1144,150 @@ def _step_line(step: dict[str, Any]) -> str:
     if isinstance(duration, int):
         parts.append(duration_text(duration / 1000))
     return " · ".join(parts)
+
+
+def _demo_int(value: Any, *, positive: bool = False) -> int | None:
+    """Целое из кадра для демо-ленты; bool и отрицательные — не число."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value < 0 or (positive and value == 0):
+        return None
+    return value
+
+
+def _demo_number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _demo_rub(value: float) -> str:
+    return f"{value:.4f}".replace(".", ",") + " ₽"
+
+
+def _demo_list(value: Any) -> str | None:
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, (list, tuple)) and value and all(isinstance(item, str) for item in value):
+        return ", ".join(value)
+    return None
+
+
+def _demo_event(event_type: str, payload: dict[str, Any]) -> tuple[str, str] | None:
+    """Событие прогона → (вид, текст) демо-ленты; `status` не дублирует `step` enter."""
+    if event_type == "step":
+        return _demo_step(payload)
+    if event_type == "clarify":
+        return DEMO_CLARIFY, "пауза — нужен ответ пользователя"
+    if event_type == "result":
+        return _demo_result(payload)
+    if event_type == "error":
+        message = payload.get("message")
+        text = (
+            message
+            if isinstance(message, str) and message.strip()
+            else UPSTREAM_UNAVAILABLE_MESSAGE
+        )
+        return DEMO_ERROR, text
+    return None
+
+
+def _demo_step(step: dict[str, Any]) -> tuple[str, str] | None:
+    """Кадр `step` по белому списку контракта → действие для демо-ленты."""
+    node_raw = step.get("node")
+    node = node_raw if isinstance(node_raw, str) and node_raw else None
+    phase = step.get("phase")
+    if node is not None and phase == "enter":
+        return DEMO_ENTER, f"{stage_text(node)} — вход в этап"
+    if node is not None and phase == "exit":
+        parts = [f"{stage_text(node)} — выход"]
+        duration = _demo_int(step.get("duration_ms"))
+        if duration is not None:
+            parts.append(duration_text(duration / 1000))
+        verdict = step.get("verdict")
+        if isinstance(verdict, str) and verdict:
+            parts.append(f"вердикт {verdict}")
+        attempt = _demo_int(step.get("attempt"), positive=True)
+        if attempt is not None:
+            parts.append(f"повтор {attempt}")
+        return DEMO_EXIT, " · ".join(parts)
+    if node is not None:
+        parts: list[str] = []
+        step_no = _demo_int(step.get("step"), positive=True)
+        if step_no is not None:
+            parts.append(f"шаг {step_no}")
+        parts.append(stage_text(node))
+        tool_raw = step.get("tool")
+        tool = tool_raw if isinstance(tool_raw, str) and tool_raw else None
+        if tool is not None:
+            parts.append(f"инструмент {tool}")
+        verdict = step.get("verdict")
+        if isinstance(verdict, str) and verdict:
+            parts.append(f"маршрут {verdict}")
+        error_raw = step.get("error_class")
+        error_class = error_raw if isinstance(error_raw, str) and error_raw else None
+        if error_class is not None:
+            parts.append(f"ошибка {error_class}")
+        attempt = _demo_int(step.get("attempt"), positive=True)
+        if attempt is not None:
+            parts.append(f"повтор {attempt}")
+        duration = _demo_int(step.get("duration_ms"))
+        if duration is not None:
+            parts.append(duration_text(duration / 1000))
+        remaining_calls = _demo_int(step.get("remaining_llm_calls"))
+        if remaining_calls is not None:
+            parts.append(f"LLM осталось {remaining_calls}")
+        remaining_rub = _demo_number(step.get("remaining_rub"))
+        if remaining_rub is not None:
+            parts.append(f"бюджет {_demo_rub(remaining_rub)}")
+        cost = _demo_number(step.get("cost_rub"))
+        if cost is not None:
+            parts.append(f"+{_demo_rub(cost)}")
+        for field_name, label in (
+            ("tables", "таблицы"),
+            ("join_edges", "рёбра"),
+            ("fields", "поля"),
+        ):
+            values = _demo_list(step.get(field_name))
+            if values is not None:
+                parts.append(f"{label}: {values}")
+        if attempt is not None or verdict == "retry" or error_class is not None:
+            kind = DEMO_RETRY
+        elif tool is not None:
+            kind = DEMO_TOOL
+        else:
+            kind = DEMO_STEP
+        return kind, " · ".join(parts)
+    cost = _demo_number(step.get("cost_rub"))
+    if cost is not None:
+        return DEMO_LLM, f"LLM-вызов · +{_demo_rub(cost)}"
+    return None
+
+
+def _demo_result(payload: dict[str, Any]) -> tuple[str, str]:
+    """Терминальный результат → итог демо-ленты (без текста ответа — он в карточке)."""
+    outcome_raw = payload.get("outcome")
+    outcome = outcome_raw if isinstance(outcome_raw, str) and outcome_raw else "результат"
+    answer_raw = payload.get("answer")
+    answer = answer_raw if isinstance(answer_raw, dict) else {}
+    parts = [f"исход: {outcome}"]
+    cost = _demo_number(answer.get("cost_rub"))
+    if cost is not None:
+        parts.append(f"стоимость {_demo_rub(cost)}")
+    extras: list[str] = []
+    sql = answer.get("sql")
+    if isinstance(sql, str) and sql.strip():
+        extras.append("SQL")
+    if isinstance(answer.get("assumptions"), list) and answer.get("assumptions"):
+        extras.append("допущения")
+    if isinstance(answer.get("usage_notes"), list) and answer.get("usage_notes"):
+        extras.append("смысл связей")
+    if extras:
+        parts.append("ответ: " + ", ".join(extras))
+    kind = (
+        DEMO_FAIL if outcome in FAILED_OUTCOMES else DEMO_DONE if outcome == "done" else DEMO_RESULT
+    )
+    return kind, " · ".join(parts)
 
 
 @dataclass(slots=True)
@@ -1200,6 +1536,8 @@ class _Panels:
     counts: dict[str, Any] = field(default_factory=dict)
     # 12 строк — обозримый хвост журнала: панель читается без прокрутки.
     max_log_lines: int = 12
+    # Демо-лента хранит все действия прогона в порядке поступления (S11033).
+    demo_entries: list[tuple[str, str, str]] = field(default_factory=list)
 
     def refresh(self, tree: _StageTree, *, outcome: str | None = None) -> None:
         self._fill_log(tree.log_lines)
@@ -1235,9 +1573,38 @@ class _Panels:
                         ui.label(text).classes("log-txt")
 
     def reset(self, tree: _StageTree) -> None:
-        """Новый прогон: все панели (включая «Смысл связей») — снова пустые."""
+        """Новый прогон: все панели (включая «Смысл связей») и демо — снова пустые."""
         self.refresh(tree)
         self._fill("fields", [])
+        self._clear_demo()
+
+    def _clear_demo(self) -> None:
+        self.demo_entries.clear()
+        body = self.bodies.get(DEMO_SECTION)
+        if body is None:
+            return
+        body.clear()
+        self._count(DEMO_SECTION, 0)
+        with body:
+            ui.label("—").classes("demo-empty")
+
+    def add_demo(self, kind: str, stamp: str, text: str) -> None:
+        """Добавить действие в демо-ленту; первая запись убирает заглушку."""
+        body = self.bodies.get(DEMO_SECTION)
+        if body is None:
+            return
+        if not self.demo_entries:
+            body.clear()
+        self.demo_entries.append((kind, stamp, text))
+        self._count(DEMO_SECTION, len(self.demo_entries))
+        with body:
+            row = ui.element("div").classes("demo-event")
+            row.props(f"data-kind={kind}")
+            with row:
+                with ui.element("div").classes("demo-event-head"):
+                    ui.label(DEMO_KIND_LABELS.get(kind, kind)).classes("demo-kind")
+                    ui.label(stamp).classes("demo-time")
+                ui.label(text).classes("demo-text")
 
     def show_result(
         self,
@@ -1291,6 +1658,7 @@ class _PageUi:
         self.clarify.set_visibility(False)
         self.tree.reset()
         self.panels.reset(self.tree)
+        self._add_demo(DEMO_START, "старт прогона — вопрос отправлен")
         self.cost_label.set_text("0,0000 ₽")
         self.send.set_enabled(False)
         self._state("Выполняется", "Запрос отправлен — ждём этапы прогона…", "run")
@@ -1317,6 +1685,15 @@ class _PageUi:
         value = f"{cost:.4f}".replace(".", ",") if cost else "0,0000"
         self.cost_label.set_text(f"{value} ₽")
 
+    def _add_demo(self, kind: str, text: str) -> None:
+        self.panels.add_demo(kind, self.tree._stamp(), text)
+        ui.run_javascript("window.__demoScroll && window.__demoScroll()")
+
+    def _add_event_demo(self, event_type: str, payload: dict[str, Any]) -> None:
+        demo = _demo_event(event_type, payload)
+        if demo is not None:
+            self._add_demo(*demo)
+
     def handle(self, event: dict[str, Any]) -> None:
         event_type = str(event.get("type") or "")
         payload = event.get("payload")
@@ -1330,6 +1707,7 @@ class _PageUi:
             # Дерево питается только `step` (ruling Q5): `status` остался
             # строкой прогресса и контрактом прежних клиентов.
             self.tree.apply_step(payload)
+            self._add_event_demo("step", payload)
             self.panels.refresh(self.tree)
             self._show_cost()
             self._tick()
@@ -1345,6 +1723,7 @@ class _PageUi:
     def show_clarify(self, payload: dict[str, Any]) -> None:
         """Форма уточнения → resume ТОГО ЖЕ прогона (thread_id из события)."""
         thread_id = str(payload.get("thread_id") or "")
+        self._add_event_demo("clarify", payload)
         self.send.set_enabled(True)
         self._state("Нужен ответ", "Нужно уточнение — ответьте на вопрос ниже", "wait")
         self.clarify.clear()
@@ -1366,6 +1745,7 @@ class _PageUi:
 
     def resume_run(self, thread_id: str, text: str) -> None:
         """Ответ на уточнение: тот же прогон, короткий чип + подробность в runline."""
+        self._add_demo(DEMO_RESUME, "ответ пользователя отправлен — продолжаем прогон")
         self._state("Выполняется", "Ответ отправлен — ждём продолжение прогона…", "run")
         self._tick()
         ui.run_javascript(
@@ -1426,12 +1806,14 @@ class _PageUi:
             self.cost_label.set_text(f"{float(raw_cost):.4f}".replace(".", ",") + " ₽")
         else:
             self._show_cost()
+        self._add_event_demo("result", payload)
 
     def show_error(self, payload: dict[str, Any]) -> None:
         """Отказ границы (401/422/429/503/502): текст API — уже бизнес-формулировка."""
         self.tree.finish(failed=True)
         self.panels.refresh(self.tree)
         self._show_cost()
+        self._add_event_demo("error", payload)
         self.send.set_enabled(True)
         self._state("Ошибка", "Запрос не выполнен", "fail")
         self.clarify.clear()
@@ -1469,6 +1851,7 @@ def register_agent_page() -> None:
         ui.add_head_html(f"<script>{_stream_script()}</script>")
         ui.add_head_html(f"<style>{_PAGE_STYLE}</style>")
         ui.add_head_html(f"<script>{_RETRY_ARC_SCRIPT}</script>")
+        ui.add_head_html(f"<script>{_DEMO_SCROLL_SCRIPT}</script>")
         host_runtime = _runtime(request)
         sid = _session_id(request) or getattr(request.state, "frontend_settings_sid", None)
         if host_runtime.identity_token(session_id=sid, auth_cookie=_auth_cookie(request)) is None:

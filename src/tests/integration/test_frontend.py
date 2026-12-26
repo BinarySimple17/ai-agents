@@ -745,6 +745,191 @@ def test_agent_page_consumes_step_frames(api) -> None:
     assert page.tree.counter.text == f"1 / {len(STAGE_ORDER)}"
 
 
+def test_demo_event_formats_all_contract_events() -> None:
+    """S11033: демо-лента показывает действия по белому списку кадра `step`."""
+    assert frontend_agent._demo_event("status", {"node": "reason"}) is None
+    kind, text = frontend_agent._demo_event("step", {"node": "reason", "phase": "enter"})
+    assert kind == frontend_agent.DEMO_ENTER
+    assert text == "Планирование действия — вход в этап"
+    kind, text = frontend_agent._demo_event(
+        "step", {"node": "reason", "phase": "exit", "duration_ms": 812, "verdict": "ok"}
+    )
+    assert kind == frontend_agent.DEMO_EXIT
+    assert text == "Планирование действия — выход · 0.8 с · вердикт ok"
+    kind, text = frontend_agent._demo_event(
+        "step",
+        {
+            "node": "act",
+            "step": 2,
+            "tool": "inspect_schema",
+            "verdict": "act",
+            "duration_ms": 50,
+            "remaining_llm_calls": 6,
+            "remaining_rub": 1.0,
+        },
+    )
+    assert kind == frontend_agent.DEMO_TOOL
+    assert text == (
+        "шаг 2 · Выполнение инструмента · инструмент inspect_schema · "
+        "маршрут act · 0.1 с · LLM осталось 6 · бюджет 1,0000 ₽"
+    )
+    kind, text = frontend_agent._demo_event(
+        "step",
+        {
+            "node": "reason",
+            "step": 2,
+            "verdict": "retry",
+            "attempt": 2,
+            "error_class": "ValueError",
+        },
+    )
+    assert kind == frontend_agent.DEMO_RETRY
+    assert text == "шаг 2 · Планирование действия · маршрут retry · ошибка ValueError · повтор 2"
+    kind, text = frontend_agent._demo_event("step", {"cost_rub": 0.5})
+    assert kind == frontend_agent.DEMO_LLM
+    assert text == "LLM-вызов · +0,5000 ₽"
+    kind, text = frontend_agent._demo_event("clarify", {"question": "Уточнить?"})
+    assert kind == frontend_agent.DEMO_CLARIFY
+    assert "пауза" in text
+    kind, text = frontend_agent._demo_event(
+        "result",
+        {
+            "outcome": "done",
+            "answer": {"cost_rub": 0.0123, "sql": "SELECT 1", "usage_notes": ["смысл"]},
+        },
+    )
+    assert kind == frontend_agent.DEMO_DONE
+    assert text == "исход: done · стоимость 0,0123 ₽ · ответ: SQL, смысл связей"
+    kind, text = frontend_agent._demo_event("result", {"outcome": "fail"})
+    assert kind == frontend_agent.DEMO_FAIL
+    assert text == "исход: fail"
+    kind, text = frontend_agent._demo_event("result", {"outcome": "degrade"})
+    assert kind == frontend_agent.DEMO_RESULT
+    assert text == "исход: degrade"
+    kind, text = frontend_agent._demo_event("error", {"message": "сервис недоступен"})
+    assert kind == frontend_agent.DEMO_ERROR
+    assert text == "сервис недоступен"
+    assert frontend_agent._demo_event("error", {}) == (
+        frontend_agent.DEMO_ERROR,
+        frontend_common.UPSTREAM_UNAVAILABLE_MESSAGE,
+    )
+
+
+def test_agent_demo_feed_tracks_all_run_events_and_resets(api) -> None:
+    """S11033: лента собирает старт, шаги, инструмент, стоимость, паузу и итог."""
+    _, page_client, page, dispatch = _open_page(api)
+    with page_client.layout:
+        page.start_run()
+    dispatch({"type": "status", "payload": {"node": "reason"}})
+    dispatch({"type": "step", "payload": {"node": "reason", "phase": "enter"}})
+    dispatch(
+        {
+            "type": "step",
+            "payload": {"node": "act", "step": 2, "tool": "inspect_schema", "verdict": "act"},
+        }
+    )
+    dispatch(
+        {
+            "type": "step",
+            "payload": {"node": "reason", "phase": "exit", "duration_ms": 812, "verdict": "ok"},
+        }
+    )
+    dispatch({"type": "step", "payload": {"cost_rub": 0.5}})
+    assert [kind for kind, _, _ in page.panels.demo_entries] == [
+        frontend_agent.DEMO_START,
+        frontend_agent.DEMO_ENTER,
+        frontend_agent.DEMO_TOOL,
+        frontend_agent.DEMO_EXIT,
+        frontend_agent.DEMO_LLM,
+    ]
+    demo_texts = _panel_texts(page.panels.bodies[frontend_agent.DEMO_SECTION])
+    assert "Планирование действия — вход в этап" in demo_texts
+    assert "LLM-вызов · +0,5000 ₽" in demo_texts
+    assert any("инструмент inspect_schema" in text for text in demo_texts)
+    assert page.panels.counts[frontend_agent.DEMO_SECTION].text == "5"
+    assert "status" not in [kind for kind, _, _ in page.panels.demo_entries]
+
+    dispatch({"type": "clarify", "payload": {"thread_id": "t-1", "question": "Уточните?"}})
+    with page_client.layout:
+        page.resume_run("t-1", "ответ")
+    dispatch({"type": "step", "payload": {"node": "reason", "phase": "enter"}})
+    dispatch(
+        {
+            "type": "result",
+            "payload": {
+                "outcome": "done",
+                "answer": {"text": "Готово", "cost_rub": 0.0123, "sql": "SELECT 1"},
+            },
+        }
+    )
+    kinds = [kind for kind, _, _ in page.panels.demo_entries]
+    assert kinds[-4:] == [
+        frontend_agent.DEMO_CLARIFY,
+        frontend_agent.DEMO_RESUME,
+        frontend_agent.DEMO_ENTER,
+        frontend_agent.DEMO_DONE,
+    ]
+    result_entry = page.panels.demo_entries[-1][2]
+    assert "исход: done" in result_entry and "0,0123 ₽" in result_entry and "SQL" in result_entry
+
+    with page_client.layout:
+        page.start_run()
+    assert len(page.panels.demo_entries) == 1
+    assert page.panels.demo_entries[0][0] == frontend_agent.DEMO_START
+    assert page.panels.counts[frontend_agent.DEMO_SECTION].text == "1"
+    assert "инструмент inspect_schema" not in _panel_texts(
+        page.panels.bodies[frontend_agent.DEMO_SECTION]
+    )
+
+
+def test_agent_demo_toggle_default_off_and_persisted(api) -> None:
+    """S11033: «Демо» выключен по умолчанию, включается чекбоксом и живёт в сессии."""
+    client, _, runtime = api
+    _, page_client, _, _ = _open_page(api)
+    elements = _layout_elements(page_client)
+    demo_panel = next(element for element in elements if "demo-panel" in element.classes)
+    demo_switch = next(
+        element for element in elements if isinstance(element, ui.switch) and element.text == "Демо"
+    )
+    full_switch = next(
+        element
+        for element in elements
+        if isinstance(element, ui.switch) and element.text == "Полный режим"
+    )
+    assert demo_switch.value is False
+    assert demo_panel.visible is False
+    assert full_switch.value is False  # не все разделы включены, пока демо выкл.
+    with page_client.layout:
+        demo_switch.set_value(True)
+    assert demo_panel.visible is True
+    assert full_switch.value is True
+    sid = client.cookies.get(frontend_common.COOKIE_SESSION)
+    assert runtime.sessions.settings_for(sid) == {frontend_agent.DEMO_SECTION: True}
+    with page_client.layout:
+        demo_switch.set_value(False)
+    assert demo_panel.visible is False
+    assert full_switch.value is False
+    assert runtime.sessions.settings_for(sid) == {frontend_agent.DEMO_SECTION: False}
+
+
+def test_page_restores_demo_toggle_from_server_session(api) -> None:
+    """S11033: F5 возвращает включённую демо-ленту из серверной сессии."""
+    client, _, runtime = api
+    sid = runtime.sessions.create(user_id="u_analyst", token=_ANALYST_TOKEN)
+    runtime.sessions.set_setting(sid, frontend_agent.DEMO_SECTION, True)
+    client.cookies.set(frontend_common.COOKIE_SESSION, sid)
+    before = set(Client.instances)
+    client.get("/")
+    page_client = next(c for cid, c in Client.instances.items() if cid not in before)
+    elements = _layout_elements(page_client)
+    demo_switch = next(
+        element for element in elements if isinstance(element, ui.switch) and element.text == "Демо"
+    )
+    demo_panel = next(element for element in elements if "demo-panel" in element.classes)
+    assert demo_switch.value is True
+    assert demo_panel.visible is True
+
+
 def test_session_stores_view_settings() -> None:
     """S58 Task 3: переключатели живут в серверной сессии (TTL 8 ч)."""
     store = SessionStore(ttl_s=10)
