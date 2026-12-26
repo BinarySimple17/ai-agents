@@ -1092,15 +1092,28 @@ def test_admin_sections_navigation_shows_one_panel_at_a_time(api) -> None:
     page_client = next(c for cid, c in Client.instances.items() if cid not in before)
     page = frontend._ADMIN_UI[page_client.id]
     assert set(page.panels) == set(frontend.ADMIN_SECTIONS)
+    assert len(page.section_buttons) == len(frontend.ADMIN_SECTIONS)
     assert {name for name, panel in page.panels.items() if panel.visible} == {
         frontend.ADMIN_SECTIONS[0]
     }
-    page.show_section(frontend.ADMIN_RELATIONSHIPS_SECTION)
+    button = dict(page.section_buttons)[frontend.ADMIN_RELATIONSHIPS_SECTION]
+    click = next(
+        listener
+        for listener in button._event_listeners.values()  # noqa: SLF001 — шов диспетчеризации NiceGUI
+        if listener.type == "click"
+    )
+    page_client.handle_event({"id": button.id, "listener_id": click.id, "args": []})
     assert {name for name, panel in page.panels.items() if panel.visible} == {
         frontend.ADMIN_RELATIONSHIPS_SECTION
     }
-    active = [name for name, button in page.section_buttons if "active" in button.classes]
+    active = [name for name, btn in page.section_buttons if "active" in btn.classes]
     assert active == [frontend.ADMIN_RELATIONSHIPS_SECTION]
+    assert button.props.get("aria-current") == "page"
+    assert all(
+        btn.props.get("aria-current") is None
+        for name, btn in page.section_buttons
+        if name != frontend.ADMIN_RELATIONSHIPS_SECTION
+    )
 
 
 class _FakeElement:
@@ -1306,6 +1319,8 @@ def test_admin_result_event_renders_users_as_text_only(api) -> None:
     assert malicious in texts
     assert page.users == [{"user_id": malicious, "is_active": True, "is_admin": False}]
     assert not any(getattr(el, "tag", None) == "img" for el in elements)
+    tags = {getattr(el, "tag", None) for el in elements}
+    assert {"table", "thead", "tbody", "tr", "td"} <= tags
 
     send(
         {
@@ -1687,6 +1702,7 @@ def test_admin_catalog_ui_renders_text_and_handlers(api, monkeypatch) -> None:
     texts = [text for el in elements if isinstance(text := getattr(el, "text", None), str)]
     assert any(malicious in text for text in texts)
     assert not any(getattr(el, "tag", None) == "img" for el in elements)
+    assert {"table", "thead", "tbody", "tr", "td"} <= {getattr(el, "tag", None) for el in elements}
     assert len(page.catalog_tables) == 2
     assert page.catalog_tables[1] == {
         "table_name": "invoices",
@@ -2036,6 +2052,9 @@ def test_admin_relationships_and_proposals_ui_renders_text_and_handlers(api, mon
     texts = [text for el in elements if isinstance(text := getattr(el, "text", None), str)]
     assert any(malicious in text for text in texts)
     assert not any(getattr(el, "tag", None) == "img" for el in elements)
+    assert {"table", "thead", "tbody", "tr", "td", "details", "summary"} <= {
+        getattr(el, "tag", None) for el in elements
+    }
     assert [entry["edge_id"] for entry in page.relationships] == [
         "e_orders_customers",
         "e_active",

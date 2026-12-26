@@ -13,6 +13,7 @@
 2. **Task 2 — направление:** после подтверждения владельцем — план редизайна: навигация по секциям вместо простыни, визуальные токены/компоненты, адаптивность, состояния loading/empty/error, формы.
 3. **Task 3 — реализация:** правки презентационного слоя `/admin` в `src/apps/frontend.py` (`_build_admin_ui`, `_AdminUi`, CSS), при необходимости — тесты `src/tests/integration/test_frontend.py`; контракт API и поведение мутаций не меняются.
 4. **Task 4 — приёмка:** `make check` зелёный; визуальная проверка рендера `/admin` (light/dark, desktop/mobile); code-reviewer; закрытие через `make close-session`.
+5. **Task 5 — декомпозиция `frontend.py` (добавлено владельцем 2026-12-26, после редизайна):** разделить god-модуль `src/apps/frontend.py` (~4782 строки) по страницам на плоские модули `apps`: `frontend_common.py` (base-стили/токены, ACCENT_COLOR, общие константы/хелперы runtime, потоковый транспорт `_STREAM_SCRIPT_TEMPLATE`/`_stream_script`), `frontend_login.py` (`/login`), `frontend_agent.py` (`/`), `frontend_admin.py` (`/admin`), `frontend.py` — тонкая сборка (`create_app`, `/auth/*`, `_register_pages`, `main`, без ре-экспорта приватных имён); `frontend_view.py` без изменений. DAG: `common ← {login, agent, admin} ← frontend.py`; страницы друг друга и фасад не импортируют. Тесты перевести на defining-модули; XSS-скан `test_contract_text_is_never_rendered_as_markup` параметризовать по glob `frontend*.py`. Доки синхронизировать тем же коммитом.
 
 Сознательно НЕ делается: изменение API `/api/admin/*`, схемы БД/миграций, канона ADR-012/ADR-015, новые зависимости, правки `hw-*` и `.docs/`, push/PR.
 
@@ -79,6 +80,18 @@ make check
 git status --short
 ```
 
+### Task 5: Декомпозиция `frontend.py` по страницам
+
+Перенести (move-only коммит) код из `src/apps/frontend.py` в модули: `frontend_common.py`, `frontend_login.py`, `frontend_agent.py`, `frontend_admin.py`; `frontend.py` — только `create_app`, `/auth/dev`/`/auth/logout`, `_register_pages` (единый guard), `main`. Транспорт `_STREAM_SCRIPT_TEMPLATE`/`_stream_script` + `EVENT_AGENT`/`API_ASK_PATH`/`API_RESUME_PREFIX`/`UPSTREAM_UNAVAILABLE_MESSAGE` — в `frontend_common.py` (страницы не импортируют друг друга). Тесты: импорты констант/классов/функций из defining-модулей, monkeypatch `frontend_admin._admin_run_js`; XSS-скан — по всем `frontend*.py`. Синхронизировать `AGENTS.md`, `docs/ARCHITECTURE.md`, `docs/quality-document.md`, `docs/diagrams/c4-l2-container.md`, docstring `composition/frontend_runtime.py`.
+
+**✅ Самопроверка:**
+
+```bash
+uv run pytest -q src/tests/integration/test_frontend.py
+uv run lint-imports
+make check
+```
+
 ## Критерии приёмки
 
 - [x] Task 1: оценка переиспользования стиля `/` дана в чат и зафиксирована в отчёте сессии
@@ -96,7 +109,7 @@ git status --short
 
 ## Гейты субагентов (заполняется по факту, до закрытия сессии)
 
-- ARCH-GATE: N/A — только презентационный слой `/admin` в `src/apps/frontend.py` (NiceGUI-разметка и CSS); границы модулей, зависимости, схема/ER и API-контракт `docs/` не меняются
+- ARCH-GATE: ✅ canon-check Task 5 (architect, 2026-12-26): verdict violations → findings закрыты в плане до кода — XSS-скан параметризуется по glob `frontend*.py`; потоковый транспорт в `frontend_common.py`; патчи тестов на defining-модули (`frontend_admin`), фасад без приватных ре-экспортов; синхронизация доков тем же коммитом; `apps/frontend/` пакет отклонён (ADR-012 §3.6)
 - REVIEW-GATE: [✅ <Ready to merge? вердикт> + <BASE7>..<HEAD7> | N/A — <причина>]
 
 ## Отчёт по сессии (заполняется по факту)

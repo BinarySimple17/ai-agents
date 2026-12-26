@@ -41,6 +41,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from nicegui import app as nicegui_app
 from nicegui import ui
+from nicegui.elements.mixins.text_element import TextElement
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from apps.admin_common import ADMIN_CSRF_HEADER, ADMIN_CSRF_VALUE
@@ -294,6 +295,15 @@ ADMIN_RELATIONSHIPS_TABLE_HEADERS = (
     "Действия",
 )
 ADMIN_PROPOSALS_TABLE_HEADERS = ("Заявка", "Отношение", "Частота", "Создана", "Вопрос", "Действия")
+ADMIN_BUTTON_PRIMARY = "primary"
+ADMIN_BUTTON_DANGER = "danger"
+ADMIN_REFRESH_STATUS_TONES = {
+    "running": "accent",
+    "done": "ok",
+    "failed": "bad",
+    "pending": "warn",
+}
+ADMIN_RELATIONSHIP_STATUS_TONES = {"draft": "warn", "active": "ok", "deprecated": ""}
 ADMIN_SECTIONS = (
     ADMIN_USERS_SECTION,
     ADMIN_PERMISSIONS_SECTION,
@@ -787,6 +797,27 @@ _BASE_STYLE = """
   .brand-title { font-size: 15px; font-weight: 500; letter-spacing: -0.01em; }
   .brand-sub { font-size: 11px; color: var(--ink2); }
   .topbar-meta { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .logout { font-size: 12px; color: var(--ink2);
+    text-decoration: underline dotted; white-space: nowrap; }
+
+  /* NiceGUI-адаптеры страницы: shell на всю ширину/высоту, без отступов контента. */
+  html, body { color-scheme: light dark; }
+  body { margin: 0; background: light-dark(#f2f0eb, #0f1215); }
+  .nicegui-content { width: 100%; align-items: stretch !important;
+    padding: 0 !important; gap: 0 !important; }
+  #ac { border: 0; border-radius: 0; min-height: 100vh; width: 100%;
+    display: flex; flex-direction: column; }
+"""
+
+# Статические стили страницы агента (без подстановки данных). Палитра и каркас —
+# по прототипу владельца `.reference/REF-agent-runtime-console.html`: рейлы с фоном,
+# дерево на вертикальном спайне с точками состояний, компактные переключатели,
+# ответ-карточка, моно-лог. Классы `run-tree`/`run-main`/`run-inspector` — якоря
+# раскладки для тестов и `set_visibility` (S58), переименовывать нельзя.
+_PAGE_STYLE = (
+    _BASE_STYLE
+    + """
+  /* ---------- console controls (agent page) ---------- */
   .costbar { display: flex; align-items: center; gap: 7px; }
   .cost-label { font-size: 11px; color: var(--ink2); }
   .cost-value { font-family: var(--mono); font-size: 11.5px; }
@@ -831,26 +862,7 @@ _BASE_STYLE = """
     cursor: pointer;
   }
   .btn-icon:hover { color: var(--ink); border-color: var(--accent); }
-  .logout { font-size: 12px; color: var(--ink2);
-    text-decoration: underline dotted; white-space: nowrap; }
 
-  /* NiceGUI-адаптеры страницы: shell на всю ширину/высоту, без отступов контента. */
-  html, body { color-scheme: light dark; }
-  body { margin: 0; background: light-dark(#f2f0eb, #0f1215); }
-  .nicegui-content { width: 100%; align-items: stretch !important;
-    padding: 0 !important; gap: 0 !important; }
-  #ac { border: 0; border-radius: 0; min-height: 100vh; width: 100%;
-    display: flex; flex-direction: column; }
-"""
-
-# Статические стили страницы агента (без подстановки данных). Палитра и каркас —
-# по прототипу владельца `.reference/REF-agent-runtime-console.html`: рейлы с фоном,
-# дерево на вертикальном спайне с точками состояний, компактные переключатели,
-# ответ-карточка, моно-лог. Классы `run-tree`/`run-main`/`run-inspector` — якоря
-# раскладки для тестов и `set_visibility` (S58), переименовывать нельзя.
-_PAGE_STYLE = (
-    _BASE_STYLE
-    + """
   /* ---------- workspace ---------- */
   .workspace { display: grid; grid-template-columns: 300px minmax(0, 1fr) 322px;
     align-items: stretch; }
@@ -1440,12 +1452,6 @@ _ADMIN_STYLE = (
     flex-wrap: wrap;
     min-width: 0;
   }
-  #ac .admin-toolbar {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: flex-end;
-  }
   #ac .admin-group {
     display: flex;
     flex-direction: column;
@@ -1459,6 +1465,8 @@ _ADMIN_STYLE = (
   #ac .admin-group-title { font-size: 12px; font-weight: 500; color: var(--ink); margin: 0; }
   #ac .admin-group-hint { font-size: 11px; color: var(--ink2); }
   #ac .admin-warning { font-size: 11.5px; color: var(--warn); }
+  #ac .admin-message { min-height: 18px; font-size: 12.5px; color: var(--ink2); }
+  #ac .admin-checkbox .q-checkbox__label { font-size: 12.5px; color: var(--ink); }
   #ac .admin-form-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
@@ -2730,8 +2738,10 @@ class _AdminUi:
         for key, button in self.section_buttons:
             if key == name:
                 button.classes(add="active")
+                button.props(add="aria-current=page")
             else:
                 button.classes(remove="active")
+                button.props(remove="aria-current")
 
     def show_forbidden(self) -> None:
         self.status.set_text(ADMIN_FORBIDDEN_MESSAGE)
@@ -3280,11 +3290,10 @@ class _AdminUi:
                                 with ui.element("td"):
                                     if entry["columns"]:
                                         with ui.element("details").classes("admin-details"):
-                                            with ui.element("summary"):
-                                                ui.label(
-                                                    f"{ADMIN_CATALOG_COLUMNS_PREFIX}"
-                                                    f"{len(entry['columns'])}"
-                                                )
+                                            _admin_summary(
+                                                f"{ADMIN_CATALOG_COLUMNS_PREFIX}"
+                                                f"{len(entry['columns'])}"
+                                            )
                                             with ui.element("div").classes("admin-details-body"):
                                                 for column in entry["columns"]:
                                                     parts = [column["name"], column["data_type"]]
@@ -3306,7 +3315,7 @@ class _AdminUi:
                                             _admin_button(
                                                 ADMIN_CATALOG_DELETE_BUTTON,
                                                 lambda t=table_name: self._delete_catalog(t),
-                                                "danger",
+                                                ADMIN_BUTTON_DANGER,
                                             )
                                         if entry["in_snapshot"] and not entry["in_catalog"]:
                                             _admin_button(
@@ -3353,12 +3362,7 @@ class _AdminUi:
                                                 "admin-muted"
                                             )
                                 with ui.element("td"):
-                                    tone = {
-                                        "running": "accent",
-                                        "done": "ok",
-                                        "failed": "bad",
-                                        "pending": "warn",
-                                    }.get(job["status"], "")
+                                    tone = ADMIN_REFRESH_STATUS_TONES.get(job["status"], "")
                                     _admin_badge(status_name, tone)
                                 with ui.element("td"):
                                     if job["steps"]:
@@ -3446,11 +3450,7 @@ class _AdminUi:
                             edge_id = entry["edge_id"]
                             status = entry["status"]
                             status_label = ADMIN_RELATIONSHIP_STATUS_LABELS.get(status, status)
-                            status_tone = {
-                                "draft": "warn",
-                                "active": "ok",
-                                "deprecated": "",
-                            }.get(status, "")
+                            status_tone = ADMIN_RELATIONSHIP_STATUS_TONES.get(status, "")
                             with ui.element("tr"):
                                 with ui.element("td"):
                                     with ui.element("div").classes("admin-cell-stack"):
@@ -3492,7 +3492,7 @@ class _AdminUi:
                                             _admin_button(
                                                 ADMIN_RELATIONSHIPS_EDIT_BUTTON,
                                                 lambda e=entry: self._fill_relationship_form(e),
-                                                "primary",
+                                                ADMIN_BUTTON_PRIMARY,
                                             )
                                             _admin_button(
                                                 ADMIN_RELATIONSHIPS_ACTIVATE_BUTTON,
@@ -3501,18 +3501,18 @@ class _AdminUi:
                                             _admin_button(
                                                 ADMIN_RELATIONSHIPS_DEPRECATE_BUTTON,
                                                 lambda i=edge_id: self._deprecate_relationship(i),
-                                                "danger",
+                                                ADMIN_BUTTON_DANGER,
                                             )
                                         elif status == "active":
                                             _admin_button(
                                                 ADMIN_RELATIONSHIPS_REPLACE_PREPARE_BUTTON,
                                                 lambda e=entry: self._fill_relationship_form(e),
-                                                "primary",
+                                                ADMIN_BUTTON_PRIMARY,
                                             )
                                             _admin_button(
                                                 ADMIN_RELATIONSHIPS_DEPRECATE_BUTTON,
                                                 lambda i=edge_id: self._deprecate_relationship(i),
-                                                "danger",
+                                                ADMIN_BUTTON_DANGER,
                                             )
                             details_lines: list[str] = [
                                 "mandatory_predicates: "
@@ -3533,12 +3533,11 @@ class _AdminUi:
                                     "ci_report: "
                                     f"{json.dumps(entry['ci_report'], ensure_ascii=False)}"
                                 )
-                            if details_lines:
-                                with ui.element("tr").classes("admin-row-details"):
-                                    with ui.element("td").props(
-                                        f"colspan={len(ADMIN_RELATIONSHIPS_TABLE_HEADERS)}"
-                                    ):
-                                        _admin_details(details_lines)
+                            with ui.element("tr").classes("admin-row-details"):
+                                with ui.element("td").props(
+                                    f"colspan={len(ADMIN_RELATIONSHIPS_TABLE_HEADERS)}"
+                                ):
+                                    _admin_details(details_lines)
 
     def _rebuild_proposals(self) -> None:
         if self.proposals_box is None:
@@ -3578,14 +3577,14 @@ class _AdminUi:
                                             lambda i=entry["proposal_id"]: self._dismiss_proposal(
                                                 i
                                             ),
-                                            "danger",
+                                            ADMIN_BUTTON_DANGER,
                                         )
                                         _admin_button(
                                             ADMIN_PROPOSALS_CREATE_RELATION_BUTTON,
                                             lambda e=entry: self._fill_relationship_from_proposal(
                                                 e
                                             ),
-                                            "primary",
+                                            ADMIN_BUTTON_PRIMARY,
                                         )
 
     def _dismiss_proposal(self, proposal_id: int) -> None:
@@ -3810,7 +3809,7 @@ class _AdminUi:
                                             lambda r=role, t=table_name: self._delete_permission(
                                                 r, t
                                             ),
-                                            "danger",
+                                            ADMIN_BUTTON_DANGER,
                                         )
 
     def _rebuild_users(self) -> None:
@@ -3887,7 +3886,7 @@ class _AdminUi:
                                         _admin_button(
                                             ADMIN_DEACTIVATE_BUTTON,
                                             lambda u=user_id: self._deactivate_user(u),
-                                            "danger",
+                                            ADMIN_BUTTON_DANGER,
                                         )
                                     else:
                                         _admin_button(
@@ -4315,13 +4314,24 @@ def _admin_field_select(options: list[Any], *, label: str, value: Any = None) ->
     return ui.select(options, **kwargs).props("outlined dense").classes("admin-field")
 
 
+class _AdminSummaryText(TextElement):
+    """Текст `<summary>` — phrasing-контент (не div, как у `ui.label`)."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(tag="summary", text=text)
+
+
+def _admin_summary(text: str) -> None:
+    """Заголовок раскрывающегося блока `<details>`."""
+    _AdminSummaryText(text)
+
+
 def _admin_details(lines: list[str]) -> None:
     """Раскрывающийся блок «Детали» строки таблицы (текстом, без HTML)."""
     if not lines:
         return
     with ui.element("details").classes("admin-details"):
-        with ui.element("summary"):
-            ui.label(ADMIN_RELATIONSHIPS_DETAILS_LABEL)
+        _admin_summary(ADMIN_RELATIONSHIPS_DETAILS_LABEL)
         with ui.element("div").classes("admin-details-body"):
             for line in lines:
                 ui.label(line).classes("admin-details-line")
@@ -4437,7 +4447,7 @@ def _build_admin_ui() -> None:
                                 _admin_button(
                                     ADMIN_CREATE_USER_BUTTON,
                                     lambda: holder["page"]._create_user(),
-                                    "primary",
+                                    ADMIN_BUTTON_PRIMARY,
                                 )
                             users_box = ui.column().classes("w-full admin-users")
                         elif name == ADMIN_PERMISSIONS_SECTION:
@@ -4456,7 +4466,7 @@ def _build_admin_ui() -> None:
                                 _admin_button(
                                     ADMIN_PERMISSION_SAVE_BUTTON,
                                     lambda: holder["page"]._save_permission(),
-                                    "primary",
+                                    ADMIN_BUTTON_PRIMARY,
                                 )
                             permissions_box = ui.column().classes("w-full admin-permissions")
                         elif name == ADMIN_CATALOG_SECTION:
@@ -4469,8 +4479,9 @@ def _build_admin_ui() -> None:
                                 _admin_button(
                                     ADMIN_CATALOG_REFRESH_BUTTON,
                                     lambda: holder["page"]._start_refresh(),
-                                    "primary",
+                                    ADMIN_BUTTON_PRIMARY,
                                 )
+                            ui.label(ADMIN_REFRESH_TITLE).classes("admin-group-title")
                             refresh_message = ui.label().classes("admin-message")
                             refresh_message.set_visibility(False)
                             refresh_box = ui.column().classes("w-full admin-refresh-jobs")
@@ -4494,7 +4505,7 @@ def _build_admin_ui() -> None:
                                     _admin_button(
                                         ADMIN_CATALOG_SAVE_BUTTON,
                                         lambda: holder["page"]._save_catalog(),
-                                        "primary",
+                                        ADMIN_BUTTON_PRIMARY,
                                     )
                                     _admin_button(
                                         ADMIN_CATALOG_ADD_TABLE_BUTTON,
@@ -4527,7 +4538,7 @@ def _build_admin_ui() -> None:
                                         _admin_button(
                                             ADMIN_RELATIONSHIPS_FILTER_BUTTON,
                                             lambda: holder["page"]._apply_relationship_filters(),
-                                            "primary",
+                                            ADMIN_BUTTON_PRIMARY,
                                         )
                                         _admin_button(
                                             ADMIN_RELATIONSHIPS_FILTER_RESET_BUTTON,
@@ -4626,7 +4637,7 @@ def _build_admin_ui() -> None:
                                     relationship_save_button = _admin_button(
                                         ADMIN_RELATIONSHIPS_CREATE_BUTTON,
                                         lambda: holder["page"]._save_relationship(),
-                                        "primary",
+                                        ADMIN_BUTTON_PRIMARY,
                                     )
                                     _admin_button(
                                         ADMIN_RELATIONSHIPS_RESET_FORM_BUTTON,
