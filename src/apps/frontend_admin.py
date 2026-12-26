@@ -667,8 +667,6 @@ _ADMIN_STYLE = (
   #ac .q-btn.admin-btn .q-focus-helper, #ac .q-btn.admin-btn .q-ripple { display: none !important; }
   #ac .admin-field { min-width: 150px; }
   #ac .admin-field .q-field__control {
-    height: 34px;
-    min-height: 34px;
     border-radius: 8px;
     background: var(--panel);
   }
@@ -683,7 +681,6 @@ _ADMIN_STYLE = (
   }
   #ac .admin-field .q-field__label { font-size: 12px; color: var(--ink2); }
   #ac .admin-field.q-field--dense .q-field__control { padding: 0 10px; }
-  #ac .admin-field.q-field--dense .q-field__native { padding-top: 0; padding-bottom: 0; }
   #ac .admin-table-wrap {
     width: 100%;
     overflow-x: auto;

@@ -1093,6 +1093,17 @@ def test_admin_page_renders_skeleton_for_identified_user(api) -> None:
     assert page_client.id in frontend_admin._ADMIN_UI
 
 
+def test_admin_field_css_leaves_room_for_floating_label() -> None:
+    """Регрессия: сжатие control/обнуление padding-top native кладёт label на значение."""
+    style = frontend_admin._ADMIN_STYLE
+    field_rules = style[
+        style.index("#ac .admin-field .q-field__control") : style.index("#ac .admin-table-wrap")
+    ]
+    assert "height:" not in field_rules
+    assert "padding-top:" not in field_rules
+    assert "padding-bottom:" not in field_rules
+
+
 def test_admin_sections_navigation_shows_one_panel_at_a_time(api) -> None:
     """S11033: разделы админки переключаются навигацией; видимый — ровно один."""
     client, _, _ = api
