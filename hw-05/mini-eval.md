@@ -23,8 +23,9 @@ make mini-eval                      # все 12 кейсов
 make mini-eval ARGS="--only q1,q10" # выборочно
 ```
 
-Токены ролей `u_logist`, `u_hr`, `u_analyst` читаются из `AGENT_DEV_TOKENS`
-(окружение или `.env.local`), в отчёты и логи не попадают. Нужны поднятая
+Токены ролей `u_logist`, `u_hr`, `u_analyst` берутся из `AGENT_DEV_TOKENS`
+(`.env` — его подставляет `uv --env-file` в `make mini-eval`; раннер также
+читает `.env.local` или окружение), в отчёты и логи не попадают. Нужны поднятая
 инфраструктура и миграции (`make infra-up`, `make infra-migrate`), живой
 LLM-шлюз из `.env`.
 

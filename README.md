@@ -15,14 +15,17 @@
 ## Быстрый старт
 
 ```bash
-cp .env.example .env          # локально ничего; для облака — LLM_BASE_URL + ключ
+cp .env.example .env          # локально — LM Studio; для облака — LLM_BASE_URL + ключ
 ./init.sh                     # установка зависимостей + верификация (make check)
-make infra-up                 # PostgreSQL + Valkey (по требованию)
+make infra-up                 # PostgreSQL + Neo4j + Valkey (по требованию)
+make infra-migrate            # схема + демо-данные (Alembic, обязателен на чистой БД)
+make sync-graph && make index-knowledge   # граф связей и знания для retrieval
 make dev Q="Сколько заказов у клиентов из РФ?"   # identity — DEV_TOKEN из .env (S31);
 # разовое переопределение: make dev Q="..." TOKEN=dev-logist-token (AGENT_DEV_TOKENS)
 ```
 
 Верификация фич — `make verify-feature F=feat-XXX`; состояние фич — `feature_list.json`.
+Разбор ДЗ-05 (FSM на LangGraph, воспроизведение и mini-eval) — [hw-05/README.md](hw-05/README.md).
 
 ## Структура
 
