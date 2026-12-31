@@ -42,7 +42,11 @@ if [ -f pyproject.toml ]; then
   uv run ruff check src
   uv run ruff format --check src
 
-  # Layer 2 — тесты. Тесты, требующие PostgreSQL/Neo4j, скипаются,
+  # Layer 1 — контракты импортов слоёв (S30, canon-check F1–F3): границы из AGENTS.md
+  # «Architecture Boundaries» механически; нарушение границы роняет make check как lint
+  uv run lint-imports
+
+  # Layer 2 — тесты. Тесты, требующие PostgreSQL/Neo4j/Valkey, скипаются,
   # если инфра не поднята (см. src/tests/conftest.py) — make check остаётся зелёным.
   # pytest exits 5 when no tests are collected — not a failure for a fresh project.
   uv run pytest -q || [ $? -eq 5 ]
@@ -51,9 +55,21 @@ if [ -f pyproject.toml ]; then
   uv run python -m compileall -q src
 
   # Self-test гварда субагентов: он — гейт в этой цепочке, поэтому верифицируется
-  # на каждом прогоне (фикстурные кейсы обеих фаз, см. шапку теста)
+  # на каждом прогоне (фикстурные прогонки обеих фаз, см. шапку теста)
   if [ -f scripts/tests/test-guard-subagents.sh ]; then
     bash scripts/tests/test-guard-subagents.sh
+  fi
+
+  # Self-test ритуальных скриптов (new-session/close-session): мутации git-состояния
+  # в песочнице-worktree, см. шапку scripts/tests/test-ritual-scripts.sh (S28).
+  # Сентинел RITUAL_SELFTEST: self-test запускает close-session с чистым clean-state →
+  # вложенный init.sh не должен рекурсивно звать этот же self-test (ревью I-2)
+  if [ -f scripts/tests/test-ritual-scripts.sh ]; then
+    if [ -n "${RITUAL_SELFTEST:-}" ]; then
+      echo "  self-test ritual-scripts: пропущен (RITUAL_SELFTEST — вложенный прогон из self-test)"
+    else
+      bash scripts/tests/test-ritual-scripts.sh
+    fi
   fi
 else
   echo "No recognized package manifest detected."

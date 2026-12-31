@@ -3,14 +3,14 @@
 Канон D-026 (+доп. 2): смоук-метрика на 10–20 русских вопросах с известными
 целевыми документами; фиксируется в отчёте сессии и model-card §1, с ней
 сравниваются будущие апгрейды (реранкер — кандидат при недостаточном baseline).
-Инвариант D-026 доп. 1(1): **гибрид ≥ dense** (α_dense=0.9 сделал гибрид ≥ dense
-на корпусах-якорях) — если ниже, бенч завершается кодом 1 с разбором промахов
+Инвариант D-026 доп. 6(в): **гибрид ≥ dense** (на корпусах-якорях взвешенный
+RRF не теряет хиты dense) — если ниже, бенч завершается кодом 1 с разбором промахов
 (стоп-сигнал: тюнинг α_dense по канону, реранкер — только решение владельца).
 
 Методика: режим dense-only — тот же адаптер с α_dense=1.0 (вклад FTS-ноги
 нулевой, порядок = чистому dense-ранжированию, hit@5 эквивалентен; контейнер
-собирается build_container(rrf_alpha_dense=1.0) — сборка зависимостей только
-в composition, I3 ревью S26); гибрид — канонное α_dense=0.9. top_k =
+собирается build_container(rrf_alpha_dense=DENSE_ONLY_ALPHA) — сборка зависимостей
+только в composition, I3 ревью S26); гибрид — канонное α_dense=0.5. top_k =
 RETRIEVAL_TOP_K (8, S24): бенч меряет hit@5 по 8 выданным — целевые документы
 в top-8, выдача не «удлиняется» ради метрики (Ловушки-7). Пользователь —
 u_logist (самые широкие права сида: customers/campaigns/orders/order_items/
@@ -25,6 +25,7 @@ import sys
 from collections.abc import Sequence
 
 from apps.cli import RETRIEVAL_TOP_K  # S24: 8 документов в выдаче — единый источник
+from text_to_sql_agent.application.ports.vector_store import DENSE_ONLY_ALPHA
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.domain.entities import RunContext
 
@@ -169,7 +170,7 @@ def main() -> int:
     container = build_container()  # гибрид: канонное α_dense=0.5 (D-026 доп. 6)
     ctx = RunContext(trace_id="bench-retrieval", user_id=BENCH_USER_ID)
     # dense-only: тот же контур с α=1.0 — сборка ТОЛЬКО через composition (I3 ревью)
-    container_dense = build_container(rrf_alpha_dense=1.0)
+    container_dense = build_container(rrf_alpha_dense=DENSE_ONLY_ALPHA)
     try:
         for dataset, label in (
             (_DATASET, ""),

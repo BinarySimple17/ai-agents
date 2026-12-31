@@ -77,15 +77,15 @@
       "id": "feat-004",
       "name": "State machine на LangGraph",
       "description": "Каркас графа агента: состав 15 узлов hw-01 §2.1 (resolve_access, clarify, plan_joins, build_skeleton, plan_query, generate_sql, generate_step_sql, validate_sql, check_cost, execute_sql, merge_results, compact_result, diagnose_error, interpret_result, degrade) как заглушки, маршрутизация на коде (T1/T2-ветвления, probe COUNT, ветка декомпозиции), два уровня предохранителей: per-node счётчики ≤ 3 (политика M1) + recursion_limit на весь граф (ADR-002 v1.2), CLI-точка входа",
-      "behavior": "`uv run python -m apps.cli \"вопрос\"` прогоняет вопрос через все узлы-заглушки в правильном порядке и печатает результат; LLM не может изменить маршрут; попытки ограничены двумя уровнями кода (per-node ≤ 3 + recursion_limit) и глобальными капами (≤ 8 вызовов / ≤ 90 s / ≤ 2 ₽).",
+      "behavior": "`uv run python -m apps.cli \"вопрос\" --fsm` прогоняет вопрос через FSM (LangGraph: 15 узлов-заглушек hw-01 §2.1, happy-path порядок по state-agent v1.5, T1 выключен до feat-017) и печатает порядок обхода + терминальный исход; LLM не может изменить маршрут (route_flags/retry_count пишет только код — тест-инвариант); попытки ограничены двумя уровнями кода (per-node ≤ 3 по M1 + recursion_limit) и глобальными капами (≤ 8 вызовов / ≤ 90 s / ≤ 2 ₽ → budget_stop); все 9 терминальных исходов FSM достижимы и различимы в payload; дефолтный тул-луп (--plain) не изменился",
       "verification": "uv run pytest src/tests/unit/test_graph.py -q",
       "dependencies": [
         "feat-001",
         "feat-003"
       ],
-      "state": "not_started",
-      "status": "not-started",
-      "evidence": "",
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «uv run pytest src/tests/unit/test_graph.py -q» exited 0 at 2026-11-21T21:34:06+03:00 (scripts/verify-feature.sh)",
       "layers": [
         {
           "label": "layer-1-static",
@@ -99,7 +99,7 @@
         },
         {
           "label": "layer-3-e2e",
-          "cmd": "uv run python -m apps.cli \"Сколько заказов у клиентов из РФ?\" (заглушки: порядок узлов в выводе)",
+          "cmd": "uv run python -m apps.cli \"Сколько заказов у клиентов из РФ?\" --fsm (заглушки: порядок узлов в выводе)",
           "repair": "Fix composition root / CLI wiring, re-run manually."
         }
       ]
@@ -114,9 +114,9 @@
         "feat-002",
         "feat-004"
       ],
-      "state": "not_started",
-      "status": "not-started",
-      "evidence": "",
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «uv run pytest src/tests/integration/test_resolve_access.py -q» exited 0 at 2026-11-22T09:40:39+03:00 (scripts/verify-feature.sh)",
       "layers": [
         {
           "label": "layer-1-static",
@@ -127,6 +127,11 @@
           "label": "layer-2-runtime",
           "cmd": "uv run pytest src/tests/integration/test_resolve_access.py -q",
           "repair": "Read failing test; fix RBAC query/mapping and re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "uv run python -m apps.cli \"Сколько заказов у клиентов из РФ?\" --fsm --token <dev-токен из AGENT_DEV_TOKENS> (маршрут 10 узлов, исход done; без/чужой токен — rejected)",
+          "repair": "Check composition wiring / auth provider, re-run manually."
         }
       ]
     },
@@ -189,9 +194,9 @@
       "dependencies": [
         "feat-004"
       ],
-      "state": "not_started",
-      "status": "not-started",
-      "evidence": "",
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «uv run pytest src/tests/unit/test_clarify.py -q» exited 0 at 2026-11-22T11:24:23+03:00 (scripts/verify-feature.sh)",
       "layers": [
         {
           "label": "layer-1-static",
@@ -201,7 +206,12 @@
         {
           "label": "layer-2-runtime",
           "cmd": "uv run pytest src/tests/unit/test_clarify.py -q",
-          "repair": "Read failing test (LLM мокается); fix prompt/проверку однозначности и re-run."
+          "repair": "Read failing test (LLM мокается); fix prompt/проверку однозначности and re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "uv run python -m apps.cli \"вопрос\" --fsm --token <dev-токен> (неоднозначный вопрос → interrupt → ответ со stdin → resume того же прогона)",
+          "repair": "Fix composition wiring / CLI interrupt loop, re-run manually."
         }
       ]
     },
@@ -240,9 +250,9 @@
       "dependencies": [
         "feat-009"
       ],
-      "state": "not_started",
-      "status": "not-started",
-      "evidence": "",
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «uv run pytest src/tests/unit/test_generate_sql.py -q» exited 0 at 2026-11-22T13:38:55+03:00 (scripts/verify-feature.sh)",
       "layers": [
         {
           "label": "layer-1-static",
@@ -260,16 +270,16 @@
       "id": "feat-011",
       "name": "validate_sql (AST + ACL)",
       "description": "Главный рубеж безопасности: sqlglot-парсинг (диалект postgres, только SELECT, одна инструкция, запрет SET/COPY/CALL/DO и функций deny-list, обход CTE/UNION/подзапросов/LATERAL, LIMIT к внешнему запросу), таблицы/колонки ∈ правам (вкл. ACL колонок соединения), deny-list схем (pg_catalog, information_schema, служебные схемы графа, agent_*), скелет не изменён (skeleton_hash, mandatory_predicates на месте), джойны ⊆ edge_id плана. Три исхода: ok / галлюцинация (→ diagnose_error, retry) / чужие данные (→ degrade, без retry)",
-      "behavior": "Запрос с DML/DDL, второй инструкцией, запрещённой схемой/таблицей/колонкой, джойном вне edge_id плана, изменённым скелетом или отсутствующим mandatory_predicates не выполняется; несуществующее → retry-ветка, вне прав → degrade без retry; валидный SELECT с LIMIT к внешнему запросу проходит дальше.",
+      "behavior": "Запрос с DML/DDL, второй инструкцией, запрещённой схемой/таблицей/колонкой, джойном вне edge_id плана, изменённым скелетом или отсутствующим mandatory_predicates не выполняется; несуществующее → retry-ветка, вне прав → degrade без retry; валидный SELECT с LIMIT к внешнему запросу проходит дальше. (S31: behavior описывает FSM-вход — свободный вход тул-контура имеет собственные acceptance-критерии сессии S31/D-033 п.5: общий ACL без скелета + инвариант реестра join_edges.)",
       "verification": "uv run pytest src/tests/unit/test_validate_sql.py -q",
       "dependencies": [
         "feat-005",
         "feat-007",
         "feat-010"
       ],
-      "state": "not_started",
-      "status": "not-started",
-      "evidence": "",
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «uv run pytest src/tests/unit/test_validate_sql.py -q» exited 0 at 2026-11-22T19:17:32+03:00 (scripts/verify-feature.sh)",
       "layers": [
         {
           "label": "layer-1-static",
@@ -313,7 +323,7 @@
       "id": "feat-013",
       "name": "SQLExecutor: тул run_sql + узел execute_sql",
       "description": "Выполнение под read-only ролью agent_ro: LIMIT 1000, statement_timeout 30s. Ошибка SQL → diagnose_error, пустой результат → probe COUNT (state-agent v1.4). Тул run_sql (function calling, ДЗ-02) доступен сразу после БД; в FSM узел подключается после validate_sql (ДЗ-05). Артефакты ДЗ-02 в объёме фичи (hw-plan §2): JSON-схема тулa (аргументы валидируются кодом), function-calling цикл «вопрос → LLM → run_sql → Observation → ответ» в apps.cli, SOP тулa (когда звать / чего не звать / действие при ошибке).",
-      "behavior": "Тул run_sql выполняет SELECT под read-only ролью agent_ro (LIMIT 1000, timeout 30s) и возвращает ошибку модели как Observation (начало цикла самокоррекции); в FSM узел маршрутизирует SQL-ошибку в diagnose_error, а 0 строк — в probe COUNT (state-agent v1.4). Read-only проверен попыткой INSERT (отказ БД — read-only сессии, рубеж 5 ADR-005).",
+      "behavior": "Тул run_sql исполняет SELECT под read-only ролью agent_ro (LIMIT 1000, timeout 30s) ТОЛЬКО после единого рубежа (S31/D-033 п.5, аудит A1/E1): права по verified-identity (PermissionStore на каждый прогон) → validate_free — общий ACL с FSM + инвариант реестра (пара операндов JOIN = ребро активного снимка join_edges); исполнитель получает переписанный ok-текст (LIMIT/звёзды); отказ — ToolGateError: validate_hallucination (issues модели, ретрай оправдан) / acl_denied (стоп без ретрая, фиксированный текст S9) / rights_unavailable, graph_unavailable (стоп); возвращает ошибку модели как Observation (цикл самокоррекции); в FSM узел маршрутизирует SQL-ошибку в diagnose_error, 0 строк — probe COUNT (state-agent v1.4). Read-only проверен попыткой INSERT (рубеж 5 ADR-005); регрессия Critical «SQL чужой таблицы не доходит до исполнителя» — bite RED на до-фиксовом коде.",
       "verification": "make infra-up && uv run pytest src/tests/integration/test_execute_sql.py -q",
       "dependencies": [
         "feat-002"
@@ -349,9 +359,9 @@
         "feat-013",
         "feat-004"
       ],
-      "state": "not_started",
-      "status": "not-started",
-      "evidence": "",
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «uv run pytest src/tests/unit/test_diagnose.py -q» exited 0 at 2026-11-22T20:32:38+03:00 (scripts/verify-feature.sh)",
       "layers": [
         {
           "label": "layer-1-static",
@@ -375,9 +385,9 @@
         "feat-005",
         "feat-014"
       ],
-      "state": "not_started",
-      "status": "not-started",
-      "evidence": "",
+      "state": "passing",
+      "status": "done",
+      "evidence": "command «uv run pytest src/tests/unit/test_interpret.py -q» exited 0 at 2026-11-22T23:01:37+03:00 (scripts/verify-feature.sh)",
       "layers": [
         {
           "label": "layer-1-static",
@@ -455,7 +465,8 @@
       "behavior": "Вопрос прогоняется через агента (Streamlit-демо): трейс виден в Jaeger (waterfall по узлам), метрики собираются Prometheus со /metrics демо-процесса, дашборд Grafana показывает success rate / p95 / ₽; скриншот дашборда — артефакт ДЗ-06.",
       "verification": "make infra-up && make infra-obs-up && uv run pytest src/tests/integration/test_observability.py -q",
       "dependencies": [
-        "feat-015"
+        "feat-015",
+        "feat-022"
       ],
       "state": "not_started",
       "status": "not-started",
@@ -508,7 +519,7 @@
       "id": "feat-020",
       "name": "Объединённый контур ДЗ-03: retrieval + тул run_sql + стриминг",
       "description": "Директива владельца (S24, вариант B): тул-луп ДЗ-02 с retrieval-контекстом и стримингом — агент стримит дельты ходов, вызывает run_sql (тот же канал agent_ro, капы S13), интерпретирует наблюдение стримом (interpret_result-класса ответ, hw-plan §3); голый тул-луп ДЗ-2 сохранён за флагом --plain; --retrieve упразднён. Расширение порта: StreamFinal.tool_calls (canon-check 2026-11-21 — прецедент D-021 «расширение полями»).",
-      "behavior": "Дефолтный прогон CLI: вопрос → retrieval-блок в системный промпт → стриминг дельт ходов агента на stdout → tool_calls исполняются под agent_ro с капом ходов S13 → финальный ответ с реальным числом стримится; --plain — прежний тул-луп без контекста и стриминга (артефакт ДЗ-02).",
+      "behavior": "Дефолтный прогон CLI: verified-токен обязателен (S31: --token или DEV_TOKEN из .env; без — отказ до LLM) → вопрос → retrieval-блок по правам identity в системный промпт (схема промпта — только разрешённые таблицы/колонки, справочники не фильтруются) → стриминг дельт на stdout → tool_calls исполняются за единым рубежом S31 под agent_ro с капом ходов S13 (denied рубежа — стоп-observation и отказ без ретрая) → финальный ответ с реальным числом стримится; --plain — прежний тул-луп без контекста и стриминга (артефакт ДЗ-02), тот же токен-рубеж.",
       "verification": "uv run pytest src/tests/unit/test_agent_flow.py -q",
       "dependencies": [
         "feat-003",
@@ -558,6 +569,68 @@
           "label": "layer-3-e2e",
           "cmd": "make bench-retrieval — hit@5 dense-only vs гибрид на 10–20 русских вопросах, отчёт в сессию/model-card",
           "repair": "Разобрать промахи (нормализация/веса RRF/глубина ноги), поправить константы по канону D-026 и re-run."
+        }
+      ]
+    },
+    {
+      "id": "feat-022",
+      "name": "Streamlit-демо (презентационный слой)",
+      "description": "Веб-демо src/apps/streamlit_app.py (канон AGENTS.md/PRODUCT/c4-l2, решение владельца D-032): DevTokenAuth — выбор dev-пользователя/токена (prd.md §Auth, MVP); чат с потоковым выводом ответа (порт StreamFinal, feat-019/020); показ полного контракта ответа feat-015 (SQL, допущения, флаги усечения/approximate, стоимость); clarify-interrupt UX — форма уточнения + resume того же прогона (feat-008, checkpointer Valkey); честное отображение 9 терминальных исходов FSM (deny/degrade/rejected — бизнес-языком); долгоживущий процесс — хозяин /metrics для feat-018 (ADR-010 v1.2). Тонкий app: вся логика в application/services + composition, модуль UI — только рендер.",
+      "behavior": "Пользователь открывает демо в браузере, выбирает dev-пользователя (токен), задаёт вопрос; ответ стримится по мере генерации; SQL/допущения/флаги/стоимость разворачиваются; неоднозначный вопрос → форма уточнения → resume того же прогона; отказ по правам — бизнес-формулировкой без имён чужих таблиц.",
+      "verification": "uv run pytest src/tests/unit/test_streamlit_demo.py -q",
+      "dependencies": [
+        "feat-008",
+        "feat-015",
+        "feat-019"
+      ],
+      "state": "not_started",
+      "status": "not-started",
+      "evidence": "",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src",
+          "repair": "Fix lint issues in demo/UI code, then re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "uv run pytest src/tests/unit/test_streamlit_demo.py -q",
+          "repair": "Read failing test (LLM/хранилища мокаются, S00 правило 7); fix UI-логику (auth/стрим/interrupt/исходы) and re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "uv run streamlit run src/apps/streamlit_app.py → вопрос в браузере → стрим-ответ + SQL/допущения/флаги (ручной прогон)",
+          "repair": "Fix wiring composition → app, re-run manually."
+        }
+      ]
+    },
+    {
+      "id": "feat-023",
+      "name": "Fan-out guard: защита от двойного счёта (validate_sql)",
+      "description": "Инвариант ADR-006 §4.6 / ADR-004 / hw-01 §3.3 принят без реализации (аудит 2026-11-23, E3a): fanout_guard хранится в реестре и читается адаптером графа, но ни один узел его не использует. Агрегация поверх fan-out ребра плана (fanout_guard=true: e_orders_items, e_products_items) без предагрегации не пропускается валидатором. Детекция — в IR валидатора (агрегаты корневого скоупа и колонки GROUP BY — аддитивное расширение SqlAudit), политика — domain.sql_validation, исход — hallucination (retry с детерминированной подсказкой), не исполнение. Планёр получает fanout_guard рядом с cardinality (сейчас в промпт ранжирования уходит только cardinality).",
+      "behavior": "SQL с чувствительным агрегатом (SUM/AVG/COUNT) над колонкой стороны «1» fan-out ребра плана без группировки по её ключу и без предагрегации в подзапросе не исполняется: валидатор даёт retry-вердикт с подсказкой. Тот же запрос с GROUP BY по ключу стороны «1», с нечувствительным агрегатом (COUNT(DISTINCT)/MIN/MAX) или с агрегацией в подзапросе проходит; JOIN без агрегата и агрегация только по колонкам стороны «n» проходят.",
+      "verification": "uv run pytest src/tests/unit/test_fanout_guard.py src/tests/unit/test_validate_sql.py -q",
+      "dependencies": [
+        "feat-011"
+      ],
+      "state": "not_started",
+      "status": "not-started",
+      "evidence": "",
+      "layers": [
+        {
+          "label": "layer-1-static",
+          "cmd": "uv run ruff check src && uv run ruff format --check src",
+          "repair": "Read the ruff output, fix the reported issues, then re-run."
+        },
+        {
+          "label": "layer-2-runtime",
+          "cmd": "uv run pytest src/tests/unit/test_fanout_guard.py src/tests/unit/test_validate_sql.py -q",
+          "repair": "Read failing test; fix IR-extraction (services) or fan-out policy (domain) and re-run."
+        },
+        {
+          "label": "layer-3-e2e",
+          "cmd": "uv run --env-file .env python -m apps.cli \"<вопрос с суммой по заказам и позициям>\" --fsm --token <dev-токен> — живой прогон: двойной счёт не исполняется, виден retry с подсказкой (ручной прогон)",
+          "repair": "Fix wiring plan edges → validate_sql (fanout_guard из path_semantics), re-run manually."
         }
       ]
     }

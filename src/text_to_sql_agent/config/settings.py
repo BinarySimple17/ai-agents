@@ -128,6 +128,33 @@ class Settings(BaseSettings):
     # --- Бюджет (ADR-007 §4.3): жёсткий кап на один запрос пользователя, ₽ ---
     budget_per_request_rub: float = Field(gt=0)
 
+    # --- Глобальные капы FSM-прогона (S04/feat-004; state-agent v1.9, D-043) ---
+    # Все три капы задаёт код, модель их не переопределяет (ADR-002 §4).
+    # ≤ 10 LLM-вызовов на прогон: наблюдаемый потолок нормального ретрай-прогона =
+    # clarify 1 + plan_joins 1 + generate 3 + diagnose 2 + interpret 2 = 9; запас 1 —
+    # лишний визит планера или degrade. Прежние 8 верны для «одна попытка на визит» и
+    # обрезали нормальные прогоны (q6: 9 вызовов при капе 8). Все пять LLM-узлов
+    # с внутренними M1-циклами ограничены остатком капа (D-043/D-046) — факт ≤ кап.
+    fsm_max_llm_calls: int = Field(default=10, gt=0)
+    # Дедлайн прогона 90 s (hw-01 §6): общий дедлайн «вопрос → ответ» (внутри —
+    # 30 s на SQL-канал и таймаут шлюза из Settings.llm_request_timeout_s);
+    # проверяет гвард на рёбрах перед узлами с LLM (routing.llm_guard)
+    fsm_deadline_s: float = Field(default=90.0, gt=0)
+    # recursion_limit LangGraph — второй уровень предохранителей (ADR-002 §4):
+    # страховка от комбинаций ветвлений, которые наузловые лимиты не покрывают.
+    # Почему 50: happy path ≈ 12 супер-шагов (11 узлов + терминал), худший случай
+    # с ретраями ≈ 44 (plan_joins ×3 (+гейты) + цикл validate→diagnose→generate ×3
+    # + execute→diagnose ×3 + probe) — 50 с запасом; независимый, более тесный
+    # предел — fsm_max_llm_calls (без LLM-вызова узел не ретраится содержательно).
+    fsm_recursion_limit: int = Field(default=50, gt=0)
+
+    # --- Сессия уточнения (S08/feat-008; S00 стык 1, ruling R2 ARCH-GATE) ---
+    # TTL сессии interrupt/resume в Valkey (чекпоинты clarify-прогона). Канон —
+    # 10 мин: брошенная сессия исчезает сама, ответ после истечения — валидный
+    # clarification-исход (ruling R3), не исключение. Инъекция короткого
+    # значения — integration-тесты (Ловушка 5 S08: не спать 10 минут).
+    clarify_session_ttl_s: int = Field(default=600, gt=0)
+
     # --- Цены ролей (₽/1М токенов, вход/выход; model-card; дрейф цен — R-C1) ---
     model_cheap_price_in: float = Field(ge=0)
     model_cheap_price_out: float = Field(ge=0)
@@ -159,6 +186,23 @@ class Settings(BaseSettings):
     agent_trace_password: SecretStr
     registry_writer_password: SecretStr
 
+    # --- Dev-аутентификация (S05, ruling R4 ARCH-GATE; ADR-005:114-117) ---
+    # Токены демо-пользователей "user_id:token,user_id:token" (сидированные
+    # u_analyst/u_logist/u_hr — миграция 0003); секрет — в .env, не в коде.
+    # SecretStr (ревью S05 Important-2): как пароли — иначе token попадает в
+    # repr(Settings) мимо гварда test_secret_never_leaks_into_repr.
+    # Production — OIDCAuth за тем же портом (вне скоупа MVP). Пусто —
+    # DevTokenAuth отклоняет любой токен (fail-closed); CLI --fsm требует
+    # --token (сырой --user verify не проходит).
+    agent_dev_tokens: SecretStr = SecretStr("")
+
+    # Токен по умолчанию для SQL-контуров CLI (S31/Task 3: identity — проверенный
+    # токен для ЛЮБОГО контура, исполняющего SQL, не только --fsm). Значение —
+    # одна из пар AGENT_DEV_TOKENS (секрет .env, SecretStr по той же причине);
+    # CLI --token имеет приоритет, пусто → без --token отказ до LLM-вызова
+    # (fail-closed). make dev берёт отсюда — быстрый старт без аргументов.
+    dev_token: SecretStr = SecretStr("")
+
     # --- Трейс (FR-11): JSONL вне git; дефолт — канонный путь наблюдаемости ---
     trace_jsonl_path: Path = Path(".harness/traces/trace.jsonl")
 
@@ -177,6 +221,28 @@ class Settings(BaseSettings):
         password = quote(self.agent_planner_password.get_secret_value(), safe="")
         netloc = f"agent_planner:{password}@{parts.netloc.rpartition('@')[2]}"
         return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
+    @property
+    def dev_token_map(self) -> dict[str, str]:
+        """``AGENT_DEV_TOKENS`` "user_id:token,…" → {user_id: token} (fail-fast на мусоре).
+
+        Мусорная запись (нет ':', пустые части) и дубликат user_id — ValueError:
+        конфигурация аутентификации не прощает опечаток — молча пропущенная пара
+        означала бы fail-closed-отказ в рантайме там, где нужна демонстрация
+        (fail-fast на старте процесса).
+        """
+        tokens: dict[str, str] = {}
+        raw = self.agent_dev_tokens.get_secret_value().strip()
+        if not raw:
+            return {}
+        for entry in raw.split(","):
+            user_id, sep, token = entry.strip().partition(":")
+            if not sep or not user_id or not token:
+                raise ValueError("AGENT_DEV_TOKENS: ожидается 'user_id:token' — обе части непусты")
+            if user_id in tokens:
+                raise ValueError(f"AGENT_DEV_TOKENS: дубликат user_id '{user_id}'")
+            tokens[user_id] = token
+        return tokens
 
 
 def load_settings() -> Settings:

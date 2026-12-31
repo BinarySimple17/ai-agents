@@ -8,7 +8,11 @@ import psycopg
 import pytest
 
 from text_to_sql_agent.application.ports.sql_executor import SQLFailureClass
-from text_to_sql_agent.infrastructure.persistence.postgres_executor import _classify
+from text_to_sql_agent.infrastructure.persistence.postgres_executor import (
+    _DB_ERROR_MESSAGE_MAX_CHARS,
+    _classify,
+    _shorten,
+)
 
 
 @pytest.mark.parametrize(
@@ -27,3 +31,24 @@ from text_to_sql_agent.infrastructure.persistence.postgres_executor import _clas
 )
 def test_classify_by_psycopg_mro(exception: psycopg.Error, expected: SQLFailureClass) -> None:
     assert _classify(exception) == expected
+
+
+def test_shorten_keeps_postgres_line_context_and_hint() -> None:
+    """S99041: ошибка БД не обрезается на 300 символах — LINE/позиция и хвост
+    сообщения доходят до diagnose/retry (q10: «WHERE (SUM(CASE W…» теряло хвост)."""
+    message = (
+        "aggregate functions are not allowed in WHERE\nLINE 1: "
+        + (
+            "SELECT campaigns.name FROM orders INNER JOIN campaigns "
+            "ON orders.campaign_id = campaigns.campaign_id "
+        )
+        * 3
+        + "WHERE (SUM(CASE WHEN orders.status IN ('paid', 'shipped') THEN 1 ELSE 0 END) = 0)\n"
+        "HINT: use HAVING"
+    )
+    shortened = _shorten(message)
+    assert len(shortened) > 300
+    assert shortened.endswith("HINT: use HAVING")
+    huge = "x" * (_DB_ERROR_MESSAGE_MAX_CHARS * 2)
+    assert len(_shorten(huge)) == _DB_ERROR_MESSAGE_MAX_CHARS
+    assert _shorten(huge).endswith("…")

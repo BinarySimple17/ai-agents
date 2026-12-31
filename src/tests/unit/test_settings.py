@@ -118,6 +118,17 @@ def test_secret_never_leaks_into_repr(clean_env):
     assert "agent_ro:agent_ro@" not in repr(settings)
 
 
+def test_dev_tokens_never_leak_into_repr(clean_env):
+    # Регрессия (ревью S05 Important-2): dev-токены — credential как пароли,
+    # SecretStr; до фикса field был plain str и repr(Settings) печатал токен
+    _set_required(clean_env, AGENT_DEV_TOKENS="u_analyst:super-secret-token")
+    settings = load_settings()
+    assert "super-secret-token" not in repr(settings)
+    assert "super-secret-token" not in str(settings)
+    # Функциональность сохранена: парсер читает через get_secret_value()
+    assert settings.dev_token_map == {"u_analyst": "super-secret-token"}
+
+
 def test_compose_only_vars_ignored(clean_env):
     _set_required(clean_env)
     clean_env.setenv("POSTGRES_DB", "agent")
@@ -273,3 +284,31 @@ def test_reasoning_effort_env_binding() -> None:
     env = {**REQUIRED_ENV, "LLM_REASONING_EFFORT": "low"}
     settings = Settings(_env_file=None, **env)
     assert settings.llm_reasoning_effort == "low"
+
+
+def test_fsm_caps_defaults_are_canon() -> None:
+    # Глобальные капы FSM-прогона (S04; state-agent v1.9, D-043): ≤ 10 вызовов / ≤ 90 s;
+    # recursion_limit — запас над худшими ретраями (обоснование — settings.py)
+    settings = Settings(**REQUIRED_ENV, _env_file=None)
+    assert settings.fsm_max_llm_calls == 10
+    assert settings.fsm_deadline_s == 90.0
+    assert settings.fsm_recursion_limit == 50
+
+
+def test_fsm_caps_reject_nonpositive() -> None:
+    # Капы — предохранители: ноль/отрицательное сделали бы гвард неработающим
+    with pytest.raises(ValidationError):
+        Settings(**REQUIRED_ENV, _env_file=None, fsm_max_llm_calls=0)
+    with pytest.raises(ValidationError):
+        Settings(**REQUIRED_ENV, _env_file=None, fsm_deadline_s=-1)
+    with pytest.raises(ValidationError):
+        Settings(**REQUIRED_ENV, _env_file=None, fsm_recursion_limit=0)
+
+
+def test_clarify_session_ttl_default_is_canon() -> None:
+    # S08/feat-008: TTL сессии interrupt в Valkey — канон 10 мин (S00 стык 1);
+    # инъекция короткого значения — integration-тесты (Ловушка 5 S08)
+    settings = Settings(**REQUIRED_ENV, _env_file=None)
+    assert settings.clarify_session_ttl_s == 600
+    with pytest.raises(ValidationError):
+        Settings(**REQUIRED_ENV, _env_file=None, clarify_session_ttl_s=0)
