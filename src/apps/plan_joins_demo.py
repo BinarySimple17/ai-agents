@@ -1,10 +1,11 @@
 """Живой прогон узла plan_joins — гибридный поиск ДЗ-04 (S09 Task 5, layer-3).
 
-Mini-прогон через Container по образцу S06/S25 (не FSM — подключение узла в
-маршрут — V4/S04): вопрос → retrieval-хиты (ребро + usage_notes) → путь по
-графу → JoinPlan с допущениями. Демо-вопрос вехи: «клиенты, пришедшие из
-рекламы» — semantic находит ребро orders↔campaigns и допущение first-touch,
-граф даёт путь customers↔orders↔campaigns, план несёт допущение в результат.
+Mini-прогон через Container по образцу S06/S25 (не FSM — FSM-маршрут — V4/S04;
+CLI-контур вызывает PlanJoinsService с S99105): вопрос → retrieval-хиты (ребро +
+usage_notes) → путь по графу → JoinPlan с допущениями. Демо-вопрос вехи:
+«клиенты, пришедшие из рекламы» — semantic находит ребро orders↔campaigns и
+допущение first-touch, граф даёт путь customers↔orders↔campaigns, план несёт
+допущение в результат.
 
 Права: права пользователя читаются из таблиц настроек (миграция 0003) —
 минимальный read-аналог resolve_access для standalone-прогона; FSM (V4/S05)
@@ -19,38 +20,13 @@ import argparse
 import sys
 from uuid import uuid4
 
-import psycopg
-from psycopg.rows import dict_row
-
+from apps._permissions import read_permissions
 from text_to_sql_agent.application.services.plan_joins_service import PlanJoinsResult, PlanOutcome
 from text_to_sql_agent.composition.container import build_container
 from text_to_sql_agent.domain.entities import RunContext
 
 # миграция 0003: logistics_viewer — customers/orders/order_items/campaigns/products
 _DEFAULT_USER = "u_logist"
-
-
-def _permissions(planner_dsn: str, user_id: str) -> dict[str, list[str]]:
-    """Права пользователя {table: [columns]} из настроек (S00 контракт 3).
-
-    Standalone-аналог resolve_access (S05/V4): read под agent_planner
-    (SELECT на agent_permissions/agent_user_roles — миграция 0002).
-    """
-    with psycopg.connect(planner_dsn, row_factory=dict_row) as conn:
-        rows = conn.execute(
-            "SELECT p.table_name, p.columns FROM agent_permissions p "
-            "JOIN agent_user_roles r ON r.role = p.role WHERE r.user_id = %s "
-            "ORDER BY p.table_name",
-            (user_id,),
-        ).fetchall()
-    permissions: dict[str, list[str]] = {}
-    for row in rows:
-        # columns — CSV-текст («id,name», миграция 0001): разбор на границе;
-        # сервис дополнительно нормализует строку сам (ревью I4)
-        columns = row["columns"] or ""
-        parsed = [c.strip() for c in columns.split(",") if c.strip()]
-        permissions.setdefault(row["table_name"], []).extend(parsed)
-    return permissions
 
 
 def _print_result(question: str, user_id: str, result: PlanJoinsResult) -> None:
@@ -102,7 +78,7 @@ def main() -> None:
     container.llm.reset_request_budget()
     ctx = RunContext(trace_id=f"demo-plan-joins-{uuid4().hex[:8]}", user_id=args.user)
     try:
-        permissions = _permissions(container.settings.agent_planner_dsn, args.user)
+        permissions = read_permissions(container.settings.agent_planner_dsn, args.user)
         if not permissions:
             print(f"Пользователь {args.user} не имеет прав — подграф пуст (deny-by-default)")
             sys.exit(2)

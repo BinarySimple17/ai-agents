@@ -1,5 +1,5 @@
 # Makefile — все операции репозитория одной командой (см. AGENTS.md).
-# Стек: Python 3.13 + uv; инфраструктура — docker compose (PostgreSQL pgvector+AGE, Valkey).
+# Стек: Python 3.13 + uv; инфраструктура — docker compose (PostgreSQL pgvector, Neo4j).
 
 SHELL := /bin/bash
 
@@ -66,7 +66,7 @@ mini-eval:
 # --- Инфраструктура (PostgreSQL pgvector+AGE, Valkey) ---
 
 infra-up:
-	docker compose up -d --build
+	docker compose up -d --build postgres neo4j
 	docker compose exec -T postgres pg_isready -U postgres -d agent
 
 infra-down:

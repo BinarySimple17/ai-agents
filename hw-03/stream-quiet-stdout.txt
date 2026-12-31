@@ -1,4 +1,6 @@
-**Ответ: 5 клиентов из РФ пришло через рекламные кампании.**
+**Ответ: 5 клиентов из РФ пришло из рекламных кампаний.**
 
-*   **SQL:** `SELECT COUNT(DISTINCT c.customer_id) FROM customers c JOIN orders o ON ... WHERE c.country = 'RU' AND o.campaign_id IS NOT NULL`
-*   **Результат:** 5 уникальных клиентов.
+*Пояснение:*  
+- `customers.country = 'RU'` — клиенты из России (код страны в БД).  
+- `orders.campaign_id IS NOT NULL` — заказы, привязанные к рекламной кампании.  
+- `COUNT(DISTINCT customer_id)` — уникальные клиенты (не строки заказов), так как один клиент может сделать несколько заказов по разным кампаниям.

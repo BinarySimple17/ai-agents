@@ -46,7 +46,7 @@ if [ -f pyproject.toml ]; then
   # «Architecture Boundaries» механически; нарушение границы роняет make check как lint
   uv run lint-imports
 
-  # Layer 2 — тесты. Тесты, требующие PostgreSQL/Valkey, скипаются,
+  # Layer 2 — тесты. Тесты, требующие PostgreSQL/Neo4j/Valkey, скипаются,
   # если инфра не поднята (см. src/tests/conftest.py) — make check остаётся зелёным.
   # pytest exits 5 when no tests are collected — not a failure for a fresh project.
   uv run pytest -q || [ $? -eq 5 ]

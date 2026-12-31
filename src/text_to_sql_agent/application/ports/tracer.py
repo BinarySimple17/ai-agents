@@ -20,6 +20,7 @@ EVENT_AGENT_CAP_EXHAUSTED = "agent.cap_exhausted"  # кап ходов — фи�
 EVENT_AGENT_DEGRADE = "agent.degrade"  # деградация-исход (reason)
 EVENT_AGENT_ANSWER = "agent.answer"  # финальный ответ (source)
 EVENT_AGENT_RETRIEVE = "agent.retrieve"  # retrieval контура ДЗ-03 (docs, source_refs)
+EVENT_AGENT_PLAN = "agent.plan"  # план джойнов из графа в промпт CLI (S99105)
 EVENT_GRAPH_NODE = "graph.node"  # FSM: содержательный узел вошёл (node; S04, ADR-002 §2)
 # FSM resolve_access: сбой чтения прав — деталь сбоя оператору (JSONL), не
 # пользователю (S9/ревью S05 Important-1: отказ в state — фиксированный текст)

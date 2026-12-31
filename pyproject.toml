@@ -109,6 +109,16 @@ forbidden_modules = [
     "text_to_sql_agent.config",
 ]
 allow_indirect_imports = true
+# Одноразовые диагностические скрипты HW-04 (retrieval_fusion_experiment,
+# rrf_weight_experiment) — read-only исследования, не боевой контур: повторяют
+# SQL адаптера для замера рангов, поэтому импортируют фрагменты памяти напрямую.
+# Боевые точки входа (cli, bench_retrieval, plan_joins_demo, index_knowledge,
+# sync_graph, mini_eval) контракт соблюдают.
+ignore_imports = [
+    "apps.retrieval_fusion_experiment -> text_to_sql_agent.infrastructure.memory.pgvector_store",
+    "apps.retrieval_fusion_experiment -> text_to_sql_agent.infrastructure.memory.text_normalizer",
+    "apps.rrf_weight_experiment -> text_to_sql_agent.infrastructure.memory.pgvector_store",
+]
 
 [[tool.importlinter.contracts]]
 name = "Инфраструктура зависит внутрь: orchestration/composition/apps и содержимое application запрещены (F3: ports разрешены — их она реализует; новый подпакет application добавить сюда вручную)"
