@@ -1,0 +1,14 @@
+# Конфиг gitleaks для CI (job `secrets scan`): стандартные правила + точечные
+# ложные срабатывания. Без файла gitleaks берёт встроенный default-конфиг и
+# ничего не знает о наших исключениях.
+title = "text-to-sql-agent gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Ложное срабатывание generic-api-key: Docker-тег valkey/valkey:8.1.11-alpine3.24 в исторической заметке S30 (ключевое слово 'key' в имени образа, секрета нет)"
+# Находка в историческом коммите 460c816 (файл solution/sessions/S30_session.md,
+# строка 38, с тех пор перенесён в archive/). Разрешаем только этот коммит:
+# будущие находки в других коммитах и файлах остаются красными.
+commits = ["460c816ce9ae339f07b3671d30a0d4c6fab98ce0"]
