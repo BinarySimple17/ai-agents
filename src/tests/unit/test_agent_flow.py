@@ -19,11 +19,10 @@ from typing import Any
 import httpx
 import openai
 import pytest
+from pydantic import SecretStr
 
 from apps import cli as cli_module
-from apps._permissions import PermissionReadError
 from apps.cli import (
-    AGENT_SYSTEM_PROMPT,
     DEGRADED_ANSWER,
     EMPTY_RESPONSE_RETRIES,
     GLOSSARY_TOP_K,
@@ -35,7 +34,7 @@ from apps.cli import (
     UNCONFIRMED_ANSWER_NOTE,
     run_agent_flow,
 )
-from tests.unit.fakes import UNIT_CTX, RecordingTracer
+from tests.unit.fakes import UNIT_CTX, FakePermissionStore, RecordingTracer
 from tests.unit.test_llm_client import _embed_client, _settings
 from tests.unit.test_retrieval_flow import _doc
 from tests.unit.test_streaming import _BreakingTransport
@@ -61,10 +60,11 @@ from text_to_sql_agent.application.services.plan_joins_service import (
     PlanJoinsResult,
     PlanOutcome,
 )
-from text_to_sql_agent.application.services.run_sql_tool import TOOL_NAME
+from text_to_sql_agent.application.services.run_sql_tool import TOOL_NAME, ToolGateError
 from text_to_sql_agent.domain.join_plan import JoinPlan, JoinPlanEdge
 from text_to_sql_agent.infrastructure.llm.openai_provider import OpenAIProvider
 from text_to_sql_agent.infrastructure.observability.console_tracer import ConsoleTracer
+from text_to_sql_agent.infrastructure.persistence.dev_token_auth import DevTokenAuth
 from text_to_sql_agent.infrastructure.rerank.noop import NoopReranker
 
 _QUERY_VECTOR = [0.1] * 1024
@@ -574,9 +574,10 @@ def test_agent_flow_embed_failure_degrades_context_not_run() -> None:
     degrade = next(e for e in tracer.events if e.event == "agent.degrade")
     assert "retrieval недоступен" in degrade.payload["reason"]
     # Блока контекста нет; базовый промпт обещает «выданный ниже» — честная
-    # заметка о недоступности вместо нарушенного обещания (M10 ревью S25)
+    # заметка о недоступности вместо нарушенного обещания (M10 ревью S25);
+    # S31: база рендерится по правам прогона (None — «права не загружены»)
     system = llm.calls[0]["messages"][0]["content"]
-    assert system.startswith(AGENT_SYSTEM_PROMPT)
+    assert system.startswith(cli_module._render_system_prompt(None, agent=True))
     assert RETRIEVAL_UNAVAILABLE_NOTE in system
     assert not any(e.event == "agent.retrieve" for e in tracer.events)
 
@@ -1116,9 +1117,15 @@ def _agent_container(
         vector_store=FakeStore(),
         reranker=NoopReranker(),  # S99104: контейнер всегда несёт реранкер
         tracer=tracer,
-        # S99105: по умолчанию тестовый контейнер без plan_joins — CLI не читает права
+        # S31: main верифицирует токен ДО флоу и берёт права для схемы промпта
+        auth_provider=DevTokenAuth({"u_logist": "dev-logist-token"}),
+        permission_store=FakePermissionStore({"orders": ("*",), "customers": ("*",)}),
+        # S99105: по умолчанию тестовый контейнер без plan_joins
         plan_joins_service=plan_joins_service,
-        settings=SimpleNamespace(agent_planner_dsn=planner_dsn),
+        settings=SimpleNamespace(
+            dev_token=SecretStr("dev-logist-token"),
+            agent_planner_dsn=planner_dsn,
+        ),
         # S07: графовый драйвер в контейнере — CLI закрывает его в finally
         graph_store=SimpleNamespace(close=lambda: None),
     )
@@ -1176,66 +1183,151 @@ def test_main_plain_runs_tool_loop_buffered(monkeypatch: pytest.MonkeyPatch, cap
     assert plain_calls[0]["tool"] is container.run_sql_tool
 
 
+# --- FSM interrupt-цикл (S08): EOF на stdin — валидный отказ, не traceback ---
+def test_fsm_eof_on_stdin_is_valid_refusal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Ревью S08 Minor-6a: закрытый stdin (pipe без ответа) при ожидании ответа —
+    # clarification-исход презентационного слоя, не EOFError-traceback
+    from text_to_sql_agent.application.use_cases.answer_question import FSMResult
+
+    fsm = SimpleNamespace(
+        run=lambda q, *, user_id="", thread_id=None: FSMResult(
+            outcome=None,
+            state={"clarify_question": "Уточните период", "interrupted": True},
+            thread_id=thread_id or "t-fsm",
+        ),
+        resume=lambda a, *, thread_id, question=None: FSMResult(outcome="done", state={}),
+    )
+    container = SimpleNamespace(
+        auth_provider=SimpleNamespace(verify=lambda token: "u_analyst"),
+        answer_question=fsm,
+        graph_store=SimpleNamespace(close=lambda: None),
+        checkpointer=None,
+    )
+    monkeypatch.setattr(cli_module, "_run_fsm", cli_module._run_fsm)  # живая функция
+    monkeypatch.setattr("builtins.input", lambda *a: (_ for _ in ()).throw(EOFError()))
+    exit_code = cli_module._run_fsm(container, "Заказы", token="tok")
+    captured = capsys.readouterr()
+    assert exit_code == 0  # clarification — содержательный исход с ответом-вопросом
+    assert "Исход: clarification" in captured.out
+    assert "не получен" in captured.out
+
+
+def test_agent_flow_gate_denied_stops_after_printed_preamble() -> None:
+    # S31 (R2 ARCH-GATE, Ловушка 5): отказ рубежа (acl_denied) после напечатанной
+    # преамбулы — штатный исход: напечатанное сохранено, финальный стрим без
+    # тулов поверх преамбулы (_stream_outcome), повторов тула нет
+    preamble_turn = [
+        StreamChunk(text_delta="Считаю клиентов..."),
+        StreamFinal(
+            model="fake",
+            finish_reason="tool_calls",
+            tool_calls=[
+                ToolCall(
+                    id="call-1",
+                    name=TOOL_NAME,
+                    arguments=json.dumps({"sql": "SELECT salary FROM employees"}),
+                )
+            ],
+        ),
+    ]
+    llm = FakeAgentLLM([preamble_turn, _text_turn("Часть данных вам недоступна")])
+    tool = FakeTool(
+        error=ToolGateError("acl_denied", "часть данных по этому вопросу вам недоступна")
+    )
+    printed: list[str] = []
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "вопрос",
+        llm=llm,
+        tool=tool,
+        vector_store=FakeStore(),
+        ctx=UNIT_CTX,
+        tracer=tracer,
+        printer=printed.append,
+    )
+    assert printed[0] == "Считаю клиентов..."  # преамбула осталась на экране
+    assert "\n" in printed  # M2-разделитель перед финальным ходом
+    assert answer == "Часть данных вам недоступна"
+    # Финальный ход — БЕЗ тулов (модель формулирует отказ, не ретрай)
+    assert llm.calls[1]["tools"] is None
+    assert "Повторные вызовы run_sql" in llm.calls[1]["messages"][-1]["content"]
+    degrade = [e for e in tracer.events if e.event == "agent.degrade"]
+    assert any("acl_denied" in e.payload["reason"] for e in degrade)
+
+
+def test_agent_flow_stop_answers_every_tool_call_id_in_round() -> None:
+    # Re-review S31 I6 (зеркало test_tool_loop.py::test_stop_answers_every_tool_call_id):
+    # denied в ПЕРВОМ из двух tool_calls одного хода стрим-контура — второй
+    # исполняется, ВСЕ id получают tool-ответ (возврат «break по ходу» дал бы
+    # неотвеченный call-2 = 400 шлюза на финальном вызове; дефолтный путь CLI —
+    # именно стриминговый, поэтому защита отдельным тестом)
+    two_calls_turn = [
+        StreamChunk(text_delta="Считаю..."),
+        StreamFinal(
+            model="fake",
+            finish_reason="tool_calls",
+            tool_calls=[
+                ToolCall(
+                    id="call-1",
+                    name=TOOL_NAME,
+                    arguments=json.dumps({"sql": "SELECT salary FROM employees"}),
+                ),
+                ToolCall(id="call-2", name=TOOL_NAME, arguments=json.dumps({"sql": "SELECT 1"})),
+            ],
+        ),
+    ]
+    llm = FakeAgentLLM([two_calls_turn, _text_turn("Часть данных вам недоступна")])
+    tool = FakeTool(
+        error=ToolGateError("acl_denied", "часть данных по этому вопросу вам недоступна")
+    )
+    printed: list[str] = []
+    tracer = RecordingTracer()
+    answer = run_agent_flow(
+        "вопрос",
+        llm=llm,
+        tool=tool,
+        vector_store=FakeStore(),
+        ctx=UNIT_CTX,
+        tracer=tracer,
+        printer=printed.append,
+    )
+    assert answer == "Часть данных вам недоступна"
+    final_msgs = llm.calls[1]["messages"]
+    assistant = next(m for m in final_msgs if m["role"] == "assistant")
+    assert [tc["id"] for tc in assistant["tool_calls"]] == ["call-1", "call-2"]
+    tool_msgs = [m for m in final_msgs if m["role"] == "tool"]
+    assert [m["tool_call_id"] for m in tool_msgs] == ["call-1", "call-2"]  # I2-инвариант
+    assert llm.calls[1]["tools"] is None  # финал без тулов: отказ, не ретрай
+
+
 def test_main_passes_plan_service_and_permissions(monkeypatch: pytest.MonkeyPatch) -> None:
-    # S99105 I3: main читает права и доносит сервис плана + права до run_agent_flow
+    # S99105 + S31: main верифицирует токен, берёт права из permission_store и
+    # доносит сервис плана + права до run_agent_flow
     plan_service = FakePlanService(
         PlanJoinsResult(outcome=PlanOutcome.PLAN, plan=_join_plan(), graph_version=91)
     )
-    container = _agent_container(
-        RecordingTracer(), plan_joins_service=plan_service, planner_dsn="postgresql://planner"
-    )
-    read_calls: list[tuple[str, str]] = []
-
-    def fake_read(dsn: str, user: str) -> dict[str, list[str]]:
-        read_calls.append((dsn, user))
-        return {"orders": ["*"]}
-
+    container = _agent_container(RecordingTracer(), plan_joins_service=plan_service)
     agent_calls: list[dict] = []
-    monkeypatch.setattr(cli_module, "read_permissions", fake_read)
     monkeypatch.setattr(
         cli_module, "run_agent_flow", lambda *args, **kw: agent_calls.append(kw) or "Ответ 42"
     )
     monkeypatch.setattr(cli_module, "build_container", lambda **kw: container)
-    assert cli_module.main(["--quiet", "--user", "u_logist", "Сколько заказов?"]) == 0
-    assert read_calls == [("postgresql://planner", "u_logist")]
+    assert cli_module.main(["--quiet", "--token", "dev-logist-token", "Сколько заказов?"]) == 0
     assert agent_calls[0]["plan_joins_service"] is plan_service
-    assert agent_calls[0]["permissions"] == {"orders": ["*"]}
+    assert agent_calls[0]["permissions"] == {"orders": ("*",), "customers": ("*",)}
 
 
-def test_main_without_permissions_flows_with_empty_rights(
-    monkeypatch: pytest.MonkeyPatch, capsys
-) -> None:
-    # Сбой чтения прав: план пропускается, прогон продолжается без прав (видимый degrade)
+def test_main_plain_skips_plan_but_passes_permissions(monkeypatch: pytest.MonkeyPatch) -> None:
+    # --plain — прежний контур ДЗ-02: план и ролевой retrieval не собираются,
+    # но права identity для схемы промпта доходят до run_tool_loop
     container = _agent_container(RecordingTracer(), plan_joins_service=FakePlanService())
-    tracer = container.tracer
-
-    def broken_read(dsn: str, user: str) -> dict[str, list[str]]:
-        raise PermissionReadError("нет подключения")
-
-    agent_calls: list[dict] = []
-    monkeypatch.setattr(cli_module, "read_permissions", broken_read)
-    monkeypatch.setattr(cli_module, "build_container", lambda **kw: container)
-    monkeypatch.setattr(
-        cli_module, "run_agent_flow", lambda *args, **kw: agent_calls.append(kw) or "Ответ 42"
-    )
-    assert cli_module.main(["--quiet", "--user", "cli-dev", "Сколько заказов?"]) == 0
-    assert agent_calls[0]["permissions"] == {}
-    assert EVENT_AGENT_DEGRADE in tracer.names()
-    capsys.readouterr()
-
-
-def test_main_plain_does_not_read_permissions(monkeypatch: pytest.MonkeyPatch) -> None:
-    # --plain — прежний контур ДЗ-02: права и план не нужны, read_permissions не зовётся
-    container = _agent_container(RecordingTracer(), plan_joins_service=FakePlanService())
-
-    def fail_read(dsn: str, user: str) -> dict[str, list[str]]:
-        raise AssertionError("--plain не должен читать права")
-
     plain_calls: list[dict] = []
-    monkeypatch.setattr(cli_module, "read_permissions", fail_read)
     monkeypatch.setattr(
         cli_module, "run_tool_loop", lambda *args, **kw: plain_calls.append(kw) or "Ответ 5"
     )
     monkeypatch.setattr(cli_module, "build_container", lambda **kw: container)
     assert cli_module.main(["--plain", "--quiet", "Сколько заказов?"]) == 0
     assert len(plain_calls) == 1
+    assert plain_calls[0]["permissions"] == {"orders": ("*",), "customers": ("*",)}

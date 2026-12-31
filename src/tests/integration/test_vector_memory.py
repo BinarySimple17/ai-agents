@@ -304,9 +304,12 @@ def test_real_corpus_leaks_no_tables_outside_rights(store) -> None:
     service_dsn = settings.postgres_dsn.get_secret_value()
     business_tables = business_tables_from_catalog(service_dsn)
     with psycopg.connect(service_dsn) as conn:
+        # V4-фикс (живой CI 2026-11-25): guard — по корпусу ТЕКУЩЕЙ модели, как
+        # в search (BL-009 M3); строки чужого model_version не обязывают тест жить
         row = conn.execute(
-            "SELECT count(*) FROM agent_knowledge WHERE source_ref NOT LIKE %s",
-            (f"{_REF_PREFIX}%",),
+            "SELECT count(*) FROM agent_knowledge"
+            " WHERE source_ref NOT LIKE %s AND model_version = %s",
+            (f"{_REF_PREFIX}%", settings.embedding_model),
         ).fetchone()
     if row[0] == 0:
         pytest.skip("корпус не проиндексирован — выполните make index-knowledge")

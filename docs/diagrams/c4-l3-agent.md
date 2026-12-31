@@ -1,6 +1,6 @@
 # C4 Level 3 — Component (внутреннее устройство агента)
 
-- **Статус:** каноническая схема v1.6 (2026-11-18 — пост-приёмочный патч по отзыву (D-019): T2 approximate/matview — через `compact_result → interpret_result` с флагом `approximate`, async/отказ — терминал; ретрай шага декомпозиции явен. v1.5 — Reason = краткий план, трейс-минимум; v1.4 — синхронизация с hw-01 §2.1/§3.1 (build_skeleton/compact_result/probe, k путей, M1); v1.3 — валидация JoinPlan; v1.2 — Neo4j; v1.1 — ревизия 02)
+- **Статус:** каноническая схема v1.7 (2026-12-15 — S99042: `plan_joins` разрешает явные сущности вопроса через `EntityResolver` по метаданным `agent_data_sources` (`aliases`), не отключая шум retrieval, D-026/D-040). v1.6 (2026-11-18 — пост-приёмочный патч по отзыву (D-019): T2 approximate/matview — через `compact_result → interpret_result` с флагом `approximate`, async/отказ — терминал; ретрай шага декомпозиции явен. v1.5 — Reason = краткий план, трейс-минимум; v1.4 — синхронизация с hw-01 §2.1/§3.1 (build_skeleton/compact_result/probe, k путей, M1); v1.3 — валидация JoinPlan; v1.2 — Neo4j; v1.1 — ревизия 02)
 - **Требования prd.md:** FR-1…FR-11 (цикл, guardrails, RBAC, каскад), FR-12 (декомпозиция)
 - **Связанные:** ADR-002 (карта «кто что решает», recursion_limit), ADR-004 (цикл шагов, T2-исходы), ADR-005 (рубежи 1–5), ADR-006 (реестр-SoT, `edge_id`), ADR-007 (модель на узел, политика M1), ADR-008 (структурированные выходы); state-agent.md (та же машина в state-нотации), sequence-query.md (сквозной путь тяжёлого запроса)
 
@@ -11,9 +11,9 @@ graph TB
     subgraph AG ["Агент: state machine на коде — модель заполняет узлы, код ведёт маршрут (15 узлов = hw-01 §2.1)"]
         RA["resolve_access — код<br/>user_id → роли → allowed_tables, allowed_columns, scope<br/>(кэш per-user, проверка версии прав)"]
 
-        CL["clarify — cheap (qwen)<br/>Reason: однозначен ли вопрос?<br/>→ один уточняющий вопрос (interrupt() + checkpointer, TTL 10 мин)<br/>ИЛИ явные допущения"]
+        CL["clarify — cheap (qwen)<br/>Reason: однозначен ли вопрос?<br/>→ один уточняющий вопрос (interrupt() + checkpointer, TTL 10 мин; до 2 раундов — D-042)<br/>ИЛИ явные допущения"]
 
-        PJ["plan_joins — код строит k взвешенных путей (find_join_paths),<br/>cheap (qwen) ранжирует топ-5; при равных — clarify<br/>Act: retrieval (pgvector, фильтр scope) + граф<br/>→ JoinPlan: edge_id рёбер<br/>валидация плана — код при парсинге (scope, рёбра графа, ≤ 4 таблиц)<br/>retry по M1: попытка 2 — та же модель + ошибка, попытка 3 — уровень вверх"]
+        PJ["plan_joins — код строит k взвешенных путей (find_join_paths),<br/>cheap (qwen) ранжирует топ-5; при равных — clarify<br/>Act: retrieval (pgvector, фильтр scope, шум не исключается) + граф;<br/>EntityResolver: явные сущности вопроса → разрешённые таблицы по aliases каталога<br/>→ JoinPlan: edge_id рёбер<br/>валидация плана — код при парсинге (scope, рёбра графа, ≤ 4 таблиц)<br/>retry по M1: попытка 2 — та же модель + ошибка, попытка 3 — уровень вверх"]
 
         SK["build_skeleton — код, без LLM<br/>JOIN-скелет из рёбер плана: ключи, тип, mandatory_predicates<br/>→ skeleton_hash (модель скелет не трогает)"]
 
@@ -42,7 +42,7 @@ graph TB
     GRAPH["Граф связей (Neo4j) — производный снапшот реестра (ADR-006 §4.3)<br/>топология active-рёбер (edge_id); graph_version пинится на прогон;<br/>семантика ребра — из PG-строк; хранилище заменяемо за find_join_paths() (D-015)"]
     PERM["Настройки прав<br/>agent_permissions · agent_user_roles"]
     CACHE["Кэш Valkey<br/>ключ: rights_hash + graph_version + assumptions → SQL<br/>(декомпозированный: query_plan + sql_steps)"]
-    BUDGET["Бюджет-контур — код<br/>per-node ≤ 3 (M1) + recursion_limit · глобальные капы ≤ 8 вызовов / ≤ 90 s / ≤ 2 ₽ (резерв 0,6 ₽)<br/>backoff 1→2→4с · breaker 5→60с → деградация, не пустая ошибка"]
+    BUDGET["Бюджет-контур — код<br/>per-node ≤ 3 (M1) + recursion_limit · глобальные капы ≤ 10 вызовов / ≤ 90 s / ≤ 2 ₽ (резерв 0,6 ₽; D-043)<br/>backoff 1→2→4с · breaker 5→60с → деградация, не пустая ошибка"]
     LLMR["LLM-шлюз: роли cheap / mid / strong (ADR-007)"]
 
     U --> RA
@@ -107,9 +107,9 @@ graph TB
   `shortestPath` — имя функции Neo4j, не решающее правило планировщика.
 - **Инструменты агента** (вызываемые узлами, с ограничениями): `search_schema` /
   `find_join_paths` (только активные рёбра реестра), `describe_table` (только
-  таблицы из прав), `run_sql` (read-only, LIMIT 1000, timeout 30s), `explain_sql`
+  таблицы из прав), `run_sql` (S31/D-033 п.5 — за единым рубежом: права по verified-identity + AST-валидатор + инвариант реестра на КАЖДЫЙ прогон, denied — стоп без ретрая; затем read-only, LIMIT 1000, timeout 30s), `explain_sql`
   (только `EXPLAIN`; `EXPLAIN ANALYZE` запрещён — он выполняет запрос). Инструменты —
-  порты приложения; LLM не выбирает их сама — маршрут зашит в граф.
+  порты приложения; LLM не выбирает их сама — маршрут зашит в граф (тул-контур: модель выбирает тул, но каждый вызов проходит тот же рубеж, что FSM-ребро — S31).
 - **Кэш:** lookup — **после `clarify`, до `plan_joins`** (ADR-009 п. 6, ревизия 02
   §3.3): сверять допущения можно только когда они уже зафиксированы. Ключ —
   `rights_hash + graph_version + assumptions`, кэшируется SQL, не результат; hit не
@@ -133,12 +133,16 @@ graph TB
   назначает код (`retry_count`); в контекст при retry — только последний SQL/план +
   текст ошибки.
 - **Бюджет-контур — сквозной:** два уровня предохранителей (per-node ≤ 3 +
-  `recursion_limit` — ADR-002) и глобальные капы (≤ 8 вызовов / ≤ 90 s / ≤ 2 ₽);
-  guard проверяется до каждого LLM-вызова и перед каждой эскалацией (плановая точка
-  — `check_cost` → `budget_stop`, state-agent.md). Контракт остановки: неполное не
-  выдаётся за полное — частичный результат только с `incomplete`-флагом, иначе
-  отказ. Backoff/breaker на 429 — всё в коде; breaker завершается деградацией
-  (валидный SQL без объяснения / отложенная задача), не пустой ошибкой.
+  `recursion_limit` — ADR-002) и глобальные капы (≤ 10 вызовов / ≤ 90 s / ≤ 2 ₽, D-043);
+  гвард проверяется на входе в LLM-узел и перед каждой эскалацией, а пять LLM-узлов
+  с внутренним M1-циклом дополнительно ограничивают вызовы визита остатком капа
+  (D-046): у `generate_sql`/`interpret_result` несколько вызовов на успешном пути,
+  у `clarify`/`plan_joins`/`diagnose_error` — в M1-ретраях (плановая точка —
+  `check_cost` → `budget_stop`, state-agent.md). Контракт
+  остановки: неполное не выдаётся за полное — частичный результат только с
+  `incomplete`-флагом, иначе отказ. Backoff/breaker на 429 — всё в коде; breaker
+  завершается деградацией (валидный SQL без объяснения / отложенная задача), не
+  пустой ошибкой.
 - **Трейс:** каждый узел и переход — спан; в `query_trace` ложатся вопрос, допущения,
   план, `edge_id`, `graph_version`, SQL шагов, retry_count, latency, стоимость,
   cache hit — основа eval-сета (FR-11); аудит append-only (S8) — отдельно от трейсов.

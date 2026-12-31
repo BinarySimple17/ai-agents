@@ -3,7 +3,7 @@
 
 SHELL := /bin/bash
 
-.PHONY: setup dev check test lint e2e infra-up infra-down infra-migrate index-knowledge sync-graph bench-retrieval verify-feature vcr archive session-start session-end clean-check
+.PHONY: setup dev check test lint lint-imports e2e infra-up infra-down infra-migrate index-knowledge sync-graph bench-retrieval mini-eval verify-feature vcr archive new-session close-session session-start session-end clean-check
 
 # Полная установка + верификация с чистого состояния
 # (в Makefile — через `bash init.sh`: на Windows make гоняет рецепты через
@@ -24,15 +24,22 @@ lint:
 	uv run ruff check src
 	uv run ruff format --check src
 
+# Контракты импортов слоёв (S30, import-linter): тот же чек, что в init.sh между
+# ruff и pytest — отдельно для быстрой обратной связи при правке импортов
+lint-imports:
+	uv run lint-imports
+
 # E2E: сквозные проверки (запускаются при изменениях через границы компонентов;
 # пустая папка — «no tests collected», не ошибка)
 e2e:
 	uv run pytest src/tests/e2e -q || [ $$? -eq 5 ]
 
 # Локальный запуск агента: make dev Q="Сколько заказов у клиентов из РФ?"
+# Identity (S31): проверенный токен обязателен для любого SQL-контура — берётся
+# DEV_TOKEN из .env; TOKEN= переопределяет разово (значения — AGENT_DEV_TOKENS)
 dev:
-	@test -n "$(Q)" || { echo 'Usage: make dev Q="бизнес-вопрос"'; exit 2; }
-	uv run python -m apps.cli "$(Q)"
+	@test -n "$(Q)" || { echo 'Usage: make dev Q="бизнес-вопрос" [TOKEN=dev-токен]'; exit 2; }
+	uv run python -m apps.cli --token "$(TOKEN)" "$(Q)"
 
 # Индексация кураторских знаний в pgvector (S06, feat-006): DDL/связи/глоссарий/few-shot;
 # идемпотентно по source_ref — повторный запуск обновляет, не дублирует
@@ -50,9 +57,13 @@ sync-graph:
 bench-retrieval:
 	uv run --env-file .env python -m apps.bench_retrieval
 
-# --- Инфраструктура (PostgreSQL pgvector, Neo4j) ---
-# Valkey (кэш ответов, ADR-009) в прогонах ДЗ-04/V3 не используется и в compose
-# не входит; вернётся вместе с feat-016 (docker compose up -d valkey).
+# Mini-eval FSM-контура (HW-05): 12 вопросов из hw-05/mini-eval.json, живой
+# шлюз; токены ролей — AGENT_DEV_TOKENS из .env.local; отчёты — .harness/eval/mini-eval/
+# ARGS="--only q1,q10" — выборочный прогон
+mini-eval:
+	uv run --env-file .env python -m apps.mini_eval $(ARGS)
+
+# --- Инфраструктура (PostgreSQL pgvector+AGE, Valkey) ---
 
 infra-up:
 	docker compose up -d --build postgres neo4j
@@ -82,9 +93,19 @@ vcr:
 archive:
 	bash scripts/archive.sh
 
+# Механическая часть планирования сессии: копия шаблона + строка реестра;
+# нарратив (предусловия/задачи/ловушки) — за агентом (AGENTS.md Startup шаг 4)
+new-session:
+	bash scripts/new-session.sh S="$(S)" TITLE="$(TITLE)" F="$(F)" ROLE="$(ROLE)" $(FLAGS)
+
+# Механический хвост End of Session: гейты/отчёт/фичи → статус ✅ → реестр →
+# «Текущее состояние» → archive → clean-state → commit -F MSG (docs/AGENT-OPERATIONS.md)
+close-session:
+	bash scripts/close-session.sh S="$(S)" MSG="$(MSG)" SUMMARY="$(SUMMARY)" $(FLAGS)
+
 # Ритуалы начала/конца сессии (см. AGENTS.md: Startup Workflow / End of Session)
 session-start:
-	@echo "Clock-in: 1) pwd  2) прочитать AGENTS.md  3) создать/проверить файл сессии (из TEMPLATE_session.md) и перевести шапку стартуемой сессии в «◐ в работе» — старт-гейт кусает только её (D-027)  4) прочитать progress.md  5) выбрать ОДНУ фичу из feature_list.json  6) запустить make check"
+	@echo "Clock-in: 1) pwd  2) прочитать AGENTS.md  3) создать файл сессии: make new-session S=<ID> TITLE=\"...\" F=<feat-XXX> (механика; нарратив — за агентом) и перевести шапку стартуемой сессии в «◐ в работе» — старт-гейт кусает только её (D-027)  4) прочитать progress.md  5) выбрать ОДНУ фичу из feature_list.json  6) запустить make check"
 	bash scripts/guard-subagents.sh --phase start
 
 session-end:

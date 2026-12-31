@@ -26,6 +26,7 @@ state.permissions/graph_version в state, interrupt() — V4/S04, S08.
 
 import json
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
@@ -41,6 +42,10 @@ from text_to_sql_agent.application.ports.llm_provider import (
     LLMResponse,
     Role,
 )
+from text_to_sql_agent.application.ports.permission_store import (
+    RightsUnavailableError,
+    TableMetadata,
+)
 from text_to_sql_agent.application.ports.schema_graph_store import (
     EdgeSemantics,
     JoinEdge,
@@ -55,6 +60,18 @@ from text_to_sql_agent.application.ports.vector_store import (
     VectorStore,
     VectorStoreError,
 )
+from text_to_sql_agent.application.services.entity_resolver import (
+    EntityResolution,
+    EntityResolver,
+)
+from text_to_sql_agent.application.services.m1_policy import (
+    ESCALATION_ATTEMPT,
+    ESCALATION_RESERVE_ROUBLES,
+    MAX_ATTEMPTS,
+    ROLE_UP,
+    clamp_visit_limit,
+    visit_limit_note,
+)
 from text_to_sql_agent.domain.entities import RunContext
 from text_to_sql_agent.domain.join_plan import (
     MAX_JOIN_PLAN_TABLES,
@@ -62,6 +79,7 @@ from text_to_sql_agent.domain.join_plan import (
     JoinPlanEdge,
     validate_join_plan,
 )
+from text_to_sql_agent.domain.text_matching import normalize_matching_text
 
 # --- Константы (AGENTS.md: магические числа — именованные, с «почему») ---
 
@@ -74,13 +92,9 @@ _MAX_CANDIDATE_TABLES = 6
 _K_PATHS_PER_PAIR = 3
 # Топ-5 кандидатов на ранжирование моделью (ADR-007 §4 матрица plan_joins)
 _MAX_RANK_CANDIDATES = 5
-# Ретраи M1: три попытки на узел (ADR-007 §4.1; per-node кап ≤ 3 — S00 стык 1)
-_MAX_PLAN_ATTEMPTS = 3
-# Резерв бюджета: эскалация только при остатке ВЫШЕ резерва (ADR-007 §4.3;
-# после эскалации прогон сохраняет запас на interpret_result)
-_ESCALATION_RESERVE_ROUBLES = 0.6
-# Номер попытки с эскалацией роли вверх (D-016: попытка 3 — уровень вверх)
-_ESCALATION_ATTEMPT = 3
+# Ретраи M1 / резерв эскалации / роль попытки 3 — общие константы политики
+# (application/services/m1_policy.py; унификация при третьем потребителе — S10,
+# предсказано комментарием констант clarify S08)
 # Равенство весов кандидатов: NUMERIC реестра → float, сравнение с допуском
 _WEIGHT_TIE_EPSILON = 1e-9
 # Кап заявок за прогон: очередь владельцу не спамим (частота = COUNT(*) строк)
@@ -88,12 +102,15 @@ _MAX_PROPOSALS_PER_RUN = 3
 # Точность веса в payload промпта: NUMERIC реестра несёт лишние знаки,
 # 4 достаточно для сопоставимости кандидатов (ревью M6 — именованная константа)
 _PAYLOAD_WEIGHT_PRECISION = 4
-
+# S99041 EXP5: термин глоссария, встречающийся в вопросе, задаёт таблицу-якорь,
+# без которой путь не покроет фильтр из определения (q6: «выручка» → orders.status).
+# Совпадение по первому слову термина и основе 5 букв — компромисс под русские
+# окончания без морфологического словаря (AGENTS.md: KISS).
+_GLOSSARY_SOURCE_REF_PREFIX = "glossary:"
+_GLOSSARY_TERM_STEM_CHARS = 5
 # Роль попытки 1 — матрица ADR-007 §4: план_joins = дешёвая модель (ранжирование
 # готовых кандидатов — классификационная задача, ошибка дёшево исправима ретраем)
 _RANKING_ROLE_START: Role = "cheap"
-# D-016: попытка 3 — роль вверх (cheap→mid→strong); вершина — сама на себя
-_ROLE_UP: dict[Role, Role] = {"cheap": "mid", "mid": "strong", "strong": "strong"}
 
 # ADR-008 слой 2: structured output — через тул (tool-based enforcement), не
 # свободный JSON-текст (отвергнутый вариант B ADR-008); pydantic ниже —
@@ -104,8 +121,9 @@ _RANK_TOOL_SPEC: dict[str, Any] = {
     "function": {
         "name": _RANK_TOOL_NAME,
         "description": (
-            "Ранжирование кандидатов путей джойна по релевантности вопросу. "
-            "Пути построены кодом — джойны выдумывать нельзя, ранжируйте только "
+            "Ранжирование кандидатов плана по релевантности вопросу: пути джойна "
+            "и одно-табличные варианты без JOIN (single_table=true). Кандидаты "
+            "построены кодом — джойны выдумывать нельзя, ранжируйте только "
             "существующие индексы."
         ),
         "parameters": {
@@ -132,12 +150,18 @@ _RANK_TOOL_SPEC: dict[str, Any] = {
 }
 
 _RANKING_SYSTEM_PROMPT = (
-    "Ты — планировщик SQL-джойнов в аналитическом агенте. Тебе дают вопрос пользователя "
-    "и кандидатов путей: каждый путь — цепочка активных рёбер реестра связей с бизнес-"
-    "семантикой (meaning — что связь значит, usage_notes — ловушки, intent_tags — intent "
-    "ребра). Вызови тул rank_paths ровно один раз: ranking — индексы кандидатов в порядке "
-    "убывания релевантности вопросу (учитывай meaning/intent_tags/usage_notes и то, какие "
-    "сущности упомянуты в вопросе). Если кандидаты равнозначны для вопроса — поставь "
+    "Ты — планировщик SQL-запроса в аналитическом агенте. Тебе дают вопрос пользователя "
+    "и кандидатов: пути джойнов по активным рёбрам реестра с бизнес-семантикой "
+    "(meaning — что связь значит, usage_notes — ловушки, intent_tags — intent ребра) и "
+    "одно-табличные варианты без JOIN (edges пусто, single_table=true). Вызови тул "
+    "rank_paths ровно один раз: ranking — индексы кандидатов в порядке убывания "
+    "релевантности вопросу (учитывай meaning/intent_tags/usage_notes, сущности вопроса и "
+    "то, какие колонки нужны для ответа). Если вопрос закрывается одной таблицей — "
+    "выбирай single_table-кандидата; JOIN добавляй только когда без второй таблицы не "
+    "получить нужные данные. Не выбирай путь с fanout_guard=true (агрегация поверх "
+    "ребра 1:n размножает строки), если вопрос закрывается однотабличным вариантом; "
+    "fanout-путь допустим, только когда нужные метрика или измерение действительно "
+    "находятся на стороне «многие». Если кандидаты равнозначны для вопроса — поставь "
     "ambiguous=true и предложи один уточняющий вопрос. Не выдумывай пути и джойны."
 )
 
@@ -180,6 +204,14 @@ class PlanJoinsResult(BaseModel):
     error: str | None = None
     candidate_tables: list[str] = Field(default_factory=list)
     hit_edge_ids: list[str] = Field(default_factory=list)
+    # S99042: диагностика EntityResolver — что добавили, была ли неоднозначность/сбой
+    entity_tables: list[str] = Field(default_factory=list)
+    ambiguous: bool = False
+    entity_resolution_error: str | None = None
+    # Учёт прогона для state.budget_used (гвард капов ≤ 10 — routing.llm_guard;
+    # S10/ruling R6 ARCH-GATE: честный расход при подключении узла к FSM —
+    # прецедент ClarifyResult.llm_calls)
+    llm_calls: int = Field(ge=0, default=0)
 
 
 class PathRanking(BaseModel):
@@ -197,6 +229,19 @@ class PathRanking(BaseModel):
     clarifying_question: str | None = None
 
 
+@dataclass(frozen=True)
+class _RankOption:
+    """Кандидат ранжирования: путь джойнов или одно-табличный план без JOIN."""
+
+    tables: tuple[str, ...]
+    edges: tuple[JoinEdge, ...]
+    total_weight: float
+
+    @property
+    def is_single_table(self) -> bool:
+        return not self.edges
+
+
 class PlanJoinsService:
     """Узел plan_joins: retrieval-нога + графовая + ранжирование + валидация."""
 
@@ -208,6 +253,8 @@ class PlanJoinsService:
         graph_store: SchemaGraphStore,
         edge_proposals: EdgeProposalStore,
         budget_remaining_roubles: Callable[[], float] | None = None,
+        entity_resolver: EntityResolver | None = None,
+        table_metadata: Callable[[], Mapping[str, TableMetadata]] | None = None,
     ) -> None:
         # budget_remaining_roubles — шов бюджета (ruling Q7 ARCH-GATE S09):
         # composition подключает к резидентному аккумулятору адаптера
@@ -218,6 +265,8 @@ class PlanJoinsService:
         self._graph_store = graph_store
         self._edge_proposals = edge_proposals
         self._budget_remaining_roubles = budget_remaining_roubles
+        self._entity_resolver = entity_resolver
+        self._table_metadata = table_metadata
 
     def plan(
         self,
@@ -225,12 +274,16 @@ class PlanJoinsService:
         *,
         ctx: RunContext,
         permissions: Mapping[str, Sequence[str]],
+        max_llm_calls: int = MAX_ATTEMPTS,
     ) -> PlanJoinsResult:
         """План джойнов для вопроса под правами пользователя (S00 контракт 3).
 
         permissions — {table: [columns|'*']} (строка-CSV «a,b» нормализуется на
         границе — agent_permissions.columns хранит текст), единственный источник
         мира агента (resolve_access передаёт из state — V4); deny-by-default.
+
+        ``max_llm_calls`` — потолок LLM-вызовов этого визита (остаток глобального
+        капа, D-046): M1-цикл ранжирования обрывается, не исчерпав кап прогона.
         """
         permissions = _normalize_permissions(permissions)
         allowed = set(permissions)
@@ -246,11 +299,56 @@ class PlanJoinsService:
         except (LLMProviderError, VectorStoreError) as exc:
             return self._fail(f"retrieval недоступен: {exc}")
 
-        candidate_tables = self._candidate_tables(documents, allowed)
+        matched_glossary_refs, required_tables = self._glossary_requirements(
+            documents, question, allowed
+        )
+        candidate_tables = self._candidate_tables(
+            documents, allowed, glossary_refs=matched_glossary_refs
+        )
+        # S99042: сущности вопроса из каталога agent_data_sources. Резолвер
+        # вызывается только при непустом retrieval (пустой контекст остаётся
+        # честным уточнением); шум из поиска не исключается (D-026/D-040).
+        resolution, entity_resolution_error = self._resolve_entities(
+            question, allowed=allowed, candidate_tables=candidate_tables
+        )
+        entity_tables = list(resolution.tables)
+        ambiguous = resolution.ambiguous
+        if entity_tables:
+            required_tables = required_tables | frozenset(entity_tables)
+            candidate_tables = self._merge_entity_tables(
+                candidate_tables,
+                entity_tables,
+                required_tables=required_tables,
+            )
         hit_edge_ids = self._hit_edge_ids(documents)
         if len(candidate_tables) < 2:
-            # Джойн строится минимум из двух таблиц; retrieval не дал контекста —
-            # спрашиваем пользователя (уточнение контентом узла, не interrupt)
+            # Одиночная таблица — валидный одно-табличный план без JOIN (S99041);
+            # пустой retrieval — честное уточнение (уточнение контентом узла)
+            if len(candidate_tables) == 1:
+                try:
+                    graph_version = self._graph_store.graph_version()
+                except SchemaGraphError as exc:
+                    return self._fail(str(exc))
+                if graph_version == 0:
+                    return self._fail(
+                        "снапшот графа не загружен (graph_version=0) — выполните make sync-graph"
+                    )
+                plan = JoinPlan(tables=[candidate_tables[0]], edges=[], graph_version=graph_version)
+                issues = validate_join_plan(
+                    plan, permissions=permissions, active_rel_ids=frozenset()
+                )
+                if issues:
+                    return self._fail("план не прошёл валидацию: " + "; ".join(issues))
+                return PlanJoinsResult(
+                    outcome=PlanOutcome.PLAN,
+                    plan=plan,
+                    graph_version=graph_version,
+                    candidate_tables=candidate_tables,
+                    hit_edge_ids=hit_edge_ids,
+                    entity_tables=entity_tables,
+                    ambiguous=ambiguous,
+                    entity_resolution_error=entity_resolution_error,
+                )
             return PlanJoinsResult(
                 outcome=PlanOutcome.CLARIFY,
                 clarifying_question=(
@@ -259,6 +357,9 @@ class PlanJoinsService:
                 ),
                 candidate_tables=candidate_tables,
                 hit_edge_ids=hit_edge_ids,
+                entity_tables=entity_tables,
+                ambiguous=ambiguous,
+                entity_resolution_error=entity_resolution_error,
             )
 
         # --- Нога 2: граф (кандидаты путей строит код; сбой снапшота → fail
@@ -296,6 +397,9 @@ class PlanJoinsService:
                 disconnected_pairs,
                 ctx=ctx,
                 graph_version=graph_version,
+                entity_tables=entity_tables,
+                ambiguous=ambiguous,
+                entity_resolution_error=entity_resolution_error,
             )
 
         # --- Семантика рёбер: fail-closed на дрейф граф↔реестр (S07) ---
@@ -327,8 +431,18 @@ class PlanJoinsService:
         # (3) МИНИМАЛЬНЫЙ план — лишние таблицы раздувают скелет S10 и бюджет;
         # вес реестра ранжирует параллельные рёбра ОДНОЙ пары (ADR-003 §4), а
         # не выбор длины пути между разными парами; затем вес и rel_id-тайбрейк.
-        candidates = sorted(
-            (p for p in paths_by_rel_ids.values() if len(p.tables) <= MAX_JOIN_PLAN_TABLES),
+        eligible_paths = [
+            p for p in paths_by_rel_ids.values() if len(p.tables) <= MAX_JOIN_PLAN_TABLES
+        ]
+        if required_tables:
+            # S99041 EXP5: короткий путь без таблицы-якоря из определения
+            # глоссария не должен побеждать (q6: order_items↔products без
+            # orders.status считал cancelled выручкой).
+            covering = [p for p in eligible_paths if required_tables.issubset(p.tables)]
+            if covering:
+                eligible_paths = covering
+        ranked_paths = sorted(
+            eligible_paths,
             key=lambda p: (
                 not any(e.rel_id in hit_edge_ids for e in p.edges),
                 any(sem_by_rel[e.rel_id].temporal for e in p.edges),
@@ -337,7 +451,7 @@ class PlanJoinsService:
                 tuple(e.rel_id for e in p.edges),
             ),
         )[:_MAX_RANK_CANDIDATES]
-        if not candidates:
+        if not ranked_paths:
             # Все найденные пути длиннее лимита JoinPlan (ревью I3: порт не
             # ограничивает хопы — константа хопа живёт в реализации Neo4j,
             # замена хранилища по D-015 может вернуть больше)
@@ -346,16 +460,38 @@ class PlanJoinsService:
                 "такой вопрос подлежит декомпозиции, а не джойн-плану"
             )
 
-        winner = candidates[0]
-        if len(candidates) > 1:
-            verdict, ranking = self._rank_by_llm(question, candidates, sem_by_rel)
-            if verdict is not None:  # FAIL — честный исход без плана
+        # S99041: к путям добавляются одно-табличные кандидаты (без JOIN).
+        # Индексы путей сохраняются первыми — модель ранжирует и выбирает
+        # «джойн не нужен», когда вопрос закрывается одной таблицей.
+        rank_options = [
+            _RankOption(
+                tables=tuple(path.tables), edges=tuple(path.edges), total_weight=path.total_weight
+            )
+            for path in ranked_paths
+        ] + [_RankOption(tables=(table,), edges=(), total_weight=0.0) for table in candidate_tables]
+        if required_tables:
+            required_options = [
+                option for option in rank_options if required_tables.issubset(option.tables)
+            ]
+            if required_options:
+                rank_options = required_options
+
+        winner = rank_options[0]
+        llm_calls = 0
+        if len(rank_options) > 1:
+            verdict, ranking, llm_calls = self._rank_by_llm(
+                question, rank_options, sem_by_rel, max_llm_calls=max_llm_calls
+            )
+            if verdict is not None:  # FAIL — честный исход без плана (llm_calls внутри)
                 return verdict
             tie = (
-                abs(candidates[0].total_weight - candidates[1].total_weight) <= _WEIGHT_TIE_EPSILON
+                bool(rank_options[0].edges)
+                and bool(rank_options[1].edges)
+                and abs(rank_options[0].total_weight - rank_options[1].total_weight)
+                <= _WEIGHT_TIE_EPSILON
             )
             if ranking.ambiguous or tie:
-                chains = " / ".join(self._chain(candidates[i]) for i in ranking.ranking[:2])
+                chains = " / ".join(self._chain(rank_options[i]) for i in ranking.ranking[:2])
                 return PlanJoinsResult(
                     outcome=PlanOutcome.CLARIFY,
                     graph_version=graph_version,
@@ -364,13 +500,18 @@ class PlanJoinsService:
                     ),
                     candidate_tables=candidate_tables,
                     hit_edge_ids=hit_edge_ids,
+                    llm_calls=llm_calls,
+                    entity_tables=entity_tables,
+                    ambiguous=ambiguous,
+                    entity_resolution_error=entity_resolution_error,
                 )
-            winner = candidates[ranking.ranking[0]]
-        # Один кандидат: ранжировать нечего — вызов шлюза не тратим (экономия
-        # бюджета; модель подключается там, где есть выбор)
+            winner = rank_options[ranking.ranking[0]]
 
         try:
-            plan = self._build_plan(winner, sem_by_rel, graph_version)
+            if winner.edges:
+                plan = self._build_plan(winner, sem_by_rel, graph_version)
+            else:
+                plan = JoinPlan(tables=[winner.tables[0]], edges=[], graph_version=graph_version)
         except ValueError as exc:
             # Дрейф граф↔реестр (направление ≠ left/right) или брак сборки —
             # типизированный честный FAIL, не сырой вылет (ревью I3)
@@ -388,16 +529,112 @@ class PlanJoinsService:
             graph_version=graph_version,
             candidate_tables=candidate_tables,
             hit_edge_ids=hit_edge_ids,
+            llm_calls=llm_calls,
+            entity_tables=entity_tables,
+            ambiguous=ambiguous,
+            entity_resolution_error=entity_resolution_error,
         )
 
     # --- Ноги узла ---
 
+    def _resolve_entities(
+        self,
+        question: str,
+        *,
+        allowed: set[str],
+        candidate_tables: Sequence[str],
+    ) -> tuple[EntityResolution, str | None]:
+        """S99042: резолв сущностей с деградацией при сбое метаданных (R2)."""
+        empty = EntityResolution(tables=(), matched_terms=())
+        if not candidate_tables or self._entity_resolver is None or self._table_metadata is None:
+            return empty, None
+        try:
+            metadata = self._table_metadata()
+        except RightsUnavailableError as exc:
+            return empty, f"table_metadata недоступны: {exc}"
+        return (
+            self._entity_resolver.resolve(
+                question,
+                allowed_tables=frozenset(allowed),
+                metadata=metadata,
+            ),
+            None,
+        )
+
     @staticmethod
-    def _candidate_tables(documents: Sequence[KnowledgeDocument], allowed: set[str]) -> list[str]:
+    def _merge_entity_tables(
+        candidate_tables: Sequence[str],
+        entity_tables: Sequence[str],
+        *,
+        required_tables: frozenset[str] = frozenset(),
+    ) -> list[str]:
+        """R1: resolved-таблицы и required всегда в кандидатах (кап 6).
+
+        При полном капе вытесняется только retrieval-хвост вне
+        required/entity; resolved добавляются одним extend — одна не вытесняет
+        другую (Critical ревью S99042).
+        """
+        merged = list(candidate_tables)
+        to_add = [table for table in dict.fromkeys(entity_tables) if table not in merged]
+        protected = set(required_tables) | set(entity_tables)
+        while len(merged) + len(to_add) > _MAX_CANDIDATE_TABLES:
+            victim = next(
+                (i for i in range(len(merged) - 1, -1, -1) if merged[i] not in protected),
+                None,
+            )
+            if victim is None:
+                break
+            del merged[victim]
+        merged.extend(to_add)
+        return merged
+
+    @staticmethod
+    def _glossary_requirements(
+        documents: Sequence[KnowledgeDocument], question: str, allowed: set[str]
+    ) -> tuple[frozenset[str], frozenset[str]]:
+        """S99041 EXP5 (уточнено S99043/D-048): якоря упомянутых терминов.
+
+        Возвращает (source_ref совпавших глоссариев, обязательные таблицы-якоря).
+        Термин ищется по первому слову (основы 5 букв) в вопросе — так «выручка»
+        в «Топ-5 товаров по выручке» требует путь с orders (фильтр статуса).
+        Совпавшие source_ref используются `_candidate_tables` только как фильтр
+        релевантности глоссария: его referenced_tables — ACL-декларация, а не
+        кандидаты запроса.
+        """
+        question_folded = normalize_matching_text(question)
+        matched_refs: set[str] = set()
+        required: set[str] = set()
+        for doc in documents:
+            if doc.doc_kind is not DocKind.GLOSSARY:
+                continue
+            if not doc.source_ref.startswith(_GLOSSARY_SOURCE_REF_PREFIX):
+                continue
+            term = normalize_matching_text(
+                doc.source_ref[len(_GLOSSARY_SOURCE_REF_PREFIX) :].strip()
+            )
+            words = term.split()
+            if not words:
+                continue
+            stem = words[0][:_GLOSSARY_TERM_STEM_CHARS]
+            if len(stem) < _GLOSSARY_TERM_STEM_CHARS or stem not in question_folded:
+                continue
+            matched_refs.add(doc.source_ref)
+            if doc.table_name in allowed:
+                required.add(doc.table_name)
+        return frozenset(matched_refs), frozenset(required)
+
+    @staticmethod
+    def _candidate_tables(
+        documents: Sequence[KnowledgeDocument],
+        allowed: set[str],
+        *,
+        glossary_refs: frozenset[str] = frozenset(),
+    ) -> list[str]:
         """Кандидаты-таблицы из retrieval-хитов ∩ права (deny-by-default).
 
-        Порядок = релевантность поиска (score убывает); якорь + все
-        referenced_tables документа; кап константой (BL-011 caller-side).
+        Порядок = релевантность поиска (score убывает); для few-shot/связей/DDL —
+        якорь + все referenced_tables, для глоссария — только якорь совпавшего
+        термина (S99043/D-048); кап константой (BL-011 caller-side).
         Шумовой корпус (doc_kind='noise', S26/D-026) — дистрактор замера,
         не знание: таблицы шумового документа не становятся кандидатами
         (measurement-инфраструктура не должна подмешиваться в план джойнов).
@@ -407,7 +644,21 @@ class PlanJoinsService:
         for doc in documents:
             if doc.doc_kind is DocKind.NOISE:
                 continue
-            for table in (doc.table_name, *doc.referenced_tables):
+            # S99043/D-048: у глоссария referenced_tables — ACL-декларация таблиц,
+            # упомянутых в теле, а не запросные кандидаты. Совпавший термин даёт
+            # только якорь doc.table_name (required-таблица); несовпавший термин
+            # не даёт ничего — иначе «позиция заказа» из top-8 подмешивала
+            # order_items в вопрос только про выручку (q8) и плодила лишние
+            # fanout-пути. Явные сущности вопроса поставляет EntityResolver
+            # (S99042), промежуточные таблицы пути — граф. Few-shot/связи/DDL
+            # по-прежнему дают всю цепочку своих таблиц.
+            if doc.doc_kind is DocKind.GLOSSARY:
+                if doc.source_ref not in glossary_refs:
+                    continue
+                refs: Sequence[str] = ()
+            else:
+                refs = doc.referenced_tables
+            for table in (doc.table_name, *refs):
                 if table and table in allowed and table not in seen:
                     seen.add(table)
                     tables.append(table)
@@ -459,54 +710,74 @@ class PlanJoinsService:
     def _rank_by_llm(
         self,
         question: str,
-        candidates: list[JoinPath],
+        candidates: Sequence[_RankOption],
         sem_by_rel: dict[str, EdgeSemantics],
-    ) -> tuple[PlanJoinsResult | None, PathRanking | None]:
+        *,
+        max_llm_calls: int = MAX_ATTEMPTS,
+    ) -> tuple[PlanJoinsResult | None, PathRanking | None, int]:
         """Ранжирование моделью с ретраями M1 (Task 3).
 
-        Возвращает (FAIL-вердикт, None) или (None, ranking) — исходы «уточнение»
-        (tie/ambiguous) решает вызывающий по ranking. Попытка 1 — cheap;
-        попытка 2 — cheap + текст ошибки; попытка 3 — роль вверх при остатке
-        бюджета с резервом (ruling Q7), иначе честный отказ.
+        Возвращает (FAIL-вердикт, None, вызовы) или (None, ranking, вызовы) —
+        исходы «уточнение» (tie/ambiguous) решает вызывающий по ranking.
+        Попытка 1 — cheap; попытка 2 — cheap + текст ошибки; попытка 3 — роль
+        вверх при остатке бюджета с резервом (ruling Q7), иначе честный отказ.
+        Число вызовов complete() — для учёта гварда капов (ruling R6 ARCH-GATE
+        S10: PlanJoinsResult.llm_calls).
         """
         payload = self._ranking_payload(candidates, sem_by_rel)
         error_text: str | None = None
         last_output: str | None = None
         role: Role = _RANKING_ROLE_START
-        for attempt in range(1, _MAX_PLAN_ATTEMPTS + 1):
-            if attempt == _ESCALATION_ATTEMPT:
+        calls = 0
+        call_limit = clamp_visit_limit(max_llm_calls)
+        for attempt in range(1, call_limit + 1):
+            if attempt == ESCALATION_ATTEMPT:
                 if (
                     self._budget_remaining_roubles is not None
-                    and self._budget_remaining_roubles() <= _ESCALATION_RESERVE_ROUBLES
+                    and self._budget_remaining_roubles() <= ESCALATION_RESERVE_ROUBLES
                 ):
-                    return self._fail(
-                        f"эскалация попытки {_ESCALATION_ATTEMPT} отклонена: остаток "
-                        f"бюджета не покрывает резерв {_ESCALATION_RESERVE_ROUBLES} ₽ "
-                        "(ADR-007 §4.3) — ретраи исчерпаны",
-                    ), None
-                role = _ROLE_UP[role]
+                    return (
+                        self._fail(
+                            f"эскалация попытки {ESCALATION_ATTEMPT} отклонена: остаток "
+                            f"бюджета не покрывает резерв {ESCALATION_RESERVE_ROUBLES} ₽ "
+                            "(ADR-007 §4.3) — ретраи исчерпаны",
+                            llm_calls=calls,
+                        ),
+                        None,
+                        calls,
+                    )
+                role = ROLE_UP[role]
             messages = self._ranking_messages(question, payload, error_text, last_output)
             try:
                 response = self._llm.complete(role, messages, tools=[_RANK_TOOL_SPEC])
             except LLMProviderError as exc:
                 # Политика провайдера исчерпана (backoff/breaker/бюджет) — ретрай
                 # M1 поверх неё бессмыслен: честный отказ (S00 правило 8)
-                return self._fail(f"шлюз недоступен: {exc}"), None
+                return self._fail(f"шлюз недоступен: {exc}", llm_calls=calls + 1), None, calls + 1
+            calls += 1
             try:
                 ranking = _parse_ranking(response, len(candidates))
             except ValueError as exc:
                 error_text = str(exc)
                 last_output = _last_output_text(response)
                 continue
-            return None, ranking
-        return self._fail(
-            f"ранжирование не удалось за {_MAX_PLAN_ATTEMPTS} попытки (M1): "
-            f"последняя ошибка: {error_text}"
-        ), None
+            return None, ranking, calls
+        # Срез остатком капа называем явно (D-046): «N из 3» — факт лимита визита,
+        # а не «модель не справилась»
+        return (
+            self._fail(
+                f"ранжирование не удалось: исчерпан лимит вызовов визита "
+                f"(M1, {call_limit} из {MAX_ATTEMPTS}{visit_limit_note(call_limit)}): "
+                f"последняя ошибка: {error_text}",
+                llm_calls=calls,
+            ),
+            None,
+            calls,
+        )
 
     @staticmethod
     def _ranking_payload(
-        candidates: list[JoinPath], sem_by_rel: dict[str, EdgeSemantics]
+        candidates: Sequence[_RankOption], sem_by_rel: dict[str, EdgeSemantics]
     ) -> list[dict[str, Any]]:
         """Кандидаты для промпта: таблицы/вес/рёбра с семантикой (KISS-JSON)."""
         payload: list[dict[str, Any]] = []
@@ -525,6 +796,7 @@ class PlanJoinsService:
                         "usage_notes": sem.usage_notes,
                         "intent_tags": sem.intent_tags,
                         "cardinality": sem.cardinality,
+                        "fanout_guard": sem.fanout_guard,
                         "temporal": sem.temporal,
                     }
                 )
@@ -534,6 +806,7 @@ class PlanJoinsService:
                     "tables": list(path.tables),
                     "total_weight": round(path.total_weight, _PAYLOAD_WEIGHT_PRECISION),
                     "edges": edges,
+                    "single_table": path.is_single_table,
                 }
             )
         return payload
@@ -557,7 +830,10 @@ class PlanJoinsService:
             },
         ]
         if error_text is not None:
-            messages.append({"role": "assistant", "content": last_output or ""})
+            # Пустой assistant-ход часть шлюзов отвергает (ревью S10 minor) —
+            # добавляем только непустой последний выход
+            if last_output:
+                messages.append({"role": "assistant", "content": last_output})
             messages.append(
                 {
                     "role": "user",
@@ -577,6 +853,9 @@ class PlanJoinsService:
         *,
         ctx: RunContext,
         graph_version: int,
+        entity_tables: list[str] | None = None,
+        ambiguous: bool = False,
+        entity_resolution_error: str | None = None,
     ) -> PlanJoinsResult:
         """Чистое «нет активного пути» → degrade + заявка владельцу (Task 4, BL-003 п.2).
 
@@ -625,11 +904,14 @@ class PlanJoinsService:
             error=detail,
             clarifying_question=question_text,
             candidate_tables=candidate_tables,
+            entity_tables=list(entity_tables or []),
+            ambiguous=ambiguous,
+            entity_resolution_error=entity_resolution_error,
         )
 
     @staticmethod
     def _build_plan(
-        winner: JoinPath, sem_by_rel: dict[str, EdgeSemantics], graph_version: int
+        winner: _RankOption, sem_by_rel: dict[str, EdgeSemantics], graph_version: int
     ) -> JoinPlan:
         """Сборка JoinPlan кодом из победившего пути (модель план не строит).
 
@@ -673,17 +955,20 @@ class PlanJoinsService:
     # --- Вспомогательное ---
 
     @staticmethod
-    def _fail(error: str) -> PlanJoinsResult:
+    def _fail(error: str, *, llm_calls: int = 0) -> PlanJoinsResult:
         """Честный отказ: fail с уточняющим вопросом, НЕ выдуманный план (Task 3)."""
         return PlanJoinsResult(
             outcome=PlanOutcome.FAIL,
             error=error,
             clarifying_question=_FAIL_CLARIFY_QUESTION,
+            llm_calls=llm_calls,
         )
 
     @staticmethod
-    def _chain(path: JoinPath) -> str:
+    def _chain(path: _RankOption) -> str:
         """Человекочитаемая цепочка пути для уточняющего вопроса: a←b→c."""
+        if not path.edges:
+            return path.tables[0]
         arrows: list[str] = [path.edges[0].from_table]
         for edge in path.edges:
             arrows.append(f"↔{edge.to_table}")

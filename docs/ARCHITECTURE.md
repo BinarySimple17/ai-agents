@@ -26,47 +26,33 @@ Intent-Based роутингом «узел → навык → модель» (ch
 |---|---|---|
 | `src/apps/` (cli, index_knowledge, sync_graph, streamlit_app) | точки входа: CLI-прогон, индексация знаний, синк графа и Streamlit-демо RBAC (живой выбор пользователя) | Python, argparse / streamlit |
 | `src/text_to_sql_agent/orchestration/` | LangGraph state machine: граф и условные переходы — только рёбра | langgraph |
-| `.../application/services/` | по одному классу на узел (clarify, plan_joins, generate_sql, …) | чистая логика + порты |
-| `.../application/ports/` | Protocol-интерфейсы: LLMProvider (complete с tools/usage, complete_stream — S19, embed), VectorStore, Reranker (S99104), SchemaGraphStore, SQLExecutor, SemanticCache, AuthProvider, Tracer, BudgetGuard | typing.Protocol |
+| `.../application/services/` | по одному классу на узел (clarify, plan_joins, generate_sql, …) + чистая `EntityResolver` (явные сущности вопроса → таблицы по метаданным каталога, S99042) | чистая логика + порты |
+| `.../application/ports/` | Protocol-интерфейсы: LLMProvider (complete с tools/usage, complete_stream — S19, embed), VectorStore, Reranker (ролевой retrieval, заглушка), SchemaGraphStore, SQLExecutor, SemanticCache, AuthProvider + PermissionStore (S05: identity/права; S99042: `table_metadata` / `TableMetadata` каталога), Tracer, BudgetGuard, GraphRunner (S04; run/resume — interrupt-сессии S08), InterruptGate (S08: пауза узла — interrupt + checkpointer) | typing.Protocol |
 | `.../domain/` | сущности (AgentState, JoinPlan), value objects, ошибки — без внешних зависимостей | Python + pydantic |
-| `.../infrastructure/` | адаптеры портов: openai_provider, pgvector_store, rerank/noop (S99104), neo4j_graph_store, postgres_executor, valkey_cache, guardrails (sqlglot-валидатор), jsonl_tracer | psycopg, openai SDK, neo4j, redis-py, sqlglot |
+| `.../infrastructure/` | адаптеры портов: openai_provider, pgvector_store, neo4j_graph_store, postgres_executor, valkey_cache, guardrails (sqlglot-валидатор), jsonl_tracer, rerank (NoopReranker) | psycopg, openai SDK, neo4j, redis-py, sqlglot |
 | `.../config/` | pydantic-settings: единственная точка чтения env | pydantic-settings |
 | `.../composition/` | единственное место сборки зависимостей (container) | — |
 | `src/migrations/` | инициализация и эволюция схемы БД — только миграции Alembic (`make infra-migrate`) | alembic + sqlalchemy |
 | `src/tests/` | unit / integration / e2e (БД-тесты скипаются без инфры) | pytest |
 
-Инфраструктура: PostgreSQL 17 + pgvector (официальный образ) и Neo4j (граф связей, ADR-003 v2.0, feat-007) в docker compose; Valkey (кэш вопросов, ADR-009, feat-016) — в архитектуре, сервис вернётся в compose вместе с фичей; live-наблюдаемость (ДЗ-06, ADR-010) — Jaeger + Prometheus + Grafana (+Alertmanager) как Observability Plane.
+Инфраструктура: PostgreSQL 17 + pgvector (официальный образ), Neo4j (граф связей, ADR-003 v2.0) и Valkey — docker compose; live-наблюдаемость (ДЗ-06, ADR-010) — Jaeger + Prometheus + Grafana (+Alertmanager) как Observability Plane.
 
 ## Boundaries & Layer Model
 
 - Allowed dependencies: `apps → composition → orchestration → application/services → domain`; `infrastructure` реализует порты `application/ports` (зависимость направлена внутрь); domain — без внешних зависимостей и без LLM.
 - Forbidden: узлы вызывают друг друга напрямую (только через state machine, ADR-002); бизнес-код читает env мимо `config.Settings`; сборка зависимостей вне `composition`; выполнение SQL в обход read-only роли `agent_ro` и валидатора (ADR-005); LLM управляет маршрутом.
+- Границы слоёв проверяются механически — `import-linter`, 10 контрактов в `[tool.importlinter]` (pyproject.toml): два layers, independence `orchestration` ↔ `infrastructure`, семь forbidden — среди них `apps → {infrastructure, orchestration, config}` напрямую (ревью I1 S30) и `langgraph` вне orchestration/infrastructure; `lint-imports` внутри `./init.sh` — нарушение роняет `make check` (S30, FIX-018 — выравнивание c4-l2 с контрактами).
 
 ## Constraints
 
 Инварианты, которые нельзя нарушать (полный список MUST NOT — [AGENTS.md](../AGENTS.md#constraints); обоснования — ADR-002/004/005/006/009):
 
 1. **Граница прав = граница мира агента** (ADR-005): подграф, retrieval и DDL — только из `agent_permissions`; валидатор deny-by-default по типам узлов AST + deny-list схем + ACL колонок соединения.
-2. **Текст от LLM — не доверенный** (ADR-005, ADR-008): AST-валидация до выполнения (скелет не изменён — `skeleton_hash`, джойны ⊆ `edge_id`); структурированные выходы — pydantic-контракты + constrained decoding/тулы; `EXPLAIN` — да, `EXPLAIN ANALYZE` — никогда.
+2. **Текст от LLM — не доверенный** (ADR-005, ADR-008; S31/D-033 п.5 — единый рубеж на ОБОИХ рёбрах исполнения): AST-валидация до выполнения — FSM-ребро (скелет не изменён — `skeleton_hash`, джойны ⊆ `edge_id`) и тул-контур CLI (`RunSqlTool`: права по verified-identity → `validate_free` — общий ACL + инвариант реестра); структурированные выходы — pydantic-контракты + constrained decoding/тулы; `EXPLAIN` — да, `EXPLAIN ANALYZE` — никогда.
 3. **Выполнение** (ADR-005): read-only роль `agent_ro`, `LIMIT 1000`, `statement_timeout` 30s, RLS + `SET LOCAL app.user_id`, раздельные коннекты планировщик/исполнитель; запись трейса — отдельная INSERT-only роль `agent_trace`; аудит (S8) — append-only, вне state.
-4. **Лимиты задаёт код** (ADR-002/004/007): политика ретраев M1 — ≤ 3 попыток на узел (попытка 2 — та же модель + текст ошибки, попытка 3 — уровень вверх при достатке бюджета, D-016); `recursion_limit` на граф; глобальные капы ≤ 8 вызовов / ≤ 90 s / ≤ 2 ₽ с резервом 0,6 ₽ (`budget_stop`: «неполное не выдаётся за полное» — incomplete-флаг); T2 — async/matview/approximate/отказ, не декомпозиция.
-5. **Связи не выдумываются** (ADR-006): джойны только по активным рёбрам реестра (граф — производный снапшот с `graph_version`; хранилище заменяемо за `find_join_paths()` — D-015; reconciliation-тест), тип/направление — из ребра.
+4. **Лимиты задаёт код** (ADR-002/004/007): политика ретраев M1 — ≤ 3 попыток на узел (попытка 2 — та же модель + текст ошибки, попытка 3 — уровень вверх при достатке бюджета, D-016); `recursion_limit` на граф; глобальные капы ≤ 10 вызовов / ≤ 90 s / ≤ 2 ₽ с резервом 0,6 ₽ (D-043/D-046: все пять LLM-узлов с внутренним M1-циклом ограничены остатком капа — у `generate_sql`/`interpret_result` несколько вызовов на успешном пути, у `clarify`/`plan_joins`/`diagnose_error` — в M1-ретраях; факт ≤ кап), `budget_stop`: «неполное не выдаётся за полное» — incomplete-флаг; T2 — async/matview/approximate/отказ, не декомпозиция.
+5. **Связи не выдумываются** (ADR-006 v1.8): джойны только по активным рёбрам реестра — обоими контурами (граф — производный снапшот с `graph_version`; хранилище заменяемо за `find_join_paths()`/`join_edges()` — D-015; reconciliation-тест), тип/направление — из ребра; тул-контур сверяет пару операндов каждого JOIN со снимком (S31/R1).
 6. **Кэш не отравляется и не обходит гейт** (ADR-009, S7): ключ `rights_hash + graph_version + assumptions`, кэшируется SQL, не результат; на hit — валидация + ACL + `EXPLAIN`; lookup — после `clarify`, `put` — оркестратор по факту успеха.
-
-## Retrieval-контекст (S99104)
-
-Сборка контекста CLI — ролевая: отдельные kind-поиски глоссария/связей/примеров
-(`doc_kinds` в обеих ногах гибрида до слияния), детерминированный kind-fetch DDL
-по правам (ACL и `model_version` в SQL, без эмбеддинга, порядок `source_ref`),
-один вызов реранкера на объединённых кандидатах ролей (заглушка `NoopReranker`,
-fail-open; DDL в реранкер не передаётся — схема либо полна, либо деградирует).
-Потеря DDL (пусто/сбой/срез бюджетом) — `agent.degrade` + заметка модели.
-Шумовой корпус участвует только в глобальном ранжировании (`bench-retrieval`,
-`plan_joins`), в контекст не попадает; `plan_joins` продолжает получать
-глобальный ранжированный поиск — ролевой контекст его сигналом не является.
-С S99105 CLI вызывает `plan_joins` до генерации SQL и получает `JoinPlan` в
-системный промпт (блок `JOIN PLAN`, событие `agent.plan`); жёсткая проверка SQL
-плану (`build_skeleton`/`validate_sql`) — V4/S10 (D-032).
 
 ## Decision Records
 
